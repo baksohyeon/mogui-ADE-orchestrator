@@ -1,0 +1,1302 @@
+#!/usr/bin/env python3
+"""Curate Git memory bodies and their derived views.
+
+The body files under ``memory/`` are authoritative.  The index, marked host
+copies, and marked Beads memories are generated views.  This module uses only
+the Python standard library so a generated operations repository can run it
+without a project-specific environment.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import contextlib
+import dataclasses
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any, Iterable, Iterator
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - exercised on Windows runners
+    fcntl = None
+
+try:
+    import msvcrt
+except ImportError:  # pragma: no cover - exercised on POSIX runners
+    msvcrt = None
+
+
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8")
+    except (AttributeError, OSError, ValueError):
+        pass
+
+
+BODY_KEYS = (
+    "name",
+    "description",
+    "type",
+    "tier",
+    "status",
+    "superseded_by",
+    "superseded_on",
+    "updated",
+    "source",
+)
+VALID_TYPES = {"user", "feedback", "project", "reference"}
+VALID_TIERS = {"L0", "L1", "L2"}
+VALID_STATUS = {"active", "superseded"}
+MARKER = "<!-- memory-curate: generated -->"
+OWNERSHIP_KEY = "memory-curator.keys"
+INDEX_NAME = "MEMORY.md"
+DEFAULT_MAX_MEMORIES = 15
+DEFAULT_MAX_MEMORY_CHARS = 12000
+MAX_INDEX_LINES = 200
+MAX_INDEX_BYTES = 25000
+STALE_DAYS = 30
+
+
+class MeasureError(RuntimeError):
+    """The input cannot be measured, so a command must exit 2."""
+
+
+class WriteError(MeasureError):
+    """A derived view could not be written, so a command must exit 2."""
+
+
+class BodyParseError(ValueError):
+    """A body has an invalid front matter block."""
+
+
+@dataclasses.dataclass
+class Body:
+    name: str
+    description: str
+    type: str
+    tier: str
+    status: str
+    superseded_by: str
+    superseded_on: str
+    updated: str
+    source: str
+    text: str
+    path: Path
+    migrated_from: str = ""
+    parse_error: str = ""
+    front_matter: tuple[tuple[str, str], ...] = ()
+
+
+@dataclasses.dataclass
+class Violation:
+    invariant: str
+    path: str
+    message: str
+    severity: str = "WARN"
+
+
+@dataclasses.dataclass
+class ApplyResult:
+    changed: list[str]
+
+
+def _unquote(value: str) -> str:
+    value = value.strip()
+    if len(value) >= 2 and value[0] in "'\"" and value[-1] == value[0]:
+        try:
+            parsed = ast.literal_eval(value)
+            if isinstance(parsed, str):
+                return parsed
+        except (SyntaxError, ValueError):
+            pass
+    return value
+
+
+def _parse_front_matter(path: Path, raw: str) -> tuple[dict[str, str], str]:
+    lines = raw.splitlines(keepends=True)
+    if not lines or lines[0].strip() != "---":
+        raise BodyParseError("front matter must start with ---")
+    end = None
+    for index in range(1, len(lines)):
+        if lines[index].strip() == "---":
+            end = index
+            break
+    if end is None:
+        raise BodyParseError("front matter has no closing ---")
+    values: dict[str, str] = {}
+    index = 1
+    while index < end:
+        line = lines[index].rstrip("\r\n")
+        index += 1
+        if not line.strip():
+            continue
+        if ":" not in line:
+            raise BodyParseError(f"front matter line has no key: {line}")
+        key, value = line.split(":", 1)
+        key = key.strip()
+        if key in values:
+            raise BodyParseError(f"duplicate front matter key: {key}")
+        if not key:
+            raise BodyParseError("front matter key is empty")
+        value = value.strip()
+        if value in {"|", ">"}:
+            block: list[str] = []
+            while index < end:
+                next_line = lines[index].rstrip("\r\n")
+                if next_line.startswith("  "):
+                    block.append(next_line[2:])
+                    index += 1
+                elif not next_line.strip():
+                    block.append("")
+                    index += 1
+                else:
+                    break
+            values[key] = ("\n" if value == "|" else " ").join(block).rstrip()
+        else:
+            values[key] = _unquote(value)
+    return values, "".join(lines[end + 1:])
+
+
+def _invalid_body(path: Path, message: str) -> Body:
+    return Body(
+        name=path.stem,
+        description="",
+        type="",
+        tier="",
+        status="",
+        superseded_by="",
+        superseded_on="",
+        updated="",
+        source="",
+        text="",
+        path=path,
+        parse_error=message,
+    )
+
+
+def _body_from_values(path: Path, values: dict[str, str], text: str) -> Body:
+    missing = [key for key in BODY_KEYS if key not in values]
+    if missing:
+        raise BodyParseError("missing front matter keys: " + ", ".join(missing))
+    if not values["name"]:
+        raise BodyParseError("name is empty")
+    if values["name"] != path.stem:
+        raise BodyParseError(f"name {values['name']!r} does not equal file stem {path.stem!r}")
+    if values["type"] not in VALID_TYPES:
+        raise BodyParseError(f"type must be one of {sorted(VALID_TYPES)}")
+    if values["tier"] not in VALID_TIERS:
+        raise BodyParseError(f"tier must be one of {sorted(VALID_TIERS)}")
+    if values["status"] not in VALID_STATUS:
+        raise BodyParseError(f"status must be one of {sorted(VALID_STATUS)}")
+    try:
+        dt.date.fromisoformat(values["updated"])
+    except ValueError as exc:
+        raise BodyParseError("updated must be YYYY-MM-DD") from exc
+    if values["status"] == "superseded" and not values["superseded_by"]:
+        raise BodyParseError("superseded_by is required when status is superseded")
+    if values["status"] == "superseded":
+        if not values["superseded_on"]:
+            raise BodyParseError("superseded_on is required when status is superseded")
+        try:
+            dt.date.fromisoformat(values["superseded_on"])
+        except ValueError as exc:
+            raise BodyParseError("superseded_on must be YYYY-MM-DD") from exc
+    return Body(
+        name=values["name"],
+        description=values["description"],
+        type=values["type"],
+        tier=values["tier"],
+        status=values["status"],
+        superseded_by=values["superseded_by"],
+        superseded_on=values["superseded_on"],
+        updated=values["updated"],
+        source=values["source"],
+        text=text.strip("\r\n"),
+        path=path,
+        migrated_from=values.get("migrated_from", ""),
+        front_matter=tuple(values.items()),
+    )
+
+
+def _read_body(path: Path) -> Body:
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise MeasureError(f"cannot read {path}: {exc}") from exc
+    try:
+        values, text = _parse_front_matter(path, raw)
+        return _body_from_values(path, values, text)
+    except BodyParseError as exc:
+        return _invalid_body(path, str(exc))
+
+
+def load_bodies(memory_dir: Path) -> list[Body]:
+    """Load body files in stable order, excluding the derived index."""
+    if not memory_dir.is_dir():
+        raise MeasureError(f"memory directory is not a directory: {memory_dir}")
+    bodies: list[Body] = []
+    try:
+        paths = sorted(path for path in memory_dir.glob("*.md") if path.is_file())
+    except OSError as exc:
+        raise MeasureError(f"cannot enumerate {memory_dir}: {exc}") from exc
+    for path in paths:
+        if path.name == INDEX_NAME:
+            continue
+        bodies.append(_read_body(path))
+    return bodies
+
+
+class BdClient:
+    """Small adapter around the existing bd commands."""
+
+    def __init__(self, binary: str | None = None):
+        self.binary = binary or os.environ.get("BD_BIN", "bd")
+        if os.path.sep in self.binary or "/" in self.binary or "\\" in self.binary:
+            available = Path(self.binary).is_file()
+        else:
+            resolved = shutil.which(self.binary)
+            available = resolved is not None
+            if resolved is not None:
+                self.binary = resolved
+        if not available:
+            raise MeasureError(f"bd binary is unavailable: {self.binary}")
+
+    def _run(self, args: list[str], *, allow_missing: bool = False) -> subprocess.CompletedProcess[str]:
+        command = [self.binary, *args]
+        env = None
+        if self.binary.lower().endswith(".py"):
+            command = [sys.executable, self.binary, *args]
+            env = os.environ.copy()
+            env["PYTHONIOENCODING"] = "utf-8"
+        try:
+            result = subprocess.run(
+                command,
+                env=env,
+                text=True,
+                encoding="utf-8",
+                errors="strict",
+                capture_output=True,
+                check=False,
+            )
+        except (OSError, UnicodeError) as exc:
+            raise MeasureError(f"bd could not be measured: {exc}") from exc
+        if result.returncode != 0 and not allow_missing:
+            raise MeasureError((result.stderr or result.stdout or "bd command failed").strip())
+        return result
+
+    def memories(self) -> dict[str, str]:
+        result = self._run(["memories", "--json"])
+        text = result.stdout.strip()
+        try:
+            payload = json.loads(text) if text else {}
+        except json.JSONDecodeError:
+            values = {}
+            for line in text.splitlines():
+                if line.strip():
+                    values[line.strip()] = ""
+            for key in values:
+                recalled = self._run(["recall", key])
+                values[key] = recalled.stdout
+            return values
+        if isinstance(payload, dict) and isinstance(payload.get("memories"), dict):
+            return {str(key): str(value) for key, value in payload["memories"].items()}
+        if isinstance(payload, dict):
+            return {str(key): str(value) for key, value in payload.items()}
+        if isinstance(payload, list):
+            output: dict[str, str] = {}
+            for item in payload:
+                if isinstance(item, dict) and "key" in item:
+                    output[str(item["key"])] = str(item.get("content", item.get("value", "")))
+            return output
+        raise MeasureError("bd memories returned an unreadable JSON shape")
+
+    def remember(self, key: str, value: str) -> None:
+        self._run(["remember", value, "--key", key])
+
+    def forget(self, key: str) -> None:
+        self._run(["forget", key])
+
+    def kv_get(self, key: str) -> str | None:
+        result = self._run(["kv", "get", key], allow_missing=True)
+        if result.returncode != 0:
+            error = (result.stderr or result.stdout or "").strip().lower()
+            if result.returncode == 1 and any(marker in error for marker in ("not found", "does not exist", "missing key", "(not set")):
+                return None
+            raise MeasureError((result.stderr or result.stdout or "bd kv get failed").strip())
+        return result.stdout.strip()
+
+    def kv_set(self, key: str, value: str) -> None:
+        self._run(["kv", "set", key, value])
+
+    def config_int(self, key: str, default: int) -> int:
+        result = self._run(["config", "get", key], allow_missing=True)
+        if result.returncode != 0:
+            error = (result.stderr or result.stdout or "").strip().lower()
+            if result.returncode == 1 and any(marker in error for marker in ("not found", "does not exist", "missing key", "(not set")):
+                return default
+            raise MeasureError((result.stderr or result.stdout or f"bd config get failed: {key}").strip())
+        raw = result.stdout.strip()
+        if not raw or "(not set" in raw.lower():
+            return default
+        match = re.fullmatch(r"(?:value:\s*)?(\d+)", raw)
+        if not match:
+            raise MeasureError(f"bd config {key} is not an integer: {raw}")
+        value = int(match.group(1))
+        if value <= 0:
+            raise MeasureError(f"bd config {key} must be positive")
+        return value
+
+    def prime(self) -> tuple[str, int, int]:
+        max_memories = self.config_int("prime.max-memories", DEFAULT_MAX_MEMORIES)
+        max_memory_chars = self.config_int("prime.max-memory-chars", DEFAULT_MAX_MEMORY_CHARS)
+        result = self._run(
+            [
+                "prime",
+                "--memories-only",
+                "--max-memories",
+                str(max_memories),
+                "--max-memory-chars",
+                str(max_memory_chars),
+            ]
+        )
+        return result.stdout, max_memories, max_memory_chars
+
+    def rules_audit(self, memory_dir: Path) -> Any:
+        result = self._run(["rules", "audit", "--path", str(memory_dir), "--json"])
+        try:
+            return json.loads(result.stdout or "{}")
+        except json.JSONDecodeError as exc:
+            raise MeasureError(f"bd rules audit returned invalid JSON: {exc}") from exc
+
+
+def _owned_keys(bd: BdClient) -> set[str]:
+    raw = bd.kv_get(OWNERSHIP_KEY)
+    if not raw:
+        return set()
+    try:
+        values = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise MeasureError(f"{OWNERSHIP_KEY} is not JSON: {exc}") from exc
+    if not isinstance(values, list) or not all(isinstance(item, str) for item in values):
+        raise MeasureError(f"{OWNERSHIP_KEY} must be a JSON array of strings")
+    return set(values)
+
+
+def _one_line(value: str) -> str:
+    return " ".join(value.split())
+
+
+def render_body(body: Body) -> str:
+    standard: dict[str, str] = dict([
+        ("name", body.name),
+        ("description", _one_line(body.description)),
+        ("type", body.type),
+        ("tier", body.tier),
+        ("status", body.status),
+        ("superseded_by", body.superseded_by),
+        ("superseded_on", body.superseded_on),
+        ("updated", body.updated),
+        ("source", body.source),
+    ])
+    values: list[tuple[str, str]] = []
+    if body.front_matter:
+        seen: set[str] = set()
+        for key, original_value in body.front_matter:
+            if key in standard:
+                value = standard[key]
+            elif key == "migrated_from":
+                value = body.migrated_from
+            else:
+                value = original_value
+            values.append((key, value))
+            seen.add(key)
+        for key, value in standard.items():
+            if key not in seen:
+                values.append((key, value))
+        if body.migrated_from and "migrated_from" not in seen:
+            values.append(("migrated_from", body.migrated_from))
+    else:
+        values = list(standard.items())
+        if body.migrated_from:
+            values.append(("migrated_from", body.migrated_from))
+    lines = ["---"]
+    for key, value in values:
+        if value == "":
+            lines.append(f"{key}: ")
+        else:
+            lines.append(f"{key}: {json.dumps(value, ensure_ascii=False)}")
+    lines.extend(["---", body.text.rstrip("\r\n"), ""])
+    return "\n".join(lines)
+
+
+def active_bodies(bodies: Iterable[Body]) -> list[Body]:
+    return sorted((body for body in bodies if body.parse_error == "" and body.status == "active"), key=lambda item: item.name)
+
+
+def render_index(bodies: Iterable[Body]) -> str:
+    active = active_bodies(bodies)
+    superseded = sorted((body for body in bodies if body.parse_error == "" and body.status == "superseded"), key=lambda item: item.name)
+    lines = ["# Memory index", "", "## Active", ""]
+    for body in active:
+        lines.append(f"- [{body.name}]({body.path.name}): {_one_line(body.description)}")
+    if superseded:
+        lines.extend(["", "## Superseded", ""])
+        for body in superseded:
+            target = body.superseded_by or "unknown"
+            lines.append(f"- [{body.name}]({body.path.name}): superseded by {target}")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _marker_body(body: Body) -> str:
+    return f"{MARKER}\n\n{render_body(body)}"
+
+
+def _host_index(bodies: Iterable[Body]) -> str:
+    return f"{MARKER}\n\n{render_index(bodies)}"
+
+
+def _expected_bd_values(bodies: Iterable[Body]) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for body in active_bodies(bodies):
+        if body.tier == "L0":
+            values[body.name] = "[L0] " + body.text
+        elif body.tier == "L1":
+            values[body.name] = f"[L1] {_one_line(body.description)} (memory/{body.path.name})"
+    return values
+
+
+def _parse_index_names(index_path: Path) -> list[str]:
+    try:
+        text = index_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise MeasureError(f"cannot read {index_path}: {exc}") from exc
+    return re.findall(r"^- \[([^\]]+)\]\(([^)]+)\):", text, flags=re.MULTILINE)
+
+
+def _check_index_limits(path: Path, content: str) -> list[Violation]:
+    violations: list[Violation] = []
+    line_count = len(content.splitlines())
+    byte_count = len(content.encode("utf-8"))
+    if line_count > MAX_INDEX_LINES:
+        violations.append(Violation("I4", str(path), f"index has {line_count} lines; limit is {MAX_INDEX_LINES}"))
+    if byte_count > MAX_INDEX_BYTES:
+        violations.append(Violation("I4", str(path), f"index has {byte_count} UTF-8 bytes; limit is {MAX_INDEX_BYTES}"))
+    return violations
+
+
+def _check_index(memory_dir: Path, bodies: list[Body]) -> list[Violation]:
+    path = memory_dir / INDEX_NAME
+    expected = render_index(bodies)
+    if not path.exists():
+        return [Violation("I2", str(path), "derived index is missing")]
+    try:
+        actual = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise MeasureError(f"cannot read {path}: {exc}") from exc
+    violations: list[Violation] = _check_index_limits(path, actual)
+    if actual != expected:
+        violations.append(Violation("I2", str(path), "derived index differs from Git bodies"))
+    for line_number, line in enumerate(actual.splitlines(), 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or stripped == "## Active" or stripped == "## Superseded":
+            continue
+        if not re.fullmatch(r"- \[[^\]]+\]\([^)]*\): ?[^\n]*", stripped):
+            violations.append(Violation("I3", f"{path}:{line_number}", "index entry must be one pointer line"))
+    known = {body.path.name for body in bodies}
+    for name, target in _parse_index_names(path):
+        if Path(target).name not in known:
+            violations.append(Violation("I6", str(path), f"orphan index entry {name}"))
+    return violations
+
+
+def _check_host(host_dir: Path, bodies: list[Body]) -> list[Violation]:
+    if not host_dir.exists():
+        return [Violation("I2", str(host_dir), "configured host copy directory is missing")]
+    if not host_dir.is_dir():
+        raise MeasureError(f"configured host copy is not a directory: {host_dir}")
+    violations: list[Violation] = []
+    expected = {body.path.name: _marker_body(body) for body in active_bodies(bodies)}
+    expected[INDEX_NAME] = _host_index(bodies)
+    for name, content in expected.items():
+        path = host_dir / name
+        if not path.exists():
+            violations.append(Violation("I2", str(path), "generated host view is missing"))
+            continue
+        try:
+            actual = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            raise MeasureError(f"cannot read {path}: {exc}") from exc
+        if not actual.startswith(MARKER):
+            violations.append(Violation("I6", str(path), "unmarked host file is owner-owned and was not adopted"))
+        elif actual != content:
+            violations.append(Violation("I2", str(path), "generated host view differs from Git bodies"))
+        if name == INDEX_NAME:
+            violations.extend(_check_index_limits(path, actual))
+    for path in sorted(host_dir.glob("*.md")):
+        if path.name in expected:
+            continue
+        try:
+            actual = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            raise MeasureError(f"cannot read {path}: {exc}") from exc
+        if actual.startswith(MARKER):
+            violations.append(Violation("I6", str(path), "orphan generated host view"))
+    return violations
+
+
+def _check_link_tool(memory_dir: Path, bd_keys: Iterable[str]) -> tuple[int, str]:
+    tool = Path(__file__).with_name("memory-link-check")
+    if not tool.is_file():
+        raise MeasureError(f"memory-link-check is unavailable: {tool}")
+    command = [str(tool), "--memory-dir", str(memory_dir), "--bd-keys"]
+    if os.name == "nt":
+        command.insert(0, sys.executable)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as handle:
+        for key in sorted(bd_keys):
+            handle.write(key + "\n")
+        keys_path = Path(handle.name)
+    try:
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "utf-8"
+        result = subprocess.run(
+            [*command, str(keys_path)],
+            env=env,
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            check=False,
+        )
+    except OSError as exc:
+        raise MeasureError(f"memory-link-check could not run: {exc}") from exc
+    finally:
+        keys_path.unlink(missing_ok=True)
+    return result.returncode, (result.stdout + result.stderr).strip()
+
+
+def _budget_violations(memories: dict[str, str], bd: BdClient) -> list[Violation]:
+    prime_output, max_memories, max_memory_chars = bd.prime()
+    names = sorted(memories)
+    dropped: list[str] = []
+    if len(names) > max_memories:
+        dropped.extend(names[max_memories:])
+    if len(prime_output.encode("utf-8")) > max_memory_chars:
+        used = 0
+        for name in names:
+            size = len(f"### {name}\n{memories[name]}\n".encode("utf-8"))
+            if used + size > max_memory_chars:
+                dropped.append(name)
+            else:
+                used += size
+    if len(prime_output.encode("utf-8")) > max_memory_chars and not dropped:
+        dropped.append("unknown (rendered bd prime block exceeds the configured byte cap)")
+    dropped = sorted(set(dropped))
+    if not dropped:
+        return []
+    return [
+        Violation(
+            "I4",
+            "bd prime",
+            f"memory budget exceeds {max_memories} entries or {max_memory_chars} bytes; items that would be dropped: {', '.join(dropped)}",
+        )
+    ]
+
+
+def check(bodies: list[Body], bd: BdClient, host_dir: Path | None = None, memory_dir: Path | None = None) -> list[Violation]:
+    """Evaluate the state-machine invariants without changing any view."""
+    memory_dir = memory_dir or (bodies[0].path.parent if bodies else Path("memory"))
+    violations: list[Violation] = []
+    names: dict[str, Body] = {}
+    for body in bodies:
+        if body.parse_error:
+            violations.append(Violation("I1", str(body.path), f"invalid front matter: {body.parse_error}"))
+            continue
+        if body.name != body.path.stem:
+            violations.append(Violation("I1", str(body.path), f"name {body.name!r} does not equal file stem {body.path.stem!r}"))
+        if body.name in names:
+            violations.append(Violation("I1", str(body.path), f"duplicate body name {body.name}"))
+        names[body.name] = body
+        if body.status == "superseded" and not any(item.name == body.superseded_by and item.status == "active" for item in bodies):
+            violations.append(Violation("I1", str(body.path), f"superseded_by does not name an active body: {body.superseded_by}"))
+        try:
+            updated = dt.date.fromisoformat(body.updated)
+        except ValueError:
+            updated = dt.date.today()
+        if body.type == "project" and dt.date.today() - updated > dt.timedelta(days=STALE_DAYS):
+            if re.search(r"active[-_ ]tracks?|in[-_ ]flight|session state|current track", body.text, re.IGNORECASE):
+                violations.append(Violation("I5", str(body.path), "stale project/session state should be reviewed by the owner", "INFO"))
+        if re.search(r"(?<!\d)(?:[01]?\d|2[0-3]):(?:[0-5][xX*]|[xX*]{2})(?=$|[\s.,;:!?])", body.text):
+            violations.append(Violation("I7", str(body.path), "masked time must be recorded to the minute", "INFO"))
+
+    memories = bd.memories()
+    owned = _owned_keys(bd)
+    for key in sorted(owned):
+        if key not in names:
+            violations.append(Violation("I6", f"bd:{key}", "curator-owned Beads memory has no Git body"))
+    expected = _expected_bd_values(bodies)
+    for key in sorted(memories):
+        if key not in names and key not in owned:
+            violations.append(Violation("I6", f"bd:{key}", "unowned Beads memory has no Git body"))
+    for key, body in sorted(names.items()):
+        if key in expected and key not in memories:
+            violations.append(Violation("I2", f"bd:{key}", "required Beads value is missing"))
+        elif key in memories and key not in owned and key in names:
+            violations.append(Violation("I6", f"bd:{key}", "same-name Beads memory is not curator-owned and will not be overwritten"))
+        elif key in owned and expected.get(key) != memories.get(key):
+            violations.append(Violation("I2", f"bd:{key}", "curator-owned Beads value differs from Git body"))
+        elif key in owned and key not in expected and key in memories:
+            violations.append(Violation("I2", f"bd:{key}", "curator-owned Beads value exists for a non-pointer body"))
+    violations.extend(_budget_violations(memories, bd))
+    violations.extend(_check_index(memory_dir, bodies))
+    if host_dir is not None:
+        violations.extend(_check_host(host_dir, bodies))
+    link_rc, link_output = _check_link_tool(memory_dir, memories)
+    if link_rc == 2:
+        raise MeasureError(f"memory-link-check could not measure: {link_output}")
+    if link_rc != 0:
+        violations.append(Violation("I8", str(memory_dir), link_output or "memory-link-check found unresolved links"))
+    return sorted(violations, key=lambda item: (item.invariant, item.path, item.message))
+
+
+def _atomic_write(path: Path, content: str) -> bool:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise WriteError(f"cannot write {path}: {_one_line(str(exc))}") from exc
+    try:
+        old = path.read_text(encoding="utf-8") if path.exists() else None
+    except (OSError, UnicodeError) as exc:
+        raise MeasureError(f"cannot read {path}: {exc}") from exc
+    if old == content:
+        return False
+    try:
+        existing_mode = path.stat().st_mode & 0o777 if path.exists() else None
+    except OSError as exc:
+        raise MeasureError(f"cannot stat {path}: {exc}") from exc
+    try:
+        fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    except OSError as exc:
+        raise WriteError(f"cannot write {path}: {_one_line(str(exc))}") from exc
+    try:
+        if existing_mode is None:
+            umask = getattr(os, "umask", None)
+            if umask is None:
+                existing_mode = 0o666
+            else:
+                try:
+                    current_umask = umask(0)
+                    umask(current_umask)
+                except (NotImplementedError, OSError):
+                    existing_mode = 0o666
+                else:
+                    existing_mode = 0o666 & ~current_umask
+        os.chmod(temp_name, existing_mode)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.replace(temp_name, path)
+        except OSError as exc:
+            raise WriteError(f"cannot write {path}: {_one_line(str(exc))}") from exc
+    finally:
+        try:
+            Path(temp_name).unlink(missing_ok=True)
+        except OSError as exc:
+            raise WriteError(f"cannot clean up temporary write for {path}: {_one_line(str(exc))}") from exc
+    return True
+
+
+@contextlib.contextmanager
+def curate_lock(memory_dir: Path) -> Iterator[None]:
+    curate_dir = memory_dir / ".curate"
+    curate_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = curate_dir / "lock"
+    handle = lock_path.open("a+", encoding="utf-8")
+    locked = False
+    test_hooks = os.environ.get("MEMORY_CURATE_TESTING") == "1"
+    ready_path = os.environ.get("MEMORY_CURATE_READY_FILE") if test_hooks else None
+    try:
+        try:
+            if fcntl is not None:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            elif msvcrt is not None:
+                handle.seek(0)
+                handle.write(" ")
+                handle.flush()
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                raise MeasureError("curation lock is unsupported on this platform")
+            locked = True
+        except (BlockingIOError, OSError) as exc:
+            try:
+                handle.seek(0)
+                holder = handle.read().strip() or "unknown"
+            except OSError:
+                holder = "unknown"
+            raise MeasureError(f"curation lock is held by pid {holder}") from exc
+        handle.seek(0)
+        handle.truncate()
+        handle.write(str(os.getpid()))
+        handle.flush()
+        if ready_path:
+            Path(ready_path).write_text(str(os.getpid()), encoding="utf-8")
+        if test_hooks and os.environ.get("MEMORY_CURATE_HOLD"):
+            time.sleep(float(os.environ["MEMORY_CURATE_HOLD"]))
+        yield
+    finally:
+        try:
+            if not locked:
+                pass
+            elif fcntl is not None:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            elif msvcrt is not None:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            if locked:
+                handle.seek(0)
+                handle.truncate()
+                handle.flush()
+        finally:
+            handle.close()
+            if locked and ready_path:
+                Path(ready_path).unlink(missing_ok=True)
+
+
+def apply(bodies: list[Body], bd: BdClient, host_dir: Path | None, memory_dir: Path) -> ApplyResult:
+    """Regenerate mechanical views in the order specified by the design."""
+    changed: list[str] = []
+    with curate_lock(memory_dir):
+        bodies = load_bodies(memory_dir)
+        invalid = [body for body in bodies if body.parse_error]
+        if invalid:
+            raise ValueError("cannot apply with invalid body front matter: " + ", ".join(str(body.path) for body in invalid))
+        memories = bd.memories()
+        owned = _owned_keys(bd)
+        expected = _expected_bd_values(bodies)
+        claimed = set(owned)
+        for key in expected:
+            if key not in memories or key in owned:
+                claimed.add(key)
+        claimed_value = json.dumps(sorted(claimed), ensure_ascii=False, separators=(",", ":"))
+        if bd.kv_get(OWNERSHIP_KEY) != claimed_value:
+            bd.kv_set(OWNERSHIP_KEY, claimed_value)
+            changed.append(f"bd:{OWNERSHIP_KEY}")
+        owned = claimed
+        if os.environ.get("MEMORY_CURATE_TESTING") == "1" and os.environ.get("MEMORY_CURATE_FAIL_AFTER_CLAIM"):
+            raise RuntimeError("injected interruption after ownership claim")
+        for key, value in sorted(expected.items()):
+            if key in memories and key not in owned:
+                print(f"I6 bd:{key}: same-name unowned Beads memory preserved")
+                continue
+            if memories.get(key) != value:
+                bd.remember(key, value)
+                changed.append(f"bd:{key}")
+            owned.add(key)
+        for key in sorted(set(body.name for body in bodies) - set(expected)):
+            if key in memories and key not in owned:
+                print(f"I6 bd:{key}: same-name unowned Beads memory preserved")
+        for key in sorted(owned - set(expected)):
+            if key in memories:
+                bd.forget(key)
+                changed.append(f"bd:{key}")
+            owned.discard(key)
+        new_owned = json.dumps(sorted(owned), ensure_ascii=False, separators=(",", ":"))
+        if bd.kv_get(OWNERSHIP_KEY) != new_owned:
+            bd.kv_set(OWNERSHIP_KEY, new_owned)
+            changed.append(f"bd:{OWNERSHIP_KEY}")
+
+        if os.environ.get("MEMORY_CURATE_TESTING") == "1" and os.environ.get("MEMORY_CURATE_FAIL_AFTER_BD"):
+            raise RuntimeError("injected interruption after bd step")
+
+        if host_dir is not None:
+            host_dir.mkdir(parents=True, exist_ok=True)
+            expected_host = {body.path.name: _marker_body(body) for body in active_bodies(bodies)}
+            expected_host[INDEX_NAME] = _host_index(bodies)
+            for name, content in sorted(expected_host.items()):
+                path = host_dir / name
+                if path.exists():
+                    try:
+                        current = path.read_text(encoding="utf-8")
+                    except (OSError, UnicodeError) as exc:
+                        raise MeasureError(f"cannot read {path}: {exc}") from exc
+                    if not current.startswith(MARKER):
+                        print(f"I6 {path}: unmarked host file preserved")
+                        continue
+                if _atomic_write(path, content):
+                    changed.append(str(path))
+            expected_names = set(expected_host)
+            for path in sorted(host_dir.glob("*.md")):
+                if path.name in expected_names:
+                    continue
+                try:
+                    current = path.read_text(encoding="utf-8")
+                except (OSError, UnicodeError) as exc:
+                    raise MeasureError(f"cannot read {path}: {exc}") from exc
+                if current.startswith(MARKER):
+                    path.unlink()
+                    changed.append(str(path))
+
+        index_path = memory_dir / INDEX_NAME
+        if _atomic_write(index_path, render_index(bodies)):
+            changed.append(str(index_path))
+        # This summary is deliberately content-stable so a second apply is
+        # byte-identical even though the first run changed several views.
+        summary_paths = sorted([str(index_path)] + [f"bd:{key}" for key in expected] + ([str(host_dir)] if host_dir else []))
+        summary = "# Last memory curation\n\nViews: " + ", ".join(summary_paths) + "\nStatus: synchronized\n"
+        _atomic_write(memory_dir / ".curate" / "last-apply.md", summary)
+    return ApplyResult(changed=changed)
+
+
+def _proposal_patch_path(memory_dir: Path, proposal_id: str) -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", proposal_id):
+        raise ValueError("proposal id contains unsafe characters")
+    return memory_dir / ".curate" / "proposals" / f"{proposal_id}.patch"
+
+
+def _proposal_slug(raw: str) -> str:
+    slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", raw.strip()).strip("-.") or "item"
+    if slug != raw:
+        slug += "-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
+    return slug
+
+
+def _proposal_id(kind: str, names: Iterable[str]) -> str:
+    return "-".join([kind, *(_proposal_slug(name) for name in names)])
+
+
+def _body_quote(body: Body) -> str:
+    return "\n".join("> " + line for line in (body.text or "(empty)").splitlines())
+
+
+def _candidate_names(payload: Any) -> list[tuple[str, str]]:
+    candidates: list[tuple[str, str]] = []
+    if isinstance(payload, dict):
+        for key in ("merge_candidates", "contradictions", "candidates", "results"):
+            value = payload.get(key)
+            if isinstance(value, list):
+                for item in value:
+                    if isinstance(item, dict):
+                        names = [str(item.get(field, "")) for field in ("left", "right", "first", "second", "a", "b", "name1", "name2")]
+                        names = [name for name in names if name]
+                        if len(names) >= 2:
+                            candidates.append((names[0], names[1]))
+                    elif isinstance(item, (list, tuple)) and len(item) >= 2:
+                        candidates.append((str(item[0]), str(item[1])))
+    return sorted(set(candidates))
+
+
+def _proposals(bodies: list[Body], bd: BdClient, memory_dir: Path, max_memories: int) -> list[dict[str, Any]]:
+    by_name = {body.name: body for body in bodies if not body.parse_error}
+    proposals: list[dict[str, Any]] = []
+    audit = bd.rules_audit(memory_dir)
+    for left, right in _candidate_names(audit):
+        if left not in by_name or right not in by_name:
+            continue
+        proposal_id = _proposal_id("contradiction", (left, right))
+        proposals.append({
+            "id": proposal_id,
+            "kind": "contradiction",
+            "names": [left, right],
+            "path": by_name[left].path.name,
+            "updates": {},
+            "reason": "bd rules audit returned a candidate pair; owner judgment is required",
+        })
+    memories = bd.memories()
+    if len(memories) > max_memories:
+        for name in sorted(memories)[max_memories:]:
+            if name not in by_name:
+                continue
+            proposal_id = _proposal_id("demote", (name,))
+            proposals.append({
+                "id": proposal_id,
+                "kind": "demote",
+                "names": [name],
+                "path": by_name[name].path.name,
+                "updates": {"tier": "L2"},
+                "reason": "the Beads entry is beyond the configured always-loaded count",
+            })
+    today = dt.date.today()
+    for body in sorted(by_name.values(), key=lambda item: item.name):
+        try:
+            stale = today - dt.date.fromisoformat(body.updated) > dt.timedelta(days=STALE_DAYS)
+        except ValueError:
+            stale = False
+        if stale and body.type == "project" and re.search(r"active[-_ ]tracks?|in[-_ ]flight|session state|current track", body.text, re.IGNORECASE):
+            proposal_id = _proposal_id("retire", (body.name,))
+            proposals.append({
+                "id": proposal_id,
+                "kind": "retire",
+                "names": [body.name],
+                "path": body.path.name,
+                "updates": {"tier": "L2"},
+                "reason": "stale project/session state is proposed for owner review",
+            })
+    unique: dict[str, dict[str, Any]] = {proposal["id"]: proposal for proposal in proposals}
+    return [unique[key] for key in sorted(unique)]
+
+
+def write_report(bodies: list[Body], bd: BdClient, memory_dir: Path, report_path: Path) -> list[dict[str, Any]]:
+    proposals = _proposals(bodies, bd, memory_dir, bd.config_int("prime.max-memories", DEFAULT_MAX_MEMORIES))
+    lines = ["# Memory curation proposals", "", "Judgment proposals are owner-approved; no body is changed by this report.", ""]
+    for proposal in proposals:
+        patch_path = _proposal_patch_path(memory_dir, proposal["id"])
+        patch_path.parent.mkdir(parents=True, exist_ok=True)
+        patch_path.write_text(
+            json.dumps({"id": proposal["id"], "path": proposal["path"], "updates": proposal["updates"]}, ensure_ascii=False, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        lines.extend([f"## {proposal['id']}", "", f"- kind: {proposal['kind']}", f"- path: memory/{proposal['path']}", f"- reason: {proposal['reason']}", "- proposed patch:"])
+        for name in proposal["names"]:
+            body = next((item for item in bodies if item.name == name), None)
+            if body:
+                lines.append(f"  - `{name}` body:")
+                lines.extend("    " + quote for quote in _body_quote(body).splitlines())
+        lines.append(f"- patch file: `{patch_path}`")
+        lines.append("")
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text("\n".join(lines), encoding="utf-8")
+    return proposals
+
+
+def _safe_patch_path(memory_dir: Path, raw_path: str) -> Path:
+    if Path(raw_path).is_absolute():
+        raise ValueError("proposal patch path must be relative to memory")
+    path = (memory_dir / raw_path).resolve()
+    root = memory_dir.resolve()
+    if path != root and root not in path.parents:
+        raise ValueError("proposal patch path escapes memory directory")
+    return path
+
+
+def apply_proposal(proposal_id: str, answer: str | None, answered_on: str | None, bodies: list[Body], bd: BdClient, memory_dir: Path, host_dir: Path | None) -> ApplyResult:
+    if not answer or not answered_on:
+        raise ValueError("--apply-proposal requires --answer and --answered-on")
+    try:
+        dt.date.fromisoformat(answered_on)
+    except ValueError as exc:
+        raise ValueError("--answered-on must be YYYY-MM-DD") from exc
+    patch_path = _proposal_patch_path(memory_dir, proposal_id)
+    if not patch_path.is_file():
+        raise ValueError(f"proposal patch does not exist: {proposal_id}")
+    try:
+        patch = json.loads(patch_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"cannot read proposal patch: {exc}") from exc
+    if not isinstance(patch, dict):
+        raise MeasureError("proposal patch must be a JSON object")
+    target = _safe_patch_path(memory_dir, str(patch.get("path", "")))
+    if target.name == INDEX_NAME or target.parent == memory_dir / ".curate":
+        raise ValueError("proposal patch must target one memory body")
+    if not any(item.path.resolve() == target for item in bodies):
+        raise ValueError(f"proposal patch target is not a body: {target}")
+    updates = patch.get("updates", {})
+    if not isinstance(updates, dict):
+        raise ValueError("proposal patch updates must be an object")
+    for key in updates:
+        if key not in BODY_KEYS or key in {"name", "source"}:
+            raise ValueError(f"proposal patch cannot change {key}")
+    with curate_lock(memory_dir):
+        body = _read_body(target)
+        if body.parse_error:
+            raise ValueError(f"proposal patch target has invalid front matter: {body.parse_error}")
+        updated = dataclasses.replace(body, **{key: str(value) for key, value in updates.items()})
+        answer_note = f"Owner answer ({answered_on}): {answer}"
+        source = updated.source.rstrip()
+        if answer_note not in source:
+            updated.source = f"{source} {answer_note}".strip()
+        try:
+            _body_from_values(target, {
+                "name": updated.name,
+                "description": updated.description,
+                "type": updated.type,
+                "tier": updated.tier,
+                "status": updated.status,
+                "superseded_by": updated.superseded_by,
+                "superseded_on": updated.superseded_on,
+                "updated": updated.updated,
+                "source": updated.source,
+            }, updated.text)
+        except BodyParseError as exc:
+            raise ValueError(f"proposal patch produces invalid front matter: {exc}") from exc
+        _atomic_write(target, render_body(updated))
+    return apply(load_bodies(memory_dir), bd, host_dir, memory_dir)
+
+
+def _safe_name(raw: str) -> str:
+    name = re.sub(r"[^A-Za-z0-9_.-]+", "-", raw.strip()).strip("-.")
+    return name or "migrated-memory"
+
+
+def _migrated_body(
+    path: Path,
+    name: str,
+    text: str,
+    migrated_from: str,
+    tier: str = "L1",
+    description: str | None = None,
+    body_type: str = "reference",
+) -> Body:
+    today = dt.date.today().isoformat()
+    first = next((line.strip("# ") for line in text.splitlines() if line.strip()), name)
+    return Body(
+        name=name,
+        description=_one_line(description or first)[:160],
+        type=body_type if body_type in VALID_TYPES else "reference",
+        tier=tier,
+        status="active",
+        superseded_by="",
+        superseded_on="",
+        updated=today,
+        source=f"Migrated from {migrated_from} on {today}.",
+        text=text.strip("\r\n"),
+        path=path,
+        migrated_from=migrated_from,
+    )
+
+
+def _partial_front_matter(raw: str) -> tuple[dict[str, str], str]:
+    lines = raw.splitlines(keepends=True)
+    if not lines or lines[0].strip() != "---":
+        return {}, raw
+    end = next((index for index in range(1, len(lines)) if lines[index].strip() == "---"), None)
+    if end is None:
+        return {}, raw
+    values: dict[str, str] = {}
+    for line in lines[1:end]:
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        key = key.strip()
+        if key and key not in values:
+            values[key] = _unquote(value.strip())
+    return values, "".join(lines[end + 1:])
+
+
+def _unique_name(base: str, suffix: str, used: set[str]) -> str:
+    candidate = base
+    count = 1
+    while candidate in used:
+        candidate = f"{base}{suffix}" if count == 1 else f"{base}{suffix}-{count}"
+        count += 1
+    return candidate
+
+
+def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = False) -> list[Body]:
+    if not host_dir.is_dir():
+        raise MeasureError(f"migration source is not a directory: {host_dir}")
+    try:
+        all_host_paths = sorted(path for path in host_dir.glob("*.md") if path.is_file())
+        host_paths = [path for path in all_host_paths if path.name != INDEX_NAME]
+    except OSError as exc:
+        raise MeasureError(f"cannot enumerate migration source: {exc}") from exc
+    planned: list[Body] = []
+    existing_bodies = load_bodies(memory_dir) if memory_dir.is_dir() else []
+    existing_sources = {body.migrated_from for body in existing_bodies if body.migrated_from}
+    used: set[str] = {path.stem for path in memory_dir.glob("*.md") if path.name != INDEX_NAME} if memory_dir.is_dir() else set()
+    existing_owned = _owned_keys(bd)
+    for path in host_paths:
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            raise MeasureError(f"cannot read migration source {path}: {exc}") from exc
+        if raw.startswith(MARKER):
+            print(f"migration skip: {path.name} is a generated host view")
+            continue
+        migrated_from = f"host:{path.name}"
+        if migrated_from in existing_sources:
+            print(f"migration skip: {migrated_from} already imported")
+            continue
+        name = _unique_name(_safe_name(path.stem), "-host", used)
+        used.add(name)
+        source_text = raw.removeprefix(MARKER).strip()
+        try:
+            values, body_text = _parse_front_matter(path, source_text)
+            imported = _body_from_values(path, values, body_text)
+            body = dataclasses.replace(
+                imported,
+                name=name,
+                path=memory_dir / f"{name}.md",
+                source=f"Migrated from host:{path.name} on {dt.date.today().isoformat()}.",
+                migrated_from=f"host:{path.name}",
+            )
+        except BodyParseError:
+            values, body_text = _partial_front_matter(source_text)
+            body = _migrated_body(
+                memory_dir / f"{name}.md",
+                name,
+                body_text,
+                migrated_from,
+                description=values.get("description"),
+                body_type=values.get("type", "reference"),
+            )
+        planned.append(body)
+    memories = bd.memories()
+    adoptable_paths: dict[str, Path] = {}
+    for key, value in sorted(memories.items()):
+        migrated_from = f"bd:{key}"
+        if key in existing_owned or migrated_from in existing_sources:
+            print(f"migration skip: {migrated_from} already imported")
+            continue
+        name = _unique_name(_safe_name(key), "-bd", used)
+        base_name = _safe_name(key)
+        if name != base_name:
+            print(f"migration collision: {key} kept as {name}; unowned Beads key preserved")
+        used.add(name)
+        tier = "L0" if value.startswith("[L0") else "L1"
+        content = re.sub(r"^\[L[01]\]\s*", "", value)
+        body = _migrated_body(memory_dir / f"{name}.md", name, content, migrated_from, tier)
+        planned.append(body)
+        if name == base_name:
+            adoptable_paths[key] = body.path
+    for body in planned:
+        print(f"would create memory/{body.path.name} from {body.migrated_from}")
+    print(f"migration plan: {len(planned)} bodies ({len(all_host_paths)} host files, {len(memories)} bd keys)")
+    if dry_run:
+        return planned
+    with curate_lock(memory_dir):
+        current_owned = _owned_keys(bd)
+        memory_dir.mkdir(parents=True, exist_ok=True)
+        fresh_bodies = load_bodies(memory_dir)
+        fresh_sources = {body.migrated_from for body in fresh_bodies if body.migrated_from}
+        written_paths: set[Path] = set()
+        for body in planned:
+            if body.migrated_from in fresh_sources:
+                print(f"migration skip: {body.migrated_from} already imported")
+                continue
+            if body.path.exists():
+                print(f"migration skip: memory/{body.path.name} already exists")
+                continue
+            _atomic_write(body.path, render_body(body))
+            written_paths.add(body.path.resolve())
+        current_owned.update(key for key, path in adoptable_paths.items() if path.resolve() in written_paths)
+        bd.kv_set(OWNERSHIP_KEY, json.dumps(sorted(current_owned), separators=(",", ":")))
+    return planned
+
+
+def configured_host_dir(config_path: Path | None, root: Path) -> Path | None:
+    if config_path is None:
+        config_path = root / "config" / "instance-runtime.json"
+    if not config_path.is_file():
+        return None
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise MeasureError(f"cannot read runtime config: {exc}") from exc
+    if not isinstance(config, dict):
+        raise MeasureError("runtime config must be a JSON object")
+    value = config.get("memory_host_copy_dir")
+    if not value:
+        return None
+    if not isinstance(value, str):
+        raise MeasureError("memory_host_copy_dir must be a string")
+    path = Path(value)
+    return path if path.is_absolute() else root / path
+
+
+def _print_violations(violations: Iterable[Violation]) -> None:
+    for violation in violations:
+        print(f"{violation.severity} {violation.invariant} {violation.path}: {violation.message}")
+
+
+def _load_for_command(memory_dir: Path) -> list[Body]:
+    return load_bodies(memory_dir)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--check", action="store_true")
+    modes.add_argument("--apply", action="store_true")
+    modes.add_argument("--report", metavar="PATH")
+    modes.add_argument("--apply-proposal", metavar="ID")
+    modes.add_argument("--migrate", action="store_true")
+    parser.add_argument("--memory-dir", type=Path, default=Path("memory"))
+    parser.add_argument("--host-dir", type=Path)
+    parser.add_argument("--from-host", type=Path)
+    parser.add_argument("--config", type=Path)
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--answer")
+    parser.add_argument("--answered-on")
+    parser.add_argument("--bd-bin")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    root = Path.cwd()
+    memory_dir = args.memory_dir
+    if not memory_dir.is_absolute():
+        memory_dir = root / memory_dir
+    host_dir = args.host_dir
+    if host_dir is not None and not host_dir.is_absolute():
+        host_dir = root / host_dir
+    config_path = args.config
+    if config_path is not None and not config_path.is_absolute():
+        config_path = root / config_path
+    if args.migrate and args.from_host is None:
+        print("memory-curate: --migrate requires --from-host", file=sys.stderr)
+        return 2
+    if args.dry_run and not args.migrate:
+        print("memory-curate: --dry-run is only supported with --migrate", file=sys.stderr)
+        return 2
+    try:
+        if host_dir is None:
+            host_dir = configured_host_dir(config_path, root)
+        bd = BdClient(args.bd_bin)
+        if args.migrate:
+            migrate(memory_dir, args.from_host, bd, args.dry_run)
+            if not args.dry_run:
+                apply(load_bodies(memory_dir), bd, host_dir, memory_dir)
+            return 0
+        bodies = _load_for_command(memory_dir)
+        if host_dir is None and (args.check or args.apply):
+            print("WARN host copy directory is not configured; skipping host view")
+        if args.check:
+            violations = check(bodies, bd, host_dir, memory_dir)
+            _print_violations(violations)
+            print(f"Summary: {'clean' if not violations else f'{len(violations)} violation(s)'}")
+            return 0 if not violations else 1
+        if args.apply:
+            result = apply(bodies, bd, host_dir, memory_dir)
+            print(f"Applied: {len(result.changed)} view change(s)")
+            violations = check(load_bodies(memory_dir), bd, host_dir, memory_dir)
+            _print_violations(violations)
+            print(f"Summary: {'clean' if not violations else f'{len(violations)} violation(s)'}")
+            return 0 if not violations else 1
+        if args.report:
+            proposals = write_report(bodies, bd, memory_dir, Path(args.report))
+            print(f"Report: {len(proposals)} proposal(s) written to {args.report}")
+            return 0
+        if args.apply_proposal:
+            result = apply_proposal(args.apply_proposal, args.answer, args.answered_on, bodies, bd, memory_dir, host_dir)
+            print(f"Applied proposal {args.apply_proposal}: {len(result.changed)} view change(s)")
+            return 0
+    except WriteError as exc:
+        print(f"memory-curate: could not write: {_one_line(str(exc))}", file=sys.stderr)
+        return 2
+    except (MeasureError, BodyParseError) as exc:
+        print(f"memory-curate: could not measure: {_one_line(str(exc))}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"memory-curate: could not write: {_one_line(str(exc))}", file=sys.stderr)
+        return 2
+    except (ValueError, RuntimeError) as exc:
+        print(f"memory-curate: {_one_line(str(exc))}", file=sys.stderr)
+        return 1 if not (args.apply_proposal and "requires --answer" in str(exc)) else 2
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

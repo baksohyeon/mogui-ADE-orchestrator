@@ -16,14 +16,14 @@
 # graded INFO never changes the exit code; the boot is correct without it.
 set -e
 
-WORKSPACE_ROOT="{{WORKSPACE_ROOT}}"
-OPS_REPO="{{OPS_REPO}}"
+if [ -z "${WORKSPACE_ROOT:-}" ]; then WORKSPACE_ROOT="{{WORKSPACE_ROOT}}"; fi
+if [ -z "${OPS_REPO:-}" ]; then OPS_REPO="{{OPS_REPO}}"; fi
 # Anchor every repo-relative path on this script's own location, not on the
 # invoking cwd. The boot card runs some commands from the workspace root and
 # this one used to demand the ops repo, so no single directory satisfied the
 # card end to end and a successor following it in order hit a false failure.
 # The seat verdict still comes from ORCA_WORKSPACE_ID, never from $PWD.
-OPS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+OPS_DIR="${OPS_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 SETTINGS_FILE="$WORKSPACE_ROOT/.claude/settings.json"
 SKILLS_DISCOVERY_PATH="$WORKSPACE_ROOT/.claude/skills"
 HOOKS_REPO_DIR="$OPS_DIR/scripts/hooks"
@@ -132,7 +132,7 @@ template_adoption_probe() {
   # the whole script with no output instead of falling through to the
   # "undecided" case below.
   probe=$(python3 - "$TEMPLATE_MANIFEST_FILE" << 'EOFTEMPLATE' 2>/dev/null
-import json, sys
+import json, re, sys
 
 manifest_path = sys.argv[1]
 manifest = json.load(open(manifest_path, encoding="utf-8"))
@@ -140,6 +140,8 @@ manifest_version = manifest.get("template_version")
 files = manifest.get("files")
 if not isinstance(manifest_version, str) or not manifest_version.strip():
     print("ERROR|MANIFEST.json template_version missing")
+elif re.fullmatch(r"^v\d+(?:\.\d+){2,}(?:-\d+-g[0-9a-f]+)?$", manifest_version.strip()) is None:
+    print("ERROR|MANIFEST.json template_version has unsupported stamp form")
 elif not isinstance(files, list):
     print("ERROR|MANIFEST.json files list missing")
 else:
@@ -506,6 +508,42 @@ if [ -n "$BEADS_DIR" ]; then
   if [ -z "$beads_real" ] || { [ "$beads_real" != "$allowed_beads_1" ] && [ "$beads_real" != "$allowed_beads_2" ]; }; then
     echo "Tracker: BEADS_DIR points outside ops repo: $BEADS_DIR"
     exit_code=1
+  fi
+fi
+
+# --- Memory curator check ---
+# Git bodies are optional until an installation has migrated. Once the memory
+# directory exists, the curator's WARN findings are reported without stopping
+# boot; an unmeasurable curator run is a blocking warning so it cannot look
+# like a clean measurement.
+MEMORY_DIR="${MEMORY_DIR:-$OPS_DIR/memory}"
+MEMORY_CURATE="$OPS_DIR/scripts/memory-curate"
+if [ ! -d "$MEMORY_DIR" ]; then
+  echo "Memory: not migrated (INFO)"
+  informational_warnings=$((informational_warnings + 1))
+elif [ ! -x "$MEMORY_CURATE" ]; then
+  echo "BLOCK: Memory: curator missing or not executable"
+  blocking_warnings=$((blocking_warnings + 1))
+else
+  memory_rc=0
+  memory_output=$("$MEMORY_CURATE" --check --memory-dir "$MEMORY_DIR" --config "$OPS_DIR/config/instance-runtime.json" 2>&1) || memory_rc=$?
+  printf '%s\n' "$memory_output"
+  if [ "$memory_rc" -eq 2 ]; then
+    echo "BLOCK: Memory: curator could not measure its input"
+    blocking_warnings=$((blocking_warnings + 1))
+  elif [ "$memory_rc" -eq 1 ]; then
+    if printf '%s\n' "$memory_output" | grep -qE '^Summary: [1-9][0-9]* violation\(s\)$'; then
+      echo "Memory: WARN curator found invariant drift; boot continues for owner review"
+      informational_warnings=$((informational_warnings + 1))
+    else
+      echo "BLOCK: Memory: curator exited unexpectedly (1)"
+      blocking_warnings=$((blocking_warnings + 1))
+    fi
+  elif [ "$memory_rc" -eq 0 ]; then
+    echo "Memory: clean"
+  else
+    echo "BLOCK: Memory: curator exited unexpectedly ($memory_rc)"
+    blocking_warnings=$((blocking_warnings + 1))
   fi
 fi
 

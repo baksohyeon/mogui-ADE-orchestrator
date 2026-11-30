@@ -65,11 +65,11 @@ chmod +x "$OPS_DIR/scripts/harness-selfcheck.sh"
 # test-template-currency-line.sh.
 cat > "$OPS_DIR/scripts/template-check" <<'EOF'
 #!/bin/bash
-echo '{"installed_version": "v0-fixture", "manifest_status": "ok", "absent_required": [], "retired": [], "unknown_present": [], "report_set": "installed-manifest", "retirements_status": "ok"}'
+echo '{"installed_version": "v0.0.0", "manifest_status": "ok", "absent_required": [], "retired": [], "unknown_present": [], "report_set": "installed-manifest", "retirements_status": "ok"}'
 EOF
 chmod +x "$OPS_DIR/scripts/template-check"
 
-printf '{"template_version": "v0-fixture", "files": ["a"]}\n' > "$OPS_DIR/MANIFEST.json"
+printf '{"template_version": "v0.0.0", "files": ["a"]}\n' > "$OPS_DIR/MANIFEST.json"
 echo "# Adoption ledger" > "$OPS_DIR/docs/observability/template-adoption-2026-08-08.md"
 
 echo "fixture card" > "$OPS_DIR/workspace-card/CLAUDE.md"
@@ -155,6 +155,14 @@ EOF
 }
 
 reset_fixture() {
+  rm -rf "$OPS_DIR/memory" "$OPS_DIR/scripts/memory-curate"
+  mkdir -p "$OPS_DIR/memory"
+  cat > "$OPS_DIR/scripts/memory-curate" <<'EOF'
+#!/bin/bash
+echo "Summary: clean"
+exit 0
+EOF
+  chmod +x "$OPS_DIR/scripts/memory-curate"
   rm -f "$BIN_DIR/ctx" "$BIN_DIR/code-review-graph"
   write_stub_ctx "claude codex"
   write_stub_crg
@@ -212,6 +220,18 @@ check_case() {
 reset_fixture
 check_case "clean fixture passes with no grading tag" \
   "Self-check summary: 0 blocking warning(s), 0 informational warning(s)" 0
+
+# An unexpected curator exit is a measurement failure, not invariant drift.
+reset_fixture
+mkdir -p "$OPS_DIR/memory"
+cat > "$OPS_DIR/scripts/memory-curate" <<'EOF'
+#!/bin/bash
+echo "unexpected curator failure" >&2
+exit 1
+EOF
+chmod +x "$OPS_DIR/scripts/memory-curate"
+check_case "an unexpected curator exit is blocking" \
+  "BLOCK: Memory: curator exited unexpectedly (1)" 3
 
 # A. One blocking Infra warning (code-review-graph's launcher absent from
 # PATH) is enough on its own to move the exit code off 0, to the documented

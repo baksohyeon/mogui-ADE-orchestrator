@@ -13,6 +13,9 @@ import os
 import subprocess
 import sys
 import tempfile
+import re
+import html
+import urllib.request
 from pathlib import Path
 from typing import Any
 from importlib.machinery import SourceFileLoader
@@ -24,6 +27,11 @@ DEFAULT_BASELINE = SCRIPT_DIR / "orca-surface-baseline.json"
 DEFAULT_STATE = Path.home() / ".mogui" / "orca-release-state.json"
 READ_ONLY_NAMES = {"status", "agent-context"}
 READ_ONLY_SUFFIXES = (" list", " show", " current")
+DOC_URLS = (
+    "https://orca.dev/changelog",
+    "https://orca.dev/docs/cli/orchestration",
+)
+DOC_TRIGGERS = re.compile(r"\b(retired|removed|deprecated|renamed|no\s+effects)\b", re.IGNORECASE)
 
 
 class MeasurementError(RuntimeError):
@@ -147,29 +155,102 @@ def _smoke_command(orca_bin: str, call: dict[str, Any], baseline: dict[str, Any]
     return "ok", "help flags and JSON fields present", fields
 
 
+def _strip_html(document: str) -> str:
+    document = re.sub(r"<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>", " ", document, flags=re.IGNORECASE | re.DOTALL)
+    return html.unescape(re.sub(r"<[^>]+>", " ", document))
+
+
+def _doc_commands(sentence: str) -> list[str]:
+    candidates: list[str] = []
+    for match in re.finditer(r"\borca\s+([a-z][a-z0-9-]*(?:\s+[a-z][a-z0-9-]*)?)", sentence, re.IGNORECASE):
+        candidates.append(match.group(1).lower())
+    for token in re.findall(r"`([^`]+)`", sentence):
+        token = token.strip().lower()
+        token = re.sub(r"^orca\s+", "", token)
+        if re.fullmatch(r"[a-z][a-z0-9-]*(?:\s+[a-z][a-z0-9-]*)?", token):
+            candidates.append(token)
+    normalized: list[str] = []
+    for candidate in candidates:
+        if " " not in candidate:
+            candidate = f"orchestration {candidate}"
+        if candidate not in normalized:
+            normalized.append(candidate)
+    return normalized
+
+
+def scan_docs(fetch, calls: list[dict]) -> dict:
+    """Scan the authoritative Orca pages for change notices."""
+
+    called_commands = {str(call["command"]) for call in calls}
+    notices: list[dict[str, Any]] = []
+    reasons: list[str] = []
+    for url in DOC_URLS:
+        try:
+            document = fetch(url)
+        except Exception as exc:  # network and fixture fetchers share this contract
+            reasons.append(f"{url}: {exc}")
+            continue
+        text = _strip_html(document)
+        for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+            sentence = " ".join(sentence.split()).strip()
+            if not sentence or not DOC_TRIGGERS.search(sentence):
+                continue
+            commands = _doc_commands(sentence)
+            called = any(
+                command in called_commands
+                or command.removeprefix("orchestration ") in called_commands
+                for command in commands
+            )
+            notices.append({"url": url, "sentence": sentence, "commands": commands, "called": called})
+    return {"notices": notices, "state": "R5" if reasons else "ok", "reasons": reasons}
+
+
+def _apply_docs(result: dict, docs: dict | None) -> dict:
+    if docs is None:
+        return result
+    result["docs"] = docs
+    called_notices = [notice for notice in docs.get("notices", []) if notice.get("called")]
+    if called_notices:
+        result["state"] = "R3"
+        result["exit_code"] = 1
+        for notice in called_notices:
+            result.setdefault("reasons", []).append(
+                "docs notice names called command(s): " + ", ".join(notice.get("commands", []))
+            )
+    elif docs.get("state") == "R5" and result.get("state") == "R5":
+        result["exit_code"] = 2
+    return result
+
+
+def _fetch_doc(url: str) -> str:
+    request = urllib.request.Request(url, headers={"User-Agent": "mogui-orca-release-check"})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return response.read().decode("utf-8", errors="replace")
+
+
 def _unmeasured(calls: list[dict[str, Any]]) -> dict[str, str]:
     return {str(call["command"]): "unmeasured" for call in calls}
 
 
-def run_check(orca_bin: str, baseline: dict, calls: list[dict]) -> dict:
+def run_check(orca_bin: str, baseline: dict, calls: list[dict], docs: dict | None = None) -> dict:
     """Return a release state and per-command smoke verdicts."""
 
     commands = _unmeasured(calls)
     try:
         current_version = _version(orca_bin)
     except MeasurementError as exc:
-        return {
+        return _apply_docs({
             "state": "R5",
             "exit_code": 2,
             "version": None,
             "commands": commands,
             "reasons": [str(exc)],
             "surface": {},
-        }
+        }, docs)
 
     baseline_version = str(baseline.get("appVersion", ""))
     if current_version == baseline_version:
-        return {
+        return _apply_docs({
             "state": "R0",
             "exit_code": 0,
             "version": current_version,
@@ -178,7 +259,7 @@ def run_check(orca_bin: str, baseline: dict, calls: list[dict]) -> dict:
             "reasons": [],
             "surface": {},
             "smoke": {},
-        }
+        }, docs)
 
     reasons = [f"appVersion {baseline_version} -> {current_version}"]
     try:
@@ -189,7 +270,7 @@ def run_check(orca_bin: str, baseline: dict, calls: list[dict]) -> dict:
             if isinstance(item, dict) and item.get("command")
         }
     except (MeasurementError, AttributeError) as exc:
-        return {
+        return _apply_docs({
             "state": "R5",
             "exit_code": 2,
             "version": current_version,
@@ -197,7 +278,7 @@ def run_check(orca_bin: str, baseline: dict, calls: list[dict]) -> dict:
             "commands": commands,
             "reasons": [*reasons, str(exc)],
             "surface": {},
-        }
+        }, docs)
 
     current_digests = {name: _command_digest(value) for name, value in current_commands.items()}
     baseline_digests = baseline.get("commandDigests", {})
@@ -223,7 +304,7 @@ def run_check(orca_bin: str, baseline: dict, calls: list[dict]) -> dict:
             reasons.append(f"{name}: {reason}")
 
     state = "R3" if "broken" in commands.values() else "R2"
-    return {
+    return _apply_docs({
         "state": state,
         "exit_code": 1 if state == "R3" else 0,
         "version": current_version,
@@ -237,7 +318,7 @@ def run_check(orca_bin: str, baseline: dict, calls: list[dict]) -> dict:
             "commands": current_commands,
         },
         "smoke": smoke,
-    }
+    }, docs)
 
 
 def _write_json_atomic(path: Path, value: dict[str, Any]) -> None:
@@ -280,6 +361,16 @@ def _render_report(result: dict[str, Any]) -> str:
     lines.extend(f"- {reason}" for reason in result.get("reasons", []))
     if not result.get("reasons"):
         lines.append("- none")
+    if "docs" in result:
+        lines.extend(["", "## Docs", ""])
+        lines.append(f"- State: `{result['docs'].get('state')}`")
+        for notice in result["docs"].get("notices", []):
+            lines.append(
+                f"- `{', '.join(notice.get('commands', []))}` called: `{str(notice.get('called')).lower()}`; "
+                f"{notice.get('sentence', '')} ({notice.get('url')})"
+            )
+        for reason in result["docs"].get("reasons", []):
+            lines.append(f"- WARN: {reason}")
     return "\n".join(lines) + "\n"
 
 
@@ -308,7 +399,10 @@ def main(argv: list[str] | None = None) -> int:
         try:
             baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
             calls = _load_call_list()(args.root.resolve())
-            result = run_check(os.environ.get("ORCA_BIN", "orca"), baseline, calls)
+            docs = {"notices": [], "state": "ok", "reasons": []}
+            if not os.environ.get("ORCA_RELEASE_SKIP_DOCS"):
+                docs = scan_docs(_fetch_doc, calls)
+            result = run_check(os.environ.get("ORCA_BIN", "orca"), baseline, calls, docs=docs)
         except (OSError, json.JSONDecodeError, MeasurementError) as exc:
             result = {
                 "state": "R5",

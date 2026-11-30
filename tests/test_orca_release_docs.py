@@ -1,0 +1,109 @@
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+from urllib.error import URLError
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+RELEASE_CHECK = REPO_ROOT / "master-ops" / "scripts" / "orca-release-check"
+DOCS = REPO_ROOT / "tests" / "fixtures" / "orca_docs"
+
+
+def _module():
+    loader = SourceFileLoader("orca_release_check_docs", str(RELEASE_CHECK))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _fetch(url: str) -> str:
+    return (DOCS / ("changelog.html" if "changelog" in url else "orchestration.html")).read_text(
+        encoding="utf-8"
+    )
+
+
+def _calls(command: str) -> list[dict]:
+    return [{"command": command, "flags": [], "sites": ["dispatch:1"]}]
+
+
+def _baseline() -> dict:
+    return {
+        "appVersion": "1.4.258",
+        "commandCount": 0,
+        "watchedCommands": [],
+        "commandDigests": {},
+        "smoke": {},
+    }
+
+
+def _fake_orca(tmp_path: Path, *, unreachable: bool = False, name: str = "orca") -> tuple[Path, Path]:
+    fixture = tmp_path / f"{name}.json"
+    fixture.write_text(
+        json.dumps(
+            {
+                "version": "1.4.282",
+                "unreachable": unreachable,
+                "context": {"schemaVersion": 1, "commandCount": 0, "commands": []},
+            }
+        ),
+        encoding="utf-8",
+    )
+    binary = tmp_path / name
+    binary.symlink_to(REPO_ROOT / "tests" / "fixtures" / "fake_orca.py")
+    binary.chmod(0o755)
+    return binary, fixture
+
+
+def test_retirement_of_called_command_is_flagged(tmp_path: Path) -> None:
+    module = _module()
+    docs = module.scan_docs(_fetch, _calls("orchestration run"))
+
+    assert docs["state"] == "ok"
+    notice = next(item for item in docs["notices"] if "orchestration run" in item["commands"])
+    assert notice["called"] is True
+
+
+def test_retirement_of_uncalled_command_is_reported_not_breaking() -> None:
+    docs = _module().scan_docs(
+        lambda _url: "<p><code>orca orchestration run</code> performs <b>no effects</b>.</p>",
+        _calls("orchestration send"),
+    )
+
+    notice = next(item for item in docs["notices"] if "orchestration run" in item["commands"])
+    assert notice["called"] is False
+    assert not any(item["called"] for item in docs["notices"])
+
+
+def test_network_failure_marks_docs_r5_only(tmp_path: Path) -> None:
+    module = _module()
+
+    def fail(_url: str) -> str:
+        raise URLError("offline")
+
+    docs = module.scan_docs(fail, _calls("orchestration send"))
+    assert docs["state"] == "R5"
+
+    binary, fixture = _fake_orca(tmp_path)
+    os.environ["FAKE_ORCA_FIXTURE"] = str(fixture)
+    try:
+        result = module.run_check(str(binary), _baseline(), _calls("orchestration send"), docs=docs)
+    finally:
+        os.environ.pop("FAKE_ORCA_FIXTURE", None)
+    assert result["state"] == "R2"
+    assert result["exit_code"] == 0
+    assert result["docs"]["state"] == "R5"
+
+    binary, fixture = _fake_orca(tmp_path, unreachable=True, name="orca-unreachable")
+    os.environ["FAKE_ORCA_FIXTURE"] = str(fixture)
+    try:
+        result = module.run_check(str(binary), _baseline(), _calls("orchestration send"), docs=docs)
+    finally:
+        os.environ.pop("FAKE_ORCA_FIXTURE", None)
+    assert result["state"] == "R5"
+    assert result["exit_code"] == 2

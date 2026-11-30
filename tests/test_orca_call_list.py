@@ -126,6 +126,33 @@ def test_extracts_indented_multiline_python_subprocess_argument_list(tmp_path: P
     assert calls == [{"command": "status", "flags": ["--json"], "sites": ["scripts/a.py:3"]}]
 
 
+def test_extracts_python_subprocess_args_keyword(tmp_path: Path) -> None:
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "a.py").write_text(
+        "import subprocess\n"
+        "subprocess.run(args=[\"orca\", \"status\", \"--json\"], check=True)\n",
+        encoding="utf-8",
+    )
+
+    calls = _module().extract_calls(tmp_path)
+
+    assert calls == [{"command": "status", "flags": ["--json"], "sites": ["scripts/a.py:2"]}]
+
+
+def test_ignores_python_helpers_with_orca_argument_lists(tmp_path: Path) -> None:
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "a.py").write_text(
+        "def record(value):\n"
+        "    return value\n"
+        "record([\"orca\", \"status\", \"--json\"])\n",
+        encoding="utf-8",
+    )
+
+    assert _module().extract_calls(tmp_path) == []
+
+
 def test_cli_prints_json(tmp_path: Path, capsys) -> None:
     scripts = tmp_path / "scripts"
     scripts.mkdir()

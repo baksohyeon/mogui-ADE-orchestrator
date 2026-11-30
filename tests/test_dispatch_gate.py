@@ -297,6 +297,8 @@ def test_dispatch_report_backticks_block_dispatch_when_version_changed(tmp_path:
     )
     for index in range(6):
         (tmp_path / f"orca-release-report.{index}.md").write_text(f"old {index}\n", encoding="utf-8")
+    active_report = tmp_path / "orca-release-report.0.md"
+    (tmp_path / "orca-release-report.0.md.active").write_text("active\n", encoding="utf-8")
 
     script = tmp_path / "run.sh"
     script.write_text(
@@ -318,7 +320,8 @@ def test_dispatch_report_backticks_block_dispatch_when_version_changed(tmp_path:
     changed = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, check=False)
     assert changed.returncode == 2
     assert log.read_text(encoding="utf-8").splitlines() == ["called"]
-    assert len(list(tmp_path.glob("orca-release-report.*.md"))) <= 5
+    assert len(list(tmp_path.glob("orca-release-report.*.md"))) <= 6
+    assert active_report.exists()
 
     state.write_text(
         json.dumps({"version": "1.4.282", "state": "R2", "checkerVersion": "2"}),

@@ -20,6 +20,7 @@ _ASSIGNMENT = re.compile(
 )
 _WORD = re.compile(r"\s*([A-Za-z][A-Za-z0-9_-]*)")
 _FLAG = re.compile(r"--[A-Za-z][A-Za-z0-9_-]*")
+_PYTHON_SUBPROCESS_CALLS = {"Popen", "call", "check_call", "check_output", "run"}
 _ORCA_ASSIGNMENT = re.compile(
     r'''["']?(?:orca|\$\{?ORCA_BIN(?::-[^}]*)?\}?)["']?\s*$'''
 )
@@ -132,15 +133,50 @@ def _python_argv(node: ast.AST) -> list[str] | None:
     return values
 
 
+def _python_subprocess_aliases(tree: ast.AST) -> set[str]:
+    aliases: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "subprocess":
+                    aliases.add(alias.asname or "subprocess")
+        elif isinstance(node, ast.ImportFrom) and node.module == "subprocess":
+            for alias in node.names:
+                if alias.name in _PYTHON_SUBPROCESS_CALLS:
+                    aliases.add(alias.asname or alias.name)
+    return aliases
+
+
+def _python_call_is_subprocess(node: ast.Call, module_aliases: set[str]) -> bool:
+    function = node.func
+    if isinstance(function, ast.Attribute):
+        return (
+            isinstance(function.value, ast.Name)
+            and function.value.id in module_aliases
+            and function.attr in _PYTHON_SUBPROCESS_CALLS
+        )
+    return isinstance(function, ast.Name) and function.id in module_aliases
+
+
+def _python_call_argv(node: ast.Call) -> list[str] | None:
+    if node.args:
+        return _python_argv(node.args[0])
+    for keyword in node.keywords:
+        if keyword.arg == "args":
+            return _python_argv(keyword.value)
+    return None
+
+
 def _extract_python_source(source: str) -> Iterable[tuple[int, tuple[str, list[str]]]]:
     try:
         tree = ast.parse(source)
     except SyntaxError:
         return
+    module_aliases = _python_subprocess_aliases(tree)
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or not node.args:
+        if not isinstance(node, ast.Call) or not _python_call_is_subprocess(node, module_aliases):
             continue
-        values = _python_argv(node.args[0])
+        values = _python_call_argv(node)
         if values is None:
             continue
         result = _python_argv_result(values)
@@ -158,9 +194,9 @@ def _extract_python_line(line: str) -> tuple[str, list[str]] | None:
     except SyntaxError:
         return None
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or not node.args:
+        if not isinstance(node, ast.Call) or not _python_call_is_subprocess(node, {"subprocess"}):
             continue
-        values = _python_argv(node.args[0])
+        values = _python_call_argv(node)
         if values is None:
             continue
         result = _python_argv_result(values)

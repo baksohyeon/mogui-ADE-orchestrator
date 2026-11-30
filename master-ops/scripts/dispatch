@@ -442,14 +442,16 @@ PY
     echo "INFO: Orca release check is unavailable; dispatch continues and the next trigger will retry."
     return 0
   fi
+  local release_report_guard="${release_report}.active"
+  : > "$release_report_guard"
   release_output=$(ORCA_BIN="$orca_bin" ORCA_RELEASE_STATE="$release_state" \
     ORCA_RELEASE_REPORT="$release_report" "$release_bin" --check \
     --root "$SCRIPTS_DIR/../.." --state "$release_state" --report "$release_report" 2>&1) || release_status=$?
-  python3 - "$release_report_base" "$release_report" <<'PY' || true
+  python3 - "$release_report_base" "$release_report" "$release_report_guard" <<'PY' || true
 import sys
 from pathlib import Path
 
-base, current = (Path(value) for value in sys.argv[1:])
+base, current, guard = (Path(value) for value in sys.argv[1:])
 if not base.parent.is_dir():
     raise SystemExit(0)
 prefix = base.name.removesuffix(".md") + "."
@@ -458,13 +460,19 @@ reports = sorted(
     key=lambda path: path.stat().st_mtime_ns,
     reverse=True,
 )
+active = {
+    Path(str(path)[: -len(".active")])
+    for path in base.parent.iterdir()
+    if path.is_file() and path.name.startswith(prefix) and path.name.endswith(".active")
+}
+active.add(guard)
 keep = {current}
 for path in reports:
     if len(keep) >= 5:
         break
     keep.add(path)
 for path in reports:
-    if path not in keep:
+    if path not in keep and path not in active:
         try:
             path.unlink()
         except OSError:
@@ -472,22 +480,29 @@ for path in reports:
 PY
   printf '%s\n' "$release_output"
   case "$release_status" in
-    0) return 0 ;;
+    0)
+      rm -f -- "$release_report_guard"
+      return 0
+      ;;
     2)
       echo "INFO: Orca release check is unmeasurable; dispatch continues and the next trigger will retry."
+      rm -f -- "$release_report_guard"
       return 0
       ;;
     1)
       if { [ -f "$release_report" ] && grep -Eq '`(orchestration task-create|orchestration dispatch|orchestration dispatch-show|orchestration worker-show|terminal create|terminal list|terminal read|terminal wait)`: \*\*broken\*\*' "$release_report"; } || \
         printf '%s\n' "$release_output" | grep -Eq 'broken commands:.*(orchestration task-create|orchestration dispatch|orchestration dispatch-show|orchestration worker-show|terminal create|terminal list|terminal read|terminal wait)'; then
         echo "✗ Orca release check blocks dispatch because a command used by this wrapper is broken; report: $release_report" >&2
+        rm -f -- "$release_report_guard"
         return 2
       fi
       echo "WARN: Orca release check found a break outside this dispatch surface; report: $release_report"
+      rm -f -- "$release_report_guard"
       return 0
       ;;
     *)
       echo "INFO: Orca release check exited $release_status; dispatch continues and the next trigger will retry."
+      rm -f -- "$release_report_guard"
       return 0
       ;;
   esac

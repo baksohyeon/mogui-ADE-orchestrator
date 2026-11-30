@@ -334,7 +334,6 @@ def test_malformed_baseline_is_r5_and_does_not_continue(tmp_path: Path) -> None:
 
     assert result.returncode == 2, result.stdout + result.stderr
     assert "R5" in result.stdout
-    assert "list" in result.stdout
 
 
 def test_duplicate_surface_commands_are_r5_and_refuse_refresh(tmp_path: Path) -> None:

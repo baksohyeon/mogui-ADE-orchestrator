@@ -8,6 +8,8 @@ from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from urllib.error import URLError
 
+import pytest
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RELEASE_CHECK = REPO_ROOT / "master-ops" / "scripts" / "orca-release-check"
@@ -142,6 +144,7 @@ def test_refresh_baseline_records_document_notice_keys(tmp_path: Path) -> None:
                     "url": "https://orca.dev/changelog",
                     "sentence": "A historical notice.",
                     "key": "notice-key",
+                    "called": True,
                 }
             ]
         },
@@ -151,6 +154,48 @@ def test_refresh_baseline_records_document_notice_keys(tmp_path: Path) -> None:
 
     refreshed = json.loads(target.read_text(encoding="utf-8"))
     assert refreshed["acknowledgedNotices"] == ["notice-key"]
+
+
+def test_refresh_baseline_does_not_acknowledge_uncalled_notice(tmp_path: Path) -> None:
+    module = _module()
+    target = tmp_path / "baseline.json"
+    baseline = _baseline()
+    result = {
+        "state": "R2",
+        "version": "1.4.283",
+        "changed_commands": [],
+        "commands": {},
+        "surface": {"schemaVersion": 1, "commandCount": 0, "commandDigests": {}},
+        "smoke": {},
+        "docs": {
+            "notices": [
+                {
+                    "url": "https://orca.dev/changelog",
+                    "sentence": "A historical notice.",
+                    "key": "notice-key",
+                    "called": False,
+                }
+            ]
+        },
+    }
+
+    module._refresh_baseline(target, baseline, result)
+
+    refreshed = json.loads(target.read_text(encoding="utf-8"))
+    assert refreshed["acknowledgedNotices"] == []
+
+
+def test_malformed_notice_metadata_fails_closed() -> None:
+    module = _module()
+    baseline = _baseline()
+    baseline["acknowledgedNotices"] = [42]
+    with pytest.raises(module.MeasurementError, match="acknowledgedNotices"):
+        module.scan_docs(lambda _url: "<p>Version 1.4.283: <code>orca terminal list</code> was retired.</p>", _calls("terminal list"), baseline)
+
+    baseline["acknowledgedNotices"] = []
+    baseline["verifiedAt"] = "9999-99-99T00:00:00Z"
+    with pytest.raises(module.MeasurementError, match="verifiedAt"):
+        module.scan_docs(lambda _url: "<p>2026-11-30: <code>orca terminal list</code> was retired.</p>", _calls("terminal list"), baseline)
 
 
 def test_called_retirement_marks_report_command_broken() -> None:

@@ -428,11 +428,7 @@
   "schemaVersion": 1,
   "smoke": {
     "agent-context": {
-      "fields": [
-        "commandCount",
-        "commands",
-        "schemaVersion"
-      ],
+      "fields": [],
       "reason": "help flags and JSON fields present",
       "verdict": "ok"
     },
@@ -447,16 +443,17 @@
       "verdict": "ok"
     },
     "orchestration dispatch-show": {
-      "fields": [
-        "result"
-      ],
+      "fields": [],
+      "reason": "help flags present",
+      "verdict": "ok"
+    },
+    "orchestration reply": {
+      "fields": [],
       "reason": "help flags present",
       "verdict": "ok"
     },
     "orchestration run-current": {
-      "fields": [
-        "result.runId"
-      ],
+      "fields": [],
       "reason": "help flags present",
       "verdict": "ok"
     },
@@ -471,16 +468,17 @@
       "verdict": "ok"
     },
     "orchestration task-list": {
-      "fields": [
-        "result"
-      ],
+      "fields": [],
+      "reason": "help flags present",
+      "verdict": "ok"
+    },
+    "orchestration task-update": {
+      "fields": [],
       "reason": "help flags present",
       "verdict": "ok"
     },
     "orchestration worker-show": {
-      "fields": [
-        "result"
-      ],
+      "fields": [],
       "reason": "help flags present",
       "verdict": "ok"
     },
@@ -490,9 +488,7 @@
       "verdict": "ok"
     },
     "status": {
-      "fields": [
-        "result.runtime.appVersion"
-      ],
+      "fields": [],
       "reason": "help flags and JSON fields present",
       "verdict": "ok"
     },
@@ -507,9 +503,7 @@
       "verdict": "ok"
     },
     "terminal list": {
-      "fields": [
-        "result.terminals"
-      ],
+      "fields": [],
       "reason": "help flags and JSON fields present",
       "verdict": "ok"
     },
@@ -539,26 +533,36 @@
       "verdict": "ok"
     }
   },
-  "verifiedAt": "2026-11-30T03:00:47Z",
+  "verifiedAt": "2026-11-30T03:23:07Z",
   "watchedCommands": [
     "agent-context",
     "orchestration check",
     "orchestration dispatch",
     "orchestration dispatch-show",
+    "orchestration reply",
+    "orchestration run-create",
     "orchestration run-current",
+    "orchestration run-use",
     "orchestration send",
     "orchestration task-create",
     "orchestration task-list",
+    "orchestration task-update",
+    "orchestration worker-list",
     "orchestration worker-show",
     "orchestration worker-stop",
+    "repo add",
+    "repo list",
+    "repo show",
     "status",
     "terminal close",
     "terminal create",
     "terminal list",
     "terminal read",
     "terminal send",
+    "terminal show",
     "terminal wait",
     "worktree create",
+    "worktree list",
     "worktree rm"
   ]
 }

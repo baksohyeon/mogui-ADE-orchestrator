@@ -96,5 +96,5 @@ $ scripts/orca-release-check --check --refresh-baseline
 
 An R3 or R5 result leaves the baseline byte-identical. Keep the report and the
 baseline diff with the change record. The current template baseline was
-refreshed on 2026-11-30 from Orca 1.4.282 after a passing R2 report, with 19
-commands listed and smoke evidence recorded for each.
+refreshed on 2026-11-30 from Orca 1.4.282 after a passing R2 report, with 29
+commands listed and smoke evidence recorded for each changed command.

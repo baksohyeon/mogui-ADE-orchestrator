@@ -9,6 +9,8 @@ from importlib.machinery import SourceFileLoader
 from multiprocessing import Process
 from pathlib import Path
 
+import pytest
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RELEASE_CHECK = REPO_ROOT / "master-ops" / "scripts" / "orca-release-check"
@@ -128,8 +130,8 @@ def test_report_names_watched_command_that_is_no_longer_called(tmp_path: Path) -
     finally:
         os.environ.pop("FAKE_ORCA_FIXTURE", None)
 
-    assert result["commands"] == {"orchestration send": "ok"}
-    assert result["report_commands"]["terminal list"] == "unmeasured"
+    assert result["commands"] == {"orchestration send": "ok", "terminal list": "ok"}
+    assert result["report_commands"]["terminal list"] == "ok"
 
 
 def test_json_field_lost_with_same_help_is_r3(tmp_path: Path) -> None:
@@ -194,6 +196,26 @@ def test_refresh_baseline_refused_unless_r2(tmp_path: Path) -> None:
     assert refreshed["appVersion"] == "1.4.282"
     assert refreshed["verifiedAt"]
     assert refreshed["smoke"]
+
+
+def test_refresh_refused_while_changed_command_unmeasured(tmp_path: Path) -> None:
+    module = _module()
+    baseline = _baseline()
+    target = tmp_path / "baseline.json"
+    target.write_text(json.dumps(baseline), encoding="utf-8")
+    original = target.read_bytes()
+    result = {
+        "state": "R2",
+        "version": "1.4.282",
+        "changed_commands": ["orchestration reply"],
+        "commands": {"orchestration reply": "unmeasured"},
+        "surface": {},
+        "smoke": {},
+    }
+
+    with pytest.raises(module.BaselineRefreshRefused, match="orchestration reply"):
+        module._refresh_baseline(target, baseline, result)
+    assert target.read_bytes() == original
 
 
 def _concurrent_check(binary: str, fixture: str, baseline: str, state: str) -> None:

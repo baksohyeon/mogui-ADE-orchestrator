@@ -59,4 +59,4 @@ This section records when the baseline was refreshed after verification:
 
 - 2026-08-03: Initial baseline created and verified (appVersion 1.4.164, schema v1, 24 watched commands).
 - 2026-11-14: Baseline refreshed from the installed candidate (minimumAppVersion is labelled lowest measured, schema v1, 29 watched commands).
-- 2026-11-30: `orca-release-check` measured Orca 1.4.282 at R2 and refreshed the baseline with 19 extracted commands and per-command smoke evidence.
+- 2026-11-30: `orca-release-check` measured Orca 1.4.282 at R2 and refreshed the baseline with 29 watched commands and smoke evidence for every changed command.

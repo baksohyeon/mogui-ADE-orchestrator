@@ -38,6 +38,10 @@ class MeasurementError(RuntimeError):
     pass
 
 
+class BaselineRefreshRefused(MeasurementError):
+    pass
+
+
 def _load_call_list():
     path = SCRIPT_DIR / "orca-call-list"
     loader = SourceFileLoader("orca_call_list", str(path))
@@ -255,6 +259,15 @@ def _report_commands(baseline: dict[str, Any], commands: dict[str, str]) -> dict
     return reported
 
 
+def _smoke_targets(calls: list[dict[str, Any]], changed_commands: set[str]) -> list[dict[str, Any]]:
+    """Smoke current calls and changed watches that are no longer called today."""
+
+    targets = {str(call["command"]): call for call in calls}
+    for name in sorted(changed_commands):
+        targets.setdefault(name, {"command": name, "flags": [], "fields": []})
+    return [targets[name] for name in sorted(targets)]
+
+
 def run_check(orca_bin: str, baseline: dict, calls: list[dict], docs: dict | None = None) -> dict:
     """Return a release state and per-command smoke verdicts."""
 
@@ -269,6 +282,7 @@ def run_check(orca_bin: str, baseline: dict, calls: list[dict], docs: dict | Non
             "commands": commands,
             "reasons": [str(exc)],
             "surface": {},
+            "changed_commands": [],
         }
         result["report_commands"] = _report_commands(baseline, commands)
         return _apply_docs(result, docs)
@@ -284,6 +298,7 @@ def run_check(orca_bin: str, baseline: dict, calls: list[dict], docs: dict | Non
             "reasons": [],
             "surface": {},
             "smoke": {},
+            "changed_commands": [],
         }
         result["report_commands"] = _report_commands(baseline, result["commands"])
         return _apply_docs(result, docs)
@@ -305,6 +320,7 @@ def run_check(orca_bin: str, baseline: dict, calls: list[dict], docs: dict | Non
             "commands": commands,
             "reasons": [*reasons, str(exc)],
             "surface": {},
+            "changed_commands": [],
         }
         result["report_commands"] = _report_commands(baseline, commands)
         return _apply_docs(result, docs)
@@ -321,7 +337,7 @@ def run_check(orca_bin: str, baseline: dict, calls: list[dict], docs: dict | Non
         reasons.append("watched-command digest changed for: " + ", ".join(changed_digests))
 
     smoke: dict[str, dict[str, Any]] = {}
-    for call in calls:
+    for call in _smoke_targets(calls, set(changed_digests)):
         name = str(call["command"])
         verdict, reason, fields = _smoke_command(orca_bin, call, baseline)
         if name not in watched:
@@ -347,6 +363,7 @@ def run_check(orca_bin: str, baseline: dict, calls: list[dict], docs: dict | Non
             "commands": current_commands,
         },
         "smoke": smoke,
+        "changed_commands": changed_digests,
     }
     result["report_commands"] = _report_commands(baseline, commands)
     return _apply_docs(result, docs)
@@ -364,6 +381,15 @@ def _write_json_atomic(path: Path, value: dict[str, Any]) -> None:
 def _refresh_baseline(path: Path, baseline: dict[str, Any], result: dict[str, Any]) -> None:
     if result["state"] != "R2":
         return
+    unmeasured = sorted(
+        name
+        for name in result.get("changed_commands", [])
+        if result.get("commands", {}).get(name) in {None, "unmeasured"}
+    )
+    if unmeasured:
+        raise BaselineRefreshRefused(
+            "changed watched commands are unmeasured: " + ", ".join(unmeasured)
+        )
     updated = dict(baseline)
     surface = result.get("surface", {})
     updated["appVersion"] = result["version"]
@@ -371,8 +397,13 @@ def _refresh_baseline(path: Path, baseline: dict[str, Any], result: dict[str, An
     updated["schemaVersion"] = surface.get("schemaVersion")
     updated["commandCount"] = surface.get("commandCount")
     updated["commandDigests"] = surface.get("commandDigests", {})
-    updated["watchedCommands"] = sorted(result["commands"])
-    updated["smoke"] = result.get("smoke", {})
+    updated["watchedCommands"] = sorted(
+        set(str(name) for name in baseline.get("watchedCommands", []))
+        | set(result.get("commands", {}))
+    )
+    smoke = dict(baseline.get("smoke", {}))
+    smoke.update(result.get("smoke", {}))
+    updated["smoke"] = smoke
     _write_json_atomic(path, updated)
 
 
@@ -453,8 +484,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.report:
             args.report.parent.mkdir(parents=True, exist_ok=True)
             args.report.write_text(_render_report(result), encoding="utf-8")
+        refresh_error = None
         if args.refresh_baseline and result["state"] == "R2":
-            _refresh_baseline(args.baseline, baseline, result)
+            try:
+                _refresh_baseline(args.baseline, baseline, result)
+            except BaselineRefreshRefused as exc:
+                refresh_error = str(exc)
 
     broken = sum(verdict == "broken" for verdict in result.get("commands", {}).values())
     changed = sum(verdict in {"broken", "new"} for verdict in result.get("commands", {}).values())
@@ -464,6 +499,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{level}: unmeasurable: {'; '.join(result.get('reasons', []))}")
     elif result["state"] == "R3":
         print(f"WARN: broken commands: {', '.join(name for name, verdict in result['commands'].items() if verdict == 'broken')}")
+    if refresh_error:
+        print(f"Refusing baseline refresh: {refresh_error}", file=sys.stderr)
+        return 1
     return int(result["exit_code"])
 
 

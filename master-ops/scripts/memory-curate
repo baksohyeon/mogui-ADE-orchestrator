@@ -37,6 +37,13 @@ except ImportError:  # pragma: no cover - exercised on POSIX runners
     msvcrt = None
 
 
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8")
+    except (AttributeError, OSError):
+        pass
+
+
 BODY_KEYS = (
     "name",
     "description",

@@ -651,9 +651,13 @@ def _atomic_write(path: Path, content: str) -> bool:
     fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
     try:
         if existing_mode is None:
-            current_umask = os.umask(0)
-            os.umask(current_umask)
-            existing_mode = 0o666 & ~current_umask
+            umask = getattr(os, "umask", None)
+            if umask is None:
+                existing_mode = 0o666
+            else:
+                current_umask = umask(0)
+                umask(current_umask)
+                existing_mode = 0o666 & ~current_umask
         os.chmod(temp_name, existing_mode)
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             handle.write(content)

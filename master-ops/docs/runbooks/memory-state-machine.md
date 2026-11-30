@@ -83,3 +83,13 @@ apply and prunes it after obsolete owned keys are removed. The marker line
 `<!-- memory-curate: generated -->` identifies host files that the curator
 may rewrite or remove. `MAX_INDEX_LINES` is 200 and `MAX_INDEX_BYTES` is
 25,000; both constants apply to the Git index and the marked host index.
+
+During installation, an owner may set the Beads prime caps explicitly:
+
+```console
+$ cd "{{OPS_REPO}}" && bd config set prime.max-memories 15
+$ cd "{{OPS_REPO}}" && bd config set prime.max-memory-chars 12000
+```
+
+These commands are optional. The curator reads the configured values and uses
+15 memories and 12,000 characters when the installation has no overrides.

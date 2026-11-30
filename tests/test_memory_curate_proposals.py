@@ -1,0 +1,118 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from test_memory_curate_check import body, run_curate
+
+
+def read_state(tmp_path: Path) -> dict:
+    return json.loads((tmp_path / "bd-state.json").read_text(encoding="utf-8"))
+
+
+def state_with(tmp_path: Path, memories: dict[str, str], audit: dict | None = None) -> None:
+    (tmp_path / "bd-state.json").write_text(
+        json.dumps({"memories": memories, "kv": {}, "audit": audit or {}}), encoding="utf-8"
+    )
+
+
+def test_report_uses_bd_rules_audit_candidates(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    body(memory, "alpha", text="Keep the first rule.")
+    body(memory, "beta", text="Keep the second rule.")
+    state_with(tmp_path, {}, {"merge_candidates": [{"left": "alpha", "right": "beta"}]})
+    report = tmp_path / "report.md"
+    result = run_curate(tmp_path, "--report", str(report), "--memory-dir", str(memory))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "contradiction-alpha-beta" in report.read_text(encoding="utf-8")
+    assert (memory / ".curate/proposals/contradiction-alpha-beta.patch").is_file()
+
+
+def test_report_demote_proposals_when_over_budget(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    for index in range(16):
+        name = f"item-{index:02d}"
+        body(memory, name, tier="L0" if index % 2 else "L1")
+    state_with(tmp_path, {f"item-{index:02d}": "[L0] value" for index in range(16)})
+    report = tmp_path / "report.md"
+    result = run_curate(tmp_path, "--report", str(report), "--memory-dir", str(memory))
+    assert result.returncode == 0
+    text = report.read_text(encoding="utf-8")
+    assert "demote-item-15" in text
+    assert "tier" in (memory / ".curate/proposals/demote-item-15.patch").read_text(encoding="utf-8")
+
+
+def test_retire_proposal_for_stale_state(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    path = body(memory, "stale", updated="2026-08-03", text="active-tracks remain here")
+    path.write_text(path.read_text(encoding="utf-8").replace("type: reference", "type: project"), encoding="utf-8")
+    state_with(tmp_path, {})
+    report = tmp_path / "report.md"
+    result = run_curate(tmp_path, "--report", str(report), "--memory-dir", str(memory))
+    assert result.returncode == 0
+    assert "retire-stale" in report.read_text(encoding="utf-8")
+
+
+def test_apply_proposal_requires_answer(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    body(memory, "one", tier="L0")
+    state_with(tmp_path, {"one": "[L0] A short rule."})
+    report = tmp_path / "report.md"
+    assert run_curate(tmp_path, "--report", str(report), "--memory-dir", str(memory)).returncode == 0
+    before = (memory / "one.md").read_bytes()
+    result = run_curate(tmp_path, "--apply-proposal", "demote-one", "--memory-dir", str(memory))
+    assert result.returncode == 2
+    assert (memory / "one.md").read_bytes() == before
+
+
+def test_apply_proposal_records_answer_in_source(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    path = body(memory, "one", tier="L1", updated="2026-08-03", text="active-tracks remain here")
+    path.write_text(path.read_text(encoding="utf-8").replace("type: reference", "type: project"), encoding="utf-8")
+    state_with(tmp_path, {})
+    report = tmp_path / "report.md"
+    assert run_curate(tmp_path, "--report", str(report), "--memory-dir", str(memory)).returncode == 0
+    result = run_curate(
+        tmp_path,
+        "--apply-proposal",
+        "retire-one",
+        "--answer",
+        "Owner approved demotion",
+        "--answered-on",
+        "2026-11-30",
+        "--memory-dir",
+        str(memory),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Owner answer (2026-11-30): Owner approved demotion" in (memory / "one.md").read_text(encoding="utf-8")
+    assert read_state(tmp_path)["memories"].get("one") is None
+
+
+def test_patch_outside_memory_dir_refused(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    body(memory, "one")
+    state_with(tmp_path, {})
+    proposals = memory / ".curate/proposals"
+    proposals.mkdir(parents=True)
+    (proposals / "bad.patch").write_text(
+        json.dumps({"id": "bad", "path": "../outside.md", "updates": {"tier": "L2"}}), encoding="utf-8"
+    )
+    result = run_curate(
+        tmp_path,
+        "--apply-proposal",
+        "bad",
+        "--answer",
+        "approved",
+        "--answered-on",
+        "2026-11-30",
+        "--memory-dir",
+        str(memory),
+    )
+    assert result.returncode != 0
+    assert not (tmp_path / "outside.md").exists()

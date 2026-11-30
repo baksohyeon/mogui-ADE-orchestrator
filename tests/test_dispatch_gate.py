@@ -260,6 +260,185 @@ def test_empty_tier_override_is_invalid(tmp_path: Path) -> None:
     assert decision.reason == ReasonCode.INVALID_REQUEST
 
 
+@skip_windows_exec_surface
+def test_dispatch_report_backticks_block_dispatch_when_version_changed(tmp_path: Path) -> None:
+    dispatch = (Path(__file__).resolve().parents[1] / "master-ops" / "scripts" / "dispatch").read_text(
+        encoding="utf-8"
+    )
+    start = dispatch.index("release_wrapper_break_blocks() {")
+    end = dispatch.index("\n}\n\n# Keep stdout and stderr separate", start) + 2
+    release_function = dispatch[start:end]
+
+    fake_orca = tmp_path / "orca"
+    fake_orca.write_text(
+        "#!/bin/bash\n"
+        "if [ \"$1\" = \"status\" ] && [ \"$2\" = \"--json\" ]; then "
+        "printf '%s\\n' '{\"result\":{\"runtime\":{\"appVersion\":\"1.4.282\"}}}'; "
+        "if [ -n \"${FAIL_STATUS:-}\" ] && [ -f \"$FAIL_STATUS\" ]; then exit 1; fi; fi\n",
+        encoding="utf-8",
+    )
+    fake_orca.chmod(0o755)
+    release = tmp_path / "release-check"
+    release.write_text(
+        "#!/bin/bash\n"
+        "echo called >> \"$RELEASE_LOG\"\n"
+        "if [ -n \"${FORCE_UNMEASURABLE:-}\" ]; then "
+        "if [ -n \"${FORCE_EXIT2_BROKEN:-}\" ]; then "
+        "printf '%s\\n' '- `terminal create`: **broken**' > \"$ORCA_RELEASE_REPORT\"; "
+        "else printf '%s\\n' 'Orca release: R5 (0 changed, 0 broken)' > \"$ORCA_RELEASE_REPORT\"; fi; "
+        "exit 2; fi\n"
+        "printf '%s\\n' '- `terminal create`: **broken**' > \"$ORCA_RELEASE_REPORT\"\n"
+        "echo 'Orca release: R3 (1 changed, 1 broken)'\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    release.chmod(0o755)
+    state = tmp_path / "state.json"
+    report = tmp_path / "report.md"
+    log = tmp_path / "calls.log"
+    state.write_text(
+        json.dumps({"version": "1.4.281", "state": "R2", "checkerVersion": "2"}),
+        encoding="utf-8",
+    )
+    for index in range(6):
+        (tmp_path / f"orca-release-report.{index}.md").write_text(f"old {index}\n", encoding="utf-8")
+    active_report = tmp_path / "orca-release-report.0.md"
+    (tmp_path / "orca-release-report.0.md.active").write_text("active\n", encoding="utf-8")
+
+    script = tmp_path / "run.sh"
+    script.write_text(
+        "set -u\n"
+        f"{release_function}\n"
+        "orca_release_check_before_dispatch\n",
+        encoding="utf-8",
+    )
+    env = dict(
+        os.environ,
+        SCRIPTS_DIR=str(tmp_path),
+        STATE_DIR=str(tmp_path),
+        ORCA_RELEASE_CHECK=str(release),
+        ORCA_RELEASE_STATE=str(state),
+        ORCA_BIN=str(fake_orca),
+        RELEASE_LOG=str(log),
+        FAIL_STATUS=str(tmp_path / "fail-status"),
+    )
+    changed = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, check=False)
+    assert changed.returncode == 2
+    assert log.read_text(encoding="utf-8").splitlines() == ["called"]
+    assert len(list(tmp_path.glob("orca-release-report.*.md"))) <= 6
+    assert active_report.exists()
+
+    state.write_text(
+        json.dumps({"version": "1.4.282", "state": "R2", "checkerVersion": "2"}),
+        encoding="utf-8",
+    )
+    log.unlink()
+    cached = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, check=False)
+    assert cached.returncode == 0
+    assert "Orca release: cached R2 (1.4.282)" in cached.stdout
+    assert not log.exists()
+
+    (tmp_path / "fail-status").write_text("status fails after emitting JSON\n", encoding="utf-8")
+    forced = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, check=False)
+    assert forced.returncode == 2
+    assert log.read_text(encoding="utf-8").splitlines() == ["called"]
+
+    env["FORCE_UNMEASURABLE"] = "1"
+    unmeasured = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, check=False)
+    assert unmeasured.returncode == 0
+    assert "unmeasurable" in unmeasured.stdout
+
+    env["FORCE_EXIT2_BROKEN"] = "1"
+    broken_unmeasured = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, check=False)
+    assert broken_unmeasured.returncode == 2
+    assert "blocks dispatch" in broken_unmeasured.stderr
+
+
+@skip_windows_exec_surface
+def test_dispatch_creates_report_parent_before_active_marker(tmp_path: Path) -> None:
+    dispatch = (Path(__file__).resolve().parents[1] / "master-ops" / "scripts" / "dispatch").read_text(
+        encoding="utf-8"
+    )
+    start = dispatch.index("release_wrapper_break_blocks() {")
+    end = dispatch.index("\n}\n\n# Keep stdout and stderr separate", start) + 2
+    release_function = dispatch[start:end]
+
+    fake_orca = tmp_path / "orca"
+    fake_orca.write_text(
+        "#!/bin/bash\n"
+        "printf '%s\\n' '{\"result\":{\"runtime\":{\"appVersion\":\"1.4.282\"}}}'\n",
+        encoding="utf-8",
+    )
+    fake_orca.chmod(0o755)
+    release = tmp_path / "release-check"
+    release.write_text(
+        "#!/bin/bash\n"
+        "printf '%s\\n' 'Orca release: R2 (0 changed, 0 broken)' > \"$ORCA_RELEASE_REPORT\"\n",
+        encoding="utf-8",
+    )
+    release.chmod(0o755)
+    state = tmp_path / "state.json"
+    state.write_text(
+        json.dumps({"version": "1.4.281", "state": "R2", "checkerVersion": "2"}),
+        encoding="utf-8",
+    )
+    report = tmp_path / "reports" / "report.md"
+    script = tmp_path / "run.sh"
+    script.write_text(
+        "set -u\n"
+        f"{release_function}\n"
+        "orca_release_check_before_dispatch\n",
+        encoding="utf-8",
+    )
+    env = dict(
+        os.environ,
+        SCRIPTS_DIR=str(tmp_path),
+        STATE_DIR=str(tmp_path),
+        ORCA_RELEASE_CHECK=str(release),
+        ORCA_RELEASE_STATE=str(state),
+        ORCA_RELEASE_REPORT=str(report),
+        ORCA_BIN=str(fake_orca),
+    )
+
+    result = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, check=False)
+
+    assert result.returncode == 0
+    assert list(report.parent.glob("report.*.md"))
+
+
+@skip_windows_exec_surface
+def test_dispatch_wrapper_summary_matches_complete_command_entries(tmp_path: Path) -> None:
+    dispatch = (Path(__file__).resolve().parents[1] / "master-ops" / "scripts" / "dispatch").read_text(
+        encoding="utf-8"
+    )
+    start = dispatch.index("release_wrapper_break_blocks() {")
+    end = dispatch.index("\n}\n\norca_release_check_before_dispatch", start) + 2
+    helper = dispatch[start:end]
+    script = tmp_path / "run.sh"
+    script.write_text(
+        "set -u\n"
+        f"{helper}\n"
+        "if release_wrapper_break_blocks \"$1\" \"$2\"; then exit 2; fi\n",
+        encoding="utf-8",
+    )
+
+    false_positive = subprocess.run(
+        ["bash", str(script), str(tmp_path / "missing.md"), "WARN: broken commands: terminal create-extra"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    exact_match = subprocess.run(
+        ["bash", str(script), str(tmp_path / "missing.md"), "WARN: broken commands: terminal create, terminal create-extra"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert false_positive.returncode == 0
+    assert exact_match.returncode == 2
+
+
 def test_missing_tier_policy_fails_closed(tmp_path: Path) -> None:
     contract = _contract(tmp_path, "missing tier policy")
     gate = _gate(

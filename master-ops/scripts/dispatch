@@ -397,6 +397,131 @@ gate_supports_runbook_injection() {
   "$GATE" check --help 2>&1 | grep -Fq -- "--runbook-inject-supported"
 }
 
+# Orca can restart itself between boot and this dispatch. Read the cached
+# passing version first so a stable install takes the fast path; a changed or
+# unmeasurable version runs the full release check before task-create or a
+# terminal create. A measured break blocks only when the broken command is in
+# this wrapper's own call surface, while a break elsewhere stays visible and
+# lets the requested work proceed.
+release_wrapper_break_blocks() {
+  local release_report="$1"
+  local release_output="$2"
+  if { [ -f "$release_report" ] && grep -Eq '`(orchestration task-create|orchestration dispatch|orchestration dispatch-show|orchestration worker-show|terminal create|terminal list|terminal read|terminal wait)`: \*\*broken\*\*' "$release_report"; } || \
+    printf '%s\n' "$release_output" | grep -Eq 'broken commands: ([^,]*, )*(orchestration task-create|orchestration dispatch|orchestration dispatch-show|orchestration worker-show|terminal create|terminal list|terminal read|terminal wait)(,|$)'; then
+    echo "✗ Orca release check blocks dispatch because a command used by this wrapper is broken; report: $release_report" >&2
+    return 0
+  fi
+  return 1
+}
+
+orca_release_check_before_dispatch() {
+  local release_bin="${ORCA_RELEASE_CHECK:-$SCRIPTS_DIR/orca-release-check}"
+  local release_state="${ORCA_RELEASE_STATE:-$STATE_DIR/orca-release-state.json}"
+  local release_report_base="${ORCA_RELEASE_REPORT:-$STATE_DIR/orca-release-report.md}"
+  local release_report="${release_report_base%.md}.$$.md"
+  local orca_bin="${ORCA_BIN:-orca}"
+  local cached current current_json release_output release_status=0
+  if [ -f "$release_state" ]; then
+    cached=$(python3 - "$release_state" <<'PY'
+import json
+import sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+    print(data.get("version") or "")
+    print(data.get("state") or "")
+    print(data.get("checkerVersion") or "")
+except Exception:
+    print("")
+    print("")
+    print("")
+PY
+    ) || cached=""
+    current=""
+    if current_json=$("$orca_bin" status --json 2>/dev/null); then
+      current=$(printf '%s' "$current_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("result", {}).get("runtime", {}).get("appVersion", ""))' 2>/dev/null) || current=""
+    fi
+    if [ -n "$current" ] && [ "$current" = "$(printf '%s\n' "$cached" | sed -n '1p')" ] && [ "$(printf '%s\n' "$cached" | sed -n '3p')" = "2" ]; then
+      case "$(printf '%s\n' "$cached" | sed -n '2p')" in
+        R0|R2)
+          echo "Orca release: cached $(printf '%s\n' "$cached" | sed -n '2p') ($current)"
+          return 0
+          ;;
+      esac
+    fi
+  fi
+  if [ ! -x "$release_bin" ]; then
+    echo "INFO: Orca release check is unavailable; dispatch continues and the next trigger will retry."
+    return 0
+  fi
+  local release_report_guard="${release_report}.active"
+  mkdir -p -- "$(dirname "$release_report_guard")"
+  : > "$release_report_guard"
+  release_output=$(ORCA_BIN="$orca_bin" ORCA_RELEASE_STATE="$release_state" \
+    ORCA_RELEASE_REPORT="$release_report" "$release_bin" --check \
+    --root "$SCRIPTS_DIR/../.." --state "$release_state" --report "$release_report" 2>&1) || release_status=$?
+  python3 - "$release_report_base" "$release_report" "$release_report_guard" <<'PY' || true
+import sys
+from pathlib import Path
+
+base, current, guard = (Path(value) for value in sys.argv[1:])
+if not base.parent.is_dir():
+    raise SystemExit(0)
+prefix = base.name.removesuffix(".md") + "."
+reports = sorted(
+    (path for path in base.parent.iterdir() if path.is_file() and path.name.startswith(prefix) and path.suffix == ".md"),
+    key=lambda path: path.stat().st_mtime_ns,
+    reverse=True,
+)
+active = {
+    Path(str(path)[: -len(".active")])
+    for path in base.parent.iterdir()
+    if path.is_file() and path.name.startswith(prefix) and path.name.endswith(".active")
+}
+active.add(guard)
+keep = {current}
+for path in reports:
+    if len(keep) >= 5:
+        break
+    keep.add(path)
+for path in reports:
+    if path not in keep and path not in active:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+PY
+  printf '%s\n' "$release_output"
+  case "$release_status" in
+    0)
+      rm -f -- "$release_report_guard"
+      return 0
+      ;;
+    2)
+      if release_wrapper_break_blocks "$release_report" "$release_output"; then
+        rm -f -- "$release_report_guard"
+        return 2
+      fi
+      echo "INFO: Orca release check is unmeasurable; dispatch continues and the next trigger will retry."
+      rm -f -- "$release_report_guard"
+      return 0
+      ;;
+    1)
+      if release_wrapper_break_blocks "$release_report" "$release_output"; then
+        rm -f -- "$release_report_guard"
+        return 2
+      fi
+      echo "WARN: Orca release check found a break outside this dispatch surface; report: $release_report"
+      rm -f -- "$release_report_guard"
+      return 0
+      ;;
+    *)
+      echo "INFO: Orca release check exited $release_status; dispatch continues and the next trigger will retry."
+      rm -f -- "$release_report_guard"
+      return 0
+      ;;
+  esac
+}
+
 # Keep stdout and stderr separate for the normal machine-readable response, but
 # surface both streams when an older or broken gate prints no JSON at all.
 gate_output_is_json() {
@@ -2517,6 +2642,11 @@ if [ "$RUNTIME_EXPLICIT" = 1 ]; then
 fi
 refuse_unavailable_runtime "$RUNTIME" "$ALTERNATIVE_RUNTIMES" || exit 2
 resolve_shared_paths
+
+# The release response belongs before the first worker-side mutation. A stale
+# Orca version is allowed to reach the gate only after this check has written
+# its report and returned a usable verdict.
+orca_release_check_before_dispatch || exit $?
 
 [ "$RUNTIME" = codex ] && apply_codex_instance_launch_config
 

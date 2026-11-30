@@ -1,0 +1,50 @@
+#!/bin/bash
+# Exercise the release-check boot block without requiring a rendered instance.
+set -u
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+OPS_NAME="master-""ops"
+TEMPLATE_ROOT="${ORCA_TEMPLATE_ROOT:-${GITHUB_WORKSPACE:-$ROOT}}"
+SELFCHECK_SOURCE="$ROOT/$OPS_NAME/scripts/harness-selfcheck.sh"
+if [ ! -f "$SELFCHECK_SOURCE" ]; then
+  SELFCHECK_SOURCE="$TEMPLATE_ROOT/$OPS_NAME/scripts/harness-selfcheck.sh"
+fi
+TMP=$(mktemp -d)
+trap 'rm -rf "${TMP:?}"' EXIT
+OPS_DIR="$TMP/ops"
+mkdir -p "$OPS_DIR/scripts" "$TMP/home" "$TMP/state"
+BLOCK="$TMP/release-block.sh"
+sed -n '/^# --- Orca release check ---/,/^# --- Seat'\''s template-adoption check ---$/p' \
+  "$SELFCHECK_SOURCE" | sed '$d' > "$BLOCK"
+
+cat > "$OPS_DIR/scripts/orca-release-check" <<'EOF'
+#!/bin/bash
+case "${MODE:-r2}" in
+  r2) echo "Orca release: R2 (3 changed, 0 broken)"; exit 0 ;;
+  r3) echo "Orca release: R3 (3 changed, 1 broken)"; echo "WARN: broken commands: terminal create"; exit 1 ;;
+  r5) echo "Orca release: R5 (0 changed, 0 broken)"; echo "WARN: unmeasurable"; exit 2 ;;
+esac
+EOF
+chmod +x "$OPS_DIR/scripts/orca-release-check"
+
+run_block() {
+  local mode="$1" output status
+  set +e
+  output=$(MODE="$mode" HOME="$TMP/home" OPS_DIR="$OPS_DIR" STATE_DIR="$TMP/state" \
+    ORCA_RELEASE_CHECK="$OPS_DIR/scripts/orca-release-check" bash -eu "$BLOCK" 2>&1)
+  status=$?
+  set -e
+  [ "$status" -eq 0 ] || { echo "FAIL: release block exited $status for $mode" >&2; return 1; }
+  printf '%s\n' "$output"
+}
+
+r2=$(run_block r2)
+echo "$r2" | grep -Fq 'Orca release: R2 (3 changed, 0 broken)' || { echo 'FAIL: R2 summary missing' >&2; exit 1; }
+r3=$(run_block r3)
+echo "$r3" | grep -Fq 'Orca release: R3 (3 changed, 1 broken)' || { echo 'FAIL: R3 summary missing' >&2; exit 1; }
+echo "$r3" | grep -Fq 'WARN: Orca release check found a measured break' || { echo 'FAIL: R3 warning missing' >&2; exit 1; }
+r5=$(run_block r5)
+echo "$r5" | grep -Fq 'Orca release: R5' || { echo 'FAIL: R5 summary missing' >&2; exit 1; }
+echo "$r5" | grep -Fq 'INFO: Orca release check is unmeasurable' || { echo 'FAIL: R5 informational line missing' >&2; exit 1; }
+grep -Fq 'echo "$orca_line"' "$SELFCHECK_SOURCE" || { echo 'FAIL: existing Orca version line changed' >&2; exit 1; }
+echo 'ok   : harness self-check runs Orca release response with R2, R3 and R5 grading'

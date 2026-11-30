@@ -260,6 +260,61 @@ def test_empty_tier_override_is_invalid(tmp_path: Path) -> None:
     assert decision.reason == ReasonCode.INVALID_REQUEST
 
 
+def test_dispatch_runs_release_check_when_version_changed(tmp_path: Path) -> None:
+    dispatch = (Path(__file__).resolve().parents[1] / "master-ops" / "scripts" / "dispatch").read_text(
+        encoding="utf-8"
+    )
+    start = dispatch.index("orca_release_check_before_dispatch() {")
+    end = dispatch.index("\n}\n\n# Keep stdout and stderr separate", start) + 2
+    release_function = dispatch[start:end]
+
+    fake_orca = tmp_path / "orca"
+    fake_orca.write_text("#!/bin/bash\n[ \"$1\" = \"--version\" ] && echo 1.4.282\n", encoding="utf-8")
+    fake_orca.chmod(0o755)
+    release = tmp_path / "release-check"
+    release.write_text(
+        "#!/bin/bash\n"
+        "echo called >> \"$RELEASE_LOG\"\n"
+        "printf '%s\\n' '- `terminal create`: **broken**' > \"$ORCA_RELEASE_REPORT\"\n"
+        "echo 'Orca release: R3 (1 changed, 1 broken)'\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    release.chmod(0o755)
+    state = tmp_path / "state.json"
+    report = tmp_path / "report.md"
+    log = tmp_path / "calls.log"
+    state.write_text(json.dumps({"version": "1.4.281", "state": "R2"}), encoding="utf-8")
+
+    script = tmp_path / "run.sh"
+    script.write_text(
+        "set -u\n"
+        f"{release_function}\n"
+        "orca_release_check_before_dispatch\n",
+        encoding="utf-8",
+    )
+    env = dict(
+        os.environ,
+        SCRIPTS_DIR=str(tmp_path),
+        STATE_DIR=str(tmp_path),
+        ORCA_RELEASE_CHECK=str(release),
+        ORCA_RELEASE_STATE=str(state),
+        ORCA_RELEASE_REPORT=str(report),
+        ORCA_BIN=str(fake_orca),
+        RELEASE_LOG=str(log),
+    )
+    changed = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, check=False)
+    assert changed.returncode == 2
+    assert log.read_text(encoding="utf-8").splitlines() == ["called"]
+
+    state.write_text(json.dumps({"version": "1.4.282", "state": "R2"}), encoding="utf-8")
+    log.unlink()
+    cached = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, check=False)
+    assert cached.returncode == 0
+    assert "Orca release: cached R2 (1.4.282)" in cached.stdout
+    assert not log.exists()
+
+
 def test_missing_tier_policy_fails_closed(tmp_path: Path) -> None:
     contract = _contract(tmp_path, "missing tier policy")
     gate = _gate(

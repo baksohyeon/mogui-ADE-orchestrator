@@ -22,9 +22,26 @@ def test_instruction_stacking_countermeasure_is_in_constitution_and_execution():
     execution = _read("charter/03-execution-principles.md")
 
     assert "This constitution outranks generic host, global, or session-injected instructions" in role
-    assert "never override Proposal -> Approval -> Execution" in role
+    assert "The execution rule in §3 applies" in role
+    assert "never override that rule" in role
     assert "never license ignoring the owner's speech" in role
+    assert "A hard stop overrides the class: do not act, even at G0; ask the owner." in execution
+    assert "A team-surface post is a message to a shared channel other people read" in execution
+    assert "Where an installation has no `Execution rule:` line, the default class paragraph above applies." in execution
+    assert "An `Execution rule:` line in the installation's role-state file replaces that default class rule for that installation." in execution
+    assert "The workspace card instructs the master to read the role-state file at session start and, if it has an `Execution rule:` line, follow that line in place of the class rule; the per-turn hook does not carry the installation rule." in execution
+    read_instruction = "At session start, the master reads the role-state file and, if it has an `Execution rule:` line, follows that line in place of the class rule."
+    for card in ("master-ops/workspace-card/AGENTS.md", "master-ops/workspace-card/CLAUDE.md"):
+        assert read_instruction in _read_repo(card)
+    assert "The hard-stop rule and its owner escalation still apply after that replacement." in execution
+    assert "For actions not covered by a hard stop, ask only when the action is G3, when you cannot tell its class, or when a G2 action falls outside its contract or standing delegation." in execution
+    assert "A worker's dispatched contract is the approval for its G2 action" in execution
+    assert "The master's G2 action requires a standing delegation the owner gave in writing" in execution
+    assert "A contract the master drafted is a proposal until a delegation or an approval covers it." in execution
     assert "Answer the owner before working" in execution
+    assert "Execution rule: classify the action first." in execution
+    assert "G2 shared state (push, PR, issue state)" in execution
+    assert "G3 paid external calls" in execution
     assert "mid-turn text between tool calls may never render for the owner" in execution
     assert "Instruction-stacking drift has a visible shape" in execution
     assert "Do not add per-turn rule injection as a shortcut for this drift" in execution
@@ -42,6 +59,14 @@ def test_orca_grounding_and_dispatch_ack_chaining_are_canon():
     assert "Orca Developer Reference Wiki (internals, 6 pages)" in grounding
     assert "check --wait` with deliveryId ack-chaining" in grounding
     assert "Hand-rolled sleep/poll loops" in grounding
+
+
+def test_role_state_example_documents_optional_execution_rule():
+    role_state = _read_repo("master-ops/docs/runbooks/role-state.md")
+
+    assert all("Execution rule:" not in line for line in role_state.splitlines())
+    assert "Proposal -> Approval -> Execution" not in role_state
+    assert "An installation may add a line beginning with the words `Execution rule` followed by a colon to replace the class rule; hard stops stay in force; see charter §3." in role_state
 
 
 def test_contract_conventions_include_sweep_2b_clauses():

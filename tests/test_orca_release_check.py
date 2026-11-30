@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import importlib.util
 import json
 import os
@@ -236,16 +238,55 @@ def test_unreachable_orca_is_r5(tmp_path: Path) -> None:
     assert "ok" not in result["commands"].values()
 
 
-def _run_cli(tmp_path: Path, binary: Path, fixture: Path, baseline: Path, state: Path, *extra: str):
+def _run_cli(
+    tmp_path: Path,
+    binary: Path,
+    fixture: Path,
+    baseline: Path,
+    state: Path,
+    *extra: str,
+    skip_docs: bool = True,
+):
     env = dict(os.environ, ORCA_BIN=str(binary), FAKE_ORCA_FIXTURE=str(fixture))
-    env["ORCA_RELEASE_SKIP_DOCS"] = "1"
-    return subprocess.run(
-        [sys.executable, str(RELEASE_CHECK), "--check", "--root", str(tmp_path), "--baseline", str(baseline), "--state", str(state), *extra],
-        cwd=REPO_ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
+    argv = [
+        "--check",
+        "--root",
+        str(tmp_path),
+        "--baseline",
+        str(baseline),
+        "--state",
+        str(state),
+        *extra,
+    ]
+    if skip_docs:
+        env["ORCA_RELEASE_SKIP_DOCS"] = "1"
+        return subprocess.run(
+            [sys.executable, str(RELEASE_CHECK), *argv],
+            cwd=REPO_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    module = _module()
+    original = dict(os.environ)
+    os.environ.update(env)
+    os.environ.pop("ORCA_RELEASE_SKIP_DOCS", None)
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    try:
+        module._fetch_doc = lambda _url: "<html><body>Version notes.</body></html>"
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            returncode = module.main(argv)
+    finally:
+        os.environ.clear()
+        os.environ.update(original)
+    return subprocess.CompletedProcess(
+        [sys.executable, str(RELEASE_CHECK), *argv],
+        returncode,
+        stdout=stdout.getvalue(),
+        stderr=stderr.getvalue(),
     )
 
 
@@ -270,19 +311,8 @@ def test_refresh_baseline_refused_unless_r2(tmp_path: Path) -> None:
     assert "documentation scan skipped" in skipped.stdout
     assert baseline.read_bytes() == original
 
-    module = _module()
-    os.environ["FAKE_ORCA_FIXTURE"] = str(fixture)
-    try:
-        result = module.run_check(
-            str(binary),
-            _baseline(),
-            _calls(),
-            docs={"state": "ok", "notices": [], "reasons": []},
-        )
-    finally:
-        os.environ.pop("FAKE_ORCA_FIXTURE", None)
-    assert result["state"] == "R2"
-    module._refresh_baseline(baseline, _baseline(), result)
+    passed = _run_cli(tmp_path, binary, fixture, baseline, state, "--refresh-baseline", skip_docs=False)
+    assert passed.returncode == 0, passed.stdout + passed.stderr
     refreshed = json.loads(baseline.read_text(encoding="utf-8"))
     assert refreshed["appVersion"] == "1.4.282"
     assert refreshed["verifiedAt"]
@@ -378,11 +408,11 @@ def test_below_minimum_version_is_r3_and_refuses_refresh(tmp_path: Path) -> None
     original = baseline.read_bytes()
     state = tmp_path / "state.json"
 
-    result = _run_cli(tmp_path, binary, fixture, baseline, state, "--refresh-baseline")
+    result = _run_cli(tmp_path, binary, fixture, baseline, state, "--refresh-baseline", skip_docs=False)
 
-    assert result.returncode == 2, result.stdout + result.stderr
+    assert result.returncode == 1, result.stdout + result.stderr
     assert baseline.read_bytes() == original
-    assert json.loads(state.read_text(encoding="utf-8"))["state"] == "R5"
+    assert json.loads(state.read_text(encoding="utf-8"))["state"] == "R3"
 
 
 def test_docs_r5_forces_r5_when_surface_is_r2() -> None:

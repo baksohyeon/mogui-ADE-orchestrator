@@ -16,6 +16,9 @@ BIN_DIR="$TMP/bin"
 SETTINGS="$WORKSPACE_ROOT/.claude/settings.json"
 TRACKER="$OPS_ROOT/scripts/hooks/tracker-check.sh"
 RUNTIME_CONFIG="$TMP/instance-runtime.json"
+ROLE_STATE_FILE="$OPS_ROOT/docs/runbooks/role-state.md"
+LEGACY_RULE='Execution rule: Proposal -> Approval -> Execution.'
+# This script is standalone, so it keeps its expected hook line local.
 EXPECTED_ROLE_OUTPUT="[role-state] Current Role: master | Role Lock: ENABLED | Rules: charter §3. Product-repo implementation goes to dispatched workers, never inline."
 
 ok() { echo "  ok:   $*"; }
@@ -52,11 +55,6 @@ json.dump(
     open(os.environ["RUNTIME_CONFIG"], "w", encoding="utf-8"),
 )
 PY
-cat > "$WORKSPACE_ROOT/docs/runbooks/role-state.md" <<'EOFROLE'
-Current Role: master
-Role Lock: ENABLED
-EOFROLE
-
 # Render only the placeholders used by the installed scripts. The copied tree
 # stays in a scratch operations repository, so the test exercises installed
 # paths without changing the template checkout.
@@ -218,8 +216,8 @@ if [ -f "$ONBOARDING_SOURCE" ]; then
   fi
 fi
 
-mkdir -p "$OPS_ROOT/docs/runbooks"
-cat > "$OPS_ROOT/docs/runbooks/role-state.md" <<'EOFDEFAULTROLE'
+mkdir -p "$(dirname "$ROLE_STATE_FILE")"
+cat > "$ROLE_STATE_FILE" <<'EOFDEFAULTROLE'
 Current Role: master
 Role Lock: ENABLED
 EOFDEFAULTROLE
@@ -234,7 +232,7 @@ else
   fail "role-state hook output did not match EXPECTED_ROLE_OUTPUT"
   exit 1
 fi
-printf '%s\n' 'Execution rule: Proposal -> Approval -> Execution.' >> "$OPS_ROOT/docs/runbooks/role-state.md"
+printf '%s\n' "$LEGACY_RULE" >> "$ROLE_STATE_FILE"
 configured_role_output=$(cd "$WORKTREE" && \
   MOGUI_HOOK_FIRE_LOG="$TMP/configured-role-fire.jsonl" \
   WORKSPACE_ROOT="$WORKSPACE_ROOT" \

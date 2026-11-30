@@ -7,6 +7,7 @@ summary: records the current master role, lock, and transition rules
 
 Current Role: (not booted; declare on first master start)
 Role Lock: ENABLED
+# Optional: Execution rule: Proposal -> Approval -> Execution.; it replaces the class rule for this installation; hard stops stay in force. See charter §3.
 Frozen: all other roles
 Unlock: explicit user instruction only
 

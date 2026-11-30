@@ -61,6 +61,12 @@ def test_orca_grounding_and_dispatch_ack_chaining_are_canon():
     assert "Hand-rolled sleep/poll loops" in grounding
 
 
+def test_role_state_example_documents_optional_execution_rule():
+    role_state = _read_repo("master-ops/docs/runbooks/role-state.md")
+
+    assert "# Optional: Execution rule: Proposal -> Approval -> Execution.; it replaces the class rule for this installation; hard stops stay in force. See charter §3." in role_state
+
+
 def test_contract_conventions_include_sweep_2b_clauses():
     conventions = _read("runbooks/contract-conventions.md")
     routing = _read("charter/04-worker-routing-review.md")

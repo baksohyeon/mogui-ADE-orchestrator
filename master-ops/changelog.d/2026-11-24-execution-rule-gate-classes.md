@@ -6,8 +6,9 @@
   receives the classify-first text. An installation that needs the previous
   default can set `Execution rule: Proposal -> Approval -> Execution.` in its
   instance role-state file.
-- The per-turn hook carries role state and a pointer to charter §3; the
-  execution rule is read at session start from the workspace card and §3.
+- The per-turn hook carries role state, a pointer to charter §3, and the
+  product-repo dispatch reminder; the execution rule is read at session start
+  from the workspace card and §3.
   This also removes the one-line rule (`Execution rule: Proposal -> Approval ->
   Execution.`, or an installation's own `Execution rule:` line) that `main`
   injects today.

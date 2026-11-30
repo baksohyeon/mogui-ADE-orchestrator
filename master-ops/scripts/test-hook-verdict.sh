@@ -9,6 +9,7 @@ BD_GAP="$S/hooks/bd-gap-warn.sh"
 ROLE="$S/hooks/role-state-inject.sh"
 BARE_CD="$S/hooks/bash-bare-cd-warn.sh"
 POLL="$S/hooks/bash-poll-warn.sh"
+# This script is standalone, so it keeps its expected hook line local.
 EXPECTED_ROLE_OUTPUT="[role-state] Current Role: master | Role Lock: ENABLED | Rules: charter §3. Product-repo implementation goes to dispatched workers, never inline."
 F=0
 

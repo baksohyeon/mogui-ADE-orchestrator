@@ -972,7 +972,10 @@ def apply_proposal(proposal_id: str, answer: str | None, answered_on: str | None
         if body.parse_error:
             raise ValueError(f"proposal patch target has invalid front matter: {body.parse_error}")
         updated = dataclasses.replace(body, **{key: str(value) for key, value in updates.items()})
-        updated.source = f"{updated.source.rstrip()} Owner answer ({answered_on}): {answer}"
+        answer_note = f"Owner answer ({answered_on}): {answer}"
+        source = updated.source.rstrip()
+        if answer_note not in source:
+            updated.source = f"{source} {answer_note}".strip()
         try:
             _body_from_values(target, {
                 "name": updated.name,

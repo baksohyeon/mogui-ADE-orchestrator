@@ -152,7 +152,7 @@ def test_fault_injection_requires_explicit_test_mode(tmp_path: Path):
         str(memory),
         "--host-dir",
         str(tmp_path / "host"),
-        extra_env={"MEMORY_CURATE_FAIL_AFTER_BD": "1"},
+        extra_env={"MEMORY_CURATE_TESTING": "0", "MEMORY_CURATE_FAIL_AFTER_BD": "1"},
     )
     assert result.returncode == 0, result.stdout + result.stderr
 

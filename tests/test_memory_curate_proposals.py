@@ -97,6 +97,21 @@ def test_apply_proposal_records_answer_in_source(tmp_path: Path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Owner answer (2026-11-30): Owner approved demotion" in (memory / "one.md").read_text(encoding="utf-8")
     assert read_state(tmp_path)["memories"].get("one") is None
+    repeated = run_curate(
+        tmp_path,
+        "--apply-proposal",
+        "retire-one",
+        "--answer",
+        "Owner approved demotion",
+        "--answered-on",
+        "2026-11-30",
+        "--memory-dir",
+        str(memory),
+        "--host-dir",
+        str(tmp_path / "host"),
+    )
+    assert repeated.returncode == 0, repeated.stdout + repeated.stderr
+    assert (memory / "one.md").read_text(encoding="utf-8").count("Owner answer (2026-11-30): Owner approved demotion") == 1
 
 
 def test_patch_outside_memory_dir_refused(tmp_path: Path):

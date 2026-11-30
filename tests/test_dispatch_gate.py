@@ -283,6 +283,7 @@ def test_dispatch_runs_release_check_when_version_changed(tmp_path: Path) -> Non
         "echo called >> \"$RELEASE_LOG\"\n"
         "printf '%s\\n' '- `terminal create`: **broken**' > \"$ORCA_RELEASE_REPORT\"\n"
         "echo 'Orca release: R3 (1 changed, 1 broken)'\n"
+        "echo 'WARN: broken commands: terminal create'\n"
         "exit 1\n",
         encoding="utf-8",
     )

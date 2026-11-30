@@ -12,23 +12,29 @@ from typing import Iterable
 
 
 _EXECUTABLE = re.compile(
-    r'(?P<token>"?(?:orca|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)"?)'
+    r'(?P<token>"?(?:orca(?![A-Za-z0-9_-])|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)"?)'
 )
 _ASSIGNMENT = re.compile(
     r"\b(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?P<value>[^;]+)"
 )
 _WORD = re.compile(r"\s*([A-Za-z][A-Za-z0-9_-]*)")
 _FLAG = re.compile(r"--[A-Za-z][A-Za-z0-9_-]*")
+_ORCA_ASSIGNMENT = re.compile(
+    r'''["']?(?:orca|\$\{?ORCA_BIN(?::-[^}]*)?\}?)["']?\s*$'''
+)
 
 
 def _script_files(root: Path) -> Iterable[Path]:
     seen: set[Path] = set()
-    for relative in (Path("master-ops/scripts"), Path("scripts")):
+    template_ops = "master-" + "ops/scripts"
+    for relative in (Path(template_ops), Path("scripts")):
         directory = root / relative
         if not directory.is_dir():
             continue
         for path in sorted(directory.rglob("*")):
             if not path.is_file() or path in seen:
+                continue
+            if path.name.startswith(("test-", "test_")):
                 continue
             try:
                 first_line = path.read_text(encoding="utf-8", errors="replace").splitlines()[0]
@@ -61,6 +67,39 @@ def _normalise_token(token: str) -> str:
     return token.strip('"\'').replace("${", "$").replace("}", "")
 
 
+def _without_comment(line: str) -> str:
+    single = double = escaped = False
+    for index, character in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if character == "\\" and not single:
+            escaped = True
+            continue
+        if character == "'" and not double:
+            single = not single
+        elif character == '"' and not single:
+            double = not double
+        elif character == "#" and not single and not double:
+            return line[:index]
+    return line
+
+
+def _inside_quote(line: str, index: int) -> bool:
+    single = double = escaped = False
+    for character in line[:index]:
+        if escaped:
+            escaped = False
+            continue
+        if character == "\\" and not single:
+            escaped = True
+        elif character == "'" and not double:
+            single = not single
+        elif character == '"' and not single:
+            double = not double
+    return single or double
+
+
 def _is_orca_token(token: str, variables: set[str]) -> bool:
     normalized = _normalise_token(token)
     if normalized == "orca":
@@ -71,16 +110,34 @@ def _is_orca_token(token: str, variables: set[str]) -> bool:
 
 
 def _extract_line(line: str, variables: set[str]) -> tuple[str, list[str]] | None:
+    line = _without_comment(line)
     if not line.strip() or line.lstrip().startswith("#"):
         return None
 
     for assignment in _ASSIGNMENT.finditer(line):
         value = assignment.group("value")
-        if re.search(r"\borca\b|\$\{?ORCA_BIN(?:[:}]|\b)", value):
+        if _ORCA_ASSIGNMENT.fullmatch(value.strip()):
             variables.add(assignment.group("name"))
 
     for match in _EXECUTABLE.finditer(line):
-        if not _is_orca_token(match.group("token"), variables):
+        token = match.group("token")
+        prefix = line[: match.start()].strip()
+        assignment_prefix = bool(
+            re.search(r"(?:^|\s)(?:local\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=\s*[\"']?$", prefix)
+        )
+        if _inside_quote(line, match.start()) and not token.lstrip('"\'').startswith("$"):
+            if not assignment_prefix:
+                continue
+        if token.lstrip('"\'').startswith("$") and re.search(r"\b(?:echo|printf|fail|command\s+-v)\b", prefix):
+            continue
+        if _normalise_token(token) == "orca" and (
+            (line.lstrip().startswith("orca") and "(" in prefix)
+            or re.search(r"(?:layer=|Options:|Usage:|Filter by|passed by|failure at)", line)
+        ):
+            continue
+        if token.startswith(('"orca', "'orca")) and not assignment_prefix:
+            continue
+        if not _is_orca_token(token, variables):
             continue
         remainder = line[match.end() :]
         first = _WORD.match(remainder)
@@ -90,6 +147,8 @@ def _extract_line(line: str, variables: set[str]) -> tuple[str, list[str]] | Non
         second = _WORD.match(remainder, first.end())
         if second is not None:
             words.append(second.group(1))
+        if words[0] == "orca-version":
+            continue
         command = " ".join(words)
         flags = sorted(set(_FLAG.findall(remainder[first.end() if len(words) == 1 else second.end() :])))
         return command, flags
@@ -103,8 +162,14 @@ def extract_calls(root: Path) -> list[dict]:
     for path in _script_files(root):
         variables = {"ORCA_BIN"}
         try:
+            first_line = path.read_text(encoding="utf-8", errors="replace").splitlines()[0]
+            python_script = path.suffix == ".py" or "python" in first_line
             logical_lines = _logical_lines(path)
             for line_number, line in logical_lines:
+                if python_script and not re.search(
+                    r"\b(?:subprocess|Popen|check_call|check_output|os\.system|run)\b", line
+                ):
+                    continue
                 result = _extract_line(line, variables)
                 if result is None:
                     continue

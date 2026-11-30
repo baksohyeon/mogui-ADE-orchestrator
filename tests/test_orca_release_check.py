@@ -115,6 +115,23 @@ def test_changed_help_flag_removed_is_r3(tmp_path: Path) -> None:
     assert result["exit_code"] == 1
 
 
+def test_report_names_watched_command_that_is_no_longer_called(tmp_path: Path) -> None:
+    data = _base_fixture()
+    binary, fixture = _fixture(tmp_path, data)
+    os.environ["FAKE_ORCA_FIXTURE"] = str(fixture)
+    try:
+        result = _module().run_check(
+            str(binary),
+            _baseline(),
+            [{"command": "orchestration send", "flags": ["--type"]}],
+        )
+    finally:
+        os.environ.pop("FAKE_ORCA_FIXTURE", None)
+
+    assert result["commands"] == {"orchestration send": "ok"}
+    assert result["report_commands"]["terminal list"] == "unmeasured"
+
+
 def test_json_field_lost_with_same_help_is_r3(tmp_path: Path) -> None:
     data = _base_fixture()
     data["json"]["terminal list"] = {"items": []}

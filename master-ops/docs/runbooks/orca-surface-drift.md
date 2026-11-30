@@ -1,17 +1,17 @@
 ---
 status: active
-summary: compares the Orca CLI surface with its stored fingerprint baseline
+summary: compares the Orca CLI surface and command smoke with its stored baseline
 ---
 
 # Orca CLI Surface Fingerprint Drift Runbook
 
 ## What This Checks
 
-`scripts/orca-surface-check.sh` measures the Orca CLI surface this master depends on, comparing current state against a stored baseline. It monitors:
+`scripts/orca-release-check` measures the Orca CLI surface this master depends on, comparing current state against a stored baseline and smoking the commands the harness calls. The legacy fingerprint helper remains available for focused surface diagnostics. The release check monitors:
 
 - `appVersion` from `orca status --json`
 - `schemaVersion` and `commandCount` from `orca agent-context --json`
-- Per-command digests for 29 watched commands (schema shape of flags and usage)
+- Per-command digests and help or JSON smoke verdicts for the commands extracted from the harness scripts
 
 The watched commands are the surfaces called by master scripts and runbooks: `status`, `agent-context`, all `orchestration` subcommands, all `terminal` subcommands, all `worktree` subcommands, and `repo` subcommands.
 
@@ -19,21 +19,21 @@ The watched commands are the surfaces called by master scripts and runbooks: `st
 
 | Exit | Meaning | Action |
 |------|---------|--------|
-| 0 | Baseline unchanged, all watched commands verified | No action needed. Green. |
-| 1 | DRIFT or BELOW-MINIMUM detected in appVersion, commandCount, watched-command digests, or `minimumAppVersion` | For DRIFT, review and re-verify affected commands. For BELOW-MINIMUM, install or select an Orca build that meets the declared minimum, then re-run the check. |
-| 2 | UNKNOWN appVersion or could not measure the Orca surface (CLI unavailable or schema unparseable) | An UNKNOWN appVersion does not establish drift; inspect the first version line and re-run the check. Restore Orca access for other measurement failures. The unchanged line is not printed. |
+| 0 | R0 verified or R2 measured-harmless | No baseline refresh is needed for R0. Refresh only after an R2 report. |
+| 1 | R3 measured-breaking | Review the report, update affected scripts, and dispatch the fix worker under the existing issue and merge rules. |
+| 2 | R5 unmeasurable | Restore Orca or network access and retry. The report keeps the measurable surface evidence and names the missing part. |
 
 ## On Drift (Exit 1)
 
-When the check reports DRIFT:
+When the release check reports R3:
 
-1. Read the output to identify what changed (`appVersion`, `commandCount`, or specific watched commands).
-2. For each changed watched command, run `orca <command> --help` and verify the flags and behavior you rely on still work.
-3. Update any scripts or runbooks that depended on the old shape.
-4. Once verified, refresh the baseline: `scripts/orca-surface-check.sh . --update` (when the `--update` mode is implemented).
-5. Record in this runbook that you refreshed the baseline after verification.
+1. Read the report to identify the changed version, surface digest, broken smoke, or docs notice.
+2. For each broken command, run `orca <command> --help` and the read-only JSON smoke used by the report.
+3. Update scripts or runbooks that depended on the old shape and keep the report with the change record.
+4. Open the template issue and draft the fix-worker contract before dispatching the worker.
+5. Refresh the baseline only after a new R2 report.
 
-**Caution:** Refreshing the baseline without re-verifying the changed commands converts a real warning into a silent pass. The check can only catch drift if the baseline is kept in sync with verified reality.
+**Caution:** Refreshing the baseline without the smoke evidence converts a real warning into a silent pass. The release check refuses the refresh unless the current result is R2.
 
 ## On Measurement Failure (Exit 2)
 
@@ -41,7 +41,7 @@ If the check exits 2:
 
 1. Verify Orca is running: `orca status --json` should return JSON.
 2. Verify `orca agent-context --json` is available (should return schema with `schemaVersion`, `commandCount`, `commands`).
-3. Re-run the check: `scripts/orca-surface-check.sh .`
+3. Re-run the check: `scripts/orca-release-check --check --report /tmp/orca-release.md`
 
 The check does not print the unchanged line on exit 2, so a green-looking pass during a measurement failure is impossible.
 
@@ -51,7 +51,7 @@ To raise `minimumAppVersion`, measure every watched command on the candidate Orc
 
 ## Integration with Dispatch and Runbooks
 
-This check is run at instance-harness boot to detect Orca upgrades or mid-session surface changes before they break a script mid-call. If the check reports drift, the master should re-verify the affected commands before dispatching new work that depends on them.
+This check is run at instance-harness boot and before dispatch to detect Orca upgrades or mid-session surface changes before they break a script mid-call. The state-machine runbook defines the response to R0 through R5.
 
 ## Baseline Refresh Log
 
@@ -59,3 +59,4 @@ This section records when the baseline was refreshed after verification:
 
 - 2026-08-03: Initial baseline created and verified (appVersion 1.4.164, schema v1, 24 watched commands).
 - 2026-11-14: Baseline refreshed from the installed candidate (minimumAppVersion is labelled lowest measured, schema v1, 29 watched commands).
+- 2026-11-30: `orca-release-check` measured Orca 1.4.282 at R2 and refreshed the baseline with 19 extracted commands and per-command smoke evidence.

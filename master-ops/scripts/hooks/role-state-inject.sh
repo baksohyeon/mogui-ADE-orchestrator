@@ -1,9 +1,8 @@
 #!/bin/bash
-# UserPromptSubmit/SessionStart: inject role state + execution rule.
+# UserPromptSubmit/SessionStart: inject role state.
 # Exists to counter host-injected autonomy defaults (MASTER-OPERATIONS §7/§8, owner-approved 2026-08-03).
 
 VERDICT="pass"
-DEFAULT_EXECUTION_RULE="Execution rule: classify first. G0 and G1: act, then report. G2 inside your contract or standing delegation: proceed; G2 outside it, G3, unknown class: approval first. Hard stops: other people's resources, resources reserved for someone else, secret values, team-surface posts. Classes: charter §3."
 FIRE_LOG="${MOGUI_HOOK_FIRE_LOG:-${HOME:-$(cd ~ && pwd)}/.mogui/hook-fire-log.jsonl}"
 json_str() {
   local value="${1-}"
@@ -47,12 +46,7 @@ if [ -r "$RS" ]; then
   role_value="${role#Current Role:}"
   lock_value="${lock#Role Lock:}"
   if [ -n "$role" ] && [ -n "$lock" ] && [ -n "$(printf '%s' "$role_value" | tr -d '[:space:]')" ] && [ -n "$(printf '%s' "$lock_value" | tr -d '[:space:]')" ]; then
-    rule=$(grep -m1 '^Execution rule:' "$RS")
-    rule_value="${rule#Execution rule:}"
-    if [ -z "$(printf '%s' "$rule_value" | tr -d '[:space:]')" ]; then
-      rule="$DEFAULT_EXECUTION_RULE"
-    fi
-    echo "[role-state] ${role} | ${lock} | ${rule} Product-repo implementation goes to dispatched workers, never inline."
+    echo "[role-state] ${role} | ${lock} | Rules: charter §3. Product-repo implementation goes to dispatched workers, never inline."
   else
     VERDICT="warn"
     echo "[role-state] WARNING: role-state markers missing in $RS — declare Current Role and Role Lock before proceeding."

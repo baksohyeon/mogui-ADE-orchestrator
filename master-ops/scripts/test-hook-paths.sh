@@ -16,7 +16,7 @@ BIN_DIR="$TMP/bin"
 SETTINGS="$WORKSPACE_ROOT/.claude/settings.json"
 TRACKER="$OPS_ROOT/scripts/hooks/tracker-check.sh"
 RUNTIME_CONFIG="$TMP/instance-runtime.json"
-EXPECTED_EXECUTION_RULE="Execution rule: classify first. G0 and G1: act, then report. G2 inside your contract or standing delegation: proceed; G2 outside it, G3, unknown class: approval first. Hard stops: other people's resources, resources reserved for someone else, secret values, team-surface posts. Classes: charter §3."
+EXPECTED_ROLE_OUTPUT="[role-state] Current Role: master | Role Lock: ENABLED | Rules: charter §3. Product-repo implementation goes to dispatched workers, never inline."
 
 ok() { echo "  ok:   $*"; }
 fail() { echo "  FAIL: $*"; return 1; }
@@ -56,7 +56,6 @@ cat > "$WORKSPACE_ROOT/docs/runbooks/role-state.md" <<'EOFROLE'
 Current Role: master
 Role Lock: ENABLED
 EOFROLE
-printf '%s\n' "$EXPECTED_EXECUTION_RULE" >> "$WORKSPACE_ROOT/docs/runbooks/role-state.md"
 
 # Render only the placeholders used by the installed scripts. The copied tree
 # stays in a scratch operations repository, so the test exercises installed
@@ -228,12 +227,27 @@ default_role_output=$(cd "$WORKTREE" && \
   MOGUI_HOOK_FIRE_LOG="$TMP/default-role-fire.jsonl" \
   WORKSPACE_ROOT="$WORKSPACE_ROOT" \
   bash "$OPS_ROOT/scripts/hooks/role-state-inject.sh" </dev/null 2>&1)
-expected_role_output="[role-state] Current Role: master | Role Lock: ENABLED | ${EXPECTED_EXECUTION_RULE} Product-repo implementation goes to dispatched workers, never inline."
-if [ "$default_role_output" = "$expected_role_output" ]; then
-  ok "role-state hook emits the classify-first default when the instance rule is absent"
+if [ "$default_role_output" = "$EXPECTED_ROLE_OUTPUT" ]; then
+  ok "role-state hook emits role state and a charter pointer when the instance rule is absent"
 else
   printf '%s\n' "$default_role_output"
-  fail "role-state hook default did not match EXPECTED_EXECUTION_RULE"
+  fail "role-state hook output did not match EXPECTED_ROLE_OUTPUT"
+  exit 1
+fi
+printf '%s\n' 'Execution rule: Proposal -> Approval -> Execution.' >> "$OPS_ROOT/docs/runbooks/role-state.md"
+configured_role_output=$(cd "$WORKTREE" && \
+  MOGUI_HOOK_FIRE_LOG="$TMP/configured-role-fire.jsonl" \
+  WORKSPACE_ROOT="$WORKSPACE_ROOT" \
+  bash "$OPS_ROOT/scripts/hooks/role-state-inject.sh" </dev/null 2>&1)
+if [ "$configured_role_output" = "$EXPECTED_ROLE_OUTPUT" ]; then
+  ok "role-state hook output is unchanged when an instance execution rule is present"
+else
+  printf '%s\n' "$configured_role_output"
+  fail "role-state hook output changed when an instance execution rule was present"
+  exit 1
+fi
+if printf '%s\n' "$configured_role_output" | grep -Eq 'G0|Proposal'; then
+  fail "role-state hook output contains execution rule text"
   exit 1
 fi
 

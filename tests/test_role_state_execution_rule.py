@@ -1,4 +1,4 @@
-"""role-state-inject reads an instance-owned Execution rule line, else the default."""
+"""role-state-inject emits role state and a charter pointer."""
 from __future__ import annotations
 
 import shlex
@@ -8,12 +8,9 @@ from pathlib import Path
 from windows_exec_surface import skip_windows_exec_surface
 
 HOOK = Path(__file__).resolve().parents[1] / "master-ops/scripts/hooks/role-state-inject.sh"
-DEFAULT_EXECUTION_RULE = (
-    "Execution rule: classify first. G0 and G1: act, then report. G2 inside "
-    "your contract or standing delegation: proceed; G2 outside it, G3, "
-    "unknown class: approval first. Hard stops: other "
-    "people's resources, resources reserved for someone else, secret values, "
-    "team-surface posts. Classes: charter §3."
+ROLE_STATE_OUTPUT = (
+    "[role-state] Current Role: Maintenance | Role Lock: ENABLED | Rules: "
+    "charter §3. Product-repo implementation goes to dispatched workers, never inline."
 )
 
 
@@ -29,14 +26,20 @@ def _inject(tmp_path: Path, role_state: str) -> str:
 
 
 @skip_windows_exec_surface
-def test_default_execution_rule(tmp_path: Path):
+def test_role_state_output(tmp_path: Path):
     out = _inject(tmp_path, "Current Role: Maintenance\nRole Lock: ENABLED\n")
-    assert DEFAULT_EXECUTION_RULE in out
+    assert out == ROLE_STATE_OUTPUT + "\n"
+    assert "G0" not in out
+    assert "Proposal" not in out
 
 
 @skip_windows_exec_surface
-def test_instance_execution_rule_wins(tmp_path: Path):
-    legacy_rule = "Execution rule: Proposal -> Approval -> Execution."
-    out = _inject(tmp_path, f"Current Role: Maintenance\nRole Lock: ENABLED\n{legacy_rule}\n")
-    assert legacy_rule in out
-    assert DEFAULT_EXECUTION_RULE not in out
+def test_instance_execution_rule_does_not_change_output(tmp_path: Path):
+    out = _inject(
+        tmp_path,
+        "Current Role: Maintenance\nRole Lock: ENABLED\n"
+        "Execution rule: Proposal -> Approval -> Execution.\n",
+    )
+    assert out == ROLE_STATE_OUTPUT + "\n"
+    assert "G0" not in out
+    assert "Proposal" not in out

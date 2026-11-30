@@ -323,6 +323,20 @@ def test_malformed_surface_flags_are_r5_and_refuse_refresh(tmp_path: Path) -> No
     assert baseline.read_bytes() == original
 
 
+def test_malformed_baseline_is_r5_and_does_not_continue(tmp_path: Path) -> None:
+    data = _base_fixture()
+    binary, fixture = _fixture(tmp_path, data)
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text("[]\n", encoding="utf-8")
+    state = tmp_path / "state.json"
+
+    result = _run_cli(tmp_path, binary, fixture, baseline, state)
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "R5" in result.stdout
+    assert "list" in result.stdout
+
+
 def test_duplicate_surface_commands_are_r5_and_refuse_refresh(tmp_path: Path) -> None:
     data = _base_fixture()
     data["context"]["commands"].append(dict(data["context"]["commands"][0]))

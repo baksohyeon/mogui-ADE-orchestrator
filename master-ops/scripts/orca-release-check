@@ -273,7 +273,52 @@ def _doc_command_is_named_by_notice(sentence: str, command: str) -> bool:
     )
 
 
-def scan_docs(fetch, calls: list[dict]) -> dict:
+def _notice_key(url: str, sentence: str) -> str:
+    return hashlib.sha256(f"{url}\n{sentence}".encode("utf-8")).hexdigest()
+
+
+def _date_is_newer(date_text: str, baseline: dict[str, Any]) -> bool | None:
+    baseline_verified = str(baseline.get("verifiedAt", ""))[:10]
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", baseline_verified):
+        return None
+    return date_text > baseline_verified
+
+
+def _version_is_newer(version_text: str, baseline: dict[str, Any]) -> bool | None:
+    candidate = _parse_version(version_text)
+    baseline_version = _parse_version(baseline.get("appVersion", ""))
+    if candidate is None or baseline_version is None:
+        return None
+    candidate_parts, candidate_prerelease = candidate
+    baseline_parts, baseline_prerelease = baseline_version
+    if candidate_parts != baseline_parts:
+        return candidate_parts > baseline_parts
+    return not candidate_prerelease and baseline_prerelease
+
+
+def _notice_is_newer(url: str, sentence: str, baseline: dict[str, Any] | None) -> bool:
+    if baseline is None:
+        return True
+    if _notice_key(url, sentence) in {
+        str(value) for value in baseline.get("acknowledgedNotices", [])
+    }:
+        return False
+
+    comparisons: list[bool] = []
+    for match in VERSION_RE.finditer(sentence):
+        newer = _version_is_newer(match.group(0), baseline)
+        if newer is not None:
+            comparisons.append(newer)
+    for match in re.finditer(r"\b\d{4}-\d{2}-\d{2}\b", sentence):
+        newer = _date_is_newer(match.group(0), baseline)
+        if newer is not None:
+            comparisons.append(newer)
+    if comparisons:
+        return any(comparisons)
+    return True
+
+
+def scan_docs(fetch, calls: list[dict], baseline: dict[str, Any] | None = None) -> dict:
     """Scan the authoritative Orca pages for change notices."""
 
     called_commands = {str(call["command"]) for call in calls}
@@ -291,12 +336,23 @@ def scan_docs(fetch, calls: list[dict]) -> dict:
             if not sentence or not DOC_TRIGGERS.search(sentence):
                 continue
             commands = _doc_commands(sentence)
+            is_new = _notice_is_newer(url, sentence, baseline)
             called = any(
-                _doc_command_is_named_by_notice(sentence, command)
+                is_new
+                and _doc_command_is_named_by_notice(sentence, command)
                 and (command in called_commands or command.removeprefix("orchestration ") in called_commands)
                 for command in commands
             )
-            notices.append({"url": url, "sentence": sentence, "commands": commands, "called": called})
+            notices.append(
+                {
+                    "url": url,
+                    "sentence": sentence,
+                    "commands": commands,
+                    "called": called,
+                    "new": is_new,
+                    "key": _notice_key(url, sentence),
+                }
+            )
     return {"notices": notices, "state": "R5" if reasons else "ok", "reasons": reasons}
 
 
@@ -540,6 +596,15 @@ def _refresh_baseline(path: Path, baseline: dict[str, Any], result: dict[str, An
     smoke = dict(baseline.get("smoke", {}))
     smoke.update(result.get("smoke", {}))
     updated["smoke"] = smoke
+    acknowledged = {
+        str(value) for value in baseline.get("acknowledgedNotices", [])
+    }
+    acknowledged.update(
+        str(notice["key"])
+        for notice in result.get("docs", {}).get("notices", [])
+        if notice.get("key")
+    )
+    updated["acknowledgedNotices"] = sorted(acknowledged)
     _write_json_atomic(path, updated)
 
 
@@ -613,9 +678,9 @@ def main(argv: list[str] | None = None) -> int:
             calls = _load_call_list()(args.root.resolve())
             docs = {"notices": [], "state": "ok", "reasons": []}
             if not os.environ.get("ORCA_RELEASE_SKIP_DOCS"):
-                docs = scan_docs(_fetch_doc, calls)
+                docs = scan_docs(_fetch_doc, calls, baseline)
             result = run_check(os.environ.get("ORCA_BIN", "orca"), baseline, calls, docs=docs)
-        except (OSError, json.JSONDecodeError, MeasurementError) as exc:
+        except Exception as exc:
             result = {
                 "state": "R5",
                 "exit_code": 2,

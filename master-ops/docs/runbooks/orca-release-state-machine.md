@@ -74,6 +74,12 @@ continue under the existing gate. When the release checker is unavailable or
 returns R5, dispatch reports the measurement gap and continues so the next
 trigger can retry.
 
+The dispatch gate fetches both authoritative docs pages, the changelog and the
+orchestration page, before making that decision. Each request has a 10 second
+timeout. Set `ORCA_RELEASE_SKIP_DOCS=1` only when the environment cannot reach
+those pages; the surface and smoke checks still run, while the skipped docs
+evidence is intentionally outside that invocation.
+
 ## Reachable bad states
 
 The test suite covers an Orca restart between boot and dispatch, concurrent

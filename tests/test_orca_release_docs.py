@@ -100,6 +100,59 @@ def test_verb_first_wrapped_retirement_notice_is_flagged() -> None:
     assert notice["called"] is True
 
 
+def test_historical_retirement_notice_does_not_block_but_new_notice_does() -> None:
+    module = _module()
+    baseline = _baseline()
+    baseline["appVersion"] = "1.4.282"
+    baseline["verifiedAt"] = "2026-11-14T00:00:00Z"
+
+    historical = module.scan_docs(
+        lambda _url: "<p>Version 1.4.280: <code>orca terminal list</code> was retired.</p>",
+        _calls("terminal list"),
+        baseline,
+    )
+    historical_notice = next(item for item in historical["notices"] if item["commands"])
+    assert historical_notice["new"] is False
+    assert historical_notice["called"] is False
+
+    current = module.scan_docs(
+        lambda _url: "<p>Version 1.4.283: <code>orca terminal list</code> was retired.</p>",
+        _calls("terminal list"),
+        baseline,
+    )
+    current_notice = next(item for item in current["notices"] if item["commands"])
+    assert current_notice["new"] is True
+    assert current_notice["called"] is True
+
+
+def test_refresh_baseline_records_document_notice_keys(tmp_path: Path) -> None:
+    module = _module()
+    target = tmp_path / "baseline.json"
+    baseline = _baseline()
+    result = {
+        "state": "R2",
+        "version": "1.4.283",
+        "changed_commands": [],
+        "commands": {},
+        "surface": {"schemaVersion": 1, "commandCount": 0, "commandDigests": {}},
+        "smoke": {},
+        "docs": {
+            "notices": [
+                {
+                    "url": "https://orca.dev/changelog",
+                    "sentence": "A historical notice.",
+                    "key": "notice-key",
+                }
+            ]
+        },
+    }
+
+    module._refresh_baseline(target, baseline, result)
+
+    refreshed = json.loads(target.read_text(encoding="utf-8"))
+    assert refreshed["acknowledgedNotices"] == ["notice-key"]
+
+
 def test_called_retirement_marks_report_command_broken() -> None:
     module = _module()
     result = {

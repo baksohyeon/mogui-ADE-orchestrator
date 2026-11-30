@@ -127,6 +127,23 @@ def test_historical_retirement_notice_does_not_block_but_new_notice_does() -> No
     assert current_notice["called"] is True
 
 
+def test_same_day_retirement_notice_is_new() -> None:
+    module = _module()
+    baseline = _baseline()
+    baseline["appVersion"] = "1.4.282"
+    baseline["verifiedAt"] = "2026-11-14T09:00:00Z"
+
+    docs = module.scan_docs(
+        lambda _url: "<p>2026-11-14: <code>orca terminal list</code> was retired.</p>",
+        _calls("terminal list"),
+        baseline,
+    )
+
+    notice = next(item for item in docs["notices"] if item["commands"])
+    assert notice["new"] is True
+    assert notice["called"] is True
+
+
 def test_refresh_baseline_records_document_notice_keys(tmp_path: Path) -> None:
     module = _module()
     target = tmp_path / "baseline.json"
@@ -193,7 +210,7 @@ def test_malformed_notice_metadata_fails_closed() -> None:
         module.scan_docs(lambda _url: "<p>Version 1.4.283: <code>orca terminal list</code> was retired.</p>", _calls("terminal list"), baseline)
 
     baseline["acknowledgedNotices"] = []
-    baseline["verifiedAt"] = "9999-99-99T00:00:00Z"
+    baseline["verifiedAt"] = "2026-11-30T99:99:99Z"
     with pytest.raises(module.MeasurementError, match="verifiedAt"):
         module.scan_docs(lambda _url: "<p>2026-11-30: <code>orca terminal list</code> was retired.</p>", _calls("terminal list"), baseline)
 
@@ -218,6 +235,30 @@ def test_called_retirement_marks_report_command_broken() -> None:
     assert result["state"] == "R3"
     assert result["commands"]["orchestration run"] == "broken"
     assert result["report_commands"]["orchestration run"] == "broken"
+
+
+def test_incoming_r5_preserves_exit_two_with_called_notice() -> None:
+    module = _module()
+    result = {
+        "state": "R5",
+        "exit_code": 2,
+        "commands": {"terminal list": "ok"},
+        "report_commands": {"terminal list": "ok"},
+        "reasons": ["surface unavailable"],
+    }
+    docs = {
+        "state": "ok",
+        "reasons": [],
+        "notices": [{"called": True, "commands": ["terminal list"]}],
+    }
+
+    applied = module._apply_docs(result, docs)
+
+    assert applied["state"] == "R5"
+    assert applied["exit_code"] == 2
+    assert applied["commands"]["terminal list"] == "broken"
+    assert applied["report_commands"]["terminal list"] == "broken"
+    assert "docs notice names called command(s): terminal list" in applied["reasons"]
 
 
 def test_surface_drift_runbook_requires_candidate_version_change() -> None:

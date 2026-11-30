@@ -78,7 +78,9 @@ When the full release check runs, the dispatch gate fetches both authoritative
 docs pages, the changelog and the orchestration page. Each request has a 10
 second timeout. Set `ORCA_RELEASE_SKIP_DOCS=1` only when the environment cannot
 reach those pages; the surface and smoke checks retain their normal behavior,
-while the skipped docs evidence is intentionally outside that invocation.
+while the skipped docs evidence is intentionally outside that invocation. A
+skipped docs scan is R5 with exit 2, so it cannot refresh the baseline or write
+a passing cached state.
 
 ## Reachable bad states
 

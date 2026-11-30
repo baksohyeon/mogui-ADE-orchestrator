@@ -290,19 +290,20 @@ def _verified_date(baseline: dict[str, Any]) -> str | None:
         return None
     if not isinstance(value, str):
         raise MeasurementError("baseline verifiedAt must be an ISO-8601 date")
-    date_text = value[:10]
     try:
-        dt.date.fromisoformat(date_text)
+        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError as exc:
         raise MeasurementError("baseline verifiedAt must be an ISO-8601 date") from exc
-    return date_text
+    if parsed.tzinfo is None:
+        raise MeasurementError("baseline verifiedAt must be an ISO-8601 timestamp")
+    return parsed.date().isoformat()
 
 
 def _date_is_newer(date_text: str, baseline: dict[str, Any]) -> bool | None:
     baseline_verified = _verified_date(baseline)
     if baseline_verified is None:
         return None
-    return date_text > baseline_verified
+    return date_text >= baseline_verified
 
 
 def _version_is_newer(version_text: str, baseline: dict[str, Any]) -> bool | None:
@@ -383,8 +384,11 @@ def _apply_docs(result: dict, docs: dict | None) -> dict:
     if docs.get("state") == "R5":
         result["state"] = "R5"
         result["exit_code"] = 2
+        for reason in docs.get("reasons", []):
+            if reason not in result.setdefault("reasons", []):
+                result["reasons"].append(reason)
     if called_notices:
-        if docs.get("state") != "R5":
+        if docs.get("state") != "R5" and result.get("state") != "R5":
             result["state"] = "R3"
             result["exit_code"] = 1
         for notice in called_notices:
@@ -697,8 +701,13 @@ def main(argv: list[str] | None = None) -> int:
             _acknowledged_notices(baseline)
             _verified_date(baseline)
             calls = _load_call_list()(args.root.resolve())
-            docs = {"notices": [], "state": "ok", "reasons": []}
-            if not os.environ.get("ORCA_RELEASE_SKIP_DOCS"):
+            if os.environ.get("ORCA_RELEASE_SKIP_DOCS"):
+                docs = {
+                    "notices": [],
+                    "state": "R5",
+                    "reasons": ["documentation scan skipped by ORCA_RELEASE_SKIP_DOCS"],
+                }
+            else:
                 docs = scan_docs(_fetch_doc, calls, baseline)
             result = run_check(os.environ.get("ORCA_BIN", "orca"), baseline, calls, docs=docs)
         except Exception as exc:

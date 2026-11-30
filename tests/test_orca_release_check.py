@@ -259,13 +259,30 @@ def test_refresh_baseline_refused_unless_r2(tmp_path: Path) -> None:
     state = tmp_path / "state.json"
 
     failed = _run_cli(tmp_path, binary, fixture, baseline, state, "--refresh-baseline")
-    assert failed.returncode == 1, failed.stdout + failed.stderr
+    assert failed.returncode == 2, failed.stdout + failed.stderr
+    assert "R5" in failed.stdout
     assert baseline.read_bytes() == original
 
     data["help"]["orchestration send"] = "Usage: send --type"
     fixture.write_text(json.dumps(data), encoding="utf-8")
-    passed = _run_cli(tmp_path, binary, fixture, baseline, state, "--refresh-baseline")
-    assert passed.returncode == 0, passed.stdout + passed.stderr
+    skipped = _run_cli(tmp_path, binary, fixture, baseline, state, "--refresh-baseline")
+    assert skipped.returncode == 2, skipped.stdout + skipped.stderr
+    assert "documentation scan skipped" in skipped.stdout
+    assert baseline.read_bytes() == original
+
+    module = _module()
+    os.environ["FAKE_ORCA_FIXTURE"] = str(fixture)
+    try:
+        result = module.run_check(
+            str(binary),
+            _baseline(),
+            _calls(),
+            docs={"state": "ok", "notices": [], "reasons": []},
+        )
+    finally:
+        os.environ.pop("FAKE_ORCA_FIXTURE", None)
+    assert result["state"] == "R2"
+    module._refresh_baseline(baseline, _baseline(), result)
     refreshed = json.loads(baseline.read_text(encoding="utf-8"))
     assert refreshed["appVersion"] == "1.4.282"
     assert refreshed["verifiedAt"]
@@ -363,9 +380,9 @@ def test_below_minimum_version_is_r3_and_refuses_refresh(tmp_path: Path) -> None
 
     result = _run_cli(tmp_path, binary, fixture, baseline, state, "--refresh-baseline")
 
-    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.returncode == 2, result.stdout + result.stderr
     assert baseline.read_bytes() == original
-    assert json.loads(state.read_text(encoding="utf-8"))["state"] == "R3"
+    assert json.loads(state.read_text(encoding="utf-8"))["state"] == "R5"
 
 
 def test_docs_r5_forces_r5_when_surface_is_r2() -> None:

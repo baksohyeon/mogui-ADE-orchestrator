@@ -406,6 +406,39 @@ def test_dispatch_creates_report_parent_before_active_marker(tmp_path: Path) -> 
     assert list(report.parent.glob("report.*.md"))
 
 
+@skip_windows_exec_surface
+def test_dispatch_wrapper_summary_matches_complete_command_entries(tmp_path: Path) -> None:
+    dispatch = (Path(__file__).resolve().parents[1] / "master-ops" / "scripts" / "dispatch").read_text(
+        encoding="utf-8"
+    )
+    start = dispatch.index("release_wrapper_break_blocks() {")
+    end = dispatch.index("\n}\n\norca_release_check_before_dispatch", start) + 2
+    helper = dispatch[start:end]
+    script = tmp_path / "run.sh"
+    script.write_text(
+        "set -u\n"
+        f"{helper}\n"
+        "if release_wrapper_break_blocks \"$1\" \"$2\"; then exit 2; fi\n",
+        encoding="utf-8",
+    )
+
+    false_positive = subprocess.run(
+        ["bash", str(script), str(tmp_path / "missing.md"), "WARN: broken commands: terminal create-extra"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    exact_match = subprocess.run(
+        ["bash", str(script), str(tmp_path / "missing.md"), "WARN: broken commands: terminal create, terminal create-extra"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert false_positive.returncode == 0
+    assert exact_match.returncode == 2
+
+
 def test_missing_tier_policy_fails_closed(tmp_path: Path) -> None:
     contract = _contract(tmp_path, "missing tier policy")
     gate = _gate(

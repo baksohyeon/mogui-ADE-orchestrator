@@ -29,8 +29,9 @@ adjacent lock file. A report path can be supplied with `--report`.
 | R5 unmeasurable | Orca, network, or docs could not be read. |
 
 The command exits 0 for R0 and R2, 1 for R3, and 2 for R5. A docs R5 keeps
-the surface verdict visible and changes the overall exit to 2 when the surface
-is also R5. The report retains the docs R5 when the surface is measurable.
+the measurable surface verdict visible, changes the overall state to R5, and
+sets the exit to 2 whether or not the surface was measurable. The report
+retains the docs R5 alongside the surface evidence.
 
 ## Invariants
 

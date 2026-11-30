@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
 import sys
@@ -109,10 +110,46 @@ def _is_orca_token(token: str, variables: set[str]) -> bool:
     return False
 
 
+def _extract_python_line(line: str) -> tuple[str, list[str]] | None:
+    """Extract a literal Orca argv list passed to a Python subprocess call."""
+
+    if not re.search(r"\b(?:subprocess|Popen|check_call|check_output|os\.system|run)\s*\(", line):
+        return None
+    try:
+        tree = ast.parse(line)
+    except SyntaxError:
+        return None
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not node.args:
+            continue
+        first = node.args[0]
+        if not isinstance(first, (ast.List, ast.Tuple)):
+            continue
+        values: list[str] = []
+        for element in first.elts:
+            if not isinstance(element, ast.Constant) or not isinstance(element.value, str):
+                values = []
+                break
+            values.append(element.value)
+        if len(values) < 2 or values[0] != "orca":
+            continue
+        command_words = values[1:3]
+        if len(command_words) == 2 and command_words[1].startswith("--"):
+            command_words = command_words[:1]
+        command = " ".join(command_words)
+        flags = sorted(set(flag for flag in values[len(command_words) + 1 :] if _FLAG.fullmatch(flag)))
+        return command, flags
+    return None
+
+
 def _extract_line(line: str, variables: set[str]) -> tuple[str, list[str]] | None:
     line = _without_comment(line)
     if not line.strip() or line.lstrip().startswith("#"):
         return None
+
+    python_result = _extract_python_line(line)
+    if python_result is not None:
+        return python_result
 
     for assignment in _ASSIGNMENT.finditer(line):
         value = assignment.group("value")
@@ -123,15 +160,17 @@ def _extract_line(line: str, variables: set[str]) -> tuple[str, list[str]] | Non
         token = match.group("token")
         prefix = line[: match.start()].strip()
         assignment_prefix = bool(
-            re.search(r"(?:^|\s)(?:local\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=\s*[\"']?$", prefix)
+            re.search(r"(?:^|[\s(])(?:local\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=\s*[\"']?$", prefix)
         )
+        if token.lstrip('"\'').startswith("$") and assignment_prefix:
+            continue
         if _inside_quote(line, match.start()) and not token.lstrip('"\'').startswith("$"):
             if not assignment_prefix:
                 continue
         if token.lstrip('"\'').startswith("$") and re.search(r"\b(?:echo|printf|fail|command\s+-v)\b", prefix):
             continue
         if _normalise_token(token) == "orca" and (
-            (line.lstrip().startswith("orca") and "(" in prefix)
+            (re.match(r"^orca(?:\s|$)", line.lstrip()) and "(" in prefix)
             or re.search(r"(?:layer=|Options:|Usage:|Filter by|passed by|failure at)", line)
         ):
             continue

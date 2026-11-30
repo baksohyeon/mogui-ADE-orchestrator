@@ -443,8 +443,10 @@
       "verdict": "ok"
     },
     "orchestration dispatch-show": {
-      "fields": [],
-      "reason": "help flags present",
+      "fields": [
+        "dispatch.status"
+      ],
+      "reason": "help flags and JSON fields present",
       "verdict": "ok"
     },
     "orchestration reply": {
@@ -453,8 +455,10 @@
       "verdict": "ok"
     },
     "orchestration run-current": {
-      "fields": [],
-      "reason": "help flags present",
+      "fields": [
+        "runId"
+      ],
+      "reason": "help flags and JSON fields present",
       "verdict": "ok"
     },
     "orchestration send": {
@@ -468,8 +472,10 @@
       "verdict": "ok"
     },
     "orchestration task-list": {
-      "fields": [],
-      "reason": "help flags present",
+      "fields": [
+        "tasks"
+      ],
+      "reason": "help flags and JSON fields present",
       "verdict": "ok"
     },
     "orchestration task-update": {
@@ -478,8 +484,10 @@
       "verdict": "ok"
     },
     "orchestration worker-show": {
-      "fields": [],
-      "reason": "help flags present",
+      "fields": [
+        "projection.stage.activity"
+      ],
+      "reason": "help flags and JSON fields present",
       "verdict": "ok"
     },
     "orchestration worker-stop": {
@@ -503,7 +511,10 @@
       "verdict": "ok"
     },
     "terminal list": {
-      "fields": [],
+      "fields": [
+        "terminals",
+        "terminals[].handle"
+      ],
       "reason": "help flags and JSON fields present",
       "verdict": "ok"
     },

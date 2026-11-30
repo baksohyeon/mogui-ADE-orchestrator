@@ -40,7 +40,10 @@ def _baseline(app_version: str = "1.4.258") -> dict:
         "verifiedAt": "2026-11-14T00:00:00Z",
         "smoke": {
             "orchestration send": {"verdict": "ok", "fields": []},
-            "terminal list": {"verdict": "ok", "fields": ["items", "cursor"]},
+            "terminal list": {
+                "verdict": "ok",
+                "fields": ["terminals", "terminals[].handle"],
+            },
         },
     }
 
@@ -51,7 +54,7 @@ def _calls(*, fields: list[str] | None = None) -> list[dict]:
         {
             "command": "terminal list",
             "flags": ["--json"],
-            "fields": fields or ["items", "cursor"],
+            "fields": fields or ["terminals", "terminals[].handle"],
             "sites": ["dispatch:2"],
         },
     ]
@@ -88,7 +91,7 @@ def _base_fixture(version: str = "1.4.282") -> dict:
             "orchestration send": "Usage: send --type",
             "terminal list": "Usage: list --json",
         },
-        "json": {"terminal list": {"items": [], "cursor": None}},
+        "json": {"terminal list": {"terminals": []}},
     }
 
 
@@ -168,6 +171,21 @@ def test_json_field_lost_with_same_help_is_r3(tmp_path: Path) -> None:
     assert result["commands"]["terminal list"] == "broken"
 
 
+def test_json_list_item_field_lost_with_same_help_is_r3(tmp_path: Path) -> None:
+    data = _base_fixture()
+    data["json"]["terminal list"] = {"terminals": [{"name": "worker"}]}
+    binary, fixture = _fixture(tmp_path, data)
+    os.environ["FAKE_ORCA_FIXTURE"] = str(fixture)
+    try:
+        result = _module().run_check(str(binary), _baseline(), _calls())
+    finally:
+        os.environ.pop("FAKE_ORCA_FIXTURE", None)
+
+    assert result["state"] == "R3"
+    assert result["commands"]["terminal list"] == "broken"
+    assert "terminals[].handle" in result["smoke"]["terminal list"]["reason"]
+
+
 def test_unreachable_orca_is_r5(tmp_path: Path) -> None:
     data = _base_fixture()
     data["unreachable"] = True
@@ -239,8 +257,67 @@ def test_refresh_refused_while_changed_command_unmeasured(tmp_path: Path) -> Non
     assert target.read_bytes() == original
 
 
+def test_incomplete_surface_is_r5_and_refuses_refresh(tmp_path: Path) -> None:
+    data = _base_fixture()
+    data["context"] = {}
+    binary, fixture = _fixture(tmp_path, data)
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(json.dumps(_baseline(), indent=2) + "\n", encoding="utf-8")
+    original = baseline.read_bytes()
+    state = tmp_path / "state.json"
+
+    result = _run_cli(tmp_path, binary, fixture, baseline, state, "--refresh-baseline")
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert baseline.read_bytes() == original
+    assert "R5" in result.stdout
+
+
+def test_below_minimum_version_is_r3_and_refuses_refresh(tmp_path: Path) -> None:
+    data = _base_fixture("1.4.257")
+    binary, fixture = _fixture(tmp_path, data)
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(json.dumps(_baseline(), indent=2) + "\n", encoding="utf-8")
+    original = baseline.read_bytes()
+    state = tmp_path / "state.json"
+
+    result = _run_cli(tmp_path, binary, fixture, baseline, state, "--refresh-baseline")
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert baseline.read_bytes() == original
+    assert json.loads(state.read_text(encoding="utf-8"))["state"] == "R3"
+
+
+def test_docs_r5_forces_r5_when_surface_is_r2() -> None:
+    module = _module()
+    result = {
+        "state": "R2",
+        "exit_code": 0,
+        "commands": {"terminal list": "ok"},
+        "report_commands": {"terminal list": "ok"},
+    }
+
+    applied = module._apply_docs(result, {"state": "R5", "notices": [], "reasons": ["offline"]})
+
+    assert applied["state"] == "R5"
+    assert applied["exit_code"] == 2
+    assert applied["commands"]["terminal list"] == "ok"
+
+
+def test_docs_scan_matches_elliptical_hyphenated_code_command() -> None:
+    module = _module()
+    document = "<p>The <code>run-stop</code> command has no effects.</p>"
+
+    result = module.scan_docs(lambda _url: document, [{"command": "orchestration run-stop"}])
+
+    assert result["notices"]
+    assert result["notices"][0]["commands"] == ["orchestration run-stop"]
+    assert result["notices"][0]["called"] is True
+
+
 def _concurrent_check(binary: str, fixture: str, baseline: str, state: str) -> None:
     env = dict(os.environ, ORCA_BIN=binary, FAKE_ORCA_FIXTURE=fixture)
+    env["ORCA_RELEASE_SKIP_DOCS"] = "1"
     subprocess.run(
         [sys.executable, str(RELEASE_CHECK), "--check", "--root", str(Path(fixture).parent), "--baseline", baseline, "--state", state],
         cwd=REPO_ROOT,
@@ -264,6 +341,9 @@ def test_concurrent_checks_one_state(tmp_path: Path) -> None:
         process.start()
     for process in processes:
         process.join(timeout=10)
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=5)
         assert process.exitcode == 0
     payload = json.loads(state.read_text(encoding="utf-8"))
     assert isinstance(payload, dict)

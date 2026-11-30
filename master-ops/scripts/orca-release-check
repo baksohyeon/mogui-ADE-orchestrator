@@ -42,6 +42,9 @@ DOC_URLS = (
     "https://orca.dev/docs/cli/orchestration",
 )
 DOC_TRIGGERS = re.compile(r"\b(retired|removed|deprecated|renamed|no\s+effects)\b", re.IGNORECASE)
+VERSION_RE = re.compile(
+    r"(?<![0-9.])([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([0-9A-Za-z][0-9A-Za-z.-]*))?(?![0-9A-Za-z-]|\.(?=[0-9]))"
+)
 
 
 class MeasurementError(RuntimeError):
@@ -104,6 +107,30 @@ def _version(orca_bin: str | list[str]) -> str:
     return version.strip()
 
 
+def _parse_version(value: Any) -> tuple[tuple[int, int, int], bool] | None:
+    match = VERSION_RE.search(str(value).splitlines()[0] if str(value).splitlines() else "")
+    if match is None:
+        return None
+    return tuple(int(match.group(index)) for index in range(1, 4)), bool(match.group(4))
+
+
+def _minimum_version_reason(current: str, minimum: Any) -> str | None:
+    current_version = _parse_version(current)
+    minimum_version = _parse_version(minimum)
+    if current_version is None:
+        raise MeasurementError(f"installed appVersion is unparsable: {current}")
+    if minimum_version is None:
+        raise MeasurementError(f"baseline minimumAppVersion is unparsable: {minimum}")
+    current_parts, current_prerelease = current_version
+    minimum_parts, minimum_prerelease = minimum_version
+    below = current_parts < minimum_parts or (
+        current_parts == minimum_parts and current_prerelease and not minimum_prerelease
+    )
+    if below:
+        return f"appVersion {current} is below minimumAppVersion {minimum}"
+    return None
+
+
 def _command_digest(command: dict[str, Any]) -> str:
     value = json.dumps(
         {
@@ -118,13 +145,20 @@ def _command_digest(command: dict[str, Any]) -> str:
 
 
 def _field_present(value: Any, field: str) -> bool:
-    current = value
-    for part in field.split("."):
+    def visit(current: Any, parts: list[str]) -> bool:
+        if not parts:
+            return True
+        part = parts[0]
+        if part.endswith("[]"):
+            if not isinstance(current, dict):
+                return False
+            values = current.get(part[:-2])
+            return isinstance(values, list) and all(visit(item, parts[1:]) for item in values)
         if isinstance(current, dict) and part in current:
-            current = current[part]
-        else:
-            return False
-    return True
+            return visit(current[part], parts[1:])
+        return False
+
+    return visit(value, field.split("."))
 
 
 def _smoke_fields(baseline: dict[str, Any], call: dict[str, Any]) -> list[str]:
@@ -142,7 +176,7 @@ def _smoke_fields(baseline: dict[str, Any], call: dict[str, Any]) -> list[str]:
 def _is_read_only(command: str, call: dict[str, Any]) -> bool:
     return (
         command in READ_ONLY_NAMES
-        or command.endswith(READ_ONLY_SUFFIXES)
+        or command.endswith(READ_ONLY_SUFFIXES + ("-list", "-show", "-current"))
         or "--peek" in call.get("flags", [])
     )
 
@@ -172,6 +206,8 @@ def _smoke_command(orca_bin: str | list[str], call: dict[str, Any], baseline: di
         payload = _json_call(orca_bin, [*args, *smoke_args, "--json"])
     except MeasurementError as exc:
         return "broken", str(exc), fields
+    if isinstance(payload, dict) and payload.get("ok") is True and "result" in payload:
+        payload = payload["result"]
     missing_fields = [field for field in fields if not _field_present(payload, field)]
     if missing_fields:
         return "broken", f"JSON is missing fields: {', '.join(missing_fields)}", fields
@@ -179,6 +215,12 @@ def _smoke_command(orca_bin: str | list[str], call: dict[str, Any], baseline: di
 
 
 def _strip_html(document: str) -> str:
+    document = re.sub(
+        r"<code\b[^>]*>(.*?)</code>",
+        lambda match: f"`{html.unescape(match.group(1).strip())}`",
+        document,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
     document = re.sub(r"<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>", " ", document, flags=re.IGNORECASE | re.DOTALL)
     return html.unescape(re.sub(r"<[^>]+>", " ", document))
 
@@ -206,12 +248,18 @@ def _doc_commands(sentence: str) -> list[str]:
 
 
 def _doc_command_is_named_by_notice(sentence: str, command: str) -> bool:
-    escaped = re.escape(command)
+    forms = [command]
+    if command.startswith("orchestration "):
+        short = command.removeprefix("orchestration ")
+        if "-" in short:
+            forms.append(short)
+    escaped_forms = [re.escape(form) for form in forms]
     if re.search(r"\bno\s+effects\b", sentence, re.IGNORECASE):
-        return bool(re.search(rf"\b{escaped}\b", sentence, re.IGNORECASE))
-    return bool(
+        return any(re.search(rf"\b{escaped}\b", sentence, re.IGNORECASE) for escaped in escaped_forms)
+    return any(
         re.search(rf"\b(?:retired|removed|deprecated|renamed)\s+(?:orca\s+)?{escaped}\b", sentence, re.IGNORECASE)
         or re.search(rf"\b{escaped}\s+(?:command\s+)?(?:was\s+)?(?:retired|removed|deprecated|renamed)\b", sentence, re.IGNORECASE)
+        for escaped in escaped_forms
     )
 
 
@@ -247,7 +295,10 @@ def _apply_docs(result: dict, docs: dict | None) -> dict:
         return result
     result["docs"] = docs
     called_notices = [notice for notice in docs.get("notices", []) if notice.get("called")]
-    if called_notices:
+    if docs.get("state") == "R5":
+        result["state"] = "R5"
+        result["exit_code"] = 2
+    elif called_notices:
         result["state"] = "R3"
         result["exit_code"] = 1
         for notice in called_notices:
@@ -262,8 +313,6 @@ def _apply_docs(result: dict, docs: dict | None) -> dict:
             result.setdefault("reasons", []).append(
                 "docs notice names called command(s): " + ", ".join(notice.get("commands", []))
             )
-    elif docs.get("state") == "R5" and result.get("state") == "R5":
-        result["exit_code"] = 2
     return result
 
 
@@ -295,6 +344,33 @@ def _smoke_targets(calls: list[dict[str, Any]], changed_commands: set[str]) -> l
     return [targets[name] for name in sorted(targets)]
 
 
+def _surface_commands(context: Any) -> dict[str, dict[str, Any]]:
+    if not isinstance(context, dict):
+        raise MeasurementError("orca agent-context --json returned a non-object surface")
+    schema_version = context.get("schemaVersion")
+    command_count = context.get("commandCount")
+    commands = context.get("commands")
+    if (
+        not isinstance(schema_version, int)
+        or isinstance(schema_version, bool)
+        or schema_version < 1
+        or not isinstance(command_count, int)
+        or isinstance(command_count, bool)
+        or command_count < 0
+        or not isinstance(commands, list)
+        or command_count != len(commands)
+    ):
+        raise MeasurementError(
+            "orca agent-context --json did not return schemaVersion, commandCount, and a matching commands list"
+        )
+    current_commands: dict[str, dict[str, Any]] = {}
+    for item in commands:
+        if not isinstance(item, dict) or not isinstance(item.get("command"), str) or not item["command"].strip():
+            raise MeasurementError("orca agent-context --json returned an invalid command entry")
+        current_commands[item["command"]] = item
+    return current_commands
+
+
 def run_check(orca_bin: str | list[str], baseline: dict, calls: list[dict], docs: dict | None = None) -> dict:
     """Return a release state and per-command smoke verdicts."""
 
@@ -314,15 +390,30 @@ def run_check(orca_bin: str | list[str], baseline: dict, calls: list[dict], docs
         result["report_commands"] = _report_commands(baseline, commands)
         return _apply_docs(result, docs)
 
+    try:
+        minimum_reason = _minimum_version_reason(current_version, baseline.get("minimumAppVersion"))
+    except MeasurementError as exc:
+        result = {
+            "state": "R5",
+            "exit_code": 2,
+            "version": current_version,
+            "commands": commands,
+            "reasons": [str(exc)],
+            "surface": {},
+            "changed_commands": [],
+        }
+        result["report_commands"] = _report_commands(baseline, commands)
+        return _apply_docs(result, docs)
+
     baseline_version = str(baseline.get("appVersion", ""))
     if current_version == baseline_version:
         result = {
-            "state": "R0",
-            "exit_code": 0,
+            "state": "R3" if minimum_reason else "R0",
+            "exit_code": 1 if minimum_reason else 0,
             "version": current_version,
             "baseline_version": baseline_version,
             "commands": {str(call["command"]): "ok" for call in calls},
-            "reasons": [],
+            "reasons": [minimum_reason] if minimum_reason else [],
             "surface": {},
             "smoke": {},
             "changed_commands": [],
@@ -333,12 +424,8 @@ def run_check(orca_bin: str | list[str], baseline: dict, calls: list[dict], docs
     reasons = [f"appVersion {baseline_version} -> {current_version}"]
     try:
         context = _json_call(orca_bin, ["agent-context", "--json"])
-        current_commands = {
-            str(item["command"]): item
-            for item in context.get("commands", [])
-            if isinstance(item, dict) and item.get("command")
-        }
-    except (MeasurementError, AttributeError) as exc:
+        current_commands = _surface_commands(context)
+    except MeasurementError as exc:
         result = {
             "state": "R5",
             "exit_code": 2,
@@ -378,6 +465,9 @@ def run_check(orca_bin: str | list[str], baseline: dict, calls: list[dict], docs
             reasons.append(f"{name}: {reason}")
 
     state = "R3" if "broken" in commands.values() else "R2"
+    if minimum_reason:
+        reasons.append(minimum_reason)
+        state = "R3"
     result = {
         "state": state,
         "exit_code": 1 if state == "R3" else 0,

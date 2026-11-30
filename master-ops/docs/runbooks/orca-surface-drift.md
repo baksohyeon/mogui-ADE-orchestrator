@@ -28,7 +28,7 @@ The watched commands are the surfaces called by master scripts and runbooks: `st
 When the release check reports R3:
 
 1. Read the report to identify the changed version, surface digest, broken smoke, or docs notice.
-2. For each broken command or command named by a docs notice, run `orca <command> --help`; run the JSON smoke only for commands the report classifies as read-only.
+2. For each broken command or command named by a docs notice, run `orca <command> --help`; run the JSON smoke only for `status`, `agent-context`, names ending in ` list`, ` show`, ` current`, `-list`, `-show`, or `-current`, and calls with `--peek`.
 3. Update scripts or runbooks that depended on the old shape and keep the report with the change record.
 4. Open the template issue and draft the fix-worker contract before dispatching the worker.
 5. Refresh the baseline only after a new R2 report.
@@ -47,7 +47,7 @@ The check does not print the unchanged line on exit 2, so a green-looking pass d
 
 ## Raising minimumAppVersion
 
-To raise `minimumAppVersion`, measure every watched command on the candidate Orca build, edit `scripts/orca-surface-baseline.json`, run `scripts/orca-release-check --check --refresh-baseline`, and add a dated entry to this runbook's Baseline Refresh Log. The log entry must record the new minimum, the app version that produced the baseline, and the watched-command count. Update the preflight and documentation evidence in the same change, and restamp existing installations so they receive the new gate.
+To raise `minimumAppVersion`, measure every watched command on the candidate Orca build, edit `scripts/orca-surface-baseline.json`, run `scripts/orca-surface-check.sh .` to validate the declared minimum, run `scripts/orca-release-check --check --refresh-baseline` to record the smoke baseline, and add a dated entry to this runbook's Baseline Refresh Log. The log entry must record the new minimum, the app version that produced the baseline, and the watched-command count. Update the preflight and documentation evidence in the same change, and restamp existing installations so they receive the new gate.
 
 ## Integration with Dispatch and Runbooks
 

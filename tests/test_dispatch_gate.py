@@ -261,7 +261,7 @@ def test_empty_tier_override_is_invalid(tmp_path: Path) -> None:
 
 
 @skip_windows_exec_surface
-def test_dispatch_runs_release_check_when_version_changed(tmp_path: Path) -> None:
+def test_dispatch_report_backticks_block_dispatch_when_version_changed(tmp_path: Path) -> None:
     dispatch = (Path(__file__).resolve().parents[1] / "master-ops" / "scripts" / "dispatch").read_text(
         encoding="utf-8"
     )
@@ -273,7 +273,8 @@ def test_dispatch_runs_release_check_when_version_changed(tmp_path: Path) -> Non
     fake_orca.write_text(
         "#!/bin/bash\n"
         "if [ \"$1\" = \"status\" ] && [ \"$2\" = \"--json\" ]; then "
-        "printf '%s\\n' '{\"result\":{\"runtime\":{\"appVersion\":\"1.4.282\"}}}'; fi\n",
+        "printf '%s\\n' '{\"result\":{\"runtime\":{\"appVersion\":\"1.4.282\"}}}'; "
+        "if [ -n \"${FAIL_STATUS:-}\" ] && [ -f \"$FAIL_STATUS\" ]; then exit 1; fi; fi\n",
         encoding="utf-8",
     )
     fake_orca.chmod(0o755)
@@ -283,7 +284,6 @@ def test_dispatch_runs_release_check_when_version_changed(tmp_path: Path) -> Non
         "echo called >> \"$RELEASE_LOG\"\n"
         "printf '%s\\n' '- `terminal create`: **broken**' > \"$ORCA_RELEASE_REPORT\"\n"
         "echo 'Orca release: R3 (1 changed, 1 broken)'\n"
-        "echo 'WARN: broken commands: terminal create'\n"
         "exit 1\n",
         encoding="utf-8",
     )
@@ -311,6 +311,7 @@ def test_dispatch_runs_release_check_when_version_changed(tmp_path: Path) -> Non
         ORCA_RELEASE_STATE=str(state),
         ORCA_BIN=str(fake_orca),
         RELEASE_LOG=str(log),
+        FAIL_STATUS=str(tmp_path / "fail-status"),
     )
     changed = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, check=False)
     assert changed.returncode == 2
@@ -325,6 +326,11 @@ def test_dispatch_runs_release_check_when_version_changed(tmp_path: Path) -> Non
     assert cached.returncode == 0
     assert "Orca release: cached R2 (1.4.282)" in cached.stdout
     assert not log.exists()
+
+    (tmp_path / "fail-status").write_text("status fails after emitting JSON\n", encoding="utf-8")
+    forced = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, check=False)
+    assert forced.returncode == 2
+    assert log.read_text(encoding="utf-8").splitlines() == ["called"]
 
 
 def test_missing_tier_policy_fails_closed(tmp_path: Path) -> None:

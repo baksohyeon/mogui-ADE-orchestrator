@@ -36,6 +36,7 @@ def _calls(command: str) -> list[dict]:
 def _baseline() -> dict:
     return {
         "appVersion": "1.4.258",
+        "minimumAppVersion": "1.4.258",
         "commandCount": 0,
         "watchedCommands": [],
         "commandDigests": {},
@@ -101,7 +102,7 @@ def test_called_retirement_marks_report_command_broken() -> None:
     assert result["report_commands"]["orchestration run"] == "broken"
 
 
-def test_network_failure_marks_docs_r5_only(tmp_path: Path) -> None:
+def test_network_failure_marks_overall_result_r5(tmp_path: Path) -> None:
     module = _module()
 
     def fail(_url: str) -> str:
@@ -116,8 +117,8 @@ def test_network_failure_marks_docs_r5_only(tmp_path: Path) -> None:
         result = module.run_check(binary, _baseline(), _calls("orchestration send"), docs=docs)
     finally:
         os.environ.pop("FAKE_ORCA_FIXTURE", None)
-    assert result["state"] == "R2"
-    assert result["exit_code"] == 0
+    assert result["state"] == "R5"
+    assert result["exit_code"] == 2
     assert result["docs"]["state"] == "R5"
     assert result["smoke"]["orchestration send"]["verdict"] == "ok"
 

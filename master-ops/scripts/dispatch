@@ -406,9 +406,10 @@ gate_supports_runbook_injection() {
 orca_release_check_before_dispatch() {
   local release_bin="${ORCA_RELEASE_CHECK:-$SCRIPTS_DIR/orca-release-check}"
   local release_state="${ORCA_RELEASE_STATE:-$STATE_DIR/orca-release-state.json}"
-  local release_report="${ORCA_RELEASE_REPORT:-$STATE_DIR/orca-release-report.md}"
+  local release_report_base="${ORCA_RELEASE_REPORT:-$STATE_DIR/orca-release-report.md}"
+  local release_report="${release_report_base%.md}.$$.md"
   local orca_bin="${ORCA_BIN:-orca}"
-  local cached current release_output release_status=0
+  local cached current current_json release_output release_status=0
   if [ -f "$release_state" ]; then
     cached=$(python3 - "$release_state" <<'PY'
 import json
@@ -424,7 +425,10 @@ except Exception:
     print("")
 PY
     ) || cached=""
-    current=$("$orca_bin" status --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("result", {}).get("runtime", {}).get("appVersion", ""))' 2>/dev/null || true)
+    current=""
+    if current_json=$("$orca_bin" status --json 2>/dev/null); then
+      current=$(printf '%s' "$current_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("result", {}).get("runtime", {}).get("appVersion", ""))' 2>/dev/null) || current=""
+    fi
     if [ -n "$current" ] && [ "$current" = "$(printf '%s\n' "$cached" | sed -n '1p')" ] && [ "$(printf '%s\n' "$cached" | sed -n '3p')" = "2" ]; then
       case "$(printf '%s\n' "$cached" | sed -n '2p')" in
         R0|R2)
@@ -449,7 +453,7 @@ PY
       return 0
       ;;
     1)
-      if { [ -f "$release_report" ] && grep -Eq '\`(orchestration task-create|orchestration dispatch|orchestration dispatch-show|orchestration worker-show|terminal create|terminal list|terminal read|terminal wait)\`: \*\*broken\*\*' "$release_report"; } || \
+      if { [ -f "$release_report" ] && grep -Eq '`(orchestration task-create|orchestration dispatch|orchestration dispatch-show|orchestration worker-show|terminal create|terminal list|terminal read|terminal wait)`: \*\*broken\*\*' "$release_report"; } || \
         printf '%s\n' "$release_output" | grep -Eq 'broken commands:.*(orchestration task-create|orchestration dispatch|orchestration dispatch-show|orchestration worker-show|terminal create|terminal list|terminal read|terminal wait)'; then
         echo "✗ Orca release check blocks dispatch because a command used by this wrapper is broken; report: $release_report" >&2
         return 2

@@ -14,7 +14,6 @@ import ast
 import contextlib
 import dataclasses
 import datetime as dt
-import fcntl
 import json
 import os
 import re
@@ -25,6 +24,16 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any, Iterable, Iterator
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - exercised on Windows runners
+    fcntl = None
+
+try:
+    import msvcrt
+except ImportError:  # pragma: no cover - exercised on POSIX runners
+    msvcrt = None
 
 
 BODY_KEYS = (
@@ -236,9 +245,16 @@ class BdClient:
             raise MeasureError(f"bd binary is unavailable: {self.binary}")
 
     def _run(self, args: list[str], *, allow_missing: bool = False) -> subprocess.CompletedProcess[str]:
+        command = [self.binary, *args]
+        env = None
+        if self.binary.lower().endswith(".py"):
+            command = [sys.executable, self.binary, *args]
+            env = os.environ.copy()
+            env.setdefault("PYTHONIOENCODING", "utf-8")
         try:
             result = subprocess.run(
-                [self.binary, *args],
+                command,
+                env=env,
                 text=True,
                 encoding="utf-8",
                 errors="strict",
@@ -285,8 +301,10 @@ class BdClient:
 
     def kv_get(self, key: str) -> str | None:
         result = self._run(["kv", "get", key], allow_missing=True)
-        if result.returncode != 0:
+        if result.returncode == 1:
             return None
+        if result.returncode != 0:
+            raise MeasureError((result.stderr or result.stdout or "bd kv get failed").strip())
         return result.stdout.strip()
 
     def kv_set(self, key: str, value: str) -> None:
@@ -414,7 +432,7 @@ def _check_index(memory_dir: Path, bodies: list[Body]) -> list[Violation]:
         stripped = line.strip()
         if not stripped or stripped.startswith("#") or stripped == "## Active" or stripped == "## Superseded":
             continue
-        if not re.fullmatch(r"- \[[^\]]+\]\([^)]*\): [^\n]*", stripped):
+        if not re.fullmatch(r"- \[[^\]]+\]\([^)]*\): ?[^\n]*", stripped):
             violations.append(Violation("I3", f"{path}:{line_number}", "index entry must be one pointer line"))
     known = {body.path.name for body in bodies}
     for name, target in _parse_index_names(path):
@@ -460,13 +478,16 @@ def _check_link_tool(memory_dir: Path, bd_keys: Iterable[str]) -> tuple[int, str
     tool = Path(__file__).with_name("memory-link-check")
     if not tool.is_file():
         raise MeasureError(f"memory-link-check is unavailable: {tool}")
+    command = [str(tool), "--memory-dir", str(memory_dir), "--bd-keys"]
+    if os.name == "nt":
+        command.insert(0, sys.executable)
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as handle:
         for key in sorted(bd_keys):
             handle.write(key + "\n")
         keys_path = Path(handle.name)
     try:
         result = subprocess.run(
-            [str(tool), "--memory-dir", str(memory_dir), "--bd-keys", str(keys_path)],
+            [*command, str(keys_path)],
             text=True,
             encoding="utf-8",
             capture_output=True,
@@ -546,7 +567,7 @@ def check(bodies: list[Body], bd: BdClient, host_dir: Path | None = None, memory
             violations.append(Violation("I6", f"bd:{key}", "curator-owned Beads memory has no Git body"))
     expected = _expected_bd_values(bodies)
     for key, body in sorted(names.items()):
-        if key in memories and key not in owned and key in expected:
+        if key in memories and key not in owned and key in names:
             violations.append(Violation("I6", f"bd:{key}", "same-name Beads memory is not curator-owned and will not be overwritten"))
         elif key in owned and expected.get(key) != memories.get(key):
             violations.append(Violation("I2", f"bd:{key}", "curator-owned Beads value differs from Git body"))
@@ -590,12 +611,26 @@ def curate_lock(memory_dir: Path) -> Iterator[None]:
     curate_dir.mkdir(parents=True, exist_ok=True)
     lock_path = curate_dir / "lock"
     handle = lock_path.open("a+", encoding="utf-8")
+    locked = False
     try:
         try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            handle.seek(0)
-            holder = handle.read().strip() or "unknown"
+            if fcntl is not None:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            elif msvcrt is not None:
+                handle.seek(0)
+                handle.write(" ")
+                handle.flush()
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                raise MeasureError("curation lock is unsupported on this platform")
+            locked = True
+        except (BlockingIOError, OSError) as exc:
+            try:
+                handle.seek(0)
+                holder = handle.read().strip() or "unknown"
+            except OSError:
+                holder = "unknown"
             raise MeasureError(f"curation lock is held by pid {holder}") from exc
         handle.seek(0)
         handle.truncate()
@@ -606,10 +641,17 @@ def curate_lock(memory_dir: Path) -> Iterator[None]:
         yield
     finally:
         try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            if not locked:
+                pass
+            elif fcntl is not None:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            elif msvcrt is not None:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
         finally:
             handle.close()
-            lock_path.unlink(missing_ok=True)
+            if locked:
+                lock_path.unlink(missing_ok=True)
 
 
 def apply(bodies: list[Body], bd: BdClient, host_dir: Path | None, memory_dir: Path) -> ApplyResult:
@@ -630,6 +672,9 @@ def apply(bodies: list[Body], bd: BdClient, host_dir: Path | None, memory_dir: P
                 bd.remember(key, value)
                 changed.append(f"bd:{key}")
             owned.add(key)
+        for key in sorted(set(body.name for body in bodies) - set(expected)):
+            if key in memories and key not in owned:
+                print(f"I6 bd:{key}: same-name unowned Beads memory preserved")
         for key in sorted(owned - set(expected)):
             if key in memories:
                 bd.forget(key)
@@ -853,7 +898,8 @@ def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = Fals
     if not host_dir.is_dir():
         raise MeasureError(f"migration source is not a directory: {host_dir}")
     try:
-        host_paths = sorted(path for path in host_dir.glob("*.md") if path.is_file() and path.name != INDEX_NAME)
+        all_host_paths = sorted(path for path in host_dir.glob("*.md") if path.is_file())
+        host_paths = [path for path in all_host_paths if path.name != INDEX_NAME]
     except OSError as exc:
         raise MeasureError(f"cannot enumerate migration source: {exc}") from exc
     planned: list[Body] = []
@@ -867,7 +913,19 @@ def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = Fals
         if name in used:
             name += "-host"
         used.add(name)
-        body = _migrated_body(memory_dir / f"{name}.md", name, raw.removeprefix(MARKER).strip(), f"host:{path.name}")
+        source_text = raw.removeprefix(MARKER).strip()
+        try:
+            values, body_text = _parse_front_matter(path, source_text)
+            imported = _body_from_values(path, values, body_text)
+            body = dataclasses.replace(
+                imported,
+                name=name,
+                path=memory_dir / f"{name}.md",
+                source=f"Migrated from host:{path.name} on {dt.date.today().isoformat()}.",
+                migrated_from=f"host:{path.name}",
+            )
+        except BodyParseError:
+            body = _migrated_body(memory_dir / f"{name}.md", name, source_text, f"host:{path.name}")
         planned.append(body)
     memories = bd.memories()
     adopted_keys: set[str] = set()
@@ -885,7 +943,7 @@ def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = Fals
             adopted_keys.add(key)
     for body in planned:
         print(f"would create memory/{body.path.name} from {body.migrated_from}")
-    print(f"migration plan: {len(planned)} bodies ({len(host_paths)} host, {len(memories)} bd)")
+    print(f"migration plan: {len(planned)} bodies ({len(all_host_paths)} host files, {len(memories)} bd keys)")
     if dry_run:
         return planned
     memory_dir.mkdir(parents=True, exist_ok=True)
@@ -963,6 +1021,8 @@ def main(argv: list[str] | None = None) -> int:
                 apply(load_bodies(memory_dir), bd, host_dir, memory_dir)
             return 0
         bodies = _load_for_command(memory_dir)
+        if host_dir is None and (args.check or args.apply):
+            print("WARN host copy directory is not configured; skipping host view")
         if args.check:
             violations = check(bodies, bd, host_dir, memory_dir)
             _print_violations(violations)

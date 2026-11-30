@@ -6,7 +6,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from test_memory_curate_check import FAKE_BD, ROOT, body, run_curate
+from test_memory_curate_check import CURATE_COMMAND, FAKE_BD, ROOT, body, run_curate
 
 
 def read_state(tmp_path: Path) -> dict:
@@ -56,7 +56,7 @@ def test_concurrent_apply_one_proceeds(tmp_path: Path):
     env = os.environ.copy()
     env.update({"FAKE_BD_STATE": str(state), "BD_BIN": str(FAKE_BD), "MEMORY_CURATE_HOLD": "0.8"})
     state.write_text(json.dumps({"memories": {}, "kv": {}, "audit": {}}), encoding="utf-8")
-    command = [str(ROOT / "master-ops/scripts/memory-curate"), "--apply", "--memory-dir", str(memory)]
+    command = [*CURATE_COMMAND, "--apply", "--memory-dir", str(memory)]
     first = subprocess.Popen(command, cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     time.sleep(0.15)
     second = subprocess.run(command, cwd=ROOT, env=env, text=True, capture_output=True, check=False)
@@ -77,7 +77,7 @@ def test_interrupt_between_bd_and_index_converges(tmp_path: Path):
     state.write_text(json.dumps({"memories": {}, "kv": {}, "audit": {}}), encoding="utf-8")
     env.update({"FAKE_BD_STATE": str(state), "BD_BIN": str(FAKE_BD)})
     interrupted = subprocess.run(
-        [str(ROOT / "master-ops/scripts/memory-curate"), "--apply", "--memory-dir", str(memory)],
+        [*CURATE_COMMAND, "--apply", "--memory-dir", str(memory)],
         cwd=ROOT,
         env=env,
         text=True,
@@ -88,7 +88,7 @@ def test_interrupt_between_bd_and_index_converges(tmp_path: Path):
     assert not (memory / "MEMORY.md").exists()
     env.pop("MEMORY_CURATE_FAIL_AFTER_BD")
     recovered = subprocess.run(
-        [str(ROOT / "master-ops/scripts/memory-curate"), "--apply", "--memory-dir", str(memory)],
+        [*CURATE_COMMAND, "--apply", "--memory-dir", str(memory)],
         cwd=ROOT,
         env=env,
         text=True,

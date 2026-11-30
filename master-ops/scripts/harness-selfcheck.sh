@@ -480,6 +480,35 @@ if [ -n "$BEADS_DIR" ]; then
   fi
 fi
 
+# --- Memory curator check ---
+# Git bodies are optional until an installation has migrated. Once the memory
+# directory exists, the curator's WARN findings are reported without stopping
+# boot; an unmeasurable curator run is a blocking warning so it cannot look
+# like a clean measurement.
+MEMORY_DIR="${MEMORY_DIR:-$OPS_DIR/memory}"
+MEMORY_CURATE="$OPS_DIR/scripts/memory-curate"
+if [ ! -d "$MEMORY_DIR" ]; then
+  echo "Memory: not migrated (INFO)"
+elif [ ! -x "$MEMORY_CURATE" ]; then
+  echo "BLOCK: Memory: curator missing or not executable"
+  blocking_warnings=$((blocking_warnings + 1))
+else
+  memory_rc=0
+  memory_output=$("$MEMORY_CURATE" --check --memory-dir "$MEMORY_DIR" 2>&1) || memory_rc=$?
+  printf '%s\n' "$memory_output"
+  if [ "$memory_rc" -eq 2 ]; then
+    echo "BLOCK: Memory: curator could not measure its input"
+    blocking_warnings=$((blocking_warnings + 1))
+  elif [ "$memory_rc" -eq 1 ]; then
+    echo "Memory: WARN curator found invariant drift; boot continues for owner review"
+  elif [ "$memory_rc" -eq 0 ]; then
+    echo "Memory: clean"
+  else
+    echo "BLOCK: Memory: curator exited unexpectedly ($memory_rc)"
+    blocking_warnings=$((blocking_warnings + 1))
+  fi
+fi
+
 # --- Infra: required-tool checks (ctx, code-review-graph; #317 stage 1) ---
 # Four tools are required infra for this workspace (owner direction
 # 2026-11-16, #317): Orca and beads already have dedicated checks above

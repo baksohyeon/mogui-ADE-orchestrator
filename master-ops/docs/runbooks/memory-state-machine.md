@@ -68,7 +68,7 @@ copy (for Claude Code: the auto-memory directory, pointer files plus index).
 
 ## Operation
 
-`master-ops/scripts/memory-curate` is the implementation of this state machine. `--check` is read-only, `--apply`
+`scripts/memory-curate` is the implementation of this state machine. `--check` is read-only, `--apply`
 performs mechanical repair under a non-blocking lock, and `--report` produces owner-review proposals without changing
 body meaning. `--apply-proposal` requires the owner's answer and date; `--migrate --dry-run` previews adoption from a
 host copy or Beads values without writing either source.

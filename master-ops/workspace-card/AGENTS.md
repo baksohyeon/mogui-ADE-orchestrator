@@ -8,6 +8,8 @@ Commands on this card run from the workspace root and the shell stays there. Rea
 
 If `{{OPS_REPO}}/workspace-card/LOCAL.md` exists, read it after this card: it holds this installation's own additions (for example duties the owner gives this master, or a reply language), and nothing in it overrides any rule on this card. When it is absent, nothing changes.
 
+New memories are written as Git bodies under `memory/` first; the curator regenerates bd and host copies.
+
 ## Skill routing
 
 When a request matches a row, invoke the skill FIRST — before answering, exploring, or editing.

@@ -5,12 +5,14 @@ import json
 import os
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "master-ops/scripts/memory-curate"
 FAKE_BD = ROOT / "tests/fixtures/fake_bd.py"
+CURATE_COMMAND = [sys.executable, str(SCRIPT)]
 
 
 def run_curate(tmp_path: Path, *args: str, bd_bin: Path | None = None) -> subprocess.CompletedProcess[str]:
@@ -21,7 +23,7 @@ def run_curate(tmp_path: Path, *args: str, bd_bin: Path | None = None) -> subpro
     env["FAKE_BD_STATE"] = str(state)
     env["BD_BIN"] = str(bd_bin or FAKE_BD)
     return subprocess.run(
-        [str(SCRIPT), *args],
+        [*CURATE_COMMAND, *args],
         cwd=ROOT,
         env=env,
         text=True,

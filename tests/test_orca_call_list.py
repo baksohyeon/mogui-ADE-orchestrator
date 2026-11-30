@@ -1,0 +1,66 @@
+from __future__ import annotations
+
+import importlib.util
+from importlib.machinery import SourceFileLoader
+import json
+from pathlib import Path
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+CALL_LIST = REPO_ROOT / "master-ops" / "scripts" / "orca-call-list"
+
+
+def _module():
+    loader = SourceFileLoader("orca_call_list", str(CALL_LIST))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_extracts_two_word_commands_and_flags(tmp_path: Path) -> None:
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "a.sh").write_text(
+        """#!/usr/bin/env bash
+orca orchestration send --to run:x --type status
+orca_command=\"${ORCA_BIN:-orca}\"
+\"$orca_command\" terminal read --terminal \"$h\" --json
+""",
+        encoding="utf-8",
+    )
+
+    calls = _module().extract_calls(tmp_path)
+
+    by_command = {item["command"]: item for item in calls}
+    assert by_command["orchestration send"]["flags"] == ["--to", "--type"]
+    assert by_command["terminal read"]["flags"] == ["--json", "--terminal"]
+    assert all(item["sites"] for item in calls)
+
+
+def test_ignores_comments_and_markdown(tmp_path: Path) -> None:
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "a.sh").write_text(
+        """#!/usr/bin/env bash
+# orca terminal close --force
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "README.md").write_text(
+        "orca terminal close --force\n",
+        encoding="utf-8",
+    )
+
+    assert _module().extract_calls(tmp_path) == []
+
+
+def test_cli_prints_json(tmp_path: Path, capsys) -> None:
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "a.sh").write_text("orca status --json\n", encoding="utf-8")
+
+    module = _module()
+    assert module.main(["--root", str(tmp_path), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["calls"][0]["command"] == "status"

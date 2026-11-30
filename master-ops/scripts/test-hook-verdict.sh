@@ -9,6 +9,8 @@ BD_GAP="$S/hooks/bd-gap-warn.sh"
 ROLE="$S/hooks/role-state-inject.sh"
 BARE_CD="$S/hooks/bash-bare-cd-warn.sh"
 POLL="$S/hooks/bash-poll-warn.sh"
+# This script is standalone, so it keeps its expected hook line local.
+EXPECTED_ROLE_OUTPUT="[role-state] Current Role: master | Role Lock: ENABLED | Rules: charter §3. Product-repo implementation goes to dispatched workers, never inline."
 F=0
 
 T="$(mktemp -d)"
@@ -154,12 +156,23 @@ assert_verdict pass "bd-gap pass path"
 cat > "$T/role.pass.md" <<'EOF'
 Current Role: master
 Role Lock: ENABLED
-Execution rule: Proposal -> Approval -> Execution.
 EOF
+printf '%s\n' 'Execution rule: Proposal -> Approval -> Execution.' >> "$T/role.pass.md"
 ROLE_STATE="$T/role.pass.md"
 build_role_mutant "$ROLE" "$ROLE_STATE" "$T/role.pass.sh"
-MOGUI_HOOK_FIRE_LOG="$LOG" bash "$T/role.pass.sh" >/dev/null 2>&1
+role_pass_output=$(MOGUI_HOOK_FIRE_LOG="$LOG" bash "$T/role.pass.sh" 2>&1)
 assert_verdict pass "role-state pass path"
+if [ "$role_pass_output" = "$EXPECTED_ROLE_OUTPUT" ]; then
+  ok "role-state pass path emits role state and charter pointer"
+else
+  printf '%s\n' "$role_pass_output"
+  fail "role-state pass path output changed"
+fi
+if printf '%s\n' "$role_pass_output" | grep -Eq 'G0|Proposal'; then
+  fail "role-state pass path emitted execution rule text"
+else
+  ok "role-state pass path omits execution rule text"
+fi
 python3 - "$T/role.pass.sh" > "$T/role.warn.sh" <<'PY'
 import sys
 s = open(sys.argv[1]).read()

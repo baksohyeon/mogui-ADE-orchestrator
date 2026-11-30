@@ -1,0 +1,172 @@
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import stat
+import subprocess
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "master-ops/scripts/memory-curate"
+FAKE_BD = ROOT / "tests/fixtures/fake_bd.py"
+
+
+def run_curate(tmp_path: Path, *args: str, bd_bin: Path | None = None) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    state = tmp_path / "bd-state.json"
+    if not state.exists():
+        state.write_text(json.dumps({"memories": {}, "kv": {}, "audit": {}}), encoding="utf-8")
+    env["FAKE_BD_STATE"] = str(state)
+    env["BD_BIN"] = str(bd_bin or FAKE_BD)
+    return subprocess.run(
+        [str(SCRIPT), *args],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+
+def body(
+    memory_dir: Path,
+    name: str,
+    *,
+    tier: str = "L1",
+    status: str = "active",
+    updated: str = "2026-11-30",
+    text: str = "A short rule.",
+    source: str = "owner quote, 2026-11-30",
+    stem: str | None = None,
+) -> Path:
+    path = memory_dir / f"{stem or name}.md"
+    path.write_text(
+        "---\n"
+        f"name: {name}\n"
+        f"description: {name} description\n"
+        "type: reference\n"
+        f"tier: {tier}\n"
+        f"status: {status}\n"
+        "superseded_by: \n"
+        "superseded_on: \n"
+        f"updated: {updated}\n"
+        f"source: {source}\n"
+        "---\n"
+        f"{text}\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def import_module():
+    spec = importlib.util.spec_from_file_location("memory_curate", SCRIPT)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_i1_name_must_equal_stem(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    body(memory, "actual-name", stem="wrong-stem")
+    result = run_curate(tmp_path, "--check", "--memory-dir", str(memory))
+    assert result.returncode == 1
+    assert "I1" in result.stdout and "wrong-stem.md" in result.stdout
+
+
+def test_i1_bad_front_matter_is_reported(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    (memory / "broken.md").write_text("not front matter\n", encoding="utf-8")
+    result = run_curate(tmp_path, "--check", "--memory-dir", str(memory))
+    assert result.returncode == 1
+    assert "I1" in result.stdout and "broken.md" in result.stdout
+
+
+def test_i3_index_line_with_paragraph_is_reported(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    body(memory, "one")
+    (memory / "MEMORY.md").write_text("# Memory index\n\n- [one](one.md): first\ncontinued paragraph\n", encoding="utf-8")
+    result = run_curate(tmp_path, "--check", "--memory-dir", str(memory))
+    assert result.returncode == 1
+    assert "I3" in result.stdout
+
+
+def test_i4_over_15_bd_entries_names_dropped_items(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    state = tmp_path / "bd-state.json"
+    state.write_text(json.dumps({"memories": {f"item-{i:02d}": "x" for i in range(16)}, "kv": {}, "audit": {}}), encoding="utf-8")
+    result = run_curate(tmp_path, "--check", "--memory-dir", str(memory))
+    assert result.returncode == 1
+    assert "I4" in result.stdout and "item-15" in result.stdout
+
+
+def test_i5_stale_project_state_is_info(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    path = body(memory, "old-state", updated="2026-08-03", text="active-tracks and in-flight state")
+    path.write_text(path.read_text(encoding="utf-8").replace("type: reference", "type: project"), encoding="utf-8")
+    result = run_curate(tmp_path, "--check", "--memory-dir", str(memory))
+    assert result.returncode == 1
+    assert "INFO" in result.stdout and "I5" in result.stdout
+
+
+def test_i6_orphan_bd_key_owned_by_curator(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    state = tmp_path / "bd-state.json"
+    state.write_text(json.dumps({"memories": {"orphan": "x"}, "kv": {"memory-curator.keys": '["orphan"]'}, "audit": {}}), encoding="utf-8")
+    result = run_curate(tmp_path, "--check", "--memory-dir", str(memory))
+    assert result.returncode == 1
+    assert "I6" in result.stdout and "orphan" in result.stdout
+
+
+def test_i7_masked_time_is_info(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    body(memory, "masked-time", text="The event was at 13:3x KST.")
+    result = run_curate(tmp_path, "--check", "--memory-dir", str(memory))
+    assert result.returncode == 1
+    assert "INFO" in result.stdout and "I7" in result.stdout
+
+
+def test_i8_delegates_to_memory_link_check(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    body(memory, "one", text="See [[oen]].")
+    result = run_curate(tmp_path, "--check", "--memory-dir", str(memory))
+    assert result.returncode == 1
+    assert "I8" in result.stdout and "oen" in result.stdout
+
+
+def test_missing_dir_exits_2(tmp_path: Path):
+    result = run_curate(tmp_path, "--check", "--memory-dir", str(tmp_path / "missing"))
+    assert result.returncode == 2
+    assert "could not measure" in result.stderr.lower()
+
+
+def test_bd_absent_exits_2(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    body(memory, "one")
+    result = run_curate(tmp_path, "--check", "--memory-dir", str(memory), bd_bin=tmp_path / "no-such-bd")
+    assert result.returncode == 2
+    assert "bd" in result.stderr.lower()
+
+
+def test_clean_fixture_exits_0(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    body(memory, "one")
+    (memory / "MEMORY.md").write_text(
+        "# Memory index\n\n## Active\n\n- [one](one.md): one description\n",
+        encoding="utf-8",
+    )
+    result = run_curate(tmp_path, "--check", "--memory-dir", str(memory))
+    assert result.returncode == 0
+    assert "clean" in result.stdout.lower()

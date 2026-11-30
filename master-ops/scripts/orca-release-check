@@ -367,7 +367,13 @@ def _surface_commands(context: Any) -> dict[str, dict[str, Any]]:
     for item in commands:
         if not isinstance(item, dict) or not isinstance(item.get("command"), str) or not item["command"].strip():
             raise MeasurementError("orca agent-context --json returned an invalid command entry")
-        current_commands[item["command"]] = item
+        flags = item.get("flags", [])
+        if not isinstance(flags, list) or not all(isinstance(flag, str) for flag in flags):
+            raise MeasurementError("orca agent-context --json returned an invalid command entry")
+        name = item["command"]
+        if name in current_commands:
+            raise MeasurementError("orca agent-context --json returned duplicate command entries")
+        current_commands[name] = item
     return current_commands
 
 

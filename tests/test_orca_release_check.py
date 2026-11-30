@@ -273,6 +273,37 @@ def test_incomplete_surface_is_r5_and_refuses_refresh(tmp_path: Path) -> None:
     assert "R5" in result.stdout
 
 
+def test_malformed_surface_flags_are_r5_and_refuse_refresh(tmp_path: Path) -> None:
+    data = _base_fixture()
+    data["context"]["commands"][0]["flags"] = "type"
+    binary, fixture = _fixture(tmp_path, data)
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(json.dumps(_baseline(), indent=2) + "\n", encoding="utf-8")
+    original = baseline.read_bytes()
+    state = tmp_path / "state.json"
+
+    result = _run_cli(tmp_path, binary, fixture, baseline, state, "--refresh-baseline")
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert baseline.read_bytes() == original
+
+
+def test_duplicate_surface_commands_are_r5_and_refuse_refresh(tmp_path: Path) -> None:
+    data = _base_fixture()
+    data["context"]["commands"].append(dict(data["context"]["commands"][0]))
+    data["context"]["commandCount"] = 3
+    binary, fixture = _fixture(tmp_path, data)
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(json.dumps(_baseline(), indent=2) + "\n", encoding="utf-8")
+    original = baseline.read_bytes()
+    state = tmp_path / "state.json"
+
+    result = _run_cli(tmp_path, binary, fixture, baseline, state, "--refresh-baseline")
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert baseline.read_bytes() == original
+
+
 def test_below_minimum_version_is_r3_and_refuses_refresh(tmp_path: Path) -> None:
     data = _base_fixture("1.4.257")
     binary, fixture = _fixture(tmp_path, data)

@@ -68,6 +68,18 @@ def test_does_not_treat_orca_prefixed_variable_as_a_command(tmp_path: Path) -> N
     assert _module().extract_calls(tmp_path) == []
 
 
+def test_does_not_treat_quoted_orca_value_in_array_assignment_as_a_command(tmp_path: Path) -> None:
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "a.sh").write_text(
+        "#!/usr/bin/env bash\n"
+        "orca_args=(\"orca status --json\")\n",
+        encoding="utf-8",
+    )
+
+    assert _module().extract_calls(tmp_path) == []
+
+
 def test_extracts_orca_invoked_in_prefixed_variable_assignment(tmp_path: Path) -> None:
     scripts = tmp_path / "scripts"
     scripts.mkdir()
@@ -79,7 +91,7 @@ def test_extracts_orca_invoked_in_prefixed_variable_assignment(tmp_path: Path) -
 
     calls = _module().extract_calls(tmp_path)
 
-    assert {item["command"] for item in calls} == {"status"}
+    assert calls == [{"command": "status", "flags": ["--json"], "sites": ["scripts/a.sh:2"]}]
 
 
 def test_extracts_python_subprocess_argument_list(tmp_path: Path) -> None:
@@ -94,6 +106,24 @@ def test_extracts_python_subprocess_argument_list(tmp_path: Path) -> None:
     calls = _module().extract_calls(tmp_path)
 
     assert calls == [{"command": "status", "flags": ["--json"], "sites": ["scripts/a.py:2"]}]
+
+
+def test_extracts_indented_multiline_python_subprocess_argument_list(tmp_path: Path) -> None:
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "a.py").write_text(
+        "import subprocess\n"
+        "def check():\n"
+        "    subprocess.run(\n"
+        "        [\"orca\", \"status\", \"--json\"],\n"
+        "        check=True,\n"
+        "    )\n",
+        encoding="utf-8",
+    )
+
+    calls = _module().extract_calls(tmp_path)
+
+    assert calls == [{"command": "status", "flags": ["--json"], "sites": ["scripts/a.py:3"]}]
 
 
 def test_cli_prints_json(tmp_path: Path, capsys) -> None:

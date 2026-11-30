@@ -110,6 +110,44 @@ def _is_orca_token(token: str, variables: set[str]) -> bool:
     return False
 
 
+def _python_argv_result(values: list[str]) -> tuple[str, list[str]] | None:
+    if len(values) < 2 or values[0] != "orca":
+        return None
+    command_words = values[1:3]
+    if len(command_words) == 2 and command_words[1].startswith("--"):
+        command_words = command_words[:1]
+    command = " ".join(command_words)
+    flags = sorted(set(flag for flag in values[len(command_words) + 1 :] if _FLAG.fullmatch(flag)))
+    return command, flags
+
+
+def _python_argv(node: ast.AST) -> list[str] | None:
+    if not isinstance(node, (ast.List, ast.Tuple)):
+        return None
+    values: list[str] = []
+    for element in node.elts:
+        if not isinstance(element, ast.Constant) or not isinstance(element.value, str):
+            return None
+        values.append(element.value)
+    return values
+
+
+def _extract_python_source(source: str) -> Iterable[tuple[int, tuple[str, list[str]]]]:
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not node.args:
+            continue
+        values = _python_argv(node.args[0])
+        if values is None:
+            continue
+        result = _python_argv_result(values)
+        if result is not None:
+            yield node.lineno, result
+
+
 def _extract_python_line(line: str) -> tuple[str, list[str]] | None:
     """Extract a literal Orca argv list passed to a Python subprocess call."""
 
@@ -122,23 +160,12 @@ def _extract_python_line(line: str) -> tuple[str, list[str]] | None:
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call) or not node.args:
             continue
-        first = node.args[0]
-        if not isinstance(first, (ast.List, ast.Tuple)):
+        values = _python_argv(node.args[0])
+        if values is None:
             continue
-        values: list[str] = []
-        for element in first.elts:
-            if not isinstance(element, ast.Constant) or not isinstance(element.value, str):
-                values = []
-                break
-            values.append(element.value)
-        if len(values) < 2 or values[0] != "orca":
-            continue
-        command_words = values[1:3]
-        if len(command_words) == 2 and command_words[1].startswith("--"):
-            command_words = command_words[:1]
-        command = " ".join(command_words)
-        flags = sorted(set(flag for flag in values[len(command_words) + 1 :] if _FLAG.fullmatch(flag)))
-        return command, flags
+        result = _python_argv_result(values)
+        if result is not None:
+            return result
     return None
 
 
@@ -160,7 +187,7 @@ def _extract_line(line: str, variables: set[str]) -> tuple[str, list[str]] | Non
         token = match.group("token")
         prefix = line[: match.start()].strip()
         assignment_prefix = bool(
-            re.search(r"(?:^|[\s(])(?:local\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=\s*[\"']?$", prefix)
+            re.search(r"(?:^|\s|\$\()(?:local\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=\s*[\"']?$", prefix)
         )
         if token.lstrip('"\'').startswith("$") and assignment_prefix:
             continue
@@ -203,12 +230,17 @@ def extract_calls(root: Path) -> list[dict]:
         try:
             first_line = path.read_text(encoding="utf-8", errors="replace").splitlines()[0]
             python_script = path.suffix == ".py" or "python" in first_line
+            if python_script:
+                source = path.read_text(encoding="utf-8", errors="replace")
+                relative = path.relative_to(root).as_posix()
+                for line_number, result in _extract_python_source(source):
+                    command, flags = result
+                    entry = collected.setdefault(command, {"flags": set(), "sites": set()})
+                    entry["flags"].update(flags)
+                    entry["sites"].add(f"{relative}:{line_number}")
+                continue
             logical_lines = _logical_lines(path)
             for line_number, line in logical_lines:
-                if python_script and not re.search(
-                    r"\b(?:subprocess|Popen|check_call|check_output|os\.system|run)\b", line
-                ):
-                    continue
                 result = _extract_line(line, variables)
                 if result is None:
                     continue

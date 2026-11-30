@@ -444,7 +444,7 @@
     },
     "orchestration dispatch-show": {
       "fields": [
-        "dispatch.status"
+        "status"
       ],
       "reason": "help flags and JSON fields present",
       "verdict": "ok"

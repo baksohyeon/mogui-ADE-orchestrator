@@ -445,6 +445,31 @@ PY
   release_output=$(ORCA_BIN="$orca_bin" ORCA_RELEASE_STATE="$release_state" \
     ORCA_RELEASE_REPORT="$release_report" "$release_bin" --check \
     --root "$SCRIPTS_DIR/../.." --state "$release_state" --report "$release_report" 2>&1) || release_status=$?
+  python3 - "$release_report_base" "$release_report" <<'PY' || true
+import sys
+from pathlib import Path
+
+base, current = (Path(value) for value in sys.argv[1:])
+if not base.parent.is_dir():
+    raise SystemExit(0)
+prefix = base.name.removesuffix(".md") + "."
+reports = sorted(
+    (path for path in base.parent.iterdir() if path.is_file() and path.name.startswith(prefix) and path.suffix == ".md"),
+    key=lambda path: path.stat().st_mtime_ns,
+    reverse=True,
+)
+keep = {current}
+for path in reports:
+    if len(keep) >= 5:
+        break
+    keep.add(path)
+for path in reports:
+    if path not in keep:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+PY
   printf '%s\n' "$release_output"
   case "$release_status" in
     0) return 0 ;;

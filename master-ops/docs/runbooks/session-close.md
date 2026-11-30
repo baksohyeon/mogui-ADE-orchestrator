@@ -6,10 +6,10 @@ summary: closes a master session after saving mechanical memory views
 # Session close
 
 Before closing a master session, run the mechanical memory save from the
-operations repository root:
+workspace root:
 
 ```bash
-{{RUNTIME_ROOT}}/scripts/memory-curate --apply
+{{OPS_REPO}}/scripts/memory-curate --apply --memory-dir "{{OPS_REPO}}/memory" --config "{{OPS_REPO}}/config/instance-runtime.json"
 ```
 
 The command regenerates the index, curator-owned bd pointers, and marked host
@@ -17,6 +17,10 @@ copies. It does not choose contradictions, retirements, or demotions. Run
 `--report <path>` separately when those owner decisions need review, and keep
 the report with the session's acceptance evidence.
 
-If the command exits 2, do not describe the save as clean. Record the
-unmeasurable input and resolve the path or bd availability before the next
-session-close attempt.
+Exit 0 means the post-apply check is clean. Exit 1 means violations remain,
+such as unresolved links, invalid front matter, or a same-name Beads memory
+the curator will not overwrite; record each listed violation and do not
+describe the save as clean. Exit 2 means an input could not be measured, such
+as a bad path, unavailable bd, or a curation lock held by another process;
+record the unmeasurable input and resolve it, or wait for the lock, before the
+next session-close attempt.

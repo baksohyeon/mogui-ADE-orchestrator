@@ -102,6 +102,7 @@
     "scripts/measure",
     "scripts/measure-product-path-guard.sh",
     "scripts/memory-curate",
+    "scripts/fixtures/fake_bd.py",
     "scripts/memory-link-check",
     "scripts/merge-ready",
     "scripts/mogui_errors.py",

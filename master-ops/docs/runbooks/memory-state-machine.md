@@ -5,13 +5,14 @@ summary: states, invariants and transitions for Git-backed memory curation
 
 # Memory state machine
 
+All `memory/...` paths in this runbook are relative to `{{OPS_REPO}}`.
+
 ### Entities
 
 A **memory item**: one fact or rule, one body file `memory/<name>.md` with front matter
 (`name`, `description`, `type: user|feedback|project|reference`, `tier: L0|L1|L2`, `status: active|superseded`,
 `superseded_by` and `superseded_on` when superseded, `updated: YYYY-MM-DD`, `source`: the owner quote with its date,
-or the incident or measurement the item came from). Superseding instead of deleting and citing a source follow
-Zep / Mem0 invalidation and Generative Agents / Copilot citations (research conclusion 002).
+or the incident or measurement the item came from). Superseding instead of deleting preserves the source record.
 **Derived views**: `memory/MEMORY.md` (index), the bd pointer `bd remember --key <name>` (L0 and L1 only), and the host
 copy (for Claude Code: the auto-memory directory, pointer files plus index).
 
@@ -32,8 +33,9 @@ copy (for Claude Code: the auto-memory directory, pointer files plus index).
 - I1 every active item has exactly one body in Git, and the body's `name` equals its file stem.
 - I2 every derived view is reproducible from the bodies: regenerating it yields byte-identical output.
 - I3 an index line is a pointer: link, title and a one-line hook, at most one line, no state paragraphs.
-- I4 the always-loaded set fits every host's limit: index within 200 lines and 25 KB; bd block within the
-  installation's cap (default 15 entries, 12 KB). L2 items are on-demand only and have no bd pointer.
+- I4 the always-loaded set fits every host's limit: the Git and marked host indexes each stay within 200 lines and
+  25 KB; the bd block stays within the installation's configured cap (default 15 entries, 12 KB). L2 items are
+  on-demand only and have no bd pointer.
 - I5 session state is not memory: an item whose content is execution state (active tracks, in-flight PRs) with
   `updated` older than the installation's staleness window is flagged; the tracker holds execution state.
 - I6 no orphan views (S5 unreachable after a curator run).
@@ -49,7 +51,7 @@ copy (for Claude Code: the auto-memory directory, pointer files plus index).
 | S2 | body edited | master or owner | S3 | none; detected at next check |
 | S2, S3 | supersede (set `status`, `superseded_by`) | master | S4 | `superseded_by` must name an active item (else check fails) |
 | any | derived view edited by hand | anyone | S3 or S5 | detected at next check; `--apply` overwrites from bodies |
-| S5 | `curate --apply` | curator | removed | bd key deleted only if its value carries the curator's ownership marker (see below); otherwise reported |
+| S5 | `curate --apply` | curator | removed | bd key deleted only if it is listed in the curator ownership registry `memory-curator.keys`; otherwise reported |
 | S2 | contradiction suspected | curator check | S6 report | never auto-changed; listed for the master with both bodies quoted |
 | S6 | master or owner resolves | master | S2 or S4 | by editing bodies |
 
@@ -57,18 +59,27 @@ copy (for Claude Code: the auto-memory directory, pointer files plus index).
 
 | ID | Bad state or transition | Evidence | Retry / concurrency angle |
 |---|---|---|---|
-| B1 | index over host cap, tail silently dropped | Dionz 2026-11-29: 24,258 vs 22,000 bytes | rerun after partial apply must converge |
-| B2 | Git mirror missing items the host copy has | Dionz 2026-11-29: 6 lines missing | apply after an interrupted write |
+| B1 | index over host cap, tail silently dropped | historical measurement 2026-11-29: 24,258 bytes against a historical 22,000-byte host cap | rerun after partial apply must converge |
+| B2 | Git mirror missing items the host copy has | historical measurement 2026-11-29: 6 lines missing | apply after an interrupted write |
 | B3 | session state living in memory and injected every boot | this seat: `active-tracks-20260803` in `bd prime` on 2026-11-30 | none |
 | B4 | bd over budget, audit only, nobody prunes | this seat: 37 keys, 32,174 bytes vs 15 / 12 KB | none |
-| B5 | contradiction between a memory and the charter | Dionz audit 2026-11-25: `low-risk-maintenance-autonomy.md` vs charter §3 | none |
+| B5 | contradiction between a memory and the charter | historical audit 2026-11-25: `low-risk-maintenance-autonomy.md` vs charter §3 | none |
 | B6 | two sessions curate at once (succession overlap; Gen 2 measured two processes on one session) | Gen 2 lineage 2026-08-04 | lock required; second run must wait or refuse, never interleave bd writes |
-| B7 | curator deletes a bd key it did not create (an owner's manual `bd remember`) | design risk | ownership marker required |
+| B7 | curator deletes a bd key it did not create (an owner's manual `bd remember`) | design risk | ownership registry required |
 | B8 | apply interrupted between Git write and bd write | design risk | apply is ordered so a rerun repairs it: bodies are never written by apply; views are recomputed |
 
 ## Operation
 
-`scripts/memory-curate` is the implementation of this state machine. `--check` is read-only, `--apply`
+`{{OPS_REPO}}/scripts/memory-curate` is the implementation of this state machine. `--check` is read-only, `--apply`
 performs mechanical repair under a non-blocking lock, and `--report` produces owner-review proposals without changing
 body meaning. `--apply-proposal` requires the owner's answer and date; `--migrate --dry-run` previews adoption from a
 host copy or Beads values without writing either source.
+
+## Ownership and limits
+
+The curator owns bd keys listed in the `memory-curator.keys` Beads kv entry.
+The curator writes that JSON array before the first `bd remember` during an
+apply and prunes it after obsolete owned keys are removed. The marker line
+`<!-- memory-curate: generated -->` identifies host files that the curator
+may rewrite or remove. `MAX_INDEX_LINES` is 200 and `MAX_INDEX_BYTES` is
+25,000; both constants apply to the Git index and the marked host index.

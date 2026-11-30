@@ -44,6 +44,9 @@ def test_migrate_imports_host_and_bd_only_items(tmp_path: Path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert (memory / "host-rule.md").is_file()
     assert (memory / "bd-only.md").is_file()
+    assert "Host rule" in (memory / "host-rule.md").read_text(encoding="utf-8")
+    assert "A Beads rule" in (memory / "bd-only.md").read_text(encoding="utf-8")
+    assert "migrated_from: \"bd:bd-only\"" in (memory / "bd-only.md").read_text(encoding="utf-8")
     assert "migrated_from: \"host:host-rule.md\"" in (memory / "host-rule.md").read_text(encoding="utf-8")
     state = json.loads((tmp_path / "bd-state.json").read_text(encoding="utf-8"))
     assert "bd-only" in json.loads(state["kv"]["memory-curator.keys"])
@@ -60,6 +63,57 @@ def test_name_collision_host_vs_bd_keeps_both_with_suffix_and_reports(tmp_path: 
     assert "collision" in result.stdout
     assert (memory / "same.md").is_file()
     assert (memory / "same-bd.md").is_file()
+    assert "Host version" in (memory / "same.md").read_text(encoding="utf-8")
+    assert "Beads version" in (memory / "same-bd.md").read_text(encoding="utf-8")
+
+
+def test_name_collision_loops_for_three_non_ascii_host_stems(tmp_path: Path):
+    host = tmp_path / "host"
+    host.mkdir()
+    for name, text in (("가", "first"), ("나", "second"), ("다", "third")):
+        (host / f"{name}.md").write_text(text + "\n", encoding="utf-8")
+    set_state(tmp_path, {})
+    memory = tmp_path / "memory"
+    result = run_curate(tmp_path, "--migrate", "--from-host", str(host), "--memory-dir", str(memory))
+    assert result.returncode == 0, result.stdout + result.stderr
+    names = sorted(path.name for path in memory.glob("*.md") if path.name != "MEMORY.md")
+    assert names == ["migrated-memory-host-2.md", "migrated-memory-host.md", "migrated-memory.md"]
+    assert {path.read_text(encoding="utf-8").splitlines()[-1] for path in memory.glob("*.md") if path.name != "MEMORY.md"} == {"first", "second", "third"}
+
+
+def test_migrate_rerun_preserves_existing_body_and_ownership(tmp_path: Path):
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / "one.md").write_text("Original\n", encoding="utf-8")
+    set_state(tmp_path, {"bd-only": "[L1] Imported"})
+    memory = tmp_path / "memory"
+    first = run_curate(tmp_path, "--migrate", "--from-host", str(host), "--memory-dir", str(memory))
+    assert first.returncode == 0
+    original = (memory / "one.md").read_text(encoding="utf-8")
+    (memory / "one.md").write_text(original.replace("Original", "Owner edit"), encoding="utf-8")
+    second = run_curate(tmp_path, "--migrate", "--from-host", str(host), "--memory-dir", str(memory))
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert "Owner edit" in (memory / "one.md").read_text(encoding="utf-8")
+    assert not list(memory.glob("*-bd*.md"))
+    state = json.loads((tmp_path / "bd-state.json").read_text(encoding="utf-8"))
+    assert json.loads(state["kv"]["memory-curator.keys"]) == ["bd-only", "one"]
+
+
+def test_partial_front_matter_migration_keeps_description_type_and_body(tmp_path: Path):
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / "partial.md").write_text(
+        "---\nname: partial\ndescription: Kept description\ntype: project\n---\nBody after front matter\n",
+        encoding="utf-8",
+    )
+    set_state(tmp_path, {})
+    memory = tmp_path / "memory"
+    result = run_curate(tmp_path, "--migrate", "--from-host", str(host), "--memory-dir", str(memory))
+    assert result.returncode == 0, result.stdout + result.stderr
+    text = (memory / "partial.md").read_text(encoding="utf-8")
+    assert 'description: "Kept description"' in text
+    assert 'type: "project"' in text
+    assert text.endswith("Body after front matter\n")
 
 
 def test_migrate_then_check_has_no_i1_i6_violations(tmp_path: Path):

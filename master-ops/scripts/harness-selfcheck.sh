@@ -16,14 +16,14 @@
 # graded INFO never changes the exit code; the boot is correct without it.
 set -e
 
-WORKSPACE_ROOT="{{WORKSPACE_ROOT}}"
-OPS_REPO="{{OPS_REPO}}"
+if [ -z "${WORKSPACE_ROOT:-}" ]; then WORKSPACE_ROOT="{{WORKSPACE_ROOT}}"; fi
+if [ -z "${OPS_REPO:-}" ]; then OPS_REPO="{{OPS_REPO}}"; fi
 # Anchor every repo-relative path on this script's own location, not on the
 # invoking cwd. The boot card runs some commands from the workspace root and
 # this one used to demand the ops repo, so no single directory satisfied the
 # card end to end and a successor following it in order hit a false failure.
 # The seat verdict still comes from ORCA_WORKSPACE_ID, never from $PWD.
-OPS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+OPS_DIR="${OPS_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 SETTINGS_FILE="$WORKSPACE_ROOT/.claude/settings.json"
 SKILLS_DISCOVERY_PATH="$WORKSPACE_ROOT/.claude/skills"
 HOOKS_REPO_DIR="$OPS_DIR/scripts/hooks"
@@ -489,18 +489,20 @@ MEMORY_DIR="${MEMORY_DIR:-$OPS_DIR/memory}"
 MEMORY_CURATE="$OPS_DIR/scripts/memory-curate"
 if [ ! -d "$MEMORY_DIR" ]; then
   echo "Memory: not migrated (INFO)"
+  informational_warnings=$((informational_warnings + 1))
 elif [ ! -x "$MEMORY_CURATE" ]; then
   echo "BLOCK: Memory: curator missing or not executable"
   blocking_warnings=$((blocking_warnings + 1))
 else
   memory_rc=0
-  memory_output=$("$MEMORY_CURATE" --check --memory-dir "$MEMORY_DIR" 2>&1) || memory_rc=$?
+  memory_output=$("$MEMORY_CURATE" --check --memory-dir "$MEMORY_DIR" --config "$OPS_DIR/config/instance-runtime.json" 2>&1) || memory_rc=$?
   printf '%s\n' "$memory_output"
   if [ "$memory_rc" -eq 2 ]; then
     echo "BLOCK: Memory: curator could not measure its input"
     blocking_warnings=$((blocking_warnings + 1))
   elif [ "$memory_rc" -eq 1 ]; then
     echo "Memory: WARN curator found invariant drift; boot continues for owner review"
+    informational_warnings=$((informational_warnings + 1))
   elif [ "$memory_rc" -eq 0 ]; then
     echo "Memory: clean"
   else

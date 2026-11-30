@@ -31,6 +31,16 @@ def test_apply_regenerates_index_and_bd_values(tmp_path: Path):
     assert "cold" not in state["kv"]["memory-curator.keys"]
 
 
+def test_l1_pointer_flattens_multiline_description(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    path = body(memory, "pointer", tier="L1")
+    path.write_text(path.read_text(encoding="utf-8").replace("description: pointer description\n", "description: |\n  first line\n  second line\n"), encoding="utf-8")
+    result = run_curate(tmp_path, "--apply", "--memory-dir", str(memory), "--host-dir", str(tmp_path / "host"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert read_state(tmp_path)["memories"]["pointer"] == "[L1] first line second line (memory/pointer.md)"
+
+
 def test_apply_twice_second_run_changes_nothing(tmp_path: Path):
     memory = tmp_path / "memory"
     memory.mkdir()
@@ -54,16 +64,28 @@ def test_concurrent_apply_one_proceeds(tmp_path: Path):
     body(memory, "one")
     state = tmp_path / "bd-state.json"
     env = os.environ.copy()
-    env.update({"FAKE_BD_STATE": str(state), "BD_BIN": str(FAKE_BD), "MEMORY_CURATE_HOLD": "0.8"})
+    ready = tmp_path / "curation-ready"
+    env.update({
+        "FAKE_BD_STATE": str(state),
+        "BD_BIN": str(FAKE_BD),
+        "MEMORY_CURATE_HOLD": "0.8",
+        "MEMORY_CURATE_READY_FILE": str(ready),
+    })
     state.write_text(json.dumps({"memories": {}, "kv": {}, "audit": {}}), encoding="utf-8")
-    command = [*CURATE_COMMAND, "--apply", "--memory-dir", str(memory)]
+    command = [*CURATE_COMMAND, "--apply", "--memory-dir", str(memory), "--host-dir", str(tmp_path / "host")]
     first = subprocess.Popen(command, cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    time.sleep(0.15)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and not ready.exists():
+        time.sleep(0.02)
+    assert ready.exists(), "first curator did not report lock acquisition"
     second = subprocess.run(command, cwd=ROOT, env=env, text=True, capture_output=True, check=False)
+    third = subprocess.run(command, cwd=ROOT, env=env, text=True, capture_output=True, check=False)
     first_out, first_err = first.communicate(timeout=5)
     assert first.returncode == 0, first_out + first_err
     assert second.returncode == 2
+    assert third.returncode == 2
     assert "lock" in second.stderr.lower()
+    assert "pid" in third.stderr.lower()
     assert (memory / "MEMORY.md").is_file()
 
 
@@ -77,7 +99,7 @@ def test_interrupt_between_bd_and_index_converges(tmp_path: Path):
     state.write_text(json.dumps({"memories": {}, "kv": {}, "audit": {}}), encoding="utf-8")
     env.update({"FAKE_BD_STATE": str(state), "BD_BIN": str(FAKE_BD)})
     interrupted = subprocess.run(
-        [*CURATE_COMMAND, "--apply", "--memory-dir", str(memory)],
+        [*CURATE_COMMAND, "--apply", "--memory-dir", str(memory), "--host-dir", str(tmp_path / "host")],
         cwd=ROOT,
         env=env,
         text=True,
@@ -88,7 +110,7 @@ def test_interrupt_between_bd_and_index_converges(tmp_path: Path):
     assert not (memory / "MEMORY.md").exists()
     env.pop("MEMORY_CURATE_FAIL_AFTER_BD")
     recovered = subprocess.run(
-        [*CURATE_COMMAND, "--apply", "--memory-dir", str(memory)],
+        [*CURATE_COMMAND, "--apply", "--memory-dir", str(memory), "--host-dir", str(tmp_path / "host")],
         cwd=ROOT,
         env=env,
         text=True,
@@ -97,6 +119,21 @@ def test_interrupt_between_bd_and_index_converges(tmp_path: Path):
     )
     assert recovered.returncode == 0, recovered.stdout + recovered.stderr
     assert (memory / "MEMORY.md").is_file()
+
+
+def test_interrupted_after_ownership_claim_converges(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    body(memory, "one", tier="L0", text="first")
+    env = {"MEMORY_CURATE_FAIL_AFTER_CLAIM": "1"}
+    interrupted = run_curate(tmp_path, "--apply", "--memory-dir", str(memory), extra_env=env)
+    assert interrupted.returncode == 1
+    state = read_state(tmp_path)
+    assert json.loads(state["kv"]["memory-curator.keys"]) == ["one"]
+    assert state["memories"] == {}
+    recovered = run_curate(tmp_path, "--apply", "--memory-dir", str(memory), "--host-dir", str(tmp_path / "host"))
+    assert recovered.returncode == 0, recovered.stdout + recovered.stderr
+    assert read_state(tmp_path)["memories"]["one"] == "[L0] first"
 
 
 def test_unmarked_host_file_survives_and_is_reported(tmp_path: Path):
@@ -120,7 +157,7 @@ def test_unowned_bd_key_with_same_name_not_overwritten(tmp_path: Path):
     (tmp_path / "bd-state.json").write_text(
         json.dumps({"memories": {"one": "manual value"}, "kv": {}, "audit": {}}), encoding="utf-8"
     )
-    result = run_curate(tmp_path, "--apply", "--memory-dir", str(memory))
+    result = run_curate(tmp_path, "--apply", "--memory-dir", str(memory), "--host-dir", str(tmp_path / "host"))
     assert result.returncode == 1
     assert read_state(tmp_path)["memories"]["one"] == "manual value"
     assert "unowned" in result.stdout
@@ -142,8 +179,11 @@ def test_superseded_item_has_no_bd_value(tmp_path: Path):
     memory.mkdir()
     body(memory, "current", tier="L1")
     old = body(memory, "old", tier="L0", status="superseded")
-    old.write_text(old.read_text(encoding="utf-8").replace("superseded_by: \n", "superseded_by: current\n"), encoding="utf-8")
-    result = run_curate(tmp_path, "--apply", "--memory-dir", str(memory))
+    old.write_text(
+        old.read_text(encoding="utf-8").replace("superseded_by: \n", "superseded_by: current\n").replace("superseded_on: \n", "superseded_on: 2026-11-30\n"),
+        encoding="utf-8",
+    )
+    result = run_curate(tmp_path, "--apply", "--memory-dir", str(memory), "--host-dir", str(tmp_path / "host"))
     assert result.returncode == 0, result.stdout + result.stderr
     assert "old" not in read_state(tmp_path)["memories"]
     assert "old" in (tmp_path / "memory/MEMORY.md").read_text(encoding="utf-8")

@@ -63,8 +63,12 @@ def main(argv: list[str]) -> int:
     if command == "kv" and len(argv) >= 2:
         subcommand = argv[1]
         if subcommand == "get" and len(argv) >= 3:
+            if os.environ.get("FAKE_BD_KV_ERROR"):
+                print("kv store unavailable", file=sys.stderr)
+                return 1
             value = state.setdefault("kv", {}).get(argv[2])
             if value is None:
+                print("kv key not found", file=sys.stderr)
                 return 1
             print(value, end="")
             return 0
@@ -72,6 +76,11 @@ def main(argv: list[str]) -> int:
             state.setdefault("kv", {})[argv[2]] = " ".join(argv[3:])
             save(state)
             return 0
+    if command == "config" and len(argv) >= 3 and argv[1] == "get":
+        config = state.get("config", {})
+        defaults = {"prime.max-memories": "15", "prime.max-memory-chars": "12000"}
+        print(config.get(argv[2], defaults.get(argv[2], "")))
+        return 0
     if command == "rules" and len(argv) >= 2 and argv[1] == "audit":
         print(json.dumps(state.get("audit", {}), ensure_ascii=False))
         return 0

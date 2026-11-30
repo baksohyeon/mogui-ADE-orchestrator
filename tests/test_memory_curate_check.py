@@ -15,13 +15,20 @@ FAKE_BD = ROOT / "tests/fixtures/fake_bd.py"
 CURATE_COMMAND = [sys.executable, str(SCRIPT)]
 
 
-def run_curate(tmp_path: Path, *args: str, bd_bin: Path | None = None) -> subprocess.CompletedProcess[str]:
+def run_curate(
+    tmp_path: Path,
+    *args: str,
+    bd_bin: Path | None = None,
+    extra_env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     state = tmp_path / "bd-state.json"
     if not state.exists():
         state.write_text(json.dumps({"memories": {}, "kv": {}, "audit": {}}), encoding="utf-8")
     env["FAKE_BD_STATE"] = str(state)
     env["BD_BIN"] = str(bd_bin or FAKE_BD)
+    if extra_env:
+        env.update(extra_env)
     return subprocess.run(
         [*CURATE_COMMAND, *args],
         cwd=ROOT,
@@ -108,6 +115,16 @@ def test_i4_over_15_bd_entries_names_dropped_items(tmp_path: Path):
     assert "I4" in result.stdout and "item-15" in result.stdout
 
 
+def test_i4_index_line_limit_is_reported(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    body(memory, "one")
+    (memory / "MEMORY.md").write_text("\n".join(["# Memory index", *(["# filler"] * 200)]) + "\n", encoding="utf-8")
+    result = run_curate(tmp_path, "--check", "--memory-dir", str(memory))
+    assert result.returncode == 1
+    assert "I4" in result.stdout and "lines" in result.stdout
+
+
 def test_i5_stale_project_state_is_info(tmp_path: Path):
     memory = tmp_path / "memory"
     memory.mkdir()
@@ -137,6 +154,14 @@ def test_i7_masked_time_is_info(tmp_path: Path):
     assert "INFO" in result.stdout and "I7" in result.stdout
 
 
+def test_i7_exact_time_is_not_masked(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    body(memory, "exact-time", text="The event was at 13:30 KST.")
+    result = run_curate(tmp_path, "--check", "--memory-dir", str(memory))
+    assert "I7" not in result.stdout
+
+
 def test_i8_delegates_to_memory_link_check(tmp_path: Path):
     memory = tmp_path / "memory"
     memory.mkdir()
@@ -144,6 +169,16 @@ def test_i8_delegates_to_memory_link_check(tmp_path: Path):
     result = run_curate(tmp_path, "--check", "--memory-dir", str(memory))
     assert result.returncode == 1
     assert "I8" in result.stdout and "oen" in result.stdout
+
+
+def test_active_l1_body_requires_a_beads_pointer(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    body(memory, "one", tier="L1")
+    (memory / "MEMORY.md").write_text("# Memory index\n\n## Active\n\n- [one](one.md): one description\n", encoding="utf-8")
+    result = run_curate(tmp_path, "--check", "--memory-dir", str(memory))
+    assert result.returncode == 1
+    assert "I2" in result.stdout and "required Beads value is missing" in result.stdout
 
 
 def test_missing_dir_exits_2(tmp_path: Path):
@@ -161,6 +196,25 @@ def test_bd_absent_exits_2(tmp_path: Path):
     assert "bd" in result.stderr.lower()
 
 
+def test_bd_ownership_store_error_exits_before_apply(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    body(memory, "one", tier="L0")
+    result = run_curate(
+        tmp_path,
+        "--apply",
+        "--memory-dir",
+        str(memory),
+        "--host-dir",
+        str(tmp_path / "host"),
+        extra_env={"FAKE_BD_KV_ERROR": "1"},
+    )
+    assert result.returncode == 2
+    state = json.loads((tmp_path / "bd-state.json").read_text(encoding="utf-8"))
+    assert state["memories"] == {}
+    assert state["kv"] == {}
+
+
 def test_clean_fixture_exits_0(tmp_path: Path):
     memory = tmp_path / "memory"
     memory.mkdir()
@@ -169,6 +223,21 @@ def test_clean_fixture_exits_0(tmp_path: Path):
         "# Memory index\n\n## Active\n\n- [one](one.md): one description\n",
         encoding="utf-8",
     )
+    (tmp_path / "bd-state.json").write_text(
+        json.dumps({"memories": {"one": "[L1] one description (memory/one.md)"}, "kv": {"memory-curator.keys": '["one"]'}, "audit": {}}),
+        encoding="utf-8",
+    )
     result = run_curate(tmp_path, "--check", "--memory-dir", str(memory))
     assert result.returncode == 0
     assert "clean" in result.stdout.lower()
+
+
+def test_malformed_runtime_config_exits_2(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    body(memory, "one")
+    config = tmp_path / "config.json"
+    config.write_text("[]", encoding="utf-8")
+    result = run_curate(tmp_path, "--check", "--memory-dir", str(memory), "--config", str(config))
+    assert result.returncode == 2
+    assert "runtime config" in result.stderr.lower()

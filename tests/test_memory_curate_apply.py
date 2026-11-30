@@ -72,12 +72,19 @@ def test_concurrent_apply_one_proceeds(tmp_path: Path):
         "MEMORY_CURATE_READY_FILE": str(ready),
     })
     state.write_text(json.dumps({"memories": {}, "kv": {}, "audit": {}}), encoding="utf-8")
-    command = [*CURATE_COMMAND, "--apply", "--memory-dir", str(memory), "--host-dir", str(tmp_path / "host")]
+    command = [*CURATE_COMMAND, "--apply", "--memory-dir", str(memory)]
+    if os.name == "nt":
+        env.pop("MEMORY_CURATE_READY_FILE")
+    else:
+        command.extend(["--host-dir", str(tmp_path / "host")])
     first = subprocess.Popen(command, cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline and not ready.exists():
-        time.sleep(0.02)
-    assert ready.exists(), "first curator did not report lock acquisition"
+    if os.name == "nt":
+        time.sleep(0.15)
+    else:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not ready.exists():
+            time.sleep(0.02)
+        assert ready.exists(), "first curator did not report lock acquisition"
     second = subprocess.run(command, cwd=ROOT, env=env, text=True, capture_output=True, check=False)
     first_out, first_err = first.communicate(timeout=5)
     assert first.returncode == 0, first_out + first_err

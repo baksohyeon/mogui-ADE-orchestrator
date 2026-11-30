@@ -90,6 +90,16 @@ def test_linking_verb_before_retirement_notice_is_flagged() -> None:
     assert notice["called"] is True
 
 
+def test_verb_first_wrapped_retirement_notice_is_flagged() -> None:
+    docs = _module().scan_docs(
+        lambda _url: "<p>Retired: <code>orca terminal create</code></p>",
+        _calls("terminal create"),
+    )
+
+    notice = next(item for item in docs["notices"] if "terminal create" in item["commands"])
+    assert notice["called"] is True
+
+
 def test_called_retirement_marks_report_command_broken() -> None:
     module = _module()
     result = {

@@ -403,6 +403,17 @@ gate_supports_runbook_injection() {
 # terminal create. A measured break blocks only when the broken command is in
 # this wrapper's own call surface, while a break elsewhere stays visible and
 # lets the requested work proceed.
+release_wrapper_break_blocks() {
+  local release_report="$1"
+  local release_output="$2"
+  if { [ -f "$release_report" ] && grep -Eq '`(orchestration task-create|orchestration dispatch|orchestration dispatch-show|orchestration worker-show|terminal create|terminal list|terminal read|terminal wait)`: \*\*broken\*\*' "$release_report"; } || \
+    printf '%s\n' "$release_output" | grep -Eq 'broken commands:.*(orchestration task-create|orchestration dispatch|orchestration dispatch-show|orchestration worker-show|terminal create|terminal list|terminal read|terminal wait)'; then
+    echo "✗ Orca release check blocks dispatch because a command used by this wrapper is broken; report: $release_report" >&2
+    return 0
+  fi
+  return 1
+}
+
 orca_release_check_before_dispatch() {
   local release_bin="${ORCA_RELEASE_CHECK:-$SCRIPTS_DIR/orca-release-check}"
   local release_state="${ORCA_RELEASE_STATE:-$STATE_DIR/orca-release-state.json}"
@@ -486,9 +497,7 @@ PY
       return 0
       ;;
     2)
-      if { [ -f "$release_report" ] && grep -Eq '`(orchestration task-create|orchestration dispatch|orchestration dispatch-show|orchestration worker-show|terminal create|terminal list|terminal read|terminal wait)`: \*\*broken\*\*' "$release_report"; } || \
-        printf '%s\n' "$release_output" | grep -Eq 'broken commands:.*(orchestration task-create|orchestration dispatch|orchestration dispatch-show|orchestration worker-show|terminal create|terminal list|terminal read|terminal wait)'; then
-        echo "✗ Orca release check blocks dispatch because a command used by this wrapper is broken; report: $release_report" >&2
+      if release_wrapper_break_blocks "$release_report" "$release_output"; then
         rm -f -- "$release_report_guard"
         return 2
       fi
@@ -497,9 +506,7 @@ PY
       return 0
       ;;
     1)
-      if { [ -f "$release_report" ] && grep -Eq '`(orchestration task-create|orchestration dispatch|orchestration dispatch-show|orchestration worker-show|terminal create|terminal list|terminal read|terminal wait)`: \*\*broken\*\*' "$release_report"; } || \
-        printf '%s\n' "$release_output" | grep -Eq 'broken commands:.*(orchestration task-create|orchestration dispatch|orchestration dispatch-show|orchestration worker-show|terminal create|terminal list|terminal read|terminal wait)'; then
-        echo "✗ Orca release check blocks dispatch because a command used by this wrapper is broken; report: $release_report" >&2
+      if release_wrapper_break_blocks "$release_report" "$release_output"; then
         rm -f -- "$release_report_guard"
         return 2
       fi

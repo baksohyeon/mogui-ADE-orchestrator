@@ -265,7 +265,7 @@ def test_dispatch_report_backticks_block_dispatch_when_version_changed(tmp_path:
     dispatch = (Path(__file__).resolve().parents[1] / "master-ops" / "scripts" / "dispatch").read_text(
         encoding="utf-8"
     )
-    start = dispatch.index("orca_release_check_before_dispatch() {")
+    start = dispatch.index("release_wrapper_break_blocks() {")
     end = dispatch.index("\n}\n\n# Keep stdout and stderr separate", start) + 2
     release_function = dispatch[start:end]
 
@@ -282,9 +282,13 @@ def test_dispatch_report_backticks_block_dispatch_when_version_changed(tmp_path:
     release.write_text(
         "#!/bin/bash\n"
         "echo called >> \"$RELEASE_LOG\"\n"
+        "if [ -n \"${FORCE_UNMEASURABLE:-}\" ]; then "
+        "if [ -n \"${FORCE_EXIT2_BROKEN:-}\" ]; then "
+        "printf '%s\\n' '- `terminal create`: **broken**' > \"$ORCA_RELEASE_REPORT\"; "
+        "else printf '%s\\n' 'Orca release: R5 (0 changed, 0 broken)' > \"$ORCA_RELEASE_REPORT\"; fi; "
+        "exit 2; fi\n"
         "printf '%s\\n' '- `terminal create`: **broken**' > \"$ORCA_RELEASE_REPORT\"\n"
         "echo 'Orca release: R3 (1 changed, 1 broken)'\n"
-        "if [ -n \"${FORCE_UNMEASURABLE:-}\" ]; then exit 2; fi\n"
         "exit 1\n",
         encoding="utf-8",
     )
@@ -341,8 +345,13 @@ def test_dispatch_report_backticks_block_dispatch_when_version_changed(tmp_path:
 
     env["FORCE_UNMEASURABLE"] = "1"
     unmeasured = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, check=False)
-    assert unmeasured.returncode == 2
-    assert "blocks dispatch" in unmeasured.stderr
+    assert unmeasured.returncode == 0
+    assert "unmeasurable" in unmeasured.stdout
+
+    env["FORCE_EXIT2_BROKEN"] = "1"
+    broken_unmeasured = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, check=False)
+    assert broken_unmeasured.returncode == 2
+    assert "blocks dispatch" in broken_unmeasured.stderr
 
 
 @skip_windows_exec_surface
@@ -350,7 +359,7 @@ def test_dispatch_creates_report_parent_before_active_marker(tmp_path: Path) -> 
     dispatch = (Path(__file__).resolve().parents[1] / "master-ops" / "scripts" / "dispatch").read_text(
         encoding="utf-8"
     )
-    start = dispatch.index("orca_release_check_before_dispatch() {")
+    start = dispatch.index("release_wrapper_break_blocks() {")
     end = dispatch.index("\n}\n\n# Keep stdout and stderr separate", start) + 2
     release_function = dispatch[start:end]
 

@@ -154,6 +154,18 @@ def test_extracts_python_subprocess_literal_parts_around_dynamic_argument(tmp_pa
     assert calls == [{"command": "terminal read", "flags": ["--json"], "sites": ["scripts/a.py:2"]}]
 
 
+def test_ignores_python_subprocess_dynamic_second_command_word(tmp_path: Path) -> None:
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "a.py").write_text(
+        "import subprocess\n"
+        "subprocess.run([\"orca\", \"terminal\", command_name, \"--json\"], check=True)\n",
+        encoding="utf-8",
+    )
+
+    assert _module().extract_calls(tmp_path) == []
+
+
 def test_ignores_python_helpers_with_orca_argument_lists(tmp_path: Path) -> None:
     scripts = tmp_path / "scripts"
     scripts.mkdir()

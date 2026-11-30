@@ -98,7 +98,7 @@ This keeps the master able to answer four questions: what was dispatched, which 
 
 Steering is the human and policy layer that decides what the master may do.
 
-The operating rule is: Execution rule: classify first. G0 and G1: act, then report. G2 inside the contract you were dispatched with, or a standing delegation the owner gave: proceed; G2 outside it, G3, unknown class: approval first. Hard stops: other people's resources, resources reserved for someone else, secret values, team-surface posts. Classes: charter §3.
+Execution rule: classify first. Hard stops override every class: stop and ask the owner (other people's resources, reserved resources, secret values, team-surface posts). G0 and G1: act, then report. G2: a worker proceeds inside its dispatched contract; the master proceeds only on a written standing delegation it can point to, or an approval for that action. Otherwise, G3, unknown: approval first. Classes: charter §3.
 
 The core approval registry enforces that gated actions must match an approved proposal before execution. The role-state file keeps one active role and freezes the others until someone switches it.
 

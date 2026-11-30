@@ -11,3 +11,7 @@
   This also removes the one-line rule (`Execution rule: Proposal -> Approval ->
   Execution.`, or an installation's own `Execution rule:` line) that `main`
   injects today.
+- The short form now states that hard stops override every class and that a
+  worker's G2 action proceeds inside its dispatched contract while the master's
+  G2 action requires a written standing delegation it can point to or an
+  approval for that action.

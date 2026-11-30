@@ -27,7 +27,9 @@ def test_instruction_stacking_countermeasure_is_in_constitution_and_execution():
     assert "never license ignoring the owner's speech" in role
     assert "A hard stop overrides the class: do not act, even at G0; ask the owner." in execution
     assert "A team-surface post is a message to a shared channel other people read" in execution
-    assert "An `Execution rule:` line in the installation's role-state file replaces the class rule." in execution
+    assert "Where an installation has no `Execution rule:` line, the default class paragraph above applies." in execution
+    assert "An `Execution rule:` line in the installation's role-state file replaces that default class rule for that installation." in execution
+    assert "The line is read at session start together with the role-state file, not injected per turn." in execution
     assert "The hard-stop rule and its owner escalation still apply after that replacement." in execution
     assert "For actions not covered by a hard stop, ask only when the action is G3, when you cannot tell its class, or when a G2 action falls outside its contract or standing delegation." in execution
     assert "A worker's dispatched contract is the approval for its G2 action" in execution

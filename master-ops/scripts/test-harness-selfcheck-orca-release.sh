@@ -26,7 +26,7 @@ run_block() {
   local mode="$1" output status
   set +e
   output=$(MODE="$mode" HOME="$TMP/home" OPS_DIR="$OPS_DIR" STATE_DIR="$TMP/state" \
-    ORCA_RELEASE_CHECK="$OPS_DIR/scripts/orca-release-check" bash "$BLOCK" 2>&1)
+    ORCA_RELEASE_CHECK="$OPS_DIR/scripts/orca-release-check" bash -eu "$BLOCK" 2>&1)
   status=$?
   set -e
   [ "$status" -eq 0 ] || { echo "FAIL: release block exited $status for $mode" >&2; return 1; }

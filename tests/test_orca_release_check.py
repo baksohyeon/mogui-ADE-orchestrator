@@ -10,11 +10,14 @@ from multiprocessing import Process
 from pathlib import Path
 
 import pytest
+from windows_exec_surface import skip_windows_exec_surface
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RELEASE_CHECK = REPO_ROOT / "master-ops" / "scripts" / "orca-release-check"
 FAKE_ORCA = REPO_ROOT / "tests" / "fixtures" / "fake_orca.py"
+
+pytestmark = skip_windows_exec_surface
 
 
 def _module():
@@ -117,6 +120,23 @@ def test_changed_help_flag_removed_is_r3(tmp_path: Path) -> None:
     assert result["exit_code"] == 1
 
 
+def test_broken_new_command_is_r3(tmp_path: Path) -> None:
+    data = _base_fixture()
+    binary, fixture = _fixture(tmp_path, data)
+    os.environ["FAKE_ORCA_FIXTURE"] = str(fixture)
+    try:
+        result = _module().run_check(
+            str(binary),
+            _baseline(),
+            [*_calls(), {"command": "orchestration reply", "flags": [], "sites": ["dispatch:3"]}],
+        )
+    finally:
+        os.environ.pop("FAKE_ORCA_FIXTURE", None)
+
+    assert result["state"] == "R3"
+    assert result["commands"]["orchestration reply"] == "broken"
+
+
 def test_report_names_watched_command_that_is_no_longer_called(tmp_path: Path) -> None:
     data = _base_fixture()
     binary, fixture = _fixture(tmp_path, data)
@@ -165,6 +185,7 @@ def test_unreachable_orca_is_r5(tmp_path: Path) -> None:
 
 def _run_cli(tmp_path: Path, binary: Path, fixture: Path, baseline: Path, state: Path, *extra: str):
     env = dict(os.environ, ORCA_BIN=str(binary), FAKE_ORCA_FIXTURE=str(fixture))
+    env["ORCA_RELEASE_SKIP_DOCS"] = "1"
     return subprocess.run(
         [sys.executable, str(RELEASE_CHECK), "--check", "--root", str(tmp_path), "--baseline", str(baseline), "--state", str(state), *extra],
         cwd=REPO_ROOT,

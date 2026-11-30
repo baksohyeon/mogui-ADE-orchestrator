@@ -50,6 +50,7 @@ def _fake_orca(tmp_path: Path, *, unreachable: bool = False, name: str = "orca")
                 "version": "1.4.282",
                 "unreachable": unreachable,
                 "context": {"schemaVersion": 1, "commandCount": 0, "commands": []},
+                "help": {"orchestration send": "Usage: send"},
             }
         ),
         encoding="utf-8",
@@ -80,6 +81,28 @@ def test_retirement_of_uncalled_command_is_reported_not_breaking() -> None:
     assert not any(item["called"] for item in docs["notices"])
 
 
+def test_called_retirement_marks_report_command_broken() -> None:
+    module = _module()
+    result = {
+        "state": "R2",
+        "exit_code": 0,
+        "commands": {"orchestration run": "ok"},
+        "report_commands": {"orchestration run": "ok"},
+        "reasons": [],
+    }
+    docs = {
+        "state": "ok",
+        "reasons": [],
+        "notices": [{"called": True, "commands": ["orchestration run"]}],
+    }
+
+    result = module._apply_docs(result, docs)
+
+    assert result["state"] == "R3"
+    assert result["commands"]["orchestration run"] == "broken"
+    assert result["report_commands"]["orchestration run"] == "broken"
+
+
 def test_network_failure_marks_docs_r5_only(tmp_path: Path) -> None:
     module = _module()
 
@@ -98,6 +121,7 @@ def test_network_failure_marks_docs_r5_only(tmp_path: Path) -> None:
     assert result["state"] == "R2"
     assert result["exit_code"] == 0
     assert result["docs"]["state"] == "R5"
+    assert result["smoke"]["orchestration send"]["verdict"] == "ok"
 
     binary, fixture = _fake_orca(tmp_path, unreachable=True, name="orca-unreachable")
     os.environ["FAKE_ORCA_FIXTURE"] = str(fixture)

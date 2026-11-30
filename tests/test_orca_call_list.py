@@ -56,6 +56,18 @@ def test_ignores_comments_and_markdown(tmp_path: Path) -> None:
     assert _module().extract_calls(tmp_path) == []
 
 
+def test_does_not_treat_orca_prefixed_variable_as_a_command(tmp_path: Path) -> None:
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "a.sh").write_text(
+        "#!/usr/bin/env bash\n"
+        "orca_status_json=$(printf '{}')\n",
+        encoding="utf-8",
+    )
+
+    assert _module().extract_calls(tmp_path) == []
+
+
 def test_cli_prints_json(tmp_path: Path, capsys) -> None:
     scripts = tmp_path / "scripts"
     scripts.mkdir()

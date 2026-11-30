@@ -417,13 +417,15 @@ try:
     data = json.load(open(sys.argv[1], encoding="utf-8"))
     print(data.get("version") or "")
     print(data.get("state") or "")
+    print(data.get("checkerVersion") or "")
 except Exception:
+    print("")
     print("")
     print("")
 PY
     ) || cached=""
-    current=$("$orca_bin" --version 2>/dev/null | sed -n '1p' || true)
-    if [ -n "$current" ] && [ "$current" = "$(printf '%s\n' "$cached" | sed -n '1p')" ]; then
+    current=$("$orca_bin" status --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("result", {}).get("runtime", {}).get("appVersion", ""))' 2>/dev/null || true)
+    if [ -n "$current" ] && [ "$current" = "$(printf '%s\n' "$cached" | sed -n '1p')" ] && [ "$(printf '%s\n' "$cached" | sed -n '3p')" = "2" ]; then
       case "$(printf '%s\n' "$cached" | sed -n '2p')" in
         R0|R2)
           echo "Orca release: cached $(printf '%s\n' "$cached" | sed -n '2p') ($current)"
@@ -446,7 +448,7 @@ PY
       return 0
       ;;
     1)
-      if [ -f "$release_report" ] && grep -Eq '\`(status|agent-context|orchestration task-create|orchestration task-update|orchestration dispatch|orchestration dispatch-show|orchestration worker-show|terminal create|terminal list|terminal read|terminal wait)\`: \*\*broken\*\*' "$release_report"; then
+      if [ -f "$release_report" ] && grep -Eq '\`(orchestration task-create|orchestration dispatch|orchestration dispatch-show|orchestration worker-show|terminal create|terminal list|terminal read|terminal wait)\`: \*\*broken\*\*' "$release_report"; then
         echo "✗ Orca release check blocks dispatch because a command used by this wrapper is broken; report: $release_report" >&2
         return 2
       fi

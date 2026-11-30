@@ -7,7 +7,7 @@ summary: compares the Orca CLI surface and command smoke with its stored baselin
 
 ## What This Checks
 
-`scripts/orca-release-check` measures the Orca CLI surface this master depends on, comparing current state against a stored baseline and smoking the commands the harness calls. The legacy fingerprint helper remains available for focused surface diagnostics. The release check monitors:
+`scripts/orca-release-check` measures the Orca CLI surface this master depends on, comparing current state against a stored baseline and smoking the union of current harness calls and changed watched commands. The legacy fingerprint helper remains available for focused surface diagnostics. The release check monitors:
 
 - `appVersion` from `orca status --json`
 - `schemaVersion` and `commandCount` from `orca agent-context --json`
@@ -28,7 +28,7 @@ The watched commands are the surfaces called by master scripts and runbooks: `st
 When the release check reports R3:
 
 1. Read the report to identify the changed version, surface digest, broken smoke, or docs notice.
-2. For each broken command, run `orca <command> --help` and the read-only JSON smoke used by the report.
+2. For each broken command or command named by a docs notice, run `orca <command> --help`; run the JSON smoke only for commands the report classifies as read-only.
 3. Update scripts or runbooks that depended on the old shape and keep the report with the change record.
 4. Open the template issue and draft the fix-worker contract before dispatching the worker.
 5. Refresh the baseline only after a new R2 report.
@@ -47,11 +47,11 @@ The check does not print the unchanged line on exit 2, so a green-looking pass d
 
 ## Raising minimumAppVersion
 
-To raise `minimumAppVersion`, measure every watched command on the candidate Orca build, edit `scripts/orca-surface-baseline.json`, run `scripts/orca-surface-check.sh .`, and add a dated entry to this runbook's Baseline Refresh Log. The log entry must record the new minimum, the app version that produced the baseline, and the watched-command count. Update the preflight and documentation evidence in the same change, and restamp existing installations so they receive the new gate.
+To raise `minimumAppVersion`, measure every watched command on the candidate Orca build, edit `scripts/orca-surface-baseline.json`, run `scripts/orca-release-check --check --refresh-baseline`, and add a dated entry to this runbook's Baseline Refresh Log. The log entry must record the new minimum, the app version that produced the baseline, and the watched-command count. Update the preflight and documentation evidence in the same change, and restamp existing installations so they receive the new gate.
 
 ## Integration with Dispatch and Runbooks
 
-This check is run at instance-harness boot and before dispatch to detect Orca upgrades or mid-session surface changes before they break a script mid-call. The state-machine runbook defines the response to R0 through R5.
+This check is run at instance-harness boot and before dispatch to detect Orca upgrades or mid-session surface changes before they break a script mid-call. An unmeasurable R5 result is reported and dispatch retries at the next trigger. The state-machine runbook defines the response to the emitted R0, R2, R3, and R5 results.
 
 ## Baseline Refresh Log
 

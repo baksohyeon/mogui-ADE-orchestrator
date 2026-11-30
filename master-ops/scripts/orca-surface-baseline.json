@@ -434,7 +434,7 @@
     },
     "orchestration check": {
       "fields": [],
-      "reason": "help flags present",
+      "reason": "help flags and JSON fields present",
       "verdict": "ok"
     },
     "orchestration dispatch": {
@@ -533,7 +533,7 @@
       "verdict": "ok"
     }
   },
-  "verifiedAt": "2026-11-30T03:23:07Z",
+  "verifiedAt": "2026-11-30T03:51:18Z",
   "watchedCommands": [
     "agent-context",
     "orchestration check",

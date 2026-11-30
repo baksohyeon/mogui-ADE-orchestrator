@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import fcntl
 import hashlib
 import importlib.util
 import json
@@ -20,11 +19,22 @@ from pathlib import Path
 from typing import Any
 from importlib.machinery import SourceFileLoader
 
+try:
+    import fcntl
+except ImportError:  # Windows uses msvcrt for the adjacent state lock.
+    fcntl = None
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
+import time
+
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parents[1]
 DEFAULT_BASELINE = SCRIPT_DIR / "orca-surface-baseline.json"
 DEFAULT_STATE = Path.home() / ".mogui" / "orca-release-state.json"
+CHECKER_VERSION = "2"
 READ_ONLY_NAMES = {"status", "agent-context"}
 READ_ONLY_SUFFIXES = (" list", " show", " current")
 DOC_URLS = (
@@ -83,11 +93,14 @@ def _json_call(orca_bin: str, args: list[str]) -> Any:
 
 
 def _version(orca_bin: str) -> str:
-    output = _run(orca_bin, ["--version"])
-    for line in output.splitlines():
-        if line.strip():
-            return line.strip()
-    raise MeasurementError("orca --version returned no version")
+    payload = _json_call(orca_bin, ["status", "--json"])
+    try:
+        version = payload["result"]["runtime"]["appVersion"]
+    except (KeyError, TypeError) as exc:
+        raise MeasurementError("orca status --json did not return result.runtime.appVersion") from exc
+    if not isinstance(version, str) or not version.strip():
+        raise MeasurementError("orca status --json returned an empty appVersion")
+    return version.strip()
 
 
 def _command_digest(command: dict[str, Any]) -> str:
@@ -125,18 +138,23 @@ def _smoke_fields(baseline: dict[str, Any], call: dict[str, Any]) -> list[str]:
     return sorted(set(str(field) for field in [*fields, *call.get("fields", [])]))
 
 
-def _is_read_only(command: str) -> bool:
-    return command in READ_ONLY_NAMES or command.endswith(READ_ONLY_SUFFIXES) or command.endswith(" check --peek")
+def _is_read_only(command: str, call: dict[str, Any]) -> bool:
+    return (
+        command in READ_ONLY_NAMES
+        or command.endswith(READ_ONLY_SUFFIXES)
+        or "--peek" in call.get("flags", [])
+    )
 
 
 def _help_has_flag(help_text: str, flag: str) -> bool:
     normalized = flag if flag.startswith("--") else f"--{flag}"
-    return normalized in help_text.split() or normalized in help_text
+    return bool(re.search(rf"(?<![A-Za-z0-9_-]){re.escape(normalized)}(?![A-Za-z0-9_-])", help_text))
 
 
 def _smoke_command(orca_bin: str, call: dict[str, Any], baseline: dict[str, Any]) -> tuple[str, str, list[str]]:
     name = str(call["command"])
     args = name.split()
+    smoke_args = ["--peek"] if "--peek" in call.get("flags", []) else []
     try:
         help_text = _run(orca_bin, [*args, "--help"])
     except MeasurementError as exc:
@@ -146,11 +164,11 @@ def _smoke_command(orca_bin: str, call: dict[str, Any], baseline: dict[str, Any]
     fields = _smoke_fields(baseline, call)
     if missing_flags:
         return "broken", f"help is missing flags: {', '.join(sorted(missing_flags))}", fields
-    if not _is_read_only(name):
+    if not _is_read_only(name, call):
         return "ok", "help flags present", fields
 
     try:
-        payload = _json_call(orca_bin, [*args, "--json"])
+        payload = _json_call(orca_bin, [*args, *smoke_args, "--json"])
     except MeasurementError as exc:
         return "broken", str(exc), fields
     missing_fields = [field for field in fields if not _field_present(payload, field)]
@@ -232,6 +250,14 @@ def _apply_docs(result: dict, docs: dict | None) -> dict:
         result["state"] = "R3"
         result["exit_code"] = 1
         for notice in called_notices:
+            for command in notice.get("commands", []):
+                canonical = str(command)
+                if canonical not in result.get("commands", {}):
+                    canonical = canonical.removeprefix("orca ")
+                if canonical in result.get("commands", {}):
+                    result["commands"][canonical] = "broken"
+                if canonical in result.get("report_commands", {}):
+                    result["report_commands"][canonical] = "broken"
             result.setdefault("reasons", []).append(
                 "docs notice names called command(s): " + ", ".join(notice.get("commands", []))
             )
@@ -340,7 +366,9 @@ def run_check(orca_bin: str, baseline: dict, calls: list[dict], docs: dict | Non
     for call in _smoke_targets(calls, set(changed_digests)):
         name = str(call["command"])
         verdict, reason, fields = _smoke_command(orca_bin, call, baseline)
-        if name not in watched:
+        if verdict == "broken":
+            commands[name] = "broken"
+        elif name not in watched:
             commands[name] = "new"
         else:
             commands[name] = verdict
@@ -440,7 +468,20 @@ def _render_report(result: dict[str, Any]) -> str:
 def _locked(path: Path):
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = path.open("a+", encoding="utf-8")
-    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    if fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    elif msvcrt is not None:
+        handle.seek(0, 2)
+        if handle.tell() == 0:
+            handle.write("0")
+            handle.flush()
+        handle.seek(0)
+        while True:
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                break
+            except OSError:
+                time.sleep(0.1)
     return handle
 
 
@@ -478,6 +519,7 @@ def main(argv: list[str] | None = None) -> int:
         state = {
             "version": result.get("version"),
             "state": result["state"],
+            "checkerVersion": CHECKER_VERSION,
             "checkedAt": _now(),
         }
         _write_json_atomic(state_path, state)

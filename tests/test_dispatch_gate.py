@@ -260,6 +260,7 @@ def test_empty_tier_override_is_invalid(tmp_path: Path) -> None:
     assert decision.reason == ReasonCode.INVALID_REQUEST
 
 
+@skip_windows_exec_surface
 def test_dispatch_runs_release_check_when_version_changed(tmp_path: Path) -> None:
     dispatch = (Path(__file__).resolve().parents[1] / "master-ops" / "scripts" / "dispatch").read_text(
         encoding="utf-8"
@@ -269,7 +270,12 @@ def test_dispatch_runs_release_check_when_version_changed(tmp_path: Path) -> Non
     release_function = dispatch[start:end]
 
     fake_orca = tmp_path / "orca"
-    fake_orca.write_text("#!/bin/bash\n[ \"$1\" = \"--version\" ] && echo 1.4.282\n", encoding="utf-8")
+    fake_orca.write_text(
+        "#!/bin/bash\n"
+        "if [ \"$1\" = \"status\" ] && [ \"$2\" = \"--json\" ]; then "
+        "printf '%s\\n' '{\"result\":{\"runtime\":{\"appVersion\":\"1.4.282\"}}}'; fi\n",
+        encoding="utf-8",
+    )
     fake_orca.chmod(0o755)
     release = tmp_path / "release-check"
     release.write_text(
@@ -284,7 +290,10 @@ def test_dispatch_runs_release_check_when_version_changed(tmp_path: Path) -> Non
     state = tmp_path / "state.json"
     report = tmp_path / "report.md"
     log = tmp_path / "calls.log"
-    state.write_text(json.dumps({"version": "1.4.281", "state": "R2"}), encoding="utf-8")
+    state.write_text(
+        json.dumps({"version": "1.4.281", "state": "R2", "checkerVersion": "2"}),
+        encoding="utf-8",
+    )
 
     script = tmp_path / "run.sh"
     script.write_text(
@@ -307,7 +316,10 @@ def test_dispatch_runs_release_check_when_version_changed(tmp_path: Path) -> Non
     assert changed.returncode == 2
     assert log.read_text(encoding="utf-8").splitlines() == ["called"]
 
-    state.write_text(json.dumps({"version": "1.4.282", "state": "R2"}), encoding="utf-8")
+    state.write_text(
+        json.dumps({"version": "1.4.282", "state": "R2", "checkerVersion": "2"}),
+        encoding="utf-8",
+    )
     log.unlink()
     cached = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, check=False)
     assert cached.returncode == 0

@@ -655,9 +655,13 @@ def _atomic_write(path: Path, content: str) -> bool:
             if umask is None:
                 existing_mode = 0o666
             else:
-                current_umask = umask(0)
-                umask(current_umask)
-                existing_mode = 0o666 & ~current_umask
+                try:
+                    current_umask = umask(0)
+                    umask(current_umask)
+                except (NotImplementedError, OSError):
+                    existing_mode = 0o666
+                else:
+                    existing_mode = 0o666 & ~current_umask
         os.chmod(temp_name, existing_mode)
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             handle.write(content)

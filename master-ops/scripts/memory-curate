@@ -1143,7 +1143,7 @@ def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = Fals
             )
         planned.append(body)
     memories = bd.memories()
-    adopted_keys: set[str] = set()
+    adoptable_paths: dict[str, Path] = {}
     for key, value in sorted(memories.items()):
         migrated_from = f"bd:{key}"
         if key in existing_owned or migrated_from in existing_sources:
@@ -1159,7 +1159,7 @@ def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = Fals
         body = _migrated_body(memory_dir / f"{name}.md", name, content, migrated_from, tier)
         planned.append(body)
         if name == base_name:
-            adopted_keys.add(key)
+            adoptable_paths[key] = body.path
     for body in planned:
         print(f"would create memory/{body.path.name} from {body.migrated_from}")
     print(f"migration plan: {len(planned)} bodies ({len(all_host_paths)} host files, {len(memories)} bd keys)")
@@ -1170,6 +1170,7 @@ def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = Fals
         memory_dir.mkdir(parents=True, exist_ok=True)
         fresh_bodies = load_bodies(memory_dir)
         fresh_sources = {body.migrated_from for body in fresh_bodies if body.migrated_from}
+        written_paths: set[Path] = set()
         for body in planned:
             if body.migrated_from in fresh_sources:
                 print(f"migration skip: {body.migrated_from} already imported")
@@ -1178,7 +1179,8 @@ def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = Fals
                 print(f"migration skip: memory/{body.path.name} already exists")
                 continue
             _atomic_write(body.path, render_body(body))
-        current_owned.update(adopted_keys)
+            written_paths.add(body.path.resolve())
+        current_owned.update(key for key, path in adoptable_paths.items() if path.resolve() in written_paths)
         bd.kv_set(OWNERSHIP_KEY, json.dumps(sorted(current_owned), separators=(",", ":")))
     return planned
 

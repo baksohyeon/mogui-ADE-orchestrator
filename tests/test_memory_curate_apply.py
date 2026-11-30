@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -76,8 +78,26 @@ def test_apply_reads_fresh_bodies_under_lock(tmp_path: Path, monkeypatch):
     module = import_module()
     monkeypatch.setenv("FAKE_BD_STATE", str(tmp_path / "bd-state.json"))
     stale_bodies = module.load_bodies(memory)
-    path.write_text(path.read_text(encoding="utf-8").replace("old body", "fresh body"), encoding="utf-8")
+    entered = threading.Event()
+    release = threading.Event()
+
+    @contextlib.contextmanager
+    def synchronized_lock(_memory_dir):
+        entered.set()
+        assert release.wait(timeout=5)
+        yield
+
+    monkeypatch.setattr(module, "curate_lock", synchronized_lock)
+
+    def edit_after_lock_entry():
+        if entered.wait(timeout=5):
+            path.write_text(path.read_text(encoding="utf-8").replace("old body", "fresh body"), encoding="utf-8")
+            release.set()
+
+    writer = threading.Thread(target=edit_after_lock_entry)
+    writer.start()
     module.apply(stale_bodies, module.BdClient(str(FAKE_BD)), None, memory)
+    writer.join(timeout=5)
     assert read_state(tmp_path)["memories"]["one"] == "[L0] fresh body"
 
 

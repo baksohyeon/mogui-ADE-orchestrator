@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 from pathlib import Path
 
@@ -196,3 +197,45 @@ def test_migration_merges_ownership_read_under_lock(tmp_path: Path):
 
     assert bd.reads == 2
     assert json.loads(bd.owned) == ["concurrent"]
+
+
+def test_migration_does_not_adopt_body_skipped_under_lock(tmp_path: Path, monkeypatch):
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / "one.md").write_text("Beads body\n", encoding="utf-8")
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    module = import_module()
+
+    class RacingBd:
+        def __init__(self):
+            self.owned = "[]"
+
+        def memories(self):
+            return {"one": "[L1] Beads body"}
+
+        def kv_get(self, key):
+            assert key == module.OWNERSHIP_KEY
+            return self.owned
+
+        def kv_set(self, key, value):
+            assert key == module.OWNERSHIP_KEY
+            self.owned = value
+
+    real_lock = module.curate_lock
+
+    @contextlib.contextmanager
+    def racing_lock(memory_dir):
+        (memory_dir / "one.md").write_text(
+            "---\nname: one\ndescription: existing\ntype: reference\ntier: L1\nstatus: active\n"
+            "superseded_by: \nsuperseded_on: \nupdated: 2026-11-30\nsource: owner\n---\nExisting\n",
+            encoding="utf-8",
+        )
+        with real_lock(memory_dir):
+            yield
+
+    monkeypatch.setattr(module, "curate_lock", racing_lock)
+    bd = RacingBd()
+    module.migrate(memory, host, bd, dry_run=False)
+    assert json.loads(bd.owned) == []
+    assert "Existing" in (memory / "one.md").read_text(encoding="utf-8")

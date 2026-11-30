@@ -16,6 +16,8 @@ For Beads, run only after approval:
 
 ```console
 $ cd "{{OPS_REPO}}" && bd init --prefix <approved prefix>
+$ cd "{{OPS_REPO}}" && bd config set prime.max-memories 15
+$ cd "{{OPS_REPO}}" && bd config set prime.max-memory-chars 12000
 $ { [ -e "{{WORKSPACE_ROOT}}/.beads" ] || [ -L "{{WORKSPACE_ROOT}}/.beads" ]; } \
     && echo "already exists, inspect before linking" \
     || ln -s "$(cd "{{OPS_REPO}}" && pwd)/.beads" "{{WORKSPACE_ROOT}}/.beads"

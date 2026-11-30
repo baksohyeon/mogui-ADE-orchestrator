@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+from importlib.machinery import SourceFileLoader
 import json
 import os
 import stat
@@ -11,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "master-ops/scripts/memory-curate"
-FAKE_BD = ROOT / "tests/fixtures/fake_bd.py"
+FAKE_BD = ROOT / "master-ops/scripts/fixtures/fake_bd.py"
 CURATE_COMMAND = [sys.executable, str(SCRIPT)]
 
 
@@ -70,9 +71,11 @@ def body(
 
 
 def import_module():
-    spec = importlib.util.spec_from_file_location("memory_curate", SCRIPT)
+    loader = SourceFileLoader("memory_curate", str(SCRIPT))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -145,6 +148,18 @@ def test_i6_orphan_bd_key_owned_by_curator(tmp_path: Path):
     assert "I6" in result.stdout and "orphan" in result.stdout
 
 
+def test_i6_unowned_orphan_bd_key_is_reported(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    (tmp_path / "bd-state.json").write_text(
+        json.dumps({"memories": {"orphan": "manual value"}, "kv": {}, "audit": {}}),
+        encoding="utf-8",
+    )
+    result = run_curate(tmp_path, "--check", "--memory-dir", str(memory))
+    assert result.returncode == 1
+    assert "I6" in result.stdout and "unowned Beads memory has no Git body" in result.stdout
+
+
 def test_i7_masked_time_is_info(tmp_path: Path):
     memory = tmp_path / "memory"
     memory.mkdir()
@@ -159,7 +174,29 @@ def test_i7_exact_time_is_not_masked(tmp_path: Path):
     memory.mkdir()
     body(memory, "exact-time", text="The event was at 13:30 KST.")
     result = run_curate(tmp_path, "--check", "--memory-dir", str(memory))
+    assert result.returncode == 1
     assert "I7" not in result.stdout
+
+
+def test_word_elided_in_memory_is_not_a_budget_marker(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    body(memory, "one", text="The old report was elided in the archive.")
+    (memory / "MEMORY.md").write_text(
+        "# Memory index\n\n## Active\n\n- [one](one.md): one description\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "bd-state.json").write_text(
+        json.dumps({
+            "memories": {"one": "[L1] one description (memory/one.md)"},
+            "kv": {"memory-curator.keys": '["one"]'},
+            "audit": {},
+        }),
+        encoding="utf-8",
+    )
+    result = run_curate(tmp_path, "--check", "--memory-dir", str(memory))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "I4" not in result.stdout
 
 
 def test_i8_delegates_to_memory_link_check(tmp_path: Path):
@@ -241,3 +278,15 @@ def test_malformed_runtime_config_exits_2(tmp_path: Path):
     result = run_curate(tmp_path, "--check", "--memory-dir", str(memory), "--config", str(config))
     assert result.returncode == 2
     assert "runtime config" in result.stderr.lower()
+
+
+def test_closed_standard_stream_does_not_abort_import(tmp_path: Path):
+    script = tmp_path / "closed-stream.py"
+    script.write_text(
+        "import runpy, sys\n"
+        "sys.stdout.close()\n"
+        f"runpy.run_path({str(SCRIPT)!r}, run_name='memory_curate')\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run([sys.executable, str(script)], cwd=ROOT, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr

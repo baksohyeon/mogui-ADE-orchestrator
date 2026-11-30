@@ -501,8 +501,13 @@ else
     echo "BLOCK: Memory: curator could not measure its input"
     blocking_warnings=$((blocking_warnings + 1))
   elif [ "$memory_rc" -eq 1 ]; then
-    echo "Memory: WARN curator found invariant drift; boot continues for owner review"
-    informational_warnings=$((informational_warnings + 1))
+    if printf '%s\n' "$memory_output" | grep -qE '^Summary: [1-9][0-9]* violation\(s\)$'; then
+      echo "Memory: WARN curator found invariant drift; boot continues for owner review"
+      informational_warnings=$((informational_warnings + 1))
+    else
+      echo "BLOCK: Memory: curator exited unexpectedly (1)"
+      blocking_warnings=$((blocking_warnings + 1))
+    fi
   elif [ "$memory_rc" -eq 0 ]; then
     echo "Memory: clean"
   else

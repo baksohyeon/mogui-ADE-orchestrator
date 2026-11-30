@@ -68,6 +68,7 @@ def test_concurrent_apply_one_proceeds(tmp_path: Path):
     env.update({
         "FAKE_BD_STATE": str(state),
         "BD_BIN": str(FAKE_BD),
+        "MEMORY_CURATE_TESTING": "1",
         "MEMORY_CURATE_HOLD": "0.8",
         "MEMORY_CURATE_READY_FILE": str(ready),
     })
@@ -98,7 +99,7 @@ def test_interrupt_between_bd_and_index_converges(tmp_path: Path):
     memory.mkdir()
     body(memory, "one", tier="L0")
     env = os.environ.copy()
-    env["MEMORY_CURATE_FAIL_AFTER_BD"] = "1"
+    env.update({"MEMORY_CURATE_TESTING": "1", "MEMORY_CURATE_FAIL_AFTER_BD": "1"})
     state = tmp_path / "bd-state.json"
     state.write_text(json.dumps({"memories": {}, "kv": {}, "audit": {}}), encoding="utf-8")
     env.update({"FAKE_BD_STATE": str(state), "BD_BIN": str(FAKE_BD)})
@@ -129,7 +130,7 @@ def test_interrupted_after_ownership_claim_converges(tmp_path: Path):
     memory = tmp_path / "memory"
     memory.mkdir()
     body(memory, "one", tier="L0", text="first")
-    env = {"MEMORY_CURATE_FAIL_AFTER_CLAIM": "1"}
+    env = {"MEMORY_CURATE_TESTING": "1", "MEMORY_CURATE_FAIL_AFTER_CLAIM": "1"}
     interrupted = run_curate(tmp_path, "--apply", "--memory-dir", str(memory), extra_env=env)
     assert interrupted.returncode == 1
     state = read_state(tmp_path)
@@ -138,6 +139,22 @@ def test_interrupted_after_ownership_claim_converges(tmp_path: Path):
     recovered = run_curate(tmp_path, "--apply", "--memory-dir", str(memory), "--host-dir", str(tmp_path / "host"))
     assert recovered.returncode == 0, recovered.stdout + recovered.stderr
     assert read_state(tmp_path)["memories"]["one"] == "[L0] first"
+
+
+def test_fault_injection_requires_explicit_test_mode(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    body(memory, "one", tier="L0")
+    result = run_curate(
+        tmp_path,
+        "--apply",
+        "--memory-dir",
+        str(memory),
+        "--host-dir",
+        str(tmp_path / "host"),
+        extra_env={"MEMORY_CURATE_FAIL_AFTER_BD": "1"},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_unmarked_host_file_survives_and_is_reported(tmp_path: Path):

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from test_memory_curate_check import run_curate
+from test_memory_curate_check import import_module, run_curate
 
 
 def set_state(tmp_path: Path, memories: dict[str, str]) -> None:
@@ -127,3 +127,34 @@ def test_migrate_then_check_has_no_i1_i6_violations(tmp_path: Path):
     checked = run_curate(tmp_path, "--check", "--memory-dir", str(memory))
     assert "I1" not in checked.stdout
     assert "I6" not in checked.stdout
+
+
+def test_migration_merges_ownership_read_under_lock(tmp_path: Path):
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / "new.md").write_text("New host memory\n", encoding="utf-8")
+    memory = tmp_path / "memory"
+    module = import_module()
+
+    class RacingBd:
+        def __init__(self):
+            self.reads = 0
+            self.owned = "[]"
+
+        def memories(self):
+            return {}
+
+        def kv_get(self, key):
+            assert key == module.OWNERSHIP_KEY
+            self.reads += 1
+            return "[]" if self.reads == 1 else '["concurrent"]'
+
+        def kv_set(self, key, value):
+            assert key == module.OWNERSHIP_KEY
+            self.owned = value
+
+    bd = RacingBd()
+    module.migrate(memory, host, bd, dry_run=False)
+
+    assert bd.reads == 2
+    assert json.loads(bd.owned) == ["concurrent"]

@@ -155,6 +155,7 @@ EOF
 }
 
 reset_fixture() {
+  rm -rf "$OPS_DIR/memory" "$OPS_DIR/scripts/memory-curate"
   rm -f "$BIN_DIR/ctx" "$BIN_DIR/code-review-graph"
   write_stub_ctx "claude codex"
   write_stub_crg
@@ -212,6 +213,18 @@ check_case() {
 reset_fixture
 check_case "clean fixture passes with no grading tag" \
   "Self-check summary: 0 blocking warning(s), 1 informational warning(s)" 0
+
+# An unexpected curator exit is a measurement failure, not invariant drift.
+reset_fixture
+mkdir -p "$OPS_DIR/memory"
+cat > "$OPS_DIR/scripts/memory-curate" <<'EOF'
+#!/bin/bash
+echo "unexpected curator failure" >&2
+exit 1
+EOF
+chmod +x "$OPS_DIR/scripts/memory-curate"
+check_case "an unexpected curator exit is blocking" \
+  "BLOCK: Memory: curator exited unexpectedly (1)" 3
 
 # A. One blocking Infra warning (code-review-graph's launcher absent from
 # PATH) is enough on its own to move the exit code off 0, to the documented

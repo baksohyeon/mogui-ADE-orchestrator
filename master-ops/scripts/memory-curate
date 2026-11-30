@@ -40,7 +40,7 @@ except ImportError:  # pragma: no cover - exercised on POSIX runners
 for _stream in (sys.stdout, sys.stderr):
     try:
         _stream.reconfigure(encoding="utf-8")
-    except (AttributeError, OSError):
+    except (AttributeError, OSError, ValueError):
         pass
 
 
@@ -573,9 +573,6 @@ def _budget_violations(memories: dict[str, str], bd: BdClient) -> list[Violation
                 dropped.append(name)
             else:
                 used += size
-    if "elided" in prime_output.lower():
-        if not dropped:
-            dropped.append("unknown (bd prime reported elided entries)")
     if len(prime_output.encode("utf-8")) > max_memory_chars and not dropped:
         dropped.append("unknown (rendered bd prime block exceeds the configured byte cap)")
     dropped = sorted(set(dropped))
@@ -622,6 +619,9 @@ def check(bodies: list[Body], bd: BdClient, host_dir: Path | None = None, memory
         if key not in names:
             violations.append(Violation("I6", f"bd:{key}", "curator-owned Beads memory has no Git body"))
     expected = _expected_bd_values(bodies)
+    for key in sorted(memories):
+        if key not in names and key not in owned:
+            violations.append(Violation("I6", f"bd:{key}", "unowned Beads memory has no Git body"))
     for key, body in sorted(names.items()):
         if key in expected and key not in memories:
             violations.append(Violation("I2", f"bd:{key}", "required Beads value is missing"))
@@ -687,7 +687,8 @@ def curate_lock(memory_dir: Path) -> Iterator[None]:
     lock_path = curate_dir / "lock"
     handle = lock_path.open("a+", encoding="utf-8")
     locked = False
-    ready_path = os.environ.get("MEMORY_CURATE_READY_FILE")
+    test_hooks = os.environ.get("MEMORY_CURATE_TESTING") == "1"
+    ready_path = os.environ.get("MEMORY_CURATE_READY_FILE") if test_hooks else None
     try:
         try:
             if fcntl is not None:
@@ -714,7 +715,7 @@ def curate_lock(memory_dir: Path) -> Iterator[None]:
         handle.flush()
         if ready_path:
             Path(ready_path).write_text(str(os.getpid()), encoding="utf-8")
-        if os.environ.get("MEMORY_CURATE_HOLD"):
+        if test_hooks and os.environ.get("MEMORY_CURATE_HOLD"):
             time.sleep(float(os.environ["MEMORY_CURATE_HOLD"]))
         yield
     finally:
@@ -755,7 +756,7 @@ def apply(bodies: list[Body], bd: BdClient, host_dir: Path | None, memory_dir: P
             bd.kv_set(OWNERSHIP_KEY, claimed_value)
             changed.append(f"bd:{OWNERSHIP_KEY}")
         owned = claimed
-        if os.environ.get("MEMORY_CURATE_FAIL_AFTER_CLAIM"):
+        if os.environ.get("MEMORY_CURATE_TESTING") == "1" and os.environ.get("MEMORY_CURATE_FAIL_AFTER_CLAIM"):
             raise RuntimeError("injected interruption after ownership claim")
         for key, value in sorted(expected.items()):
             if key in memories and key not in owned:
@@ -778,7 +779,7 @@ def apply(bodies: list[Body], bd: BdClient, host_dir: Path | None, memory_dir: P
             bd.kv_set(OWNERSHIP_KEY, new_owned)
             changed.append(f"bd:{OWNERSHIP_KEY}")
 
-        if os.environ.get("MEMORY_CURATE_FAIL_AFTER_BD"):
+        if os.environ.get("MEMORY_CURATE_TESTING") == "1" and os.environ.get("MEMORY_CURATE_FAIL_AFTER_BD"):
             raise RuntimeError("injected interruption after bd step")
 
         if host_dir is not None:
@@ -858,7 +859,7 @@ def _candidate_names(payload: Any) -> list[tuple[str, str]]:
     return sorted(set(candidates))
 
 
-def _proposals(bodies: list[Body], bd: BdClient, memory_dir: Path) -> list[dict[str, Any]]:
+def _proposals(bodies: list[Body], bd: BdClient, memory_dir: Path, max_memories: int) -> list[dict[str, Any]]:
     by_name = {body.name: body for body in bodies if not body.parse_error}
     proposals: list[dict[str, Any]] = []
     audit = bd.rules_audit(memory_dir)
@@ -875,8 +876,8 @@ def _proposals(bodies: list[Body], bd: BdClient, memory_dir: Path) -> list[dict[
             "reason": "bd rules audit returned a candidate pair; owner judgment is required",
         })
     memories = bd.memories()
-    if len(memories) > DEFAULT_MAX_MEMORIES:
-        for name in sorted(memories)[DEFAULT_MAX_MEMORIES:]:
+    if len(memories) > max_memories:
+        for name in sorted(memories)[max_memories:]:
             if name not in by_name:
                 continue
             proposal_id = _proposal_id("demote", (name,))
@@ -909,7 +910,7 @@ def _proposals(bodies: list[Body], bd: BdClient, memory_dir: Path) -> list[dict[
 
 
 def write_report(bodies: list[Body], bd: BdClient, memory_dir: Path, report_path: Path) -> list[dict[str, Any]]:
-    proposals = _proposals(bodies, bd, memory_dir)
+    proposals = _proposals(bodies, bd, memory_dir, bd.config_int("prime.max-memories", DEFAULT_MAX_MEMORIES))
     lines = ["# Memory curation proposals", "", "Judgment proposals are owner-approved; no body is changed by this report.", ""]
     for proposal in proposals:
         patch_path = _proposal_patch_path(memory_dir, proposal["id"])
@@ -958,11 +959,8 @@ def apply_proposal(proposal_id: str, answer: str | None, answered_on: str | None
     target = _safe_patch_path(memory_dir, str(patch.get("path", "")))
     if target.name == INDEX_NAME or target.parent == memory_dir / ".curate":
         raise ValueError("proposal patch must target one memory body")
-    body = next((item for item in bodies if item.path.resolve() == target), None)
-    if body is None:
+    if not any(item.path.resolve() == target for item in bodies):
         raise ValueError(f"proposal patch target is not a body: {target}")
-    if body.parse_error:
-        raise ValueError(f"proposal patch target has invalid front matter: {body.parse_error}")
     updates = patch.get("updates", {})
     if not isinstance(updates, dict):
         raise ValueError("proposal patch updates must be an object")
@@ -970,6 +968,9 @@ def apply_proposal(proposal_id: str, answer: str | None, answered_on: str | None
         if key not in BODY_KEYS or key in {"name", "source"}:
             raise ValueError(f"proposal patch cannot change {key}")
     with curate_lock(memory_dir):
+        body = _read_body(target)
+        if body.parse_error:
+            raise ValueError(f"proposal patch target has invalid front matter: {body.parse_error}")
         updated = dataclasses.replace(body, **{key: str(value) for key, value in updates.items()})
         updated.source = f"{updated.source.rstrip()} Owner answer ({answered_on}): {answer}"
         try:
@@ -1117,14 +1118,15 @@ def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = Fals
     if dry_run:
         return planned
     with curate_lock(memory_dir):
+        current_owned = _owned_keys(bd)
         memory_dir.mkdir(parents=True, exist_ok=True)
         for body in planned:
             if body.path.exists():
                 print(f"migration skip: memory/{body.path.name} already exists")
                 continue
             _atomic_write(body.path, render_body(body))
-        existing_owned.update(adopted_keys)
-        bd.kv_set(OWNERSHIP_KEY, json.dumps(sorted(existing_owned), separators=(",", ":")))
+        current_owned.update(adopted_keys)
+        bd.kv_set(OWNERSHIP_KEY, json.dumps(sorted(current_owned), separators=(",", ":")))
     return planned
 
 

@@ -258,7 +258,12 @@ def _doc_command_is_named_by_notice(sentence: str, command: str) -> bool:
         return any(re.search(rf"\b{escaped}\b", sentence, re.IGNORECASE) for escaped in escaped_forms)
     return any(
         re.search(rf"\b(?:retired|removed|deprecated|renamed)\s+(?:orca\s+)?{escaped}\b", sentence, re.IGNORECASE)
-        or re.search(rf"\b{escaped}\s+(?:command\s+)?(?:was\s+)?(?:retired|removed|deprecated|renamed)\b", sentence, re.IGNORECASE)
+        or re.search(
+            rf"\b{escaped}\s+(?:command\s+)?(?:(?:is|was|has\s+been)\s+)?"
+            rf"(?:retired|removed|deprecated|renamed)\b",
+            sentence,
+            re.IGNORECASE,
+        )
         for escaped in escaped_forms
     )
 

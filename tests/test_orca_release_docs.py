@@ -80,6 +80,16 @@ def test_retirement_of_uncalled_command_is_reported_not_breaking() -> None:
     assert not any(item["called"] for item in docs["notices"])
 
 
+def test_linking_verb_before_retirement_notice_is_flagged() -> None:
+    docs = _module().scan_docs(
+        lambda _url: "<p><code>orca terminal create</code> has been deprecated.</p>",
+        _calls("terminal create"),
+    )
+
+    notice = next(item for item in docs["notices"] if "terminal create" in item["commands"])
+    assert notice["called"] is True
+
+
 def test_called_retirement_marks_report_command_broken() -> None:
     module = _module()
     result = {

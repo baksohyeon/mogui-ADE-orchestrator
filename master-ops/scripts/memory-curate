@@ -959,6 +959,8 @@ def main(argv: list[str] | None = None) -> int:
         bd = BdClient(args.bd_bin)
         if args.migrate:
             migrate(memory_dir, args.from_host, bd, args.dry_run)
+            if not args.dry_run:
+                apply(load_bodies(memory_dir), bd, host_dir, memory_dir)
             return 0
         bodies = _load_for_command(memory_dir)
         if args.check:

@@ -186,6 +186,41 @@ def test_json_list_item_field_lost_with_same_help_is_r3(tmp_path: Path) -> None:
     assert "terminals[].handle" in result["smoke"]["terminal list"]["reason"]
 
 
+def test_dispatch_show_smoke_checks_unwrapped_status_field(tmp_path: Path) -> None:
+    data = _base_fixture()
+    data["context"]["commands"].append(
+        {"command": "orchestration dispatch-show", "flags": ["task", "json"]}
+    )
+    data["context"]["commandCount"] = 3
+    data["help"]["orchestration dispatch-show"] = "Usage: dispatch-show --task --json"
+    data["json"]["orchestration dispatch-show"] = {
+        "ok": True,
+        "result": {"status": "dispatched"},
+    }
+    binary, fixture = _fixture(tmp_path, data)
+    baseline = _baseline()
+    baseline["watchedCommands"].append("orchestration dispatch-show")
+    baseline["smoke"]["orchestration dispatch-show"] = {"verdict": "ok", "fields": ["status"]}
+    os.environ["FAKE_ORCA_FIXTURE"] = str(fixture)
+    try:
+        result = _module().run_check(
+            str(binary),
+            baseline,
+            [
+                {
+                    "command": "orchestration dispatch-show",
+                    "flags": ["--task", "--json"],
+                    "sites": ["dispatch:3"],
+                }
+            ],
+        )
+    finally:
+        os.environ.pop("FAKE_ORCA_FIXTURE", None)
+
+    assert result["state"] == "R2"
+    assert result["smoke"]["orchestration dispatch-show"]["fields"] == ["status"]
+
+
 def test_unreachable_orca_is_r5(tmp_path: Path) -> None:
     data = _base_fixture()
     data["unreachable"] = True

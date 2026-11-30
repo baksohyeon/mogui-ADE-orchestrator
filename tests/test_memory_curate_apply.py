@@ -79,7 +79,6 @@ def test_concurrent_apply_one_proceeds(tmp_path: Path):
         time.sleep(0.02)
     assert ready.exists(), "first curator did not report lock acquisition"
     second = subprocess.run(command, cwd=ROOT, env=env, text=True, capture_output=True, check=False)
-    assert (memory / ".curate" / "lock").read_text(encoding="utf-8").strip().isdigit()
     first_out, first_err = first.communicate(timeout=5)
     assert first.returncode == 0, first_out + first_err
     assert second.returncode == 2

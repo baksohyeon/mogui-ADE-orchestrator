@@ -66,5 +66,37 @@
     "repo list": "e7c472f95498bbb4",
     "repo show": "b212852d4acd2b93"
   },
-  "generatedAt": "2026-11-14T00:00:00Z"
+  "generatedAt": "2026-11-14T00:00:00Z",
+  "verifiedAt": "2026-11-14T00:00:00Z",
+  "smoke": {
+    "status": {"verdict": "ok", "fields": ["result.runtime.appVersion"]},
+    "agent-context": {"verdict": "ok", "fields": ["schemaVersion", "commandCount", "commands"]},
+    "orchestration run-create": {"verdict": "ok", "fields": []},
+    "orchestration run-current": {"verdict": "ok", "fields": ["result.runId"]},
+    "orchestration run-use": {"verdict": "ok", "fields": []},
+    "orchestration task-create": {"verdict": "ok", "fields": []},
+    "orchestration task-update": {"verdict": "ok", "fields": []},
+    "orchestration task-list": {"verdict": "ok", "fields": ["result"]},
+    "orchestration dispatch": {"verdict": "ok", "fields": []},
+    "orchestration dispatch-show": {"verdict": "ok", "fields": ["result"]},
+    "orchestration send": {"verdict": "ok", "fields": []},
+    "orchestration check": {"verdict": "ok", "fields": []},
+    "orchestration reply": {"verdict": "ok", "fields": []},
+    "orchestration worker-list": {"verdict": "ok", "fields": ["result"]},
+    "orchestration worker-show": {"verdict": "ok", "fields": ["result"]},
+    "orchestration worker-stop": {"verdict": "ok", "fields": []},
+    "terminal create": {"verdict": "ok", "fields": []},
+    "terminal send": {"verdict": "ok", "fields": []},
+    "terminal read": {"verdict": "ok", "fields": []},
+    "terminal wait": {"verdict": "ok", "fields": []},
+    "terminal list": {"verdict": "ok", "fields": ["result.terminals"]},
+    "terminal show": {"verdict": "ok", "fields": ["result"]},
+    "terminal close": {"verdict": "ok", "fields": []},
+    "worktree create": {"verdict": "ok", "fields": []},
+    "worktree list": {"verdict": "ok", "fields": ["result"]},
+    "worktree rm": {"verdict": "ok", "fields": []},
+    "repo add": {"verdict": "ok", "fields": []},
+    "repo list": {"verdict": "ok", "fields": ["result"]},
+    "repo show": {"verdict": "ok", "fields": ["result"]}
+  }
 }

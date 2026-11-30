@@ -1,0 +1,210 @@
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+from importlib.machinery import SourceFileLoader
+from multiprocessing import Process
+from pathlib import Path
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+RELEASE_CHECK = REPO_ROOT / "master-ops" / "scripts" / "orca-release-check"
+FAKE_ORCA = REPO_ROOT / "tests" / "fixtures" / "fake_orca.py"
+
+
+def _module():
+    loader = SourceFileLoader("orca_release_check", str(RELEASE_CHECK))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _baseline(app_version: str = "1.4.258") -> dict:
+    return {
+        "appVersion": app_version,
+        "minimumAppVersion": "1.4.258",
+        "schemaVersion": 1,
+        "commandCount": 2,
+        "watchedCommands": ["orchestration send", "terminal list"],
+        "commandDigests": {},
+        "verifiedAt": "2026-11-14T00:00:00Z",
+        "smoke": {
+            "orchestration send": {"verdict": "ok", "fields": []},
+            "terminal list": {"verdict": "ok", "fields": ["items", "cursor"]},
+        },
+    }
+
+
+def _calls(*, fields: list[str] | None = None) -> list[dict]:
+    return [
+        {"command": "orchestration send", "flags": ["--type"], "sites": ["dispatch:1"]},
+        {
+            "command": "terminal list",
+            "flags": ["--json"],
+            "fields": fields or ["items", "cursor"],
+            "sites": ["dispatch:2"],
+        },
+    ]
+
+
+def _fixture(tmp_path: Path, data: dict, *, name: str = "fixture.json") -> tuple[Path, Path]:
+    fixture_path = tmp_path / name
+    fixture_path.write_text(json.dumps(data), encoding="utf-8")
+    scripts = tmp_path / "scripts"
+    scripts.mkdir(exist_ok=True)
+    (scripts / "dispatch.sh").write_text(
+        "orca orchestration send --type status\n"
+        "orca terminal list --json\n",
+        encoding="utf-8",
+    )
+    bin_path = tmp_path / "orca"
+    bin_path.symlink_to(FAKE_ORCA)
+    bin_path.chmod(0o755)
+    return bin_path, fixture_path
+
+
+def _base_fixture(version: str = "1.4.282") -> dict:
+    return {
+        "version": version,
+        "context": {
+            "schemaVersion": 1,
+            "commandCount": 2,
+            "commands": [
+                {"command": "orchestration send", "flags": ["type"]},
+                {"command": "terminal list", "flags": ["json"]},
+            ],
+        },
+        "help": {
+            "orchestration send": "Usage: send --type",
+            "terminal list": "Usage: list --json",
+        },
+        "json": {"terminal list": {"items": [], "cursor": None}},
+    }
+
+
+def test_same_version_is_r0(tmp_path: Path) -> None:
+    data = _base_fixture("1.4.258")
+    binary, fixture = _fixture(tmp_path, data)
+    os.environ["FAKE_ORCA_FIXTURE"] = str(fixture)
+    try:
+        result = _module().run_check(str(binary), _baseline(), _calls())
+    finally:
+        os.environ.pop("FAKE_ORCA_FIXTURE", None)
+
+    assert result["state"] == "R0"
+    assert result["exit_code"] == 0
+
+
+def test_changed_help_flag_removed_is_r3(tmp_path: Path) -> None:
+    data = _base_fixture()
+    data["help"]["orchestration send"] = "Usage: send"
+    binary, fixture = _fixture(tmp_path, data)
+    os.environ["FAKE_ORCA_FIXTURE"] = str(fixture)
+    try:
+        result = _module().run_check(str(binary), _baseline(), _calls())
+    finally:
+        os.environ.pop("FAKE_ORCA_FIXTURE", None)
+
+    assert result["state"] == "R3"
+    assert result["commands"]["orchestration send"] == "broken"
+    assert result["exit_code"] == 1
+
+
+def test_json_field_lost_with_same_help_is_r3(tmp_path: Path) -> None:
+    data = _base_fixture()
+    data["json"]["terminal list"] = {"items": []}
+    binary, fixture = _fixture(tmp_path, data)
+    os.environ["FAKE_ORCA_FIXTURE"] = str(fixture)
+    try:
+        result = _module().run_check(str(binary), _baseline(), _calls())
+    finally:
+        os.environ.pop("FAKE_ORCA_FIXTURE", None)
+
+    assert result["state"] == "R3"
+    assert result["commands"]["terminal list"] == "broken"
+
+
+def test_unreachable_orca_is_r5(tmp_path: Path) -> None:
+    data = _base_fixture()
+    data["unreachable"] = True
+    binary, fixture = _fixture(tmp_path, data)
+    os.environ["FAKE_ORCA_FIXTURE"] = str(fixture)
+    try:
+        result = _module().run_check(str(binary), _baseline(), _calls())
+    finally:
+        os.environ.pop("FAKE_ORCA_FIXTURE", None)
+
+    assert result["state"] == "R5"
+    assert result["exit_code"] == 2
+    assert "ok" not in result["commands"].values()
+
+
+def _run_cli(tmp_path: Path, binary: Path, fixture: Path, baseline: Path, state: Path, *extra: str):
+    env = dict(os.environ, ORCA_BIN=str(binary), FAKE_ORCA_FIXTURE=str(fixture))
+    return subprocess.run(
+        [sys.executable, str(RELEASE_CHECK), "--check", "--root", str(tmp_path), "--baseline", str(baseline), "--state", str(state), *extra],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_refresh_baseline_refused_unless_r2(tmp_path: Path) -> None:
+    data = _base_fixture()
+    data["help"]["orchestration send"] = "Usage: send"
+    binary, fixture = _fixture(tmp_path, data)
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(json.dumps(_baseline(), indent=2) + "\n", encoding="utf-8")
+    original = baseline.read_bytes()
+    state = tmp_path / "state.json"
+
+    failed = _run_cli(tmp_path, binary, fixture, baseline, state, "--refresh-baseline")
+    assert failed.returncode == 1, failed.stdout + failed.stderr
+    assert baseline.read_bytes() == original
+
+    data["help"]["orchestration send"] = "Usage: send --type"
+    fixture.write_text(json.dumps(data), encoding="utf-8")
+    passed = _run_cli(tmp_path, binary, fixture, baseline, state, "--refresh-baseline")
+    assert passed.returncode == 0, passed.stdout + passed.stderr
+    refreshed = json.loads(baseline.read_text(encoding="utf-8"))
+    assert refreshed["appVersion"] == "1.4.282"
+    assert refreshed["verifiedAt"]
+    assert refreshed["smoke"]
+
+
+def _concurrent_check(binary: str, fixture: str, baseline: str, state: str) -> None:
+    env = dict(os.environ, ORCA_BIN=binary, FAKE_ORCA_FIXTURE=fixture)
+    subprocess.run(
+        [sys.executable, str(RELEASE_CHECK), "--check", "--root", str(Path(fixture).parent), "--baseline", baseline, "--state", state],
+        cwd=REPO_ROOT,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+
+
+def test_concurrent_checks_one_state(tmp_path: Path) -> None:
+    binary, fixture = _fixture(tmp_path, _base_fixture())
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(json.dumps(_baseline()), encoding="utf-8")
+    state = tmp_path / "state.json"
+    processes = [
+        Process(target=_concurrent_check, args=(str(binary), str(fixture), str(baseline), str(state)))
+        for _ in range(2)
+    ]
+    for process in processes:
+        process.start()
+    for process in processes:
+        process.join(timeout=10)
+        assert process.exitcode == 0
+    payload = json.loads(state.read_text(encoding="utf-8"))
+    assert isinstance(payload, dict)
+    assert payload["state"] in {"R0", "R2", "R3", "R5"}

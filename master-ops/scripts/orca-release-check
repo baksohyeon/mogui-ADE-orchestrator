@@ -1,0 +1,345 @@
+#!/usr/bin/env python3
+"""Measure Orca changes before the template dispatches another worker."""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import fcntl
+import hashlib
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+from importlib.machinery import SourceFileLoader
+
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parents[1]
+DEFAULT_BASELINE = SCRIPT_DIR / "orca-surface-baseline.json"
+DEFAULT_STATE = Path.home() / ".mogui" / "orca-release-state.json"
+READ_ONLY_NAMES = {"status", "agent-context"}
+READ_ONLY_SUFFIXES = (" list", " show", " current")
+
+
+class MeasurementError(RuntimeError):
+    pass
+
+
+def _load_call_list():
+    path = SCRIPT_DIR / "orca-call-list"
+    loader = SourceFileLoader("orca_call_list", str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    if spec is None or spec.loader is None:
+        raise MeasurementError("orca-call-list could not be loaded")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.extract_calls
+
+
+def _now() -> str:
+    return dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _run(orca_bin: str, args: list[str]) -> str:
+    try:
+        process = subprocess.run(
+            [orca_bin, *args],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise MeasurementError(f"orca {' '.join(args)} failed: {exc}") from exc
+    if process.returncode != 0:
+        detail = (process.stderr or process.stdout).strip() or f"exit {process.returncode}"
+        raise MeasurementError(f"orca {' '.join(args)} failed: {detail}")
+    return process.stdout
+
+
+def _json_call(orca_bin: str, args: list[str]) -> Any:
+    output = _run(orca_bin, args)
+    try:
+        return json.loads(output)
+    except json.JSONDecodeError as exc:
+        raise MeasurementError(f"orca {' '.join(args)} returned invalid JSON: {exc}") from exc
+
+
+def _version(orca_bin: str) -> str:
+    output = _run(orca_bin, ["--version"])
+    for line in output.splitlines():
+        if line.strip():
+            return line.strip()
+    raise MeasurementError("orca --version returned no version")
+
+
+def _command_digest(command: dict[str, Any]) -> str:
+    value = json.dumps(
+        {
+            "command": command.get("command"),
+            "flags": sorted(command.get("flags", [])),
+            "usage": command.get("usage", ""),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(value.encode()).hexdigest()[:16]
+
+
+def _field_present(value: Any, field: str) -> bool:
+    current = value
+    for part in field.split("."):
+        if isinstance(current, dict) and part in current:
+            current = current[part]
+        else:
+            return False
+    return True
+
+
+def _smoke_fields(baseline: dict[str, Any], call: dict[str, Any]) -> list[str]:
+    name = call["command"]
+    configured = baseline.get("smoke", {}).get(name, {})
+    if isinstance(configured, list):
+        fields = configured
+    elif isinstance(configured, dict):
+        fields = configured.get("fields", [])
+    else:
+        fields = []
+    return sorted(set(str(field) for field in [*fields, *call.get("fields", [])]))
+
+
+def _is_read_only(command: str) -> bool:
+    return command in READ_ONLY_NAMES or command.endswith(READ_ONLY_SUFFIXES) or command.endswith(" check --peek")
+
+
+def _help_has_flag(help_text: str, flag: str) -> bool:
+    normalized = flag if flag.startswith("--") else f"--{flag}"
+    return normalized in help_text.split() or normalized in help_text
+
+
+def _smoke_command(orca_bin: str, call: dict[str, Any], baseline: dict[str, Any]) -> tuple[str, str, list[str]]:
+    name = str(call["command"])
+    args = name.split()
+    try:
+        help_text = _run(orca_bin, [*args, "--help"])
+    except MeasurementError as exc:
+        return "broken", str(exc), _smoke_fields(baseline, call)
+
+    missing_flags = [flag for flag in call.get("flags", []) if not _help_has_flag(help_text, str(flag))]
+    fields = _smoke_fields(baseline, call)
+    if missing_flags:
+        return "broken", f"help is missing flags: {', '.join(sorted(missing_flags))}", fields
+    if not _is_read_only(name):
+        return "ok", "help flags present", fields
+
+    try:
+        payload = _json_call(orca_bin, [*args, "--json"])
+    except MeasurementError as exc:
+        return "broken", str(exc), fields
+    missing_fields = [field for field in fields if not _field_present(payload, field)]
+    if missing_fields:
+        return "broken", f"JSON is missing fields: {', '.join(missing_fields)}", fields
+    return "ok", "help flags and JSON fields present", fields
+
+
+def _unmeasured(calls: list[dict[str, Any]]) -> dict[str, str]:
+    return {str(call["command"]): "unmeasured" for call in calls}
+
+
+def run_check(orca_bin: str, baseline: dict, calls: list[dict]) -> dict:
+    """Return a release state and per-command smoke verdicts."""
+
+    commands = _unmeasured(calls)
+    try:
+        current_version = _version(orca_bin)
+    except MeasurementError as exc:
+        return {
+            "state": "R5",
+            "exit_code": 2,
+            "version": None,
+            "commands": commands,
+            "reasons": [str(exc)],
+            "surface": {},
+        }
+
+    baseline_version = str(baseline.get("appVersion", ""))
+    if current_version == baseline_version:
+        return {
+            "state": "R0",
+            "exit_code": 0,
+            "version": current_version,
+            "baseline_version": baseline_version,
+            "commands": {str(call["command"]): "ok" for call in calls},
+            "reasons": [],
+            "surface": {},
+            "smoke": {},
+        }
+
+    reasons = [f"appVersion {baseline_version} -> {current_version}"]
+    try:
+        context = _json_call(orca_bin, ["agent-context", "--json"])
+        current_commands = {
+            str(item["command"]): item
+            for item in context.get("commands", [])
+            if isinstance(item, dict) and item.get("command")
+        }
+    except (MeasurementError, AttributeError) as exc:
+        return {
+            "state": "R5",
+            "exit_code": 2,
+            "version": current_version,
+            "baseline_version": baseline_version,
+            "commands": commands,
+            "reasons": [*reasons, str(exc)],
+            "surface": {},
+        }
+
+    current_digests = {name: _command_digest(value) for name, value in current_commands.items()}
+    baseline_digests = baseline.get("commandDigests", {})
+    watched = set(str(name) for name in baseline.get("watchedCommands", []))
+    if context.get("commandCount") != baseline.get("commandCount"):
+        reasons.append(f"commandCount {baseline.get('commandCount')} -> {context.get('commandCount')}")
+    changed_digests = sorted(
+        name for name in watched if baseline_digests.get(name) != current_digests.get(name)
+    )
+    if changed_digests:
+        reasons.append("watched-command digest changed for: " + ", ".join(changed_digests))
+
+    smoke: dict[str, dict[str, Any]] = {}
+    for call in calls:
+        name = str(call["command"])
+        verdict, reason, fields = _smoke_command(orca_bin, call, baseline)
+        if name not in watched:
+            commands[name] = "new"
+        else:
+            commands[name] = verdict
+        smoke[name] = {"verdict": verdict, "reason": reason, "fields": fields}
+        if verdict == "broken":
+            reasons.append(f"{name}: {reason}")
+
+    state = "R3" if "broken" in commands.values() else "R2"
+    return {
+        "state": state,
+        "exit_code": 1 if state == "R3" else 0,
+        "version": current_version,
+        "baseline_version": baseline_version,
+        "commands": commands,
+        "reasons": reasons,
+        "surface": {
+            "schemaVersion": context.get("schemaVersion"),
+            "commandCount": context.get("commandCount"),
+            "commandDigests": current_digests,
+            "commands": current_commands,
+        },
+        "smoke": smoke,
+    }
+
+
+def _write_json_atomic(path: Path, value: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+        json.dump(value, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+        temporary = Path(handle.name)
+    temporary.replace(path)
+
+
+def _refresh_baseline(path: Path, baseline: dict[str, Any], result: dict[str, Any]) -> None:
+    if result["state"] != "R2":
+        return
+    updated = dict(baseline)
+    surface = result.get("surface", {})
+    updated["appVersion"] = result["version"]
+    updated["verifiedAt"] = _now()
+    updated["schemaVersion"] = surface.get("schemaVersion")
+    updated["commandCount"] = surface.get("commandCount")
+    updated["commandDigests"] = surface.get("commandDigests", {})
+    updated["watchedCommands"] = sorted(result["commands"])
+    updated["smoke"] = result.get("smoke", {})
+    _write_json_atomic(path, updated)
+
+
+def _render_report(result: dict[str, Any]) -> str:
+    lines = [
+        "# Orca release check",
+        "",
+        f"- State: `{result['state']}`",
+        f"- Version: `{result.get('version') or 'unmeasurable'}`",
+        "",
+        "## Commands",
+        "",
+    ]
+    for name, verdict in sorted(result.get("commands", {}).items()):
+        lines.append(f"- `{name}`: **{verdict}**")
+    lines.extend(["", "## Reasons", ""])
+    lines.extend(f"- {reason}" for reason in result.get("reasons", []))
+    if not result.get("reasons"):
+        lines.append("- none")
+    return "\n".join(lines) + "\n"
+
+
+def _locked(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = path.open("a+", encoding="utf-8")
+    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    return handle
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--report", type=Path)
+    parser.add_argument("--state", type=Path, default=DEFAULT_STATE)
+    parser.add_argument("--baseline", type=Path, default=DEFAULT_BASELINE)
+    parser.add_argument("--root", type=Path, default=REPO_ROOT)
+    parser.add_argument("--refresh-baseline", action="store_true")
+    args = parser.parse_args(argv)
+    if not args.check and not args.refresh_baseline:
+        parser.error("one of --check or --refresh-baseline is required")
+
+    state_path = args.state.expanduser()
+    lock_path = state_path.with_name(state_path.name + ".lock")
+    with _locked(lock_path):
+        try:
+            baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
+            calls = _load_call_list()(args.root.resolve())
+            result = run_check(os.environ.get("ORCA_BIN", "orca"), baseline, calls)
+        except (OSError, json.JSONDecodeError, MeasurementError) as exc:
+            result = {
+                "state": "R5",
+                "exit_code": 2,
+                "version": None,
+                "commands": {},
+                "reasons": [str(exc)],
+                "surface": {},
+            }
+        state = {
+            "version": result.get("version"),
+            "state": result["state"],
+            "checkedAt": _now(),
+        }
+        _write_json_atomic(state_path, state)
+        if args.report:
+            args.report.parent.mkdir(parents=True, exist_ok=True)
+            args.report.write_text(_render_report(result), encoding="utf-8")
+        if args.refresh_baseline and result["state"] == "R2":
+            _refresh_baseline(args.baseline, baseline, result)
+
+    broken = sum(verdict == "broken" for verdict in result.get("commands", {}).values())
+    changed = sum(verdict in {"broken", "new"} for verdict in result.get("commands", {}).values())
+    level = "WARN" if result["state"] in {"R3", "R5"} else "INFO"
+    print(f"Orca release: {result['state']} ({changed} changed, {broken} broken)")
+    if result["state"] == "R5":
+        print(f"{level}: unmeasurable: {'; '.join(result.get('reasons', []))}")
+    elif result["state"] == "R3":
+        print(f"WARN: broken commands: {', '.join(name for name, verdict in result['commands'].items() if verdict == 'broken')}")
+    return int(result["exit_code"])
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

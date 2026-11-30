@@ -64,7 +64,9 @@ def test_orca_grounding_and_dispatch_ack_chaining_are_canon():
 def test_role_state_example_documents_optional_execution_rule():
     role_state = _read_repo("master-ops/docs/runbooks/role-state.md")
 
-    assert "# Optional: Execution rule: Proposal -> Approval -> Execution.; it replaces the class rule for this installation; hard stops stay in force. See charter §3." in role_state
+    assert all("Execution rule:" not in line for line in role_state.splitlines())
+    assert "Proposal -> Approval -> Execution" not in role_state
+    assert "An installation may add a line beginning with the words `Execution rule` followed by a colon to replace the class rule; hard stops stay in force; see charter §3." in role_state
 
 
 def test_contract_conventions_include_sweep_2b_clauses():

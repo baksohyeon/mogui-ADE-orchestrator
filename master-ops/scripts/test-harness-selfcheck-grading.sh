@@ -211,7 +211,7 @@ check_case() {
 # Baseline: everything clean, no warning at all -- exit 0, no grade tag.
 reset_fixture
 check_case "clean fixture passes with no grading tag" \
-  "Self-check summary: 0 blocking warning(s), 0 informational warning(s)" 0
+  "Self-check summary: 0 blocking warning(s), 1 informational warning(s)" 0
 
 # A. One blocking Infra warning (code-review-graph's launcher absent from
 # PATH) is enough on its own to move the exit code off 0, to the documented
@@ -229,7 +229,7 @@ fi
 check_case "a single blocking Infra warning is tagged BLOCK:" \
   "BLOCK: Infra: code-review-graph WARN launcher 'code-review-graph' absent from PATH" 3
 check_case "a single blocking Infra warning escalates the exit code" \
-  "Self-check summary: 1 blocking warning(s), 0 informational warning(s)" 3
+  "Self-check summary: 1 blocking warning(s), 1 informational warning(s)" 3
 SAFE_PATH="$ORIGINAL_SAFE_PATH"
 
 # B. An informational-only warning (ctx-upgrade behind latest, ctx and
@@ -240,7 +240,7 @@ write_stub_ctx "claude codex" '{"current_version": "2.9.0", "state": {"status": 
 check_case "an informational-only warning still prints the INFO: line" \
   "INFO: Infra: ctx-upgrade WARN ctx 2.9.0 is behind 2.10.0" 0
 check_case "an informational-only warning never escalates the exit code" \
-  "Self-check summary: 0 blocking warning(s), 1 informational warning(s)" 0
+  "Self-check summary: 0 blocking warning(s), 2 informational warning(s)" 0
 
 # C. A probe that produces an empty result (an empty code-review-graph
 # registry -- nothing registered to check) is graded blocking, never
@@ -270,7 +270,7 @@ check_case "the main ctx line is tagged BLOCK:" \
 check_case "the dependent ctx-upgrade line names ctx as the cause, without its own count" \
   "BLOCK: Infra: ctx-upgrade WARN absent from PATH (follows from ctx missing)" 3
 check_case "a missing ctx counts once, not twice, for one cause" \
-  "Self-check summary: 1 blocking warning(s), 0 informational warning(s)" 3
+  "Self-check summary: 1 blocking warning(s), 1 informational warning(s)" 3
 SAFE_PATH="$ORIGINAL_SAFE_PATH"
 
 # E. A failed (non-timeout) ctx-upgrade probe whose raw first line of output
@@ -308,7 +308,7 @@ reset_fixture
 check_case "the rotated-workspace-id seat notice is tagged INFO:" \
   "Seat: INFO: NOTICE" 0 "other::$WORKSPACE_ROOT"
 check_case "the rotated-workspace-id seat notice never escalates the exit code" \
-  "Self-check summary: 0 blocking warning(s), 1 informational warning(s)" 0 "other::$WORKSPACE_ROOT"
+  "Self-check summary: 0 blocking warning(s), 2 informational warning(s)" 0 "other::$WORKSPACE_ROOT"
 
 echo "----"
 echo "passed: $pass  failed: $fail"

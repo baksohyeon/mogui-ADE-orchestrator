@@ -298,9 +298,10 @@ def _apply_docs(result: dict, docs: dict | None) -> dict:
     if docs.get("state") == "R5":
         result["state"] = "R5"
         result["exit_code"] = 2
-    elif called_notices:
-        result["state"] = "R3"
-        result["exit_code"] = 1
+    if called_notices:
+        if docs.get("state") != "R5":
+            result["state"] = "R3"
+            result["exit_code"] = 1
         for notice in called_notices:
             for command in notice.get("commands", []):
                 canonical = str(command)

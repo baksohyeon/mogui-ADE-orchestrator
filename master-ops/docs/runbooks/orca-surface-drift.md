@@ -47,7 +47,7 @@ The check does not print the unchanged line on exit 2, so a green-looking pass d
 
 ## Raising minimumAppVersion
 
-To raise `minimumAppVersion`, measure every watched command on the candidate Orca build, edit `scripts/orca-surface-baseline.json`, run `scripts/orca-surface-check.sh .` to validate the declared minimum, run `scripts/orca-release-check --check --refresh-baseline` to record the smoke baseline, and add a dated entry to this runbook's Baseline Refresh Log. The log entry must record the new minimum, the app version that produced the baseline, and the watched-command count. Update the preflight and documentation evidence in the same change, and restamp existing installations so they receive the new gate.
+To raise `minimumAppVersion`, use a candidate Orca build whose `appVersion` differs from the stored baseline; an equal-version run returns R0, or R3 when the candidate is below the minimum, and records no smoke entries or baseline change. Measure every watched command on the candidate build, edit `scripts/orca-surface-baseline.json`, run `scripts/orca-surface-check.sh .` to validate the declared minimum, run `scripts/orca-release-check --check --refresh-baseline` to record the smoke baseline, and add a dated entry to this runbook's Baseline Refresh Log. The log entry must record the new minimum, the app version that produced the baseline, and the watched-command count. Update the preflight and documentation evidence in the same change, and restamp existing installations so they receive the new gate.
 
 ## Integration with Dispatch and Runbooks
 

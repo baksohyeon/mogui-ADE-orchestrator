@@ -370,6 +370,29 @@ def test_docs_r5_forces_r5_when_surface_is_r2() -> None:
     assert applied["commands"]["terminal list"] == "ok"
 
 
+def test_docs_r5_preserves_called_notice_and_marks_command_broken() -> None:
+    module = _module()
+    result = {
+        "state": "R2",
+        "exit_code": 0,
+        "commands": {"terminal list": "ok"},
+        "report_commands": {"terminal list": "ok"},
+        "reasons": [],
+    }
+    docs = {
+        "state": "R5",
+        "reasons": ["offline"],
+        "notices": [{"called": True, "commands": ["terminal list"]}],
+    }
+
+    applied = module._apply_docs(result, docs)
+
+    assert applied["state"] == "R5"
+    assert applied["exit_code"] == 2
+    assert applied["commands"]["terminal list"] == "broken"
+    assert applied["report_commands"]["terminal list"] == "broken"
+
+
 def test_docs_scan_matches_elliptical_hyphenated_code_command() -> None:
     module = _module()
     document = "<p>The <code>run-stop</code> command has no effects.</p>"

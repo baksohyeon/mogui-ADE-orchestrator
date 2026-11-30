@@ -486,6 +486,12 @@ PY
       return 0
       ;;
     2)
+      if { [ -f "$release_report" ] && grep -Eq '`(orchestration task-create|orchestration dispatch|orchestration dispatch-show|orchestration worker-show|terminal create|terminal list|terminal read|terminal wait)`: \*\*broken\*\*' "$release_report"; } || \
+        printf '%s\n' "$release_output" | grep -Eq 'broken commands:.*(orchestration task-create|orchestration dispatch|orchestration dispatch-show|orchestration worker-show|terminal create|terminal list|terminal read|terminal wait)'; then
+        echo "✗ Orca release check blocks dispatch because a command used by this wrapper is broken; report: $release_report" >&2
+        rm -f -- "$release_report_guard"
+        return 2
+      fi
       echo "INFO: Orca release check is unmeasurable; dispatch continues and the next trigger will retry."
       rm -f -- "$release_report_guard"
       return 0

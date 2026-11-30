@@ -102,6 +102,16 @@ def test_called_retirement_marks_report_command_broken() -> None:
     assert result["report_commands"]["orchestration run"] == "broken"
 
 
+def test_surface_drift_runbook_requires_candidate_version_change() -> None:
+    runbook = (REPO_ROOT / "master-ops" / "docs" / "runbooks" / "orca-surface-drift.md").read_text(
+        encoding="utf-8"
+    )
+
+    assert "candidate Orca build whose `appVersion` differs from the stored baseline" in runbook
+    assert "equal-version run returns R0" in runbook
+    assert "records no smoke entries or baseline change" in runbook
+
+
 def test_network_failure_marks_overall_result_r5(tmp_path: Path) -> None:
     module = _module()
 

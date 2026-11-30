@@ -284,6 +284,7 @@ def test_dispatch_report_backticks_block_dispatch_when_version_changed(tmp_path:
         "echo called >> \"$RELEASE_LOG\"\n"
         "printf '%s\\n' '- `terminal create`: **broken**' > \"$ORCA_RELEASE_REPORT\"\n"
         "echo 'Orca release: R3 (1 changed, 1 broken)'\n"
+        "if [ -n \"${FORCE_UNMEASURABLE:-}\" ]; then exit 2; fi\n"
         "exit 1\n",
         encoding="utf-8",
     )
@@ -337,6 +338,11 @@ def test_dispatch_report_backticks_block_dispatch_when_version_changed(tmp_path:
     forced = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, check=False)
     assert forced.returncode == 2
     assert log.read_text(encoding="utf-8").splitlines() == ["called"]
+
+    env["FORCE_UNMEASURABLE"] = "1"
+    unmeasured = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, check=False)
+    assert unmeasured.returncode == 2
+    assert "blocks dispatch" in unmeasured.stderr
 
 
 @skip_windows_exec_surface

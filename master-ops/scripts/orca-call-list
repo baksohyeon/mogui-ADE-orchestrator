@@ -111,25 +111,36 @@ def _is_orca_token(token: str, variables: set[str]) -> bool:
     return False
 
 
-def _python_argv_result(values: list[str]) -> tuple[str, list[str]] | None:
+def _python_argv_result(values: list[str | None]) -> tuple[str, list[str]] | None:
     if len(values) < 2 or values[0] != "orca":
         return None
-    command_words = values[1:3]
-    if len(command_words) == 2 and command_words[1].startswith("--"):
-        command_words = command_words[:1]
+    command_words: list[str] = []
+    for value in values[1:]:
+        if value is None or value.startswith("--") or len(command_words) == 2:
+            break
+        command_words.append(value)
+    if not command_words:
+        return None
     command = " ".join(command_words)
-    flags = sorted(set(flag for flag in values[len(command_words) + 1 :] if _FLAG.fullmatch(flag)))
+    flags = sorted(
+        set(
+            flag
+            for flag in values[len(command_words) + 1 :]
+            if isinstance(flag, str) and _FLAG.fullmatch(flag)
+        )
+    )
     return command, flags
 
 
-def _python_argv(node: ast.AST) -> list[str] | None:
+def _python_argv(node: ast.AST) -> list[str | None] | None:
     if not isinstance(node, (ast.List, ast.Tuple)):
         return None
-    values: list[str] = []
+    values: list[str | None] = []
     for element in node.elts:
-        if not isinstance(element, ast.Constant) or not isinstance(element.value, str):
-            return None
-        values.append(element.value)
+        if isinstance(element, ast.Constant) and isinstance(element.value, str):
+            values.append(element.value)
+        else:
+            values.append(None)
     return values
 
 

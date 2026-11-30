@@ -67,10 +67,11 @@ def _now() -> str:
     return dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
-def _run(orca_bin: str, args: list[str]) -> str:
+def _run(orca_bin: str | list[str], args: list[str]) -> str:
+    command = [*orca_bin, *args] if isinstance(orca_bin, list) else [orca_bin, *args]
     try:
         process = subprocess.run(
-            [orca_bin, *args],
+            command,
             capture_output=True,
             text=True,
             timeout=10,
@@ -84,7 +85,7 @@ def _run(orca_bin: str, args: list[str]) -> str:
     return process.stdout
 
 
-def _json_call(orca_bin: str, args: list[str]) -> Any:
+def _json_call(orca_bin: str | list[str], args: list[str]) -> Any:
     output = _run(orca_bin, args)
     try:
         return json.loads(output)
@@ -92,7 +93,7 @@ def _json_call(orca_bin: str, args: list[str]) -> Any:
         raise MeasurementError(f"orca {' '.join(args)} returned invalid JSON: {exc}") from exc
 
 
-def _version(orca_bin: str) -> str:
+def _version(orca_bin: str | list[str]) -> str:
     payload = _json_call(orca_bin, ["status", "--json"])
     try:
         version = payload["result"]["runtime"]["appVersion"]
@@ -151,7 +152,7 @@ def _help_has_flag(help_text: str, flag: str) -> bool:
     return bool(re.search(rf"(?<![A-Za-z0-9_-]){re.escape(normalized)}(?![A-Za-z0-9_-])", help_text))
 
 
-def _smoke_command(orca_bin: str, call: dict[str, Any], baseline: dict[str, Any]) -> tuple[str, str, list[str]]:
+def _smoke_command(orca_bin: str | list[str], call: dict[str, Any], baseline: dict[str, Any]) -> tuple[str, str, list[str]]:
     name = str(call["command"])
     args = name.split()
     smoke_args = ["--peek"] if "--peek" in call.get("flags", []) else []
@@ -294,7 +295,7 @@ def _smoke_targets(calls: list[dict[str, Any]], changed_commands: set[str]) -> l
     return [targets[name] for name in sorted(targets)]
 
 
-def run_check(orca_bin: str, baseline: dict, calls: list[dict], docs: dict | None = None) -> dict:
+def run_check(orca_bin: str | list[str], baseline: dict, calls: list[dict], docs: dict | None = None) -> dict:
     """Return a release state and per-command smoke verdicts."""
 
     commands = _unmeasured(calls)

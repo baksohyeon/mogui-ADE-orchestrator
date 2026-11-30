@@ -308,7 +308,6 @@ def test_dispatch_runs_release_check_when_version_changed(tmp_path: Path) -> Non
         STATE_DIR=str(tmp_path),
         ORCA_RELEASE_CHECK=str(release),
         ORCA_RELEASE_STATE=str(state),
-        ORCA_RELEASE_REPORT=str(report),
         ORCA_BIN=str(fake_orca),
         RELEASE_LOG=str(log),
     )

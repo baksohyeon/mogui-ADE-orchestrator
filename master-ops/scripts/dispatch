@@ -438,7 +438,8 @@ PY
     echo "INFO: Orca release check is unavailable; dispatch continues and the next trigger will retry."
     return 0
   fi
-  release_output=$(ORCA_BIN="$orca_bin" "$release_bin" --check \
+  release_output=$(ORCA_BIN="$orca_bin" ORCA_RELEASE_STATE="$release_state" \
+    ORCA_RELEASE_REPORT="$release_report" "$release_bin" --check \
     --root "$SCRIPTS_DIR/../.." --state "$release_state" --report "$release_report" 2>&1) || release_status=$?
   printf '%s\n' "$release_output"
   case "$release_status" in

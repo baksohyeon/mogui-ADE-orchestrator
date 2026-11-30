@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import sys
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from urllib.error import URLError
@@ -42,7 +43,7 @@ def _baseline() -> dict:
     }
 
 
-def _fake_orca(tmp_path: Path, *, unreachable: bool = False, name: str = "orca") -> tuple[Path, Path]:
+def _fake_orca(tmp_path: Path, *, unreachable: bool = False, name: str = "orca") -> tuple[list[str], Path]:
     fixture = tmp_path / f"{name}.json"
     fixture.write_text(
         json.dumps(
@@ -55,10 +56,7 @@ def _fake_orca(tmp_path: Path, *, unreachable: bool = False, name: str = "orca")
         ),
         encoding="utf-8",
     )
-    binary = tmp_path / name
-    binary.symlink_to(REPO_ROOT / "tests" / "fixtures" / "fake_orca.py")
-    binary.chmod(0o755)
-    return binary, fixture
+    return [sys.executable, str(REPO_ROOT / "tests" / "fixtures" / "fake_orca.py")], fixture
 
 
 def test_retirement_of_called_command_is_flagged(tmp_path: Path) -> None:
@@ -115,7 +113,7 @@ def test_network_failure_marks_docs_r5_only(tmp_path: Path) -> None:
     binary, fixture = _fake_orca(tmp_path)
     os.environ["FAKE_ORCA_FIXTURE"] = str(fixture)
     try:
-        result = module.run_check(str(binary), _baseline(), _calls("orchestration send"), docs=docs)
+        result = module.run_check(binary, _baseline(), _calls("orchestration send"), docs=docs)
     finally:
         os.environ.pop("FAKE_ORCA_FIXTURE", None)
     assert result["state"] == "R2"
@@ -126,7 +124,7 @@ def test_network_failure_marks_docs_r5_only(tmp_path: Path) -> None:
     binary, fixture = _fake_orca(tmp_path, unreachable=True, name="orca-unreachable")
     os.environ["FAKE_ORCA_FIXTURE"] = str(fixture)
     try:
-        result = module.run_check(str(binary), _baseline(), _calls("orchestration send"), docs=docs)
+        result = module.run_check(binary, _baseline(), _calls("orchestration send"), docs=docs)
     finally:
         os.environ.pop("FAKE_ORCA_FIXTURE", None)
     assert result["state"] == "R5"

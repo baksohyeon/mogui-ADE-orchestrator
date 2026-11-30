@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from test_memory_curate_check import import_module, run_curate
+from test_memory_curate_check import body, import_module, run_curate
 
 
 def set_state(tmp_path: Path, memories: dict[str, str]) -> None:
@@ -37,7 +37,7 @@ def test_dry_run_writes_nothing(tmp_path: Path):
 def test_migrate_imports_host_and_bd_only_items(tmp_path: Path):
     host = tmp_path / "host"
     host.mkdir()
-    (host / "host-rule.md").write_text("<!-- memory-curate: generated -->\n\nHost rule\n", encoding="utf-8")
+    (host / "host-rule.md").write_text("Host rule\n", encoding="utf-8")
     set_state(tmp_path, {"bd-only": "[L0] A Beads rule"})
     memory = tmp_path / "memory"
     result = run_curate(tmp_path, "--migrate", "--from-host", str(host), "--memory-dir", str(memory))
@@ -50,6 +50,44 @@ def test_migrate_imports_host_and_bd_only_items(tmp_path: Path):
     assert "migrated_from: \"host:host-rule.md\"" in (memory / "host-rule.md").read_text(encoding="utf-8")
     state = json.loads((tmp_path / "bd-state.json").read_text(encoding="utf-8"))
     assert "bd-only" in json.loads(state["kv"]["memory-curator.keys"])
+
+
+def test_migrate_skips_generated_host_views(tmp_path: Path):
+    host = tmp_path / "host"
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    body(memory, "one")
+    set_state(tmp_path, {})
+    applied = run_curate(tmp_path, "--apply", "--memory-dir", str(memory), "--host-dir", str(host))
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    migrated = run_curate(
+        tmp_path,
+        "--migrate",
+        "--from-host",
+        str(host),
+        "--memory-dir",
+        str(memory),
+        "--host-dir",
+        str(host),
+    )
+    assert migrated.returncode == 0, migrated.stdout + migrated.stderr
+    assert "migration plan: 0 bodies" in migrated.stdout
+    assert not list(memory.glob("*-host*.md"))
+
+
+def test_migrate_preserves_unowned_same_name_bd_value(tmp_path: Path):
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / "same.md").write_text("Host version\n", encoding="utf-8")
+    set_state(tmp_path, {"same": "[L1] Manual Beads version"})
+    memory = tmp_path / "memory"
+    result = run_curate(tmp_path, "--migrate", "--from-host", str(host), "--memory-dir", str(memory))
+    assert result.returncode == 0, result.stdout + result.stderr
+    state = json.loads((tmp_path / "bd-state.json").read_text(encoding="utf-8"))
+    assert state["memories"]["same"] == "[L1] Manual Beads version"
+    assert "same" not in json.loads(state["kv"]["memory-curator.keys"])
+    assert (memory / "same-bd.md").is_file()
+    assert "unowned Beads key preserved" in result.stdout
 
 
 def test_name_collision_host_vs_bd_keeps_both_with_suffix_and_reports(tmp_path: Path):

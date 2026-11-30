@@ -252,6 +252,72 @@ def test_bd_ownership_store_error_exits_before_apply(tmp_path: Path):
     assert state["kv"] == {}
 
 
+def test_real_bd_unset_messages_are_pinned(tmp_path: Path, monkeypatch):
+    state = tmp_path / "bd-state.json"
+    state.write_text(json.dumps({"memories": {}, "kv": {}, "audit": {}}), encoding="utf-8")
+    env = os.environ.copy()
+    env["FAKE_BD_STATE"] = str(state)
+    missing_kv = subprocess.run(
+        [sys.executable, str(FAKE_BD), "kv", "get", "memory-curator.keys"],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert missing_kv.returncode == 1
+    assert missing_kv.stderr.strip() == "memory-curator.keys (not set)"
+    missing_config = subprocess.run(
+        [sys.executable, str(FAKE_BD), "config", "get", "prime.max-memories"],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert missing_config.returncode == 0
+    assert missing_config.stdout.strip() == "prime.max-memories (not set in config.yaml)"
+    monkeypatch.setenv("FAKE_BD_STATE", str(state))
+    module = import_module()
+    bd = module.BdClient(str(FAKE_BD))
+    assert bd.kv_get("memory-curator.keys") is None
+    assert bd.config_int("prime.max-memories", 15) == 15
+
+
+def test_atomic_write_oserror_is_exit_2(tmp_path: Path, monkeypatch, capsys):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    body(memory, "one")
+    module = import_module()
+    monkeypatch.setenv("FAKE_BD_STATE", str(tmp_path / "bd-state.json"))
+    monkeypatch.setenv("BD_BIN", str(FAKE_BD))
+
+    def fail_replace(source, target):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(module.os, "replace", fail_replace)
+    result = module.main(["--apply", "--memory-dir", str(memory)])
+    captured = capsys.readouterr()
+    assert result == 2
+    assert "could not write" in captured.err
+    assert "disk full" in captured.err
+    assert "\n" not in captured.err.rstrip("\n")
+
+
+def test_render_body_preserves_unknown_front_matter_order(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    path = body(memory, "one")
+    original = path.read_text(encoding="utf-8")
+    original = original.replace("name: one\n", "name: one\nowner: primary\n").replace(
+        "source: owner quote, 2026-11-30\n", "source: owner quote, 2026-11-30\nretention: seven\n"
+    )
+    path.write_text(original, encoding="utf-8")
+    module = import_module()
+    rendered = module.render_body(module._read_body(path))
+    assert "owner: \"primary\"" in rendered
+    assert "retention: \"seven\"" in rendered
+    assert rendered.index("owner:") < rendered.index("retention:")
+
+
 def test_clean_fixture_exits_0(tmp_path: Path):
     memory = tmp_path / "memory"
     memory.mkdir()

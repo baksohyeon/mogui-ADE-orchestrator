@@ -69,7 +69,7 @@ def main(argv: list[str]) -> int:
                 return 1
             value = state.setdefault("kv", {}).get(argv[2])
             if value is None:
-                print("kv key not found", file=sys.stderr)
+                print(f"{argv[2]} (not set)", file=sys.stderr)
                 return 1
             print(value, end="")
             return 0
@@ -79,7 +79,10 @@ def main(argv: list[str]) -> int:
             return 0
     if command == "config" and len(argv) >= 3 and argv[1] == "get":
         config = state.get("config", {})
-        print(config.get(argv[2], {"prime.max-memories": "15", "prime.max-memory-chars": "12000"}.get(argv[2], "")))
+        if argv[2] not in config:
+            print(f"{argv[2]} (not set in config.yaml)")
+        else:
+            print(config[argv[2]])
         return 0
     if command == "rules" and len(argv) >= 2 and argv[1] == "audit":
         print(json.dumps(state.get("audit", {}), ensure_ascii=False))

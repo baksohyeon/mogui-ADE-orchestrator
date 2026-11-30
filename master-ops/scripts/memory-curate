@@ -72,6 +72,10 @@ class MeasureError(RuntimeError):
     """The input cannot be measured, so a command must exit 2."""
 
 
+class WriteError(MeasureError):
+    """A derived view could not be written, so a command must exit 2."""
+
+
 class BodyParseError(ValueError):
     """A body has an invalid front matter block."""
 
@@ -91,6 +95,7 @@ class Body:
     path: Path
     migrated_from: str = ""
     parse_error: str = ""
+    front_matter: tuple[tuple[str, str], ...] = ()
 
 
 @dataclasses.dataclass
@@ -220,6 +225,7 @@ def _body_from_values(path: Path, values: dict[str, str], text: str) -> Body:
         text=text.strip("\r\n"),
         path=path,
         migrated_from=values.get("migrated_from", ""),
+        front_matter=tuple(values.items()),
     )
 
 
@@ -325,7 +331,7 @@ class BdClient:
         result = self._run(["kv", "get", key], allow_missing=True)
         if result.returncode != 0:
             error = (result.stderr or result.stdout or "").strip().lower()
-            if result.returncode == 1 and any(marker in error for marker in ("not found", "does not exist", "missing key")):
+            if result.returncode == 1 and any(marker in error for marker in ("not found", "does not exist", "missing key", "(not set")):
                 return None
             raise MeasureError((result.stderr or result.stdout or "bd kv get failed").strip())
         return result.stdout.strip()
@@ -337,11 +343,11 @@ class BdClient:
         result = self._run(["config", "get", key], allow_missing=True)
         if result.returncode != 0:
             error = (result.stderr or result.stdout or "").strip().lower()
-            if result.returncode == 1 and any(marker in error for marker in ("not found", "does not exist", "missing key")):
+            if result.returncode == 1 and any(marker in error for marker in ("not found", "does not exist", "missing key", "(not set")):
                 return default
             raise MeasureError((result.stderr or result.stdout or f"bd config get failed: {key}").strip())
         raw = result.stdout.strip()
-        if not raw:
+        if not raw or "(not set" in raw.lower():
             return default
         match = re.fullmatch(r"(?:value:\s*)?(\d+)", raw)
         if not match:
@@ -392,7 +398,7 @@ def _one_line(value: str) -> str:
 
 
 def render_body(body: Body) -> str:
-    values: list[tuple[str, str]] = [
+    standard: dict[str, str] = dict([
         ("name", body.name),
         ("description", _one_line(body.description)),
         ("type", body.type),
@@ -402,9 +408,28 @@ def render_body(body: Body) -> str:
         ("superseded_on", body.superseded_on),
         ("updated", body.updated),
         ("source", body.source),
-    ]
-    if body.migrated_from:
-        values.append(("migrated_from", body.migrated_from))
+    ])
+    values: list[tuple[str, str]] = []
+    if body.front_matter:
+        seen: set[str] = set()
+        for key, original_value in body.front_matter:
+            if key in standard:
+                value = standard[key]
+            elif key == "migrated_from":
+                value = body.migrated_from
+            else:
+                value = original_value
+            values.append((key, value))
+            seen.add(key)
+        for key, value in standard.items():
+            if key not in seen:
+                values.append((key, value))
+        if body.migrated_from and "migrated_from" not in seen:
+            values.append(("migrated_from", body.migrated_from))
+    else:
+        values = list(standard.items())
+        if body.migrated_from:
+            values.append(("migrated_from", body.migrated_from))
     lines = ["---"]
     for key, value in values:
         if value == "":
@@ -644,7 +669,10 @@ def check(bodies: list[Body], bd: BdClient, host_dir: Path | None = None, memory
 
 
 def _atomic_write(path: Path, content: str) -> bool:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise WriteError(f"cannot write {path}: {_one_line(str(exc))}") from exc
     try:
         old = path.read_text(encoding="utf-8") if path.exists() else None
     except (OSError, UnicodeError) as exc:
@@ -655,7 +683,10 @@ def _atomic_write(path: Path, content: str) -> bool:
         existing_mode = path.stat().st_mode & 0o777 if path.exists() else None
     except OSError as exc:
         raise MeasureError(f"cannot stat {path}: {exc}") from exc
-    fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    except OSError as exc:
+        raise WriteError(f"cannot write {path}: {_one_line(str(exc))}") from exc
     try:
         if existing_mode is None:
             umask = getattr(os, "umask", None)
@@ -674,9 +705,15 @@ def _atomic_write(path: Path, content: str) -> bool:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp_name, path)
+        try:
+            os.replace(temp_name, path)
+        except OSError as exc:
+            raise WriteError(f"cannot write {path}: {_one_line(str(exc))}") from exc
     finally:
-        Path(temp_name).unlink(missing_ok=True)
+        try:
+            Path(temp_name).unlink(missing_ok=True)
+        except OSError as exc:
+            raise WriteError(f"cannot clean up temporary write for {path}: {_one_line(str(exc))}") from exc
     return True
 
 
@@ -739,11 +776,12 @@ def curate_lock(memory_dir: Path) -> Iterator[None]:
 
 def apply(bodies: list[Body], bd: BdClient, host_dir: Path | None, memory_dir: Path) -> ApplyResult:
     """Regenerate mechanical views in the order specified by the design."""
-    invalid = [body for body in bodies if body.parse_error]
-    if invalid:
-        raise ValueError("cannot apply with invalid body front matter: " + ", ".join(str(body.path) for body in invalid))
     changed: list[str] = []
     with curate_lock(memory_dir):
+        bodies = load_bodies(memory_dir)
+        invalid = [body for body in bodies if body.parse_error]
+        if invalid:
+            raise ValueError("cannot apply with invalid body front matter: " + ", ".join(str(body.path) for body in invalid))
         memories = bd.memories()
         owned = _owned_keys(bd)
         expected = _expected_bd_values(bodies)
@@ -956,6 +994,8 @@ def apply_proposal(proposal_id: str, answer: str | None, answered_on: str | None
         patch = json.loads(patch_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise ValueError(f"cannot read proposal patch: {exc}") from exc
+    if not isinstance(patch, dict):
+        raise MeasureError("proposal patch must be a JSON object")
     target = _safe_patch_path(memory_dir, str(patch.get("path", "")))
     if target.name == INDEX_NAME or target.parent == memory_dir / ".curate":
         raise ValueError("proposal patch must target one memory body")
@@ -1071,6 +1111,9 @@ def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = Fals
             raw = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
             raise MeasureError(f"cannot read migration source {path}: {exc}") from exc
+        if raw.startswith(MARKER):
+            print(f"migration skip: {path.name} is a generated host view")
+            continue
         migrated_from = f"host:{path.name}"
         if migrated_from in existing_sources:
             print(f"migration skip: {migrated_from} already imported")
@@ -1107,14 +1150,16 @@ def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = Fals
             print(f"migration skip: {migrated_from} already imported")
             continue
         name = _unique_name(_safe_name(key), "-bd", used)
-        if name != _safe_name(key):
-            print(f"migration collision: {key} kept as {name}")
+        base_name = _safe_name(key)
+        if name != base_name:
+            print(f"migration collision: {key} kept as {name}; unowned Beads key preserved")
         used.add(name)
         tier = "L0" if value.startswith("[L0") else "L1"
         content = re.sub(r"^\[L[01]\]\s*", "", value)
         body = _migrated_body(memory_dir / f"{name}.md", name, content, migrated_from, tier)
         planned.append(body)
-        adopted_keys.add(key)
+        if name == base_name:
+            adopted_keys.add(key)
     for body in planned:
         print(f"would create memory/{body.path.name} from {body.migrated_from}")
     print(f"migration plan: {len(planned)} bodies ({len(all_host_paths)} host files, {len(memories)} bd keys)")
@@ -1123,7 +1168,12 @@ def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = Fals
     with curate_lock(memory_dir):
         current_owned = _owned_keys(bd)
         memory_dir.mkdir(parents=True, exist_ok=True)
+        fresh_bodies = load_bodies(memory_dir)
+        fresh_sources = {body.migrated_from for body in fresh_bodies if body.migrated_from}
         for body in planned:
+            if body.migrated_from in fresh_sources:
+                print(f"migration skip: {body.migrated_from} already imported")
+                continue
             if body.path.exists():
                 print(f"migration skip: memory/{body.path.name} already exists")
                 continue
@@ -1196,6 +1246,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.migrate and args.from_host is None:
         print("memory-curate: --migrate requires --from-host", file=sys.stderr)
         return 2
+    if args.dry_run and not args.migrate:
+        print("memory-curate: --dry-run is only supported with --migrate", file=sys.stderr)
+        return 2
     try:
         if host_dir is None:
             host_dir = configured_host_dir(config_path, root)
@@ -1228,11 +1281,17 @@ def main(argv: list[str] | None = None) -> int:
             result = apply_proposal(args.apply_proposal, args.answer, args.answered_on, bodies, bd, memory_dir, host_dir)
             print(f"Applied proposal {args.apply_proposal}: {len(result.changed)} view change(s)")
             return 0
+    except WriteError as exc:
+        print(f"memory-curate: could not write: {_one_line(str(exc))}", file=sys.stderr)
+        return 2
     except (MeasureError, BodyParseError) as exc:
-        print(f"memory-curate: could not measure: {exc}", file=sys.stderr)
+        print(f"memory-curate: could not measure: {_one_line(str(exc))}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"memory-curate: could not write: {_one_line(str(exc))}", file=sys.stderr)
         return 2
     except (ValueError, RuntimeError) as exc:
-        print(f"memory-curate: {exc}", file=sys.stderr)
+        print(f"memory-curate: {_one_line(str(exc))}", file=sys.stderr)
         return 1 if not (args.apply_proposal and "requires --answer" in str(exc)) else 2
     return 2
 

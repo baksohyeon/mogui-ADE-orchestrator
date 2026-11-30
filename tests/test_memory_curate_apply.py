@@ -6,7 +6,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from test_memory_curate_check import CURATE_COMMAND, FAKE_BD, ROOT, body, run_curate
+from test_memory_curate_check import CURATE_COMMAND, FAKE_BD, ROOT, body, import_module, run_curate
 
 
 def read_state(tmp_path: Path) -> dict:
@@ -56,6 +56,29 @@ def test_apply_twice_second_run_changes_nothing(tmp_path: Path):
     assert before == after
     assert state_before == read_state(tmp_path)
     assert "0 view change" in second.stdout
+
+
+def test_apply_dry_run_is_rejected_without_writes(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    body(memory, "one", tier="L0")
+    result = run_curate(tmp_path, "--apply", "--dry-run", "--memory-dir", str(memory))
+    assert result.returncode == 2
+    assert "only supported with --migrate" in result.stderr
+    assert not (memory / "MEMORY.md").exists()
+    assert read_state(tmp_path)["memories"] == {}
+
+
+def test_apply_reads_fresh_bodies_under_lock(tmp_path: Path, monkeypatch):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    path = body(memory, "one", tier="L0", text="old body")
+    module = import_module()
+    monkeypatch.setenv("FAKE_BD_STATE", str(tmp_path / "bd-state.json"))
+    stale_bodies = module.load_bodies(memory)
+    path.write_text(path.read_text(encoding="utf-8").replace("old body", "fresh body"), encoding="utf-8")
+    module.apply(stale_bodies, module.BdClient(str(FAKE_BD)), None, memory)
+    assert read_state(tmp_path)["memories"]["one"] == "[L0] fresh body"
 
 
 def test_concurrent_apply_one_proceeds(tmp_path: Path):

@@ -139,6 +139,29 @@ def test_patch_outside_memory_dir_refused(tmp_path: Path):
     assert not (tmp_path / "outside.md").exists()
 
 
+def test_non_object_patch_is_a_measurement_error(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    body(memory, "one")
+    state_with(tmp_path, {})
+    proposals = memory / ".curate/proposals"
+    proposals.mkdir(parents=True)
+    (proposals / "bad.patch").write_text("[]\n", encoding="utf-8")
+    result = run_curate(
+        tmp_path,
+        "--apply-proposal",
+        "bad",
+        "--answer",
+        "approved",
+        "--answered-on",
+        "2026-11-30",
+        "--memory-dir",
+        str(memory),
+    )
+    assert result.returncode == 2
+    assert "JSON object" in result.stderr
+
+
 def test_unicode_body_name_gets_safe_proposal_id(tmp_path: Path):
     memory = tmp_path / "memory"
     memory.mkdir()

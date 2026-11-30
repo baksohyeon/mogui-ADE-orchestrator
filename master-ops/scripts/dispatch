@@ -443,6 +443,7 @@ PY
     return 0
   fi
   local release_report_guard="${release_report}.active"
+  mkdir -p -- "$(dirname "$release_report_guard")"
   : > "$release_report_guard"
   release_output=$(ORCA_BIN="$orca_bin" ORCA_RELEASE_STATE="$release_state" \
     ORCA_RELEASE_REPORT="$release_report" "$release_bin" --check \

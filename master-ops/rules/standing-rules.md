@@ -76,7 +76,7 @@ branch --show-current>` next to the base sha the dispatching contract states.
 
 ## voice
 
-Everything on the pull request is written in English, the same voice in
+Everything on the pull request is written in English, in the same voice in
 every reply and commit message. Keep the PR body current with the branch as
 it stands now. Point at the code line and include a concrete replacement a
 reviewer can take as written. Write courteous, humble, and collaborative,
@@ -85,8 +85,9 @@ system, or the architecture, never the person or the bot that read what was
 there to be misread. State the kept option on its own, without first naming
 the one left behind. No long dash anywhere, no stock opening line that
 praises, flags, or pivots before the point lands, and no absolute home path
-or username anywhere. Full text: `docs/runbooks/review-voice.md` in the
-template checkout, a sibling of this file's own `rules/` directory.
+or username anywhere. The longer maintainer reference is
+`docs/runbooks/review-voice.md`, beside this `rules/` directory in the template
+tree and at the same relative path from an installed operations root.
 
 ## pr-house
 

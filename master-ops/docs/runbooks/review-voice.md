@@ -5,7 +5,7 @@ summary: sets the public voice for pull requests, reviews, and release prose
 
 # Review voice
 
-How this workspace writes on public surfaces: pull-request bodies, replies to review bots and people, README and release prose. Rules 8 to 11 are wider and apply to every surface this workspace writes on, including commit messages, code comments, self-checks, and what the master says to the owner in chat. The procedure for handling review threads — pull them all at once, group the fixes, reply per thread, verify at the end of the round — lives in [contract conventions](contract-conventions.md). This file is the other half: what the writing sounds like once you are there.
+How this workspace writes on public surfaces: pull-request bodies, replies to review bots and people, README and release prose. Rules 8 to 13 are wider and apply to every surface this workspace writes on, including commit messages, code comments, self-checks, and what the master says to the owner in chat. The procedure for handling review threads — pull them all at once, group the fixes, reply per thread, verify at the end of the round — lives in [contract conventions](contract-conventions.md). This file is the other half: what the writing sounds like once you are there.
 
 Owner house style, fixed 2026-08-03. It was carried in the issue tracker's memory rather than in a file until 2026-08-05, which meant a fresh install of the template received the procedure and none of the voice.
 
@@ -32,6 +32,12 @@ prevention rules remain public because they carry the transferable lesson.
 9. **Do not write "A가 아니라 B다".** Owner directive 2026-08-05, and it holds in English too: `not A but B`, `A rather than B`, `A라고 보기는 어렵고 B에 가깝다`, `A는 오해를 줄 수 있으므로 B가 적절하다`. Assert B. The reader has no use for the discarded option, and the construction lets a sentence sound like a decision while carrying none. Check for it before sending; it is the easiest of these to write by reflex.
 10. **Home paths render as `~` in anything a person reads.** Owner directive 2026-08-05. Chat output, reports, tables, and log excerpts shown to the owner all use `~` for the home directory. Tool invocations keep absolute paths; shortening is for human-facing surfaces.
 11. **A correction carries no citation.** Owner directive 2026-08-05. Make the change and leave it. No rule number, issue id, `removed as instructed`, or explanation of which policy produced the edit. When history matters, git log holds it and the reader can be pointed there in one clause. Anything git log already answers does not get restated in prose.
+
+12. Deliver the reasoning a reader needs, and remove editorial narration from the artifact.
+Reasons for rewriting, version notes, review notes, prompt contents, and production traces
+belong in the report or an editorial note, not in a README, code comment, or commit message.
+13. Address the material in front of the reader. Avoid strawmen, boilerplate openings, excess
+hedging, safety padding, and conversation padding. Use a sentence because it carries a thought.
 
 One hand-written review pass per pull request, on the final diff.
 

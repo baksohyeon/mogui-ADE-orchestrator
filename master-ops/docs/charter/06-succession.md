@@ -15,6 +15,30 @@ Clean succession procedure:
 3. Current master verifies successor liveness, leaves a one-line retirement note, and freezes.
 4. Successor boots, declares Role State, measures the actual model field, captures the placement evidence three-set, closes or retires the predecessor pane when the host supports it, and appends a concise Lineage entry.
 
+The measured succession entry point is `scripts/master-succeed spawn`. It verifies that the
+created `worktreeId` matches the `--workspace-selector`. If it differs, it returns
+`SPAWN_WORKTREE_MISMATCH = 22` and follows the mismatch closure path. If
+`--expected-placement` was supplied and the created worktree differs from it, it returns
+`SPAWN_PLACEMENT_MISMATCH = 26` and follows the same mismatch closure path. In either path,
+spawn attempts closure only after confirming that the reported handle is newly observed,
+connected, and title-matched, and absent from the pre-spawn snapshot. When closure is
+confirmed it reports the closed handle; when the handle was pre-existing or closure cannot be
+confirmed, it reports that ownership is unconfirmed and the operator reconciles with
+`orca terminal list`. Successor launch posture is host-specific; worker-only flags such as
+`--approve-for-me` and `network_access=true` do not apply to this path. The successor records
+the measured model and placement posture in step 4 of the
+[succession boot card](../runbooks/succession-boot-card.md).
+
+Retirement is a teardown between two live agents, not a pane close. The successor completes
+the handshake before any retire command: `FIN -> ACK -> (flush) -> FIN -> ACK -> TIME_WAIT ->
+CLOSED`. A direct close without that handshake is abortive and requires owner approval, which
+must be recorded before continuing. After the handshake and approval, the successor runs
+`scripts/master-succeed retire --execute` with its measured `--self-handle`, the predecessor
+`--target-handle` or `--expected` selector, and the measured predecessor `--target-pid` and
+`--target-tty` when the terminal record has no process or tty. The command performs the direct
+close and refuses self-match or ambiguity. A correctly seated agent satisfies the placement
+evidence three-set below, including the process cwd, the selector, and the session artifact.
+
 Placement evidence three-set:
 
 1. host pane or worktree selector matches the intended workspace

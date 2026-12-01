@@ -199,7 +199,7 @@ title written without it reads as a different project's work.
   refactor, test, chore, perf, or ci.
 - PR body: fill the repository's `.github/pull_request_template.md` sections by their
   own names. Do not invent a structure.
-- Voice: [docs/runbooks/review-voice.md](review-voice.md) rules 1-11, which also govern commit messages,
+- Voice: [docs/runbooks/review-voice.md](review-voice.md) rules 1-13, which also govern commit messages,
   code comments, and thread replies.
 - Assignee set at PR creation (house rule, clause 4).
 - No absolute path or username in the title, body, commits, or comments.
@@ -563,11 +563,11 @@ For example:
 - Verdict: owner check needed. Reason: the installation's tracker lacks the evidence_uri field, so the tooling constraint is the only basis for this verdict.
 ```
 
-## Grade distribution (2026-10-23, clause 15 added; 2026-11-09, clause 16 added; 2026-11-14, clause 17 added)
+## Grade distribution (2026-10-23, clause 15 added; 2026-11-09, clause 16 added; 2026-11-14, clause 17 added; 2026-12-01, clauses 18-24 added)
 
 - machine-enforced: 2
-- measured: 11
-- prose: 4
+- measured: 15
+- prose: 7
 
 Distribution is non-uniform, so these grades are based on enforceability and
 observable evidence rather than intent.
@@ -584,5 +584,97 @@ observable evidence rather than intent.
   explicit strategy token (`pre-merge` or `redispatch`) when overlap is non-zero.
 - Clause 13 (`Chat-to-docs rule`): add a review checklist item that asks whether any
   owner-confusion answer in the run should land in docs before the PR is opened.
+- Clause 17 (`Judgment evidence`): add a research and design deliverable check for the
+  item description, source and retrieval date, owner relation, and verdict reason on
+  every judgment row.
+- Clause 22 (`Scope discipline`): add a fix-round check that requires the measured
+  preservation table and separates owner words from master proposals.
+- Clause 23 (`Acceptance checks`): add contract linting that checks acceptance commands
+  and flags any missing live-input or gated-write measurement.
+- Clause 24 (`Minor findings`): add a review check that records every in-scope Minor
+  finding and names the follow-up and reason for any item deferred.
 - Honest limit: these clauses remain prose today because no current gate in this repository
   reads those artifacts during dispatch or merge flow.
+
+## 18. Headless worker clause [measured]
+
+A headless worker ends its turn on its last text. A background wait or CI watch it starts is
+never resumed and no completion message arrives. Until dispatch owns this rule, every headless
+contract carries the following block verbatim:
+
+```
+You are headless. Do not background any command, do not use any background-task facility,
+never start a watch and end your turn. Poll in the foreground with a bounded loop.
+```
+
+One rule should have one wording so a reader can distinguish a copy from a change.
+
+## 19. Pin before you write [measured]
+
+A contract names its source by commit SHA. Write the pin when that SHA exists. Until the pin
+exists, the plan is a tracker line, not a contract file. Draft state lives in Git history and
+the worker reads the title as its status.
+
+Merge order is part of the pin. Concurrent template pull requests can conflict in a shared
+changelog, so a fix contract states whether it must merge the current base before dispatch and
+again before the final push. The queue is serialized when the merge order affects the result.
+
+## 20. The standing gate list, and who runs which gate [measured]
+
+Template pull requests run the CI test suite and redaction scan on each push. A worker's
+pasted counts for those checks repeat what the green check proves. The contract asks for what CI
+cannot produce:
+
+- the manifest check and every failability mutant;
+- live proofs against the seat's real configuration, hooks, or interpreter;
+- an explanation for every removed line in the branch diff;
+- the pushed SHA, after which the worker stops and the master measures mergeability and threads.
+
+The master's clone verification remains necessary because a worker report is a claim. The
+master measures clean merge, manifest state, removed lines, and public-surface redaction.
+
+## 21. Research clause: verified sources carry their read date and method [measured]
+
+A research contract's report records its work under `docs/research/` and lists every source
+it relies on with a source URL or repository and ref, a read date in `YYYY-MM-DD` form, and
+`read_how` set exactly to `fetched` or `search summary only`. Verified external sources go in
+`docs/research/literature/index.csv`, one row per source with a stable key and title, source
+URL, read date, `read_how`, topics, and a concise supported claim. Search plans go in
+`investigations/<chain>/plans/`, search breadth and unverified hits go in
+`investigations/<chain>/coverage/`, and result closeouts go in
+`investigations/<chain>/conclusions/`.
+
+A source named only by a search summary stays in `coverage/` until it is checked. A
+search-summary-only record may enter the literature index only when the summary itself is the
+verified source for the recorded claim. Unverified sources stay in `coverage/` and out of
+conclusion claims until they are checked. The acceptance check counts the source rows,
+confirms every read date and `read_how` value, and labels claims before they enter the report
+body. The longer report format and required closeout fields are in
+[Research workflow](research-workflow.md), including the boundary between verified literature
+and unverified coverage.
+
+## 22. Scope discipline for fix rounds [prose]
+
+A preservation request such as "legacy unchanged" carries a table of the behavior measured on
+the base: commands, refusal reasons, exit codes, and paths. A list of section names does not
+replace that table. Owner words and master proposals stay on separate lines, with proposals
+marked as proposals.
+
+After two review rounds report Important findings on the same axis, the master asks about
+scope before sending another round. A changed scope gets a fresh worker in the same worktree;
+the new contract does not enter a session that still holds the earlier rounds.
+
+## 23. Acceptance checks are written before dispatch [prose]
+
+The contract names the checks the master will run after completion in the words the master will
+use. When a task adds a gate for empty or unmeasurable input, that gate prints WARN; when a task
+adds a classifier, it runs on one live input; when a task adds a gated artifact write, only the
+artifact that passed its gate is written. The worker runs each applicable check before reporting.
+The worker also performs one review pass on its final head and fixes Critical and Important
+findings in the same round. The master's review pass after completion remains.
+
+## 24. Minor findings are fixed in the same pull request [prose]
+
+A final review fixes Critical, Important, and every Minor that fits within the pull request's
+scope. A finding that needs another file family, design decision, or owner decision becomes a
+follow-up. The pull request body lists each follow-up and the reason it could not land there.

@@ -27,3 +27,23 @@ Document roles stay narrow; each surface keeps the other surfaces' content out:
 - Long-term planning and design SSOT: Git documents
 
 Issue-tracker memory should contain only load-bearing rules and pointers. Keep it curated; do not turn it into a second copy of this document.
+
+## §1.1 What is canonical: template and installation
+
+The template is upstream for machinery that every installation receives. An installation
+keeps its own values, including workspace paths, repository lists, runtime settings, and
+session records; those values are not template drift.
+
+| Surface | Role |
+|---|---|
+| template repository | canonical source for shipped machinery and its manifest |
+| installed operations repository | rendered machinery plus installation-owned values |
+| installed workspace | the repositories and runtime state selected during onboarding |
+
+`template-apply` installs the template layer while preserving instance-owned paths.
+`template-check` measures drift by reporting missing required template paths, invalid
+retirements, and template comparison results. Exit 1 means drift or a version behind the
+template. Exit 2 means the check could not run because its inputs are missing or malformed;
+it is not drift and must not be read as a clean or drifted result.
+Template maintainers may develop changes in a private operations repository first, then
+promote the template-shipped machinery after separating installation-owned values.

@@ -124,7 +124,7 @@ items, and anything the standing rules route to the owner stay outside it.
     when `n = 3` (section 8 of the spec, pinned in the plan's review focus).
     `loop-check` only reads the count carried in the state text; it does not
     decide this transition. Reply per thread per
-    [review voice](review-voice.md) rules 1-11.
+    [review voice](review-voice.md) rules 1-13.
 12. **bot-round → verifying**, on the worker's push. Return to step 7.
 13. **verifying → merge-ready**, when checks are green, zero threads are
     unresolved, and no bot reply is unanswered. The item stays open with its

@@ -43,6 +43,20 @@ Rejected candidates (not adopted as triggers):
 - Product repository `main` reach outside dispatch path: rejected because the 2026-08-03 evidence set for this track did not confirm a direct main-path breach event.
 - "Wrote a guard and broke it the same day" as standalone trigger: rejected because it is too broad and mostly a duplicate symptom of the stronger evidence-quality triggers above.
 
+## Public scope for incident records
+
+The incident genres name an accountable role, never a person. Use a role and generation such
+as `the master` or `Generation <n>`, and omit human names, email addresses, handles, process
+ids, terminal handles, workspace ids, bare UUIDs, and absolute paths. Placeholder forms such
+as `<session-id>` and `<workspace-id>` preserve the meaning without publishing identity.
+
+Owner instructions may be quoted when they are evidence for a `[FORCED]` judgment. Quote the
+instruction, not the person around it. Failure shape, rejected explanations, contribution
+analysis, and recurrence guards remain public because they carry the transferable lesson.
+
+A record that cannot meet this boundary without losing its meaning stays in the private
+operations repository, and the audit names that reason. That is a legitimate outcome.
+
 Postmortem is the one that earns its cost. It answers why a diagnosis took the shape
 it did, including judgment and misjudgment at each fork, which nothing else records.
 Travelog answers what happened, and a workspace that keeps a verbatim session

@@ -54,6 +54,8 @@ nothing, and reported the nothing as a finding.
    far. The predecessor's transcript is the record.
 5. **You are reconstructing an incident for a blame or retro record.** See the coverage gate
    below; `blame-agent` already requires this and its procedure is authoritative for that genre.
+6. **You are about to write `unknown` about what an agent did or why.** Query first. An
+   unknown judgment is allowed after the query comes back empty, and the report names the query.
 
 ## Do not reach for ctx when
 
@@ -70,9 +72,14 @@ instrument for present state.
 
 ## Coverage gate — required before citing ctx
 
-Reused verbatim in shape from [blame-agent](../../skills/blame-agent/SKILL.md), which already
-established this grammar. Do not invent a second one.
+This doctrine follows the coverage grammar established by [blame-agent](../../skills/blame-agent/SKILL.md).
+Keep the shared measurement order and add doctrine-specific checks only where this procedure
+needs them.
 
+0. Confirm the provider is indexed at all: `ctx status` or `mcp__ctx__status` lists it under
+   agent histories. If the provider is missing, ctx is silent for every claim about that
+   provider; an empty search is not evidence that the session does not exist. Fall back to the
+   provider's own indexed transcript or Orca search.
 1. Identify the target `ctx_session_id` with `mcp__ctx__search` or `mcp__ctx__show_session`.
 2. Measure indexed coverage with `mcp__ctx__sql`:
    `SELECT MAX(occurred_at_ms) AS max_indexed_ms FROM events WHERE ctx_session_id = '<id>';`
@@ -85,6 +92,10 @@ established this grammar. Do not invent a second one.
 `ctx` is read-only and does not refresh provider history on demand. For an incident whose tail
 is newer than the index, read the provider transcript directly — `blame-agent` documents that
 fallback path and it stays the second choice, not the first.
+
+Before calling a ctx behavior a defect, inspect `ctx upgrade status` and the documented upgrade
+state. An installation held on an old release can make a provider appear absent even while the
+provider's own index contains sessions; report the measured coverage and version state together.
 
 ## Query recipes that returned results
 

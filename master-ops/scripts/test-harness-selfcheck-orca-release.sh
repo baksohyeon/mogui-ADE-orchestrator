@@ -2,13 +2,20 @@
 # Exercise the release-check boot block without requiring a rendered instance.
 set -u
 
-ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$SCRIPT_DIR/../.." && pwd)
 OPS_NAME="master-""ops"
 TEMPLATE_ROOT="${ORCA_TEMPLATE_ROOT:-${GITHUB_WORKSPACE:-$ROOT}}"
-SELFCHECK_SOURCE="$ROOT/$OPS_NAME/scripts/harness-selfcheck.sh"
-if [ ! -f "$SELFCHECK_SOURCE" ]; then
-  SELFCHECK_SOURCE="$TEMPLATE_ROOT/$OPS_NAME/scripts/harness-selfcheck.sh"
-fi
+SELFCHECK_NAME="harness-selfcheck.sh"
+SELFCHECK_RELATIVE="$OPS_NAME/scripts/$SELFCHECK_NAME"
+SELFCHECK_SOURCE=""
+for candidate in "$SCRIPT_DIR/$SELFCHECK_NAME" "$ROOT/$SELFCHECK_RELATIVE" "$TEMPLATE_ROOT/$SELFCHECK_RELATIVE"; do
+  if [ -f "$candidate" ]; then
+    SELFCHECK_SOURCE="$candidate"
+    break
+  fi
+done
+[ -n "$SELFCHECK_SOURCE" ] || { echo "FAIL: could not find $SELFCHECK_NAME" >&2; exit 1; }
 TMP=$(mktemp -d)
 trap 'rm -rf "${TMP:?}"' EXIT
 OPS_DIR="$TMP/ops"

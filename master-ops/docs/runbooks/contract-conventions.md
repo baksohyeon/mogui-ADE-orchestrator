@@ -635,17 +635,23 @@ master measures clean merge, manifest state, removed lines, and public-surface r
 
 ## 21. Research clause: verified sources carry their read date and method [measured]
 
-A research contract records its work under `docs/research/`. Verified external sources go in
+A research contract's report records its work under `docs/research/` and lists every source
+it relies on with a source URL or repository and ref, a read date in `YYYY-MM-DD` form, and
+`read_how` set exactly to `fetched` or `search summary only`. Verified external sources go in
 `docs/research/literature/index.csv`, one row per source with a stable key and title, source
-URL, date read in `YYYY-MM-DD` form, `read_how` set to `fetched` or `search summary only`,
-topics, and a concise supported claim. Search plans go in `investigations/<chain>/plans/`,
-search breadth and unverified hits go in `investigations/<chain>/coverage/`, and result
-closeouts go in `investigations/<chain>/conclusions/`.
+URL, read date, `read_how`, topics, and a concise supported claim. Search plans go in
+`investigations/<chain>/plans/`, search breadth and unverified hits go in
+`investigations/<chain>/coverage/`, and result closeouts go in
+`investigations/<chain>/conclusions/`.
 
-A source named only by a search summary stays in `coverage/` until it is checked and does not
-become a literature claim. The reports format rules are in
-[Research workflow](research-workflow.md), including the required closeout fields and the
-boundary between verified literature and unverified coverage.
+A source named only by a search summary stays in `coverage/` until it is checked. A
+search-summary-only record may enter the literature index only when the summary itself is the
+verified source for the recorded claim. Unverified sources stay in `coverage/` and out of
+conclusion claims until they are checked. The acceptance check counts the source rows,
+confirms every read date and `read_how` value, and labels claims before they enter the report
+body. The longer report format and required closeout fields are in
+[Research workflow](research-workflow.md), including the boundary between verified literature
+and unverified coverage.
 
 ## 22. Scope discipline for fix rounds [prose]
 

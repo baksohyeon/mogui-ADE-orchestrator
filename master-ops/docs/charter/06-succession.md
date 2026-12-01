@@ -16,18 +16,25 @@ Clean succession procedure:
 4. Successor boots, declares Role State, measures the actual model field, captures the placement evidence three-set, closes or retires the predecessor pane when the host supports it, and appends a concise Lineage entry.
 
 The measured succession entry point is `scripts/master-succeed spawn`. It verifies placement
-against the workspace selector, closes the terminal and returns `SPAWN_PLACEMENT_MISMATCH = 26`
-when the session lands elsewhere. Successor launch posture is host-specific; worker-only flags
-such as `--approve-for-me` and `network_access=true` do not apply to this path. The successor
-records the measured model and placement posture in step 4 of the
-[succession boot card](../runbooks/succession-boot-card.md), and the successor retires the
-predecessor with `scripts/master-succeed retire --execute`.
+against the workspace selector. On a placement mismatch it returns
+`SPAWN_PLACEMENT_MISMATCH = 26` and attempts closure only after confirming that the reported
+handle is newly observed, connected, and title-matched, and absent from the pre-spawn snapshot.
+When closure is confirmed it reports the closed handle; when the handle was pre-existing or
+closure cannot be confirmed, it reports that ownership is unconfirmed and the operator
+reconciles with `orca terminal list`. Successor launch posture is host-specific; worker-only
+flags such as `--approve-for-me` and `network_access=true` do not apply to this path. The
+successor records the measured model and placement posture in step 4 of the
+[succession boot card](../runbooks/succession-boot-card.md).
 
-Retirement is a teardown between two live agents, not a pane close. The handshake is
-`FIN -> ACK -> (flush) -> FIN -> ACK -> TIME_WAIT -> CLOSED`; the retire command is dry-run by
-default and refuses self-match or ambiguity. A close without the handshake is abortive and
-requires owner approval. A correctly seated agent satisfies the placement evidence three-set
-below, including the process cwd, the selector, and the session artifact.
+Retirement is a teardown between two live agents, not a pane close. The successor completes
+the handshake before any retire command: `FIN -> ACK -> (flush) -> FIN -> ACK -> TIME_WAIT ->
+CLOSED`. A direct close without that handshake is abortive and requires owner approval, which
+must be recorded before continuing. After the handshake and approval, the successor runs
+`scripts/master-succeed retire --execute` with its measured `--self-handle`, the predecessor
+`--target-handle` or `--expected` selector, and the measured predecessor `--target-pid` and
+`--target-tty` when the terminal record has no process or tty. The command performs the direct
+close and refuses self-match or ambiguity. A correctly seated agent satisfies the placement
+evidence three-set below, including the process cwd, the selector, and the session artifact.
 
 Placement evidence three-set:
 

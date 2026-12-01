@@ -2087,14 +2087,16 @@ def _validate_front_matter(
 
     declared_tier = front_matter["tier"].strip()
     # "unknown" is reserved and never appears in tier_names (the v2 loader
-    # refuses a policy that names it as a real tier), so an unlisted model's
-    # own computed tier of "unknown" could never match a declared tier by the
-    # membership check alone; a contract correctly describing that model has
-    # to be able to say so.
+    # refuses a policy that names it as a real tier). An unlisted model may
+    # still declare any named policy tier; its computed tier remains unknown
+    # so the existing warning and measurement path stay in effect.
     known_tier = declared_tier in tier_policy.tier_names or (
         declared_tier == UNKNOWN_TIER and computed_tier == UNKNOWN_TIER
     )
-    if not known_tier or declared_tier != computed_tier:
+    tier_matches = declared_tier == computed_tier or (
+        computed_tier == UNKNOWN_TIER and declared_tier in tier_policy.tier_names
+    )
+    if not known_tier or not tier_matches:
         return (
             None,
             ReasonCode.CONTRACT_TIER_MISMATCH,

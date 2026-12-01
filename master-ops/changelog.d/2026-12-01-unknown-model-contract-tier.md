@@ -1,0 +1,1 @@
+- Dispatch contracts with a named policy tier now proceed for unlisted models while retaining the `TIER_UNKNOWN_MODEL` warning and measurement status. Known model tier mismatches and unnamed contract tiers remain refused.

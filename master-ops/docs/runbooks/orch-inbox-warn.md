@@ -29,11 +29,11 @@ On each turn start, the hook runs `orca orchestration check --peek --json`.
 If actionable unacknowledged messages exist, the hook emits one line beginning
 `[orch-inbox] unacked=<count>` with up to three subjects truncated to 48 characters and joined
 by ` ; `; heartbeat-only queues produce no warning, and a mixed queue adds its heartbeat count.
-It resolves the Orca CLI the same way onboarding preflight does: `ORCA_CLI_COMMAND` when
-set, then `orca-dev` when `ORCA_DEV_REPO_ROOT` is set, then `orca`.
-Keep that order in sync with onboarding preflight and dispatch-gate when the Orca
-resolution contract changes; this hook is copied into generated operations repositories,
-so it cannot import runtime-local helper code after installation.
+It invokes the plain `orca` command from `PATH`, so the environment's command path determines
+which CLI runs. This hook is copied into generated operations repositories, so it cannot import
+runtime-local helper code after installation.
+When the queue is empty, `orca` is missing, the output is invalid, or the command fails, the
+hook stays silent and exits 0.
 When bound to the wrong Run and that Run has no actionable messages, it prints nothing; that
 silence must not be read as an all-clear signal.
 

@@ -20,7 +20,7 @@ against the workspace selector, closes the terminal and returns `SPAWN_PLACEMENT
 when the session lands elsewhere. Successor launch posture is host-specific; worker-only flags
 such as `--approve-for-me` and `network_access=true` do not apply to this path. The successor
 records the measured model and placement posture in step 4 of the
-[succession boot card](../runbooks/succession-boot-card.md), and the current master retires the
+[succession boot card](../runbooks/succession-boot-card.md), and the successor retires the
 predecessor with `scripts/master-succeed retire --execute`.
 
 Retirement is a teardown between two live agents, not a pane close. The handshake is

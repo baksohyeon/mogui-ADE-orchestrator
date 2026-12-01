@@ -586,3 +586,76 @@ observable evidence rather than intent.
   owner-confusion answer in the run should land in docs before the PR is opened.
 - Honest limit: these clauses remain prose today because no current gate in this repository
   reads those artifacts during dispatch or merge flow.
+
+## 18. Headless worker clause [measured]
+
+A headless worker ends its turn on its last text. A background wait or CI watch it starts is
+never resumed and no completion message arrives. Until dispatch owns this rule, every headless
+contract carries the following block verbatim:
+
+```
+You are headless. Do not background any command, do not use any background-task facility,
+never start a watch and end your turn. Poll in the foreground with a bounded loop.
+```
+
+One rule should have one wording so a reader can distinguish a copy from a change.
+
+## 19. Pin before you write [measured]
+
+A contract names its source by commit SHA. Write the pin when that SHA exists. Until the pin
+exists, the plan is a tracker line, not a contract file. Draft state lives in Git history and
+the worker reads the title as its status.
+
+Merge order is part of the pin. Concurrent template pull requests can conflict in a shared
+changelog, so a fix contract states whether it must merge the current base before dispatch and
+again before the final push. The queue is serialized when the merge order affects the result.
+
+## 20. The standing gate list, and who runs which gate [measured]
+
+Template pull requests run the CI test suite and redaction scan on each push. A worker's
+pasted counts for those checks repeat what the green check proves. The contract asks for what CI
+cannot produce:
+
+- the manifest check and every failability mutant;
+- live proofs against the seat's real configuration, hooks, or interpreter;
+- an explanation for every removed line in the branch diff;
+- the pushed SHA, after which the worker stops and the master measures mergeability and threads.
+
+The master's clone verification remains necessary because a worker report is a claim. The
+master measures clean merge, manifest state, removed lines, and public-surface redaction.
+
+## 21. Research clause: every outside source carries its retrieval date and state [measured]
+
+A research contract produces a report under `docs/reports/`. Its front matter lists every
+outside source it relies on, one line each: URL or repository and ref, retrieval date, and one
+state from `read`, `cited`, or `unverified`. The body labels claims as the reports format rules
+require. Acceptance counts the sources and states before reading the body.
+
+The rule lives in the contract and acceptance because a rule that lives only in a runbook does
+not reach a worker. Copies of originals and their manifests stay with the source owner; the
+report carries the retrieval state and date.
+
+## 22. Scope discipline for fix rounds [prose]
+
+A preservation request such as "legacy unchanged" carries a table of the behavior measured on
+the base: commands, refusal reasons, exit codes, and paths. A list of section names does not
+replace that table. Owner words and master proposals stay on separate lines, with proposals
+marked as proposals.
+
+After two review rounds report Important findings on the same axis, the master asks about
+scope before sending another round. A changed scope gets a fresh worker in the same worktree;
+the new contract does not enter a session that still holds the earlier rounds.
+
+## 23. Acceptance checks are written before dispatch [prose]
+
+The contract names the checks the master will run after completion in the words the master will
+use: an empty or unmeasurable input prints WARN, a classifier runs on one live input, and only
+the artifact that passed its gate is written. The worker runs the same checks before reporting.
+The worker also performs one review pass on its final head and fixes Critical and Important
+findings in the same round. The master's review pass after completion remains.
+
+## 24. Minor findings are fixed in the same pull request [prose]
+
+A final review fixes Critical, Important, and every Minor that fits within the pull request's
+scope. A finding that needs another file family, design decision, or owner decision becomes a
+follow-up. The pull request body lists each follow-up and the reason it could not land there.

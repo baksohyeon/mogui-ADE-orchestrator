@@ -17,6 +17,7 @@ neither replaces the others, and each answers a different observability question
 | Blame | `docs/blame/` | Structured incident observation record: what was observed, what was not observed, and where observation was promoted to cause too early | Only when an incident trigger is met |
 | postmortem | `docs/postmortem/` | Junior-facing diagnosis record: what was observed, which hypotheses were held and how each was tested, why the fix was chosen, what stayed unverified; also the judgment and misjudgment layer retro carried | After a debugging incident, at succession, on request (replaces `retro` by owner decision, 2026-09-14) |
 | Travelog | `docs/travelog/` | Where the master went, what it actually ran, what came back | Append per generation, as events happen |
+| Sessions | `docs/observability/sessions/` | Redacted session records used to cross-check the interpretive genres | Per generation, exported from the conversation index |
 
 Blame has a narrow job that neither postmortem nor travelog can do: it recovers the
 evidence layer a raw session can blur during self-report, including what was not
@@ -42,6 +43,20 @@ future workspace has reproduced the same incidents.
 Rejected candidates (not adopted as triggers):
 - Product repository `main` reach outside dispatch path: rejected because the 2026-08-03 evidence set for this track did not confirm a direct main-path breach event.
 - "Wrote a guard and broke it the same day" as standalone trigger: rejected because it is too broad and mostly a duplicate symptom of the stronger evidence-quality triggers above.
+
+## Public scope for incident records
+
+The incident genres name an accountable role, never a person. Use a role and generation such
+as `the master` or `Generation <n>`, and omit human names, email addresses, handles, process
+ids, terminal handles, workspace ids, bare UUIDs, and absolute paths. Placeholder forms such
+as `<session-id>` and `<workspace-id>` preserve the meaning without publishing identity.
+
+Owner instructions may be quoted when they are evidence for a `[FORCED]` judgment. Quote the
+instruction, not the person around it. Failure shape, rejected explanations, contribution
+analysis, and recurrence guards remain public because they carry the transferable lesson.
+
+A record that cannot meet this boundary without losing its meaning stays in the private
+operations repository, and the audit names that reason. That is a legitimate outcome.
 
 Postmortem is the one that earns its cost. It answers why a diagnosis took the shape
 it did, including judgment and misjudgment at each fork, which nothing else records.

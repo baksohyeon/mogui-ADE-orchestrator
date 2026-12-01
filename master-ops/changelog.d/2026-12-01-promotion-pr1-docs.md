@@ -1,0 +1,1 @@
+- Ported the shared charter, runbook, observability, postmortem, and standing-rule machinery from the operations source into the template's `master-ops/` tree. Private paths, workspace values, session identities, and incident-specific narrative were replaced with placeholders or general rules; instance-owned records remain in the source seat.

@@ -35,6 +35,17 @@ prevention rules remain public because they carry the transferable lesson.
 
 One hand-written review pass per pull request, on the final diff.
 
+## Additional public-surface rules
+
+These rules keep the thought, the artifact, and the editorial record separate:
+
+12. Deliver the reasoning a reader needs, and remove editorial narration from the artifact.
+Reasons for rewriting, version notes, review notes, prompt contents, and production traces
+belong in the report or an editorial note, not in a README, code comment, or commit message.
+13. Address the material in front of the reader. Avoid strawmen, boilerplate openings, excess
+hedging, safety padding, and conversation padding. Use a sentence because it carries a thought.
+14. A correction carries no citation. Make the corrected sentence and leave the history to Git.
+
 ## Declining a suggestion
 
 A reviewer's finding can be correct in its observation and wrong in its remedy, and that is the case where voice matters most. Say all three things: that the observation is accurate, why the proposed change is not being taken, and what was done instead. Do not silently take a suggestion that changes meaning, and do not silently discard one either.

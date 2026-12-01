@@ -147,6 +147,11 @@ closed worker; that describes `worker-start` workers, not these, so a closed
 or finished `scripts/dispatch` worker gets more work only by the new dispatch
 above.
 
+For a Codex worker that must push, also pass `--worktree path:<absolute-worktree-path>` so
+the wrapper can measure the push destination. Without that binding the brief carries no push
+authority. A dispatch still open on the pane blocks a new one; settle the old dispatch through
+the measured `worker-abandon` flow before redispatching.
+
 **A handle is not the worker's identity.** Handles rotate when Orca re-attaches a pane
 (template #339); a send or `dispatch --terminal` to the old handle fails with `inject_rejected` or reads `exited`;
 keep the task and dispatch ids and resolve the live handle before each read, send, dispatch, approval or close:

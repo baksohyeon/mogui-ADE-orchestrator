@@ -26,6 +26,10 @@ Add this block to workspace `.claude/settings.json` under `hooks`:
 ## Behavior
 
 On each turn start, the hook runs `orca orchestration check --peek --json`.
+If actionable unacknowledged messages exist, the hook reports their count and up to three
+truncated subjects. Heartbeats alone produce no warning because a heartbeat proves liveness
+and asks nothing of the master; when both kinds are queued, the line also reports the heartbeat
+count. Empty, invalid, unavailable, or failed checks remain fail-open and print nothing.
 It resolves the Orca CLI the same way onboarding preflight does: `ORCA_CLI_COMMAND` when
 set, then `orca-dev` when `ORCA_DEV_REPO_ROOT` is set, then `orca`.
 Keep that order in sync with onboarding preflight and dispatch-gate when the Orca
@@ -48,6 +52,10 @@ Limit: this hook only runs on turns (`UserPromptSubmit`), so it has no effect in
 idle session.
 If no turns are submitted, no check runs and no warning appears; waking an idle session
 remains a human action.
+
+When an ack-chained monitor drains the inbox, this hook reads zero in steady state. It remains
+the inbox surface during boot, post-compaction, before a monitor is armed, and on fresh installs;
+a nonzero count while a monitor is supposedly armed is a silent-failure cross-check.
 
 Evidence: three instance validations across two workspaces on 2026-08-03 and 2026-08-04,
 provenance joint measurement.

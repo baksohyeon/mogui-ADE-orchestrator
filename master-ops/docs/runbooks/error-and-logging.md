@@ -36,3 +36,43 @@ mg_emit() {
 The product-path guard uses the logical event name `product_path_guard` and
 records only classes such as `guarded_target`, `read_only_command`, and
 `unresolved_target`.
+
+## Operational error contract
+
+The runtime uses five severity levels mapped to RFC 5424: `fatal`, `error`, `warn`, `notice`,
+and `info`, with `debug` available for probe data. Severity describes importance. It does not
+choose the process exit code.
+
+The process contract has three outcomes:
+
+| Exit | Meaning | Caller action |
+|---:|---|---|
+| 0 | measured and clean | proceed |
+| 1 | measured and a finding was detected | reject or repair |
+| 2 | measurement was unavailable or undecidable | fail closed and escalate |
+
+Unexpected exceptions resolve to 2. A pipeline must not hide the exit code of the gate process.
+An observation append may fail open, while a decision that cannot be measured fails closed.
+
+The two logs stay separate. The fire log answers whether a hook fired. The event log answers
+what decision was made, from which evidence, and with which outcome. A fire-log event keeps
+`ts`, `hook`, `event`, `cwd`, `runtime_hint`, and `session_kind`. A decision event keeps the
+fixed schema described above and never includes raw commands, absolute paths, credentials, or
+message bodies.
+
+## Emitter and probe invariants
+
+Every emitter is fail open. Directory creation and append failures return control to the
+original guard decision. Every gate prints a human summary derived from its structured event;
+the human line is not the source record. The `evidence` value is `configured`, `intended`,
+`observed`, or `unknown`, and runtime confirmation is required before using `observed`.
+
+Every probe validates output as well as exit status. A command that exits 0 but prints no fact
+is `undetermined` and returns 2. Prefer a documented subcommand that must exist, such as
+`status --json`, to an assumed version flag. This prevents a usage banner or GUI launch from
+being read as a passing measurement.
+
+When adding a gate, verify the following invariants: outcomes are limited to 0, 1, and 2;
+unexpected exceptions return 2; event outcome and exit code agree; evidence is honest; append
+is fail open; decision is fail closed; secrets are represented by class only; and the human
+summary is derived from the event record.

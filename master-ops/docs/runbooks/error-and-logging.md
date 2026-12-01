@@ -40,9 +40,10 @@ records only classes such as `guarded_target`, `read_only_command`, and
 ## Operational error contract
 
 The runtime uses five severity levels, `fatal`, `error`, `warn`, `notice`,
-and `info`, with `debug` available for probe data. `fatal` maps to RFC 5424 `crit`, and `warn`
-maps to `warning`; the other names match RFC 5424 directly. Severity describes importance. It
-does not choose the process exit code.
+and `info`, with `debug` available for probe data. RFC 5424 section 6.2.1 maps them as `fatal`
+to Critical (2), `error` to Error (3), `warn` to Warning (4), `notice` to Notice (5), `info` as
+an abbreviation for Informational (6), and `debug` to Debug (7). Severity describes importance.
+It does not choose the process exit code.
 
 The process contract has three outcomes:
 

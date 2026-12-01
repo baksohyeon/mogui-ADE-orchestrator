@@ -76,9 +76,17 @@ branch --show-current>` next to the base sha the dispatching contract states.
 
 ## voice
 
-Use `docs/runbooks/review-voice.md` in the template checkout as the canonical
-voice rules for pull requests, review replies, and commit messages. Apply its
-current rules in full when writing public text.
+Everything on the pull request is written in English, in the same voice in
+every reply and commit message. Keep the PR body current with the branch as
+it stands now. Point at the code line and include a concrete replacement a
+reviewer can take as written. Write courteous, humble, and collaborative,
+like a colleague who expects to be wrong sometimes. Fault the interface, the
+system, or the architecture, never the person or the bot that read what was
+there to be misread. State the kept option on its own, without first naming
+the one left behind. No long dash anywhere, no stock opening line that
+praises, flags, or pivots before the point lands, and no absolute home path
+or username anywhere. The longer maintainer reference is
+`docs/runbooks/review-voice.md` in the template checkout.
 
 ## pr-house
 

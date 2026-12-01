@@ -26,10 +26,10 @@ Add this block to workspace `.claude/settings.json` under `hooks`:
 ## Behavior
 
 On each turn start, the hook runs `orca orchestration check --peek --json`.
-If actionable unacknowledged messages exist, the hook emits one line with their count and up to
-three subjects truncated to 48 characters and joined by ` ; `; heartbeat-only queues produce no
-warning, and a mixed queue adds its heartbeat count. Empty, invalid, unavailable, or failed
-checks remain fail-open and print nothing.
+If actionable unacknowledged messages exist, the hook emits one line beginning
+`[orch-inbox] unacked=<count>` with up to three subjects truncated to 48 characters and joined
+by ` ; `; heartbeat-only queues produce no warning, and a mixed queue adds its heartbeat count.
+Empty, invalid, unavailable, or failed checks remain fail-open and print nothing.
 It resolves the Orca CLI the same way onboarding preflight does: `ORCA_CLI_COMMAND` when
 set, then `orca-dev` when `ORCA_DEV_REPO_ROOT` is set, then `orca`.
 Keep that order in sync with onboarding preflight and dispatch-gate when the Orca
@@ -41,8 +41,9 @@ it prints nothing and exits 0.
 ## Preconditions and known limits
 
 Precondition: the terminal must be bound to the correct Run.
-Measured failure mode: when bound to the wrong Run, the hook can report `unacked=0`,
-which confirms a bad assumption instead of correcting it.
+Measured failure mode: when bound to the wrong Run, the hook can report a nonzero count from
+that Run. The script emits no output line when the actionable count is zero, so `unacked=0` is
+not a signal this hook produces.
 Doctrine order: measure run binding first with `orca orchestration run-current` during
 boot, then trust this hook output.
 

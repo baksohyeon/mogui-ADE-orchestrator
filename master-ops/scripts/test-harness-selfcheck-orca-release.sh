@@ -4,8 +4,12 @@ set -u
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 OPS_NAME="master-""ops"
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 TEMPLATE_ROOT="${ORCA_TEMPLATE_ROOT:-${GITHUB_WORKSPACE:-$ROOT}}"
-SELFCHECK_SOURCE="$ROOT/$OPS_NAME/scripts/harness-selfcheck.sh"
+SELFCHECK_SOURCE="$SCRIPT_DIR/harness-selfcheck.sh"
+if [ ! -f "$SELFCHECK_SOURCE" ]; then
+  SELFCHECK_SOURCE="$ROOT/$OPS_NAME/scripts/harness-selfcheck.sh"
+fi
 if [ ! -f "$SELFCHECK_SOURCE" ]; then
   SELFCHECK_SOURCE="$TEMPLATE_ROOT/$OPS_NAME/scripts/harness-selfcheck.sh"
 fi

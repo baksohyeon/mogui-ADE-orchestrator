@@ -24,7 +24,9 @@ $ { [ -e "{{WORKSPACE_ROOT}}/.beads" ] || [ -L "{{WORKSPACE_ROOT}}/.beads" ]; } 
 $ cd "{{WORKSPACE_ROOT}}" && bd where
 ```
 
-Immediately after `bd init`, compare the **ops repository agent instruction pair** — `{{OPS_REPO}}/CLAUDE.md` and `{{OPS_REPO}}/AGENTS.md` only — before continuing. Do not compare either file to `workspace-card/CLAUDE.md` or to the deployed workspace-root session card; those are a different document. **Announce-and-proceed — do not open a choice for the byte-only case.**
+The caps limit what `bd prime` injects to 15 memories and 12,000 bytes in total, applied at whole-memory boundaries; one oversized memory can still exceed the byte budget, and at least one memory is always emitted.
+
+After the tracker setup commands above, compare the **ops repository agent instruction pair** (`{{OPS_REPO}}/CLAUDE.md` and `{{OPS_REPO}}/AGENTS.md` only) before continuing. Do not compare either file to `workspace-card/CLAUDE.md` or to the deployed workspace-root session card; those are a different document. **Announce-and-proceed — do not open a choice for the byte-only case.**
 
 - If they differ only at the byte level (whitespace, blank lines, or block order) while the semantic content is the same: re-unify automatically, write the same common block to both files, and tell the owner in ELI5 once, for example: "Two instruction files for different agent hosts had drifted in formatting only; I made them match again so both hosts see the same rules. No decision needed from you." Then continue.
 - If any substantive line or block exists in only one file: stop and ask whether to accept host-specific divergence before proceeding. That is the only branch that needs a question.
@@ -36,6 +38,7 @@ Ask before creating the workspace → ops `.beads` link. Record active work in t
 From `{{WORKSPACE_ROOT}}`, not inside the ops repository:
 
 - `bd where` or its equivalent resolves to the ops repository
+- `bd prime --help` mentions `prime.max-memories`; if it does not, upgrade `bd`, then rerun the two config lines
 - this workspace database differs from every product repository database
 - no tracker database exists above `{{WORKSPACE_ROOT}}` on the path to the filesystem root
 - any tracker environment override printed from the agent's actual shell is empty or points inside the workspace

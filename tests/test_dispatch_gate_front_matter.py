@@ -184,6 +184,37 @@ def test_tier_not_in_the_policy_is_refused(tmp_path: Path) -> None:
     assert "nonexistent" in decision.message
 
 
+def test_unknown_model_with_named_tier_is_allowed_with_a_warning(
+    tmp_path: Path,
+) -> None:
+    contract = _contract(
+        tmp_path,
+        "---\ntier: efficient\nruntime: claude\nrepo: example-repo\n---\n",
+    )
+    decision = _gate(tmp_path).check(
+        _request(contract, model="gpt-6.2-sol")
+    )
+
+    assert decision.allow is True
+    assert decision.reason == ReasonCode.OK
+    assert ReasonCode.TIER_UNKNOWN_MODEL in decision.warnings
+    assert decision.model_status == "needs measurement"
+
+
+def test_unknown_model_with_unnamed_tier_is_refused(tmp_path: Path) -> None:
+    contract = _contract(
+        tmp_path,
+        "---\ntier: nonexistent\nruntime: claude\nrepo: example-repo\n---\n",
+    )
+    decision = _gate(tmp_path).check(
+        _request(contract, model="gpt-6.2-sol")
+    )
+
+    assert decision.allow is False
+    assert decision.reason == ReasonCode.CONTRACT_TIER_MISMATCH
+    assert ReasonCode.TIER_UNKNOWN_MODEL in decision.warnings
+
+
 def test_tier_mismatched_with_the_requested_models_tier_is_refused(
     tmp_path: Path,
 ) -> None:

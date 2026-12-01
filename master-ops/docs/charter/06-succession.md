@@ -18,7 +18,7 @@ Clean succession procedure:
 The spawn command is the measured succession entry point. It verifies placement against the
 workspace selector, closes the terminal and returns `SPAWN_PLACEMENT_MISMATCH = 26` when the
 session lands elsewhere, and attaches the host's measured approval posture. Its exact flags
-belong in the [succession boot card](runbooks/succession-boot-card.md) step 2.
+belong in the [succession boot card](../runbooks/succession-boot-card.md) step 2.
 
 Retirement is a teardown between two live agents, not a pane close. The handshake is
 `FIN -> ACK -> (flush) -> FIN -> ACK -> TIME_WAIT -> CLOSED`; the retire command is dry-run by

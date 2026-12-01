@@ -52,10 +52,6 @@ For each tool, the check stops at the first gap it finds (one reason per line):
 
 A passing line reads `Infra: <tool> OK ...`; a gap reads `Infra: <tool> WARN <reason>`.
 
-| Line | Meaning and action |
-|------|-------------------|
-| `Dev mirror:` | When the `public` remote is configured, reports whether `origin/main` and `public/main` agree from the last fetch. A differing pair points to the repository's synchronization procedure, and an origin matching the configured public slug blocks the check. This probe never fetches. |
-
 ### ctx upgrade state (#328, from the #317 seat postmortem)
 
 A separate `Infra: ctx-upgrade` line, independent of the `ctx` line above: an install can run and be

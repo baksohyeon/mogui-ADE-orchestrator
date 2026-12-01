@@ -33,18 +33,13 @@ prevention rules remain public because they carry the transferable lesson.
 10. **Home paths render as `~` in anything a person reads.** Owner directive 2026-08-05. Chat output, reports, tables, and log excerpts shown to the owner all use `~` for the home directory. Tool invocations keep absolute paths; shortening is for human-facing surfaces.
 11. **A correction carries no citation.** Owner directive 2026-08-05. Make the change and leave it. No rule number, issue id, `removed as instructed`, or explanation of which policy produced the edit. When history matters, git log holds it and the reader can be pointed there in one clause. Anything git log already answers does not get restated in prose.
 
-One hand-written review pass per pull request, on the final diff.
-
-## Additional public-surface rules
-
-These rules keep the thought, the artifact, and the editorial record separate:
-
 12. Deliver the reasoning a reader needs, and remove editorial narration from the artifact.
 Reasons for rewriting, version notes, review notes, prompt contents, and production traces
 belong in the report or an editorial note, not in a README, code comment, or commit message.
 13. Address the material in front of the reader. Avoid strawmen, boilerplate openings, excess
 hedging, safety padding, and conversation padding. Use a sentence because it carries a thought.
-14. A correction carries no citation. Make the corrected sentence and leave the history to Git.
+
+One hand-written review pass per pull request, on the final diff.
 
 ## Declining a suggestion
 

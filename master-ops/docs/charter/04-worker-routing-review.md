@@ -2,6 +2,8 @@
 
 Governs worker dispatch, model selection, and review practices. See the index: [`../MASTER-OPERATIONS.md`](../MASTER-OPERATIONS.md).
 
+Contract drafting conventions live in [runbooks/contract-conventions.md](../runbooks/contract-conventions.md).
+
 The master is agent-host neutral. Neutrality covers artifact formats and agent swappability only; it is never an excuse to avoid required infrastructure. For dispatch and terminal or session operations, prefer Orca's stable IDs (handles, worktrees, RPC) over raw OS utilities. The process-cwd and session-artifact checks in §6 are placement evidence, not dispatch mechanisms. (charter rule since template v5) Measure the configured model flag and the actual session model field at boot. Default master model identifier: `{{MODEL_ID}}`.
 
 A boot measurement is a snapshot of one moment, not a property of the session. Re-measure after resume, after continue, after compaction, at succession audit, and at session close. A probe that samples recent turns answers what the model is now; it cannot see a change that happened earlier and then settled. For that, audit the whole transcript with `{{RUNTIME_ROOT}}/scripts/model-drift-audit`, which exits 0 for no transition, 1 for a transition or an expectation mismatch, and 2 when it cannot decide. Do not read 2 as a pass.
@@ -41,6 +43,16 @@ Worker contract clause library: `docs/runbooks/contract-conventions.md`.
 For operations-repository work, dispatch workers into an isolated `git worktree`. The master chooses the worktree at dispatch time, and successor spawn separately fail-closes on `expected_placement` mismatch (`SPAWN_PLACEMENT_MISMATCH = 26`). The worker's first-action placement verdict is not dispatch evidence; it is a self-stop condition for a worker that finds itself in the wrong place. Require `in_expected_worktree`, `is_master_checkout`, and `branch`, with no absolute path in the report, and stop the worker immediately if `is_master_checkout` is `yes`. On 2026-08-03, ambiguous placement caused four contaminations of the master's own tree in one day. Placement contracts still name exact paths downward to the worker; reports send verdicts upward.
 
 Workers launched into isolated worktrees must start with the agent's non-interactive approval flag, or the measured pre-trust posture below, so allowlist or trust prompts cannot block them mid-task. Pre-trust holds when the summary reports the worktree added, updated, or already trusted; the skip path (`Summary: skipped`) leaves the trust prompt in place and says so on stdout, so read the summary line before relying on it. At every dispatch, the master MEASURES the installed CLI's `--help` output and uses only flags present there; it never guesses flags from memory.
+
+This registry is authoritative for launch posture. Runbooks still carry the concrete command
+that a reader can run, and the runbook is corrected when it disagrees with the registry.
+
+A mid-run approval prompt records posture drift for that path. The master's authority to
+clear a prompt comes from the dispatch approval already granted: a prompt for an action inside
+the contracted branch and worktree can be cleared, while a prompt for another branch, a
+force-push, an outside write, an outbound send, or a sensitive lane goes to the owner under
+Proposal -> Approval -> Execution. The master checks live worker panes during coordination;
+a worker waiting on a question the master could answer is a coordination failure.
 
 Coverage registry. A launch flag or pre-trust step covers what was measured and nothing more, so each runtime's row records what its posture covers, what it was measured not to cover, and whether a write-root guard holds, each with the date and the condition of the measurement. A later measurement adds a dated fact to a cell and never turns a column back into a boolean. A runtime with no measurement reads `coverage unmeasured`. The rows match the runtimes `runtime_command()` in `scripts/dispatch` names: claude, codex, cursor, grok, gemini, opencode, agy. Any other runtime name is launched as a bare command of that name with no measured posture, and has no row until it is measured.
 

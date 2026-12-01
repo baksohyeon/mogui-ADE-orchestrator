@@ -35,7 +35,7 @@ argument-hint: "[optional 사건 이름, path, or PR #]"
 
 ### 재발 확인
 
-쓰기 전에 기존 포스트모템 색인과 본문을 증상 문구, 도구 이름, 명령 옵션으로 grep 한다. 같은 현상이 이미 있으면 재발로 쓴다. 앞 문서를 `relations`에 넣고, 앞 문서의 교훈이 왜 이번 작업에 도달하지 않았는지 인계·킥오프·계약의 어느 경계에서 끊겼는지 조율 사고 절에 적는다.
+쓰기 전에 기존 포스트모템 색인과 본문을 증상 문구, 도구 이름, 명령 옵션으로 grep 한다. 일치하는 후보는 원인·재현 조건·영향을 대조해 동일 현상인지 확인하고, 확인된 경우에만 재발로 쓴다. 확인된 앞 문서만 `relations`에 넣고, 교훈이 도달하지 않은 경계는 증거가 있을 때만 적으며 아니면 미상으로 남긴다.
 
 ## 1. 작업 범위와 제출 모드
 
@@ -159,7 +159,7 @@ last_verified_at: null
 last_verified_by: "<미상>"
 verification_scope: []
 audit_log: []
-tags: [postmortem, incident]
+tags: [postmortem, incident, debugging]
 relations: []
 code_refs: []
 ---
@@ -169,9 +169,9 @@ code_refs: []
 
 `incident_status`는 `open`, `mitigated`, `verification_pending`, `resolved` 중 실제 증거에 맞게 정한다. `root_cause_status`는 `unconfirmed`, `supported`, `confirmed`로 구분한다. `publication_status`는 `draft`, `delivered`, `committed`, `pushed` 등 실제 제출 상태를 기록한다. 문서를 작성했다는 사실로 사건을 해결 상태로 바꾸지 않는다.
 
-파일명과 일련번호는 9절의 저장소 규약을 따른다. 한국어 제목은 frontmatter `title`에 둔다. `tags`는 `postmortem`에 도메인 키워드 2-4개를 더한다. `audit_log` 첫 항목은 `action: created`, 날짜, 작성자, 어떤 작업 직후 썼는지 한 줄이다.
+저장소 제출 모드의 파일명과 일련번호는 9절의 저장소 규약을 따른다. 문서 모드에서는 기본 틀과 대상 문서 저장소의 규약을 따른다. 한국어 제목은 frontmatter `title`에 둔다. `tags`는 `postmortem`에 도메인 키워드 2-4개를 더한다. `audit_log` 첫 항목은 `action: created`, 날짜, 작성자, 어떤 작업 직후 썼는지 한 줄이다.
 
-`context` 한 줄과 `relations`를 합쳐 어떤 작업 흐름이 사건의 계기였는지 드러낸다. 후보는 워커 계약, 계보, 닫힌 결정과 사실, 관측 기록, 런북, 앞선 포스트모템 문서다. 트래커 id는 9절 규약대로 provenance 줄에만 둔다.
+`context` 한 줄과 `relations`를 합쳐 어떤 작업 흐름이 사건의 계기였는지 드러낸다. 후보는 워커 계약, 계보, 닫힌 결정과 사실, 관측 기록, 런북, 앞선 포스트모템 문서다. provenance는 문서 본문 끝에 `Provenance: tracker=<id>; source=<path-or-link>` 한 줄로 적고, 트래커가 없으면 `tracker=none`으로 둔다. 없는 사건·경로·id를 추정하지 않으며, 대상 저장소의 별도 규약이 있으면 그 형식을 따른다.
 
 정식 일련번호는 실제 목록에서 확인한다. 작성자는 저장소 모드에서 대상 저장소의 `git config user.name`을 확인하고 규약에 맞게 표기한다. 문서 모드에서는 사용자가 명시한 작성자를 사용하며, 없으면 `<미상>`으로 둔다. 호스트명·계정명·다른 환경의 Git 설정으로 추정하지 않는다.
 
@@ -344,7 +344,7 @@ code_refs: []
 
 ## 10. 최종 전달
 
-파일 생성 기능이 있으면 마크다운 파일 하나를 만들고, 실제 생성된 파일의 링크를 제공한다. 파일을 만들 수 없는 환경이면 복사 가능한 마크다운 본문을 제공하고 저장되지 않았음을 밝힌다.
+파일 생성 기능이 있으면 사건마다 마크다운 파일 하나를 만들고, 실제 생성된 각 파일의 링크를 제공한다. 파일을 만들 수 없는 환경이면 사건마다 복사 가능한 마크다운 본문을 제공하고 저장되지 않았음을 밝힌다.
 
 파일을 제공할 때 채팅에는 문서의 위치, 현재 사건 상태, 중요한 미검증, 실제 제출 범위만 짧게 적는다. 사용자가 전문을 요구하면 본문도 제공한다.
 

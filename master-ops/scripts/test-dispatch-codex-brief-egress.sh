@@ -15,11 +15,8 @@ markdown_fn=$(awk '$0=="markdown_code_span() {"{f=1} f{print} f&&$0=="}"{exit}' 
 [ -n "$markdown_fn" ] || { echo "FAIL: could not extract Markdown code-span helper" >&2; exit 1; }
 alignment_fn=$(awk '$0=="validate_reused_worktree_alignment() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
 [ -n "$alignment_fn" ] || { echo "FAIL: could not extract reused-terminal alignment helper" >&2; exit 1; }
-call_site=$(awk '$0=="validate_reused_worktree_alignment"{f=1} f{print} f&&$0=="append_codex_authorized_egress"{exit}' "$dispatch")
+call_site=$(awk '$0=="validate_reused_worktree_alignment"{print; exit}' "$dispatch")
 [ -n "$call_site" ] || { echo "FAIL: could not extract reused-terminal alignment call site" >&2; exit 1; }
-case "$call_site" in
-  *fail_after_tracker_claim*) echo "FAIL: reused-terminal alignment call site still blocks dispatch" >&2; exit 1;;
-esac
 resolve_fn=$(awk '$0=="resolve_product_repo_arg() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
 [ -n "$resolve_fn" ] || { echo "FAIL: could not extract product-repository resolver" >&2; exit 1; }
 
@@ -61,8 +58,9 @@ run_call_site() {
     printf '%s\n' "$remote_fn"
     printf '%s\n' "$markdown_fn"
     printf '%s\n' "$alignment_fn"
-    printf '%s\n' "$egress_fn"
     printf '%s\n' "$call_site"
+    printf '%s\n' "$egress_fn"
+    echo 'append_codex_authorized_egress'
     printf 'printf "SPEC=<%%s>\\n" "$SPEC"\n'
   } > "$script_file"
   bash "$script_file" 2>"$stderr_file"

@@ -55,5 +55,15 @@ v=$(last_verdict 2>/dev/null || true); [ "$v" = "pass" ] && echo "  ok:   verdic
 env -u BEADS_DIR MOGUI_HOOK_FIRE_LOG="$LOG" WORKSPACE_ROOT="$TMP/missing-root" bash "$T" >/dev/null 2>&1
 v=$(last_verdict 2>/dev/null || true); [ "$v" = "skip" ] && echo "  ok:   verdict missing workspace -> skip" || { echo "  FAIL: verdict for missing workspace expected skip got ${v:-<none>}"; F=1; }
 if [ -f "$REAL_LOG" ]; then real_after=$(wc -l < "$REAL_LOG"); else real_after=0; fi
-[ "$real_before" = "$real_after" ] && echo "  ok:   real hook fire log unchanged" || { echo "  FAIL: real hook fire log changed before=$real_before after=$real_after"; F=1; }
+if [ "$real_before" = "$real_after" ]; then
+  echo "  ok:   real hook fire log unchanged"
+elif [ "$real_after" -gt "$real_before" ] && tail -n +$((real_before + 1)) "$REAL_LOG" | grep -Eq '"hook"[[:space:]]*:[[:space:]]*"tracker-check"'; then
+  echo "  FAIL: tracker-check wrote to the real hook fire log before=$real_before after=$real_after"
+  F=1
+elif [ "$real_after" -gt "$real_before" ]; then
+  echo "  ok:   unrelated host hook entries did not come from tracker-check"
+else
+  echo "  FAIL: real hook fire log changed unexpectedly before=$real_before after=$real_after"
+  F=1
+fi
 [ $F -eq 0 ] && echo "test-tracker-check-banner: OK" || { echo "test-tracker-check-banner: FAILED"; exit 1; }

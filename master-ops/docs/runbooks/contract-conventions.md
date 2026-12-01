@@ -563,7 +563,7 @@ For example:
 - Verdict: owner check needed. Reason: the installation's tracker lacks the evidence_uri field, so the tooling constraint is the only basis for this verdict.
 ```
 
-## Grade distribution (2026-10-23, clause 15 added; 2026-11-09, clause 16 added; 2026-11-14, clause 17 added)
+## Grade distribution (2026-10-23, clause 15 added; 2026-11-09, clause 16 added; 2026-11-14, clause 17 added; 2026-12-01, clauses 18-24 added)
 
 - machine-enforced: 2
 - measured: 15
@@ -584,6 +584,15 @@ observable evidence rather than intent.
   explicit strategy token (`pre-merge` or `redispatch`) when overlap is non-zero.
 - Clause 13 (`Chat-to-docs rule`): add a review checklist item that asks whether any
   owner-confusion answer in the run should land in docs before the PR is opened.
+- Clause 17 (`Judgment evidence`): add a research and design deliverable check for the
+  item description, source and retrieval date, owner relation, and verdict reason on
+  every judgment row.
+- Clause 22 (`Scope discipline`): add a fix-round check that requires the measured
+  preservation table and separates owner words from master proposals.
+- Clause 23 (`Acceptance checks`): add contract linting that checks acceptance commands
+  and flags any missing live-input or gated-write measurement.
+- Clause 24 (`Minor findings`): add a review check that records every in-scope Minor
+  finding and names the follow-up and reason for any item deferred.
 - Honest limit: these clauses remain prose today because no current gate in this repository
   reads those artifacts during dispatch or merge flow.
 
@@ -624,16 +633,19 @@ cannot produce:
 The master's clone verification remains necessary because a worker report is a claim. The
 master measures clean merge, manifest state, removed lines, and public-surface redaction.
 
-## 21. Research clause: every outside source carries its retrieval date and state [measured]
+## 21. Research clause: verified sources carry their read date and method [measured]
 
-A research contract produces a report under `docs/research/`. Its front matter lists every
-outside source it relies on, one line each: URL or repository and ref, retrieval date, and one
-state from `read`, `cited`, or `unverified`. The body labels claims as the reports format rules
-require. Acceptance counts the sources and states before reading the body.
+A research contract records its work under `docs/research/`. Verified external sources go in
+`docs/research/literature/index.csv`, one row per source with a stable key and title, source
+URL, date read in `YYYY-MM-DD` form, `read_how` set to `fetched` or `search summary only`,
+topics, and a concise supported claim. Search plans go in `investigations/<chain>/plans/`,
+search breadth and unverified hits go in `investigations/<chain>/coverage/`, and result
+closeouts go in `investigations/<chain>/conclusions/`.
 
-The rule lives in the contract and acceptance because a rule that lives only in a runbook does
-not reach a worker. Copies of originals and their manifests stay with the source owner; the
-report carries the retrieval state and date.
+A source named only by a search summary stays in `coverage/` until it is checked and does not
+become a literature claim. The reports format rules are in
+[Research workflow](research-workflow.md), including the required closeout fields and the
+boundary between verified literature and unverified coverage.
 
 ## 22. Scope discipline for fix rounds [prose]
 

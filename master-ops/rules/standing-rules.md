@@ -86,7 +86,8 @@ there to be misread. State the kept option on its own, without first naming
 the one left behind. No long dash anywhere, no stock opening line that
 praises, flags, or pivots before the point lands, and no absolute home path
 or username anywhere. The longer maintainer reference is
-`docs/runbooks/review-voice.md` in the template checkout.
+`docs/runbooks/review-voice.md`, beside this `rules/` directory in the template
+tree and at the same relative path from an installed operations root.
 
 ## pr-house
 

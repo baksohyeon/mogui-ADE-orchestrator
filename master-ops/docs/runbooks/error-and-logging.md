@@ -65,12 +65,14 @@ fixed schema described above.
 
 Every emitter is fail open. Directory creation and append failures return control to the
 original guard decision. Every gate prints a human summary derived from its structured event;
-the human line is not the source record. The `evidence` value is `configured`, `intended`,
-`observed`, or `unknown`, and runtime confirmation is required before using `observed`.
+the human line is not the source record. Callers pass `evidence` explicitly and use one of
+`configured`, `intended`, `observed`, or `unknown`; `mogui_log.emit()` defaults an omitted value
+to `observed`, so omission is not an honest runtime confirmation. Runtime confirmation is
+required before using `observed`.
 
-The fixed schema does not authorize an arbitrary message field. The emitter's optional `msg`
-parameter remains outside this contract until an implementation gate rejects it; callers do not
-use it for these events.
+The fixed event line always writes the scrubbed `msg` field, including when the caller leaves it
+empty. This field is part of the emitted record and is not an authorization to add arbitrary
+unscrubbed values.
 
 Every probe validates output as well as exit status. A command that exits 0 but prints no fact
 is `undetermined` and returns 2. Prefer a documented subcommand that must exist, such as

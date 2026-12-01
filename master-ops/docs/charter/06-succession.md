@@ -15,11 +15,13 @@ Clean succession procedure:
 3. Current master verifies successor liveness, leaves a one-line retirement note, and freezes.
 4. Successor boots, declares Role State, measures the actual model field, captures the placement evidence three-set, closes or retires the predecessor pane when the host supports it, and appends a concise Lineage entry.
 
-The spawn command is the measured succession entry point. It verifies placement against the
-workspace selector, closes the terminal and returns `SPAWN_PLACEMENT_MISMATCH = 26` when the
-session lands elsewhere. Successor launch posture is host-specific; worker-only flags such as
-`--approve-for-me` and `network_access=true` do not apply to this path. The spawn inputs and
-measured posture belong in the [succession boot card](../runbooks/succession-boot-card.md) step 2.
+The measured succession entry point is `scripts/master-succeed spawn`. It verifies placement
+against the workspace selector, closes the terminal and returns `SPAWN_PLACEMENT_MISMATCH = 26`
+when the session lands elsewhere. Successor launch posture is host-specific; worker-only flags
+such as `--approve-for-me` and `network_access=true` do not apply to this path. The successor
+records the measured model and placement posture in step 4 of the
+[succession boot card](../runbooks/succession-boot-card.md), and the current master retires the
+predecessor with `scripts/master-succeed retire --execute`.
 
 Retirement is a teardown between two live agents, not a pane close. The handshake is
 `FIN -> ACK -> (flush) -> FIN -> ACK -> TIME_WAIT -> CLOSED`; the retire command is dry-run by

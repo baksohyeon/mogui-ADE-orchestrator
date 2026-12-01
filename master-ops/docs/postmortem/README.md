@@ -12,10 +12,10 @@ the judgment layer the earlier retro ledger held, since reasoning and misjudgmen
 same record read twice.
 
 This directory replaced the former `docs/retro/` directory on 2026-09-14 by owner decision.
-Historical records remain in the source operations repository under their original filenames;
-the template ships no copy of that private history. The generator is `skills/postmortem`,
-invoked as `/postmortem`, and the directory carries the same name so a reader who runs the skill
-finds where its output lands.
+The template supplies the generator and destination, while an installation keeps its own
+incident records here. Maintainer development histories stay in their private operations
+repositories and are not part of the shipped template. The generator is `skills/postmortem`,
+invoked as `/postmortem`, and writes its output here.
 
 Agent fault is not softened here. When the incident includes an agent's own judgment error,
 this record names it in the body per skill §3, and the structured self-observation goes to

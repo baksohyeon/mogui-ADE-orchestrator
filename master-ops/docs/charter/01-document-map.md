@@ -28,32 +28,20 @@ Document roles stay narrow; each surface keeps the other surfaces' content out:
 
 Issue-tracker memory should contain only load-bearing rules and pointers. Keep it curated; do not turn it into a second copy of this document.
 
-## §1.1 What is canonical: dev, SSOT, prod
+## §1.1 What is canonical: template and installation
 
-This workspace is a recursive self-improvement system for its own harness. The master
-maintains the harness it runs on, so the authoritative-copy question has one answer:
+The template is upstream for machinery that every installation receives. An installation
+keeps its own values, including workspace paths, repository lists, runtime settings, and
+session records; those values are not template drift.
 
-| Stage | Location | Role |
-|---|---|---|
-| dev | a local checkout of the operations repository | where the master works; a copy, never authoritative |
-| **harness SSOT** | **operations repository `origin/main`** | **canonical for harness machinery and values. Disagreements on harness files resolve here** |
-| prod | the template repository `origin/main` | the published template. Agent smoke tests run here in a `git worktree` |
-
-Improvement is born in dev, from real incidents in real sessions. It is promoted to SSOT,
-and from SSOT to prod. A local working tree that disagrees with `origin/main` is behind,
-not ahead of, the record.
-
-**The exception is values, not machinery.** The test is not which directory a file sits in.
-It is whether the file records a fact about one machine or implements behaviour every
-installation needs. A measured local fact stays. A guard, a check, or a wrapper goes.
-
-| Instance-owned, stays in the seat | Machinery, must promote |
+| Surface | Role |
 |---|---|
-| `config/instance-runtime.json` and model values | `scripts/dispatch`, checks, wrappers, and hooks |
-| absolute paths, session ids, and incident names | the rules and checks those incidents produced |
+| template repository | canonical source for shipped machinery and its manifest |
+| installed operations repository | rendered machinery plus installation-owned values |
+| installed workspace | the repositories and runtime state selected during onboarding |
 
-The operations repository is private and carries values that cannot cross into the public
-template. Promotion therefore applies privacy transforms instead of copying records. The
-path half is mechanical when substitutions run longest-path-first; de-instancing remains a
-judgment. A round trip from the published template through installation and promotion should
-leave no unintended diff.
+`template-apply` installs the template layer while preserving instance-owned paths.
+`template-check` measures drift by reporting missing required template paths, invalid
+retirements, and template comparison results; its exit status is the drift signal.
+Template maintainers may develop changes in a private operations repository first, then
+promote the template-shipped machinery after separating installation-owned values.

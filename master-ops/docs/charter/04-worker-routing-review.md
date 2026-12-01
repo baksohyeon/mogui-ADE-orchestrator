@@ -44,9 +44,6 @@ For operations-repository work, dispatch workers into an isolated `git worktree`
 
 Workers launched into isolated worktrees must start with the agent's non-interactive approval flag, or the measured pre-trust posture below, so allowlist or trust prompts cannot block them mid-task. Pre-trust holds when the summary reports the worktree added, updated, or already trusted; the skip path (`Summary: skipped`) leaves the trust prompt in place and says so on stdout, so read the summary line before relying on it. At every dispatch, the master MEASURES the installed CLI's `--help` output and uses only flags present there; it never guesses flags from memory.
 
-This registry is authoritative for launch posture. Runbooks still carry the concrete command
-that a reader can run, and the runbook is corrected when it disagrees with the registry.
-
 A mid-run approval prompt records posture drift for that path. The master's authority to
 clear a prompt comes from the dispatch approval already granted: a prompt for an action inside
 the contracted branch and worktree can be cleared, while a prompt for another branch, a
@@ -55,6 +52,9 @@ Proposal -> Approval -> Execution. The master checks live worker panes during co
 a worker waiting on a question the master could answer is a coordination failure.
 
 Coverage registry. A launch flag or pre-trust step covers what was measured and nothing more, so each runtime's row records what its posture covers, what it was measured not to cover, and whether a write-root guard holds, each with the date and the condition of the measurement. A later measurement adds a dated fact to a cell and never turns a column back into a boolean. A runtime with no measurement reads `coverage unmeasured`. The rows match the runtimes `runtime_command()` in `scripts/dispatch` names: claude, codex, cursor, grok, gemini, opencode, agy. Any other runtime name is launched as a bare command of that name with no measured posture, and has no row until it is measured.
+
+This registry is authoritative for launch posture. Runbooks still carry the concrete command
+that a reader can run, and the runbook is corrected when it disagrees with the registry.
 
 | Runtime | Launch posture (flag or pre-trust step) | Covers | Measured not covered | Write-root guard |
 | --- | --- | --- | --- | --- |

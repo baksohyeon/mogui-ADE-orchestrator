@@ -10,7 +10,7 @@ ROLE="$S/hooks/role-state-inject.sh"
 BARE_CD="$S/hooks/bash-bare-cd-warn.sh"
 POLL="$S/hooks/bash-poll-warn.sh"
 # This script is standalone, so it keeps its expected hook line local.
-EXPECTED_ROLE_OUTPUT="[role-state] Current Role: master | Role Lock: ENABLED | Rules: charter §3. Product-repo implementation goes to dispatched workers, never inline."
+EXPECTED_ROLE_OUTPUT="[role-state] Current Role: master | Role Lock: ENABLED | Execution rule: Proposal -> Approval -> Execution. Product-repo implementation goes to dispatched workers, never inline."
 F=0
 
 T="$(mktemp -d)"
@@ -168,10 +168,10 @@ else
   printf '%s\n' "$role_pass_output"
   fail "role-state pass path output changed"
 fi
-if printf '%s\n' "$role_pass_output" | grep -Eq 'G0|Proposal'; then
-  fail "role-state pass path emitted execution rule text"
+if printf '%s\n' "$role_pass_output" | grep -Fq 'Execution rule: Proposal -> Approval -> Execution.'; then
+  ok "role-state pass path emits execution rule text"
 else
-  ok "role-state pass path omits execution rule text"
+  fail "role-state pass path omitted execution rule text"
 fi
 python3 - "$T/role.pass.sh" > "$T/role.warn.sh" <<'PY'
 import sys

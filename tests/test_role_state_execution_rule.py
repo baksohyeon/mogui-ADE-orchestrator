@@ -9,8 +9,9 @@ from windows_exec_surface import skip_windows_exec_surface
 
 HOOK = Path(__file__).resolve().parents[1] / "master-ops/scripts/hooks/role-state-inject.sh"
 ROLE_STATE_OUTPUT = (
-    "[role-state] Current Role: Maintenance | Role Lock: ENABLED | Rules: "
-    "charter §3. Product-repo implementation goes to dispatched workers, never inline."
+    "[role-state] Current Role: Maintenance | Role Lock: ENABLED | "
+    "Execution rule: Proposal -> Approval -> Execution. "
+    "Product-repo implementation goes to dispatched workers, never inline."
 )
 
 
@@ -30,7 +31,7 @@ def test_role_state_output(tmp_path: Path):
     out = _inject(tmp_path, "Current Role: Maintenance\nRole Lock: ENABLED\n")
     assert out == ROLE_STATE_OUTPUT + "\n"
     assert "G0" not in out
-    assert "Proposal" not in out
+    assert "Proposal -> Approval -> Execution." in out
 
 
 @skip_windows_exec_surface
@@ -42,4 +43,4 @@ def test_instance_execution_rule_does_not_change_output(tmp_path: Path):
     )
     assert out == ROLE_STATE_OUTPUT + "\n"
     assert "G0" not in out
-    assert "Proposal" not in out
+    assert "Proposal -> Approval -> Execution." in out

@@ -11,6 +11,7 @@
 # read. See docs/runbooks/product-path-guard.md "Worker mode".
 set -u
 
+PY="${MOGUI_PYTHON:-python3}"
 VERDICT="pass"
 if [ -n "${MOGUI_INSTANCE_RUNTIME_CONFIG:-}" ]; then
   INSTANCE_RUNTIME_CONFIG="$MOGUI_INSTANCE_RUNTIME_CONFIG"
@@ -22,6 +23,14 @@ ALLOWLIST="${MOGUI_PRODUCT_GUARD_ALLOWLIST:-$HOOK_DIR/product-path-guard-readonl
 FIRE_LOG="${MOGUI_HOOK_FIRE_LOG:-${HOME:-$(cd ~ && pwd)}/.mogui/hook-fire-log.jsonl}"
 FAIL_CLOSED="${MOGUI_PRODUCT_GUARD_FAIL_CLOSED:-0}"
 
+json_str() {
+  local value="${1-}"
+  value=${value//\\/\\\\}
+  value=${value//\"/\\\"}
+  value=$(printf '%s' "$value" | tr -d '\000-\037\177')
+  printf '%s' "$value"
+}
+
 mg_emit() {
   local level="$1" event="$2" outcome="$3" reason="$4"
   local command_class="${5:-}" target_scope="${6:-}"
@@ -29,7 +38,7 @@ mg_emit() {
   local event_log="${MOGUI_EVENT_LOG:-$HOME/.mogui/event-log.jsonl}"
   EVENT_LOG="$event_log" MG_LEVEL="$level" MG_EVENT="$event" MG_OUTCOME="$outcome" \
     MG_REASON="$reason" MG_COMMAND_CLASS="$command_class" MG_TARGET_SCOPE="$target_scope" MG_TOOL_KIND="$tool_kind" \
-    python3 - <<'PY' 2>/dev/null || true
+    "$PY" - <<'PY' 2>/dev/null || true
 import json, os, time
 path = os.environ["EVENT_LOG"]
 record = {
@@ -51,7 +60,10 @@ PY
 
 record_fire() {
   mkdir -p "$(dirname "$FIRE_LOG")"
-  VERDICT="$VERDICT" python3 - "$FIRE_LOG" <<'PY' 2>/dev/null || true
+  # A broken MOGUI_PYTHON must not drop this invocation from the fire log
+  # silently: a degraded, bash-only line still lands when the python write
+  # itself cannot run.
+  if ! VERDICT="$VERDICT" "$PY" - "$FIRE_LOG" <<'PY' 2>/dev/null
 import json, os, sys, time
 path = sys.argv[1]
 record = {
@@ -68,10 +80,15 @@ record = {
         )
     ),
     "verdict": os.environ.get("VERDICT", "pass"),
+    "python": sys.executable,
 }
 with open(path, "a", encoding="utf-8") as fh:
     fh.write(json.dumps(record, ensure_ascii=False) + "\n")
 PY
+  then
+    printf '{"ts":%d,"hook":"product-path-guard","event":"PreToolUse","cwd":"%s","runtime_hint":"%s","session_kind":"unknown","verdict":"%s","python":"unresolved"}\n' \
+      "$(date +%s)" "$(json_str "$PWD")" "$(json_str "${MOGUI_RUNTIME_HINT:-unknown}")" "$(json_str "$VERDICT")" >> "$FIRE_LOG" 2>/dev/null || true
+  fi
 }
 
 # Preserve the legacy hook-fire schema and coverage signal; decision details go
@@ -81,7 +98,7 @@ trap record_fire EXIT
 WORKER_ROOT=""
 if [ -n "${MOGUI_WORKER_WRITE_ROOT:-}" ]; then
   case "$MOGUI_WORKER_WRITE_ROOT" in
-    /*) WORKER_ROOT=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$MOGUI_WORKER_WRITE_ROOT") ;;
+    /*) WORKER_ROOT=$("$PY" -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$MOGUI_WORKER_WRITE_ROOT") ;;
   esac
   if [ -z "$WORKER_ROOT" ]; then
     VERDICT="block"
@@ -101,7 +118,7 @@ if [[ "$INSTANCE_RUNTIME_CONFIG" == *"$ops_repo_token"* ]]; then
 fi
 
 load_product_repositories() {
-  CONFIG_PATH="$INSTANCE_RUNTIME_CONFIG" python3 -c '
+  CONFIG_PATH="$INSTANCE_RUNTIME_CONFIG" "$PY" -c '
 import json, os, sys
 path = os.environ["CONFIG_PATH"]
 try:
@@ -145,7 +162,7 @@ for repo in repos:
 is_under_any() {
   local target="$1"
   shift
-  python3 - "$target" "$@" <<'PY'
+  "$PY" - "$target" "$@" <<'PY'
 import os, sys
 target = os.path.realpath(os.path.expanduser(sys.argv[1]))
 for root in sys.argv[2:]:
@@ -183,9 +200,9 @@ while IFS= read -r repo_line; do
   [ -n "$repo_line" ] && repo_array+=("$repo_line")
 done <<<"$repos"
 
-file_path=$(printf '%s' "$input" | python3 -c 'import json,sys; tool=json.load(sys.stdin)["tool_input"]; print(tool.get("file_path") or tool.get("notebook_path") or "")' 2>/dev/null) || blocked "invalid hook input" ""
+file_path=$(printf '%s' "$input" | "$PY" -c 'import json,sys; tool=json.load(sys.stdin)["tool_input"]; print(tool.get("file_path") or tool.get("notebook_path") or "")' 2>/dev/null) || blocked "invalid hook input" ""
 if [ -n "$file_path" ]; then
-  target=$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "$file_path") || blocked "cannot resolve file target" ""
+  target=$("$PY" -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "$file_path") || blocked "cannot resolve file target" ""
   if [ -n "$WORKER_ROOT" ]; then
     [ "$(is_under_any "$target" "$WORKER_ROOT")" = yes ] && { mg_emit info product_path_guard pass file_tool file_tool inside file; exit 0; }
     blocked "$target is outside this worker's write root $WORKER_ROOT; write only inside the worktree" "file-tool" guarded_target
@@ -199,10 +216,10 @@ if [ -n "$file_path" ]; then
   blocked "$target is product-repo territory; dispatch product writes through a contract" "file-tool" guarded_target
 fi
 
-command=$(printf '%s' "$input" | python3 -c 'import json,sys; print(json.load(sys.stdin)["tool_input"].get("command", ""))' 2>/dev/null) || blocked "invalid hook input" ""
+command=$(printf '%s' "$input" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["tool_input"].get("command", ""))' 2>/dev/null) || blocked "invalid hook input" ""
 [ -n "$command" ] || { mg_emit info product_path_guard pass empty_command; exit 0; }
 
-result=$(PRODUCT_ROOTS="$repos" WORKER_MODE="${WORKER_ROOT:+1}" ALLOWLIST="$ALLOWLIST" FAIL_CLOSED="$FAIL_CLOSED" python3 -c '
+result=$(PRODUCT_ROOTS="$repos" WORKER_MODE="${WORKER_ROOT:+1}" ALLOWLIST="$ALLOWLIST" FAIL_CLOSED="$FAIL_CLOSED" DISPATCH_WRAPPER="$HOOK_DIR/../dispatch" "$PY" -c '
 import atexit, json, os, re, shlex, sys
 payload=json.load(sys.stdin)
 tool=payload.get("tool_input", {})
@@ -228,6 +245,10 @@ def mentions_root(text):
     return not WORKER_MODE and any(root in text for root in roots)
 INTERPRETER_NAMES = {"bash", "sh", "dash", "ksh", "zsh", "python", "python3", "perl", "ruby", "node"}
 PLAIN_PATH_TARGET_EXEMPT = {"cp", "install", "ln"} | (INTERPRETER_NAMES if LEGACY_MODE else set())
+ASSIGNMENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=")
+WRAPPER_NAMES = {"env", "nice", "nohup", "time", "command", "builtin", "exec", "xargs"}
+SHELL_OPERATOR_TOKENS = {";", "&&", "||", "|", "&", ">", ">>", "<", "<<", "2>", "2>>", "&>", ">&", ">|"}
+SAFE_ASSIGNMENT_NAMES = {"LANG", "TZ", "GIT_DIR", "GIT_WORK_TREE", "REDACTION_REQUIRE_EXTRA"}
 SQ=chr(39)
 HEREDOC_OPERATOR_RE = re.compile(r"<<(?!<)(-)?\s*(?:" + SQ + r"([^" + SQ + r"]*)" + SQ + r"|\"([^\"]*)\"|\\(\S+)|([^\s<>|&;()]+))")
 def unquoted_mask(line):
@@ -406,7 +427,7 @@ def strip_heredocs(text):
         i += 1
     return "\n".join(out), forced_deny_name
 def resolve(base, value):
-    value=os.path.expanduser(value)
+    value=os.path.expanduser(expand_home_var(value))
     return os.path.realpath(value if os.path.isabs(value) else os.path.join(base, value))
 def under(value):
     value=os.path.realpath(os.path.expanduser(value))
@@ -425,7 +446,7 @@ def redirects_into_root(value, base):
     i=0
     while i < len(body_tokens):
         token=body_tokens[i]
-        if token in redirections:
+        if token in redirections and redirection_is_writing(body_tokens, i):
             if i + 1 >= len(body_tokens):
                 return True
             if under(resolve(base, body_tokens[i + 1])):
@@ -434,11 +455,469 @@ def redirects_into_root(value, base):
             continue
         i += 1
     return False
+def redirection_target_is_nonwriting(parts, index):
+    # /dev/null consumes output without changing guarded state. A file
+    # descriptor duplicate also leaves the filesystem untouched, even though
+    # shlex presents its operator and target as separate tokens.
+    if index + 1 >= len(parts):
+        return False
+    operator=parts[index]
+    target=parts[index + 1]
+    if os.path.realpath(os.path.expanduser(expand_home_var(target))) == "/dev/null":
+        return True
+    return operator == ">&" and (target.isdigit() or target == "-")
+def redirection_is_writing(parts, index):
+    return parts[index] in {">",">>","2>","2>>","&>",">&",">|"} and not redirection_target_is_nonwriting(parts, index)
+def unwrap_command_prefix(parts):
+    # Remove shell assignments and execution wrappers before command policy
+    # classification. Wrapper options are retained as trailing guard operands
+    # so paths used by options such as env -C and time -o still reach target
+    # checks. A wrapper with no command remains intact and follows its own
+    # policy, including a plain env invocation that prints the environment.
+    original=list(parts)
+    index=0
+    assignments={}
+    wrapper_operands=[]
+    wrapped=False
+    prefix_allowed=True
+    def assignment(token):
+        match=ASSIGNMENT_RE.match(token)
+        return match and token[match.end():]
+    def take_assignment():
+        nonlocal index, prefix_allowed
+        token=parts[index]
+        value=assignment(token)
+        if value is None:
+            return False
+        name=token.split("=", 1)[0]
+        consumed=1
+        if value == "" and index + 1 < len(parts) and parts[index + 1] == "$":
+            cursor=index + 2
+            pieces=["$"]
+            braced=False
+            if cursor < len(parts) and parts[cursor] == "{":
+                braced=True
+                pieces.append(parts[cursor])
+                cursor += 1
+                while cursor < len(parts):
+                    pieces.append(parts[cursor])
+                    if parts[cursor] == "}":
+                        cursor += 1
+                        break
+                    cursor += 1
+            elif cursor < len(parts):
+                pieces.append(parts[cursor])
+                cursor += 1
+            if braced and cursor < len(parts) and parts[cursor].startswith(("/", ".", "~")):
+                pieces.append(parts[cursor])
+                cursor += 1
+            value="".join(pieces)
+            consumed=cursor-index
+        assignments[name]=value
+        if name not in SAFE_ASSIGNMENT_NAMES and not name.startswith("LC_"):
+            prefix_allowed=False
+        index += consumed
+        return True
+    def take_options(value_options=(), flag_options=()):
+        nonlocal index
+        while index < len(parts):
+            token=parts[index]
+            if token in SHELL_OPERATOR_TOKENS:
+                return False
+            if token == "--":
+                wrapper_operands.append(token)
+                index += 1
+                return True
+            if token in value_options:
+                wrapper_operands.append(token)
+                index += 1
+                if index < len(parts) and parts[index] not in SHELL_OPERATOR_TOKENS:
+                    wrapper_operands.append(parts[index])
+                    index += 1
+                continue
+            if any(token.startswith(option + "=") for option in value_options if option.startswith("--")):
+                wrapper_operands.append(token)
+                index += 1
+                continue
+            if token in flag_options or (token.startswith("-") and token != "-"):
+                wrapper_operands.append(token)
+                index += 1
+                continue
+            break
+        return True
+    while True:
+        if not wrapped and not assignments and index < len(parts) and parts[index] == "export":
+            index += 1
+            while index < len(parts) and assignment(parts[index]) is not None:
+                take_assignment()
+            if index >= len(parts):
+                return ([], assignments, prefix_allowed) if assignments else (original, {}, prefix_allowed)
+            return original, assignments, prefix_allowed
+        while index < len(parts) and assignment(parts[index]) is not None:
+            take_assignment()
+        if index >= len(parts):
+            if assignments and not wrapped:
+                return [], assignments, prefix_allowed
+            return original, assignments, prefix_allowed
+        token=parts[index]
+        wrapper_name=os.path.basename(token)
+        if wrapper_name not in WRAPPER_NAMES:
+            if not wrapped and not assignments:
+                return original, {}, prefix_allowed
+            return parts[index:] + wrapper_operands, assignments, prefix_allowed
+        wrapped=True
+        index += 1
+        token=wrapper_name
+        if token == "env":
+            while index < len(parts):
+                if assignment(parts[index]) is not None:
+                    take_assignment()
+                    continue
+                if parts[index] in SHELL_OPERATOR_TOKENS:
+                    return original, assignments, prefix_allowed
+                if parts[index] == "--":
+                    wrapper_operands.append(parts[index])
+                    index += 1
+                    break
+                if parts[index].startswith("--"):
+                    option, separator, value=parts[index].partition("=")
+                    if option in {"--split", "--sp", "--split-string"}:
+                        # GNU env accepts unique long prefixes. Keep the
+                        # nested command opaque and deny it when it reaches a
+                        # product path through the prefix check below.
+                        prefix_allowed=False
+                        wrapper_operands.append("--split-string" + (("=" + value) if separator else ""))
+                        index += 1
+                        if not separator and index < len(parts) and parts[index] not in SHELL_OPERATOR_TOKENS:
+                            wrapper_operands.append(parts[index])
+                            index += 1
+                        continue
+                    if option in {"--ch", "--chd", "--chdir"}:
+                        wrapper_operands.append("--chdir")
+                        index += 1
+                        if separator:
+                            wrapper_operands.append(value)
+                        elif index < len(parts) and parts[index] not in SHELL_OPERATOR_TOKENS:
+                            wrapper_operands.append(parts[index])
+                            index += 1
+                        continue
+                if (
+                    parts[index] == "-S"
+                    or parts[index] == "--split-string"
+                    or parts[index].startswith("--split-string=")
+                    or (parts[index].startswith("-") and "S" in parts[index])
+                ):
+                    # env -S executes a second shell-word parse inside one
+                    # argument. Refusing that opaque form keeps the guard from
+                    # admitting a command hidden in the split-string body.
+                    prefix_allowed=False
+                    wrapper_operands.append(parts[index])
+                    index += 1
+                    if parts[index - 1] in {"-S", "--split-string"} and index < len(parts) and parts[index] not in SHELL_OPERATOR_TOKENS:
+                        wrapper_operands.append(parts[index])
+                        index += 1
+                    continue
+                if parts[index].startswith("-") and not parts[index].startswith("--"):
+                    short=parts[index][1:]
+                    c_position=short.find("C")
+                    if c_position >= 0 and all(char == "i" for char in short[:c_position]):
+                        wrapper_operands.extend("-i" for _ in short[:c_position])
+                        wrapper_operands.append("--chdir")
+                        remainder=short[c_position + 1:]
+                        if remainder:
+                            wrapper_operands.append(remainder)
+                        elif index + 1 < len(parts) and parts[index + 1] not in SHELL_OPERATOR_TOKENS:
+                            wrapper_operands.append(parts[index + 1])
+                            index += 1
+                        index += 1
+                        continue
+                if parts[index] in {"-i", "--ignore-environment"}:
+                    wrapper_operands.append(parts[index])
+                    index += 1
+                    continue
+                if parts[index] in {"-u", "--unset", "-C", "--chdir"}:
+                    wrapper_operands.append(parts[index])
+                    index += 1
+                    if index < len(parts) and parts[index] not in SHELL_OPERATOR_TOKENS:
+                        wrapper_operands.append(parts[index])
+                        index += 1
+                    continue
+                if parts[index].startswith(("--unset=", "--chdir=")):
+                    if parts[index].startswith("--chdir="):
+                        wrapper_operands.extend(("--chdir", parts[index].split("=", 1)[1]))
+                    else:
+                        wrapper_operands.append(parts[index])
+                    index += 1
+                    continue
+                if parts[index].startswith("-") and parts[index] != "-":
+                    wrapper_operands.append(parts[index])
+                    index += 1
+                    continue
+                break
+        elif token == "nice":
+            take_options(value_options=("-n", "--adjustment"))
+        elif token == "nohup":
+            if index < len(parts) and parts[index] == "--":
+                wrapper_operands.append(parts[index])
+                index += 1
+        elif token == "time":
+            while index < len(parts):
+                time_token=parts[index]
+                if time_token in SHELL_OPERATOR_TOKENS:
+                    break
+                if time_token in {"-a", "-p"}:
+                    wrapper_operands.append(time_token)
+                    index += 1
+                    continue
+                if time_token in {"-o", "--output", "-f", "--format"}:
+                    canonical="--output" if time_token in {"-o", "--output"} else "--format"
+                    wrapper_operands.append(canonical)
+                    index += 1
+                    if index < len(parts) and parts[index] not in SHELL_OPERATOR_TOKENS:
+                        wrapper_operands.append(parts[index])
+                        index += 1
+                    continue
+                if time_token.startswith("-o") and not time_token.startswith("--") and len(time_token) > 2:
+                    wrapper_operands.extend(("--output", time_token[2:]))
+                    index += 1
+                    continue
+                if time_token.startswith("-") and not time_token.startswith("--") and len(time_token) > 2:
+                    short=time_token[1:]
+                    short_index=0
+                    parsed=True
+                    while short_index < len(short):
+                        flag=short[short_index]
+                        if flag == "a":
+                            wrapper_operands.append("-a")
+                            short_index += 1
+                            continue
+                        if flag == "o":
+                            wrapper_operands.append("--output")
+                            attached=short[short_index + 1:]
+                            if attached:
+                                wrapper_operands.append(attached)
+                                short_index=len(short)
+                            elif index + 1 < len(parts) and parts[index + 1] not in SHELL_OPERATOR_TOKENS:
+                                wrapper_operands.append(parts[index + 1])
+                                index += 1
+                                short_index=len(short)
+                            else:
+                                short_index=len(short)
+                            continue
+                        parsed=False
+                        break
+                    if parsed:
+                        index += 1
+                        continue
+                if time_token.startswith("--"):
+                    option, separator, value=time_token.partition("=")
+                    if option in {"--o", "--out", "--output"}:
+                        wrapper_operands.append("--output")
+                        index += 1
+                        if separator:
+                            wrapper_operands.append(value)
+                        elif index < len(parts) and parts[index] not in SHELL_OPERATOR_TOKENS:
+                            wrapper_operands.append(parts[index])
+                            index += 1
+                        continue
+                if time_token.startswith("--format="):
+                    wrapper_operands.append(time_token)
+                    index += 1
+                    continue
+                if time_token.startswith("-") and time_token != "-":
+                    wrapper_operands.append(time_token)
+                    index += 1
+                    continue
+                break
+        elif token == "command":
+            take_options(flag_options=("-p",))
+        elif token == "builtin":
+            if index < len(parts) and parts[index] == "--":
+                wrapper_operands.append(parts[index])
+                index += 1
+        elif token == "exec":
+            take_options(value_options=("-a", "--argv0"), flag_options=("-c", "-l", "-e"))
+        elif token == "xargs":
+            take_options(
+                value_options=("-E", "-I", "-J", "-L", "-n", "-P", "-s", "--delimiter", "--eof", "--max-args", "--max-chars", "--max-lines", "--max-procs", "--replace"),
+                flag_options=("-0", "-d", "-r", "-t", "--null", "--no-run-if-empty", "--verbose"),
+            )
+        if index >= len(parts):
+            return original, assignments, prefix_allowed
+        if parts[index] in SHELL_OPERATOR_TOKENS:
+            return original, assignments, prefix_allowed
 PATH_TOKEN_SPLIT_RE=re.compile(r"[\s()`;&|<>\"=]+|" + SQ)
 HOME_VAR_RE=re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")
 def expand_home_var(value):
     home=os.environ.get("HOME")
     return HOME_VAR_RE.sub(home, value) if home else value
+VARIABLE_REF_RE=re.compile(r"\$(?:\{(?P<braced>[A-Za-z_][A-Za-z0-9_]*)\}|(?P<plain>[A-Za-z_][A-Za-z0-9_]*))")
+def referenced_variables(tokens):
+    names=set()
+    for index, token in enumerate(tokens):
+        names.update(
+            match.group("braced") or match.group("plain")
+            for match in VARIABLE_REF_RE.finditer(token)
+        )
+        if token != "$" or index + 1 >= len(tokens):
+            continue
+        next_token=tokens[index + 1]
+        if next_token == "{" and index + 3 < len(tokens) and tokens[index + 3] == "}":
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", tokens[index + 2]):
+                names.add(tokens[index + 2])
+        else:
+            match=re.match(r"^([A-Za-z_][A-Za-z0-9_]*)", next_token)
+            if match:
+                names.add(match.group(1))
+    return names
+def has_unknown_variable(value, unknown_variables):
+    return bool(referenced_variables([value]) & unknown_variables)
+def expand_known_variables(value, variables):
+    if "$(" in value or "`" in value:
+        return value
+    value=expand_home_var(value)
+    def replacement(match):
+        name=match.group("braced") or match.group("plain")
+        return variables.get(name, match.group(0))
+    return VARIABLE_REF_RE.sub(replacement, value)
+def resolve_assignment_value(value, variables):
+    return expand_known_variables(value, variables)
+def expand_variable_tokens(tokens, variables):
+    expanded=[]
+    index=0
+    while index < len(tokens):
+        token=tokens[index]
+        consumed=1
+        expression=None
+        if token.endswith("=") and index + 1 < len(tokens) and tokens[index + 1] == "$":
+            cursor=index + 2
+            pieces=[token, "$"]
+            if cursor < len(tokens) and tokens[cursor] == "{":
+                pieces.append(tokens[cursor])
+                cursor += 1
+                while cursor < len(tokens):
+                    pieces.append(tokens[cursor])
+                    if tokens[cursor] == "}":
+                        cursor += 1
+                        break
+                    cursor += 1
+            elif cursor < len(tokens):
+                pieces.append(tokens[cursor])
+                cursor += 1
+            expression="".join(pieces)
+            consumed=cursor-index
+        elif token == "$" and index + 1 < len(tokens):
+            cursor=index + 1
+            pieces=["$"]
+            if tokens[cursor] == "{":
+                pieces.append(tokens[cursor])
+                cursor += 1
+                while cursor < len(tokens):
+                    pieces.append(tokens[cursor])
+                    if tokens[cursor] == "}":
+                        cursor += 1
+                        break
+                    cursor += 1
+            else:
+                pieces.append(tokens[cursor])
+                cursor += 1
+            expression="".join(pieces)
+            consumed=cursor-index
+        if expression is None:
+            expression=token
+        expanded.append(expand_known_variables(expression, variables))
+        index += consumed
+    return expanded
+def join_home_expansion_tokens(tokens):
+    # shlex keeps an unquoted $ as its own token. Join only HOME expansions so
+    # path operands and flag values can be resolved without modeling arbitrary
+    # shell variables from earlier segments.
+    joined=[]
+    index=0
+    def expansion_at(position):
+        if position >= len(tokens) or tokens[position] != "$":
+            return None
+        cursor=position + 1
+        if cursor >= len(tokens):
+            return None
+        if tokens[cursor] == "{":
+            cursor += 1
+            if cursor >= len(tokens) or tokens[cursor] != "HOME":
+                return None
+            cursor += 1
+            if cursor >= len(tokens) or tokens[cursor] != "}":
+                return None
+            cursor += 1
+            value="${HOME}"
+            if cursor < len(tokens) and tokens[cursor].startswith(("/", ".", "~")):
+                value += tokens[cursor]
+                cursor += 1
+            return value, cursor
+        if not (tokens[cursor] == "HOME" or tokens[cursor].startswith("HOME/")):
+            return None
+        return "$" + tokens[cursor], cursor + 1
+    while index < len(tokens):
+        expansion=expansion_at(index)
+        if expansion is None and tokens[index].endswith("="):
+            expansion=expansion_at(index + 1)
+            if expansion is not None:
+                value, end=expansion
+                joined.append(tokens[index] + value)
+                index=end
+                continue
+        if expansion is None:
+            joined.append(tokens[index])
+            index += 1
+            continue
+        value, end=expansion
+        joined.append(value)
+        index=end
+    return joined
+def path_like(value):
+    expanded=expand_home_var(value)
+    return (
+        expanded.startswith(("/", "~", "./", "../"))
+        or value.startswith(("$HOME", "${HOME}"))
+        or "/" in expanded
+    )
+DATA_VALUE_OPTIONS = {
+    "bd": {"--description", "--title", "--notes", "--design", "--acceptance", "--comment", "--reason"},
+}
+DATA_VALUE_PREFIXES = {
+    "bd": ("--description=", "--title=", "--notes=", "--design=", "--acceptance=", "--comment=", "--reason="),
+}
+def data_argument_indices(name, parts):
+    # Option values such as the bd --description option are text, not shell commands or
+    # path operands. A leading script/pattern argument is also data for the
+    # common text processors when a later positional operand is present.
+    indices=set()
+    positional=[]
+    index=1
+    while index < len(parts):
+        token=parts[index]
+        if token == "--":
+            positional.extend(range(index + 1, len(parts)))
+            break
+        if name in {"sed", "perl", "ruby"} and token == "" and index > 1 and parts[index - 1] in {"-i", "--in-place"}:
+            index += 1
+            continue
+        if token in DATA_VALUE_OPTIONS.get(name, set()):
+            if index + 1 < len(parts):
+                indices.add(index + 1)
+                index += 2
+                continue
+        if any(token.startswith(prefix) for prefix in DATA_VALUE_PREFIXES.get(name, ())):
+            indices.add(index)
+            index += 1
+            continue
+        if token.startswith("-") and token != "-":
+            index += 1
+            continue
+        positional.append(index)
+        index += 1
+    if name in {"sed", "perl", "ruby", "awk", "grep", "rg"} and len(positional) >= 2:
+        indices.add(positional[0])
+    return indices
 def body_targets_root(value, base):
     # The configured realpath spelling appearing anywhere in the raw text is
     # checked first: a whitespace-splitting tokenizer below can still cut a
@@ -462,6 +941,10 @@ def body_targets_root(value, base):
         tokens=shlex.split(value, posix=True)
     except Exception:
         tokens=[token for token in PATH_TOKEN_SPLIT_RE.split(value) if token]
+    # env -S and similar wrappers keep an entire nested command in one shell
+    # token. Recover absolute and HOME-relative path spans from that opaque
+    # text as well, including roots whose names contain spaces.
+    tokens.extend(re.findall(r"(?:/|~|\$HOME)[^`;&|<>\"=" + SQ + r"]+", value))
     for token in tokens:
         # A bare relative spelling (product/x, no dot prefix) carries no
         # path-opener prefix at all; the slash inside it is what marks it
@@ -694,6 +1177,264 @@ def has_install_directory_mode(option_tokens):
                 pos += 1
         index += 1
     return False
+def command_substitution_bodies(text):
+    # Keep command substitutions executable code while leaving ordinary quoted
+    # argument text opaque. The shell still expands $(...) inside double quotes,
+    # so only single-quoted spans suppress the scan.
+    found=[]
+    def parse(start):
+        index=start + 2
+        body_start=index
+        in_single=False
+        in_double=False
+        while index < len(text):
+            char=text[index]
+            if char == "\\":
+                index += 2
+                continue
+            if in_single:
+                if char == SQ:
+                    in_single=False
+                index += 1
+                continue
+            if char == SQ and not in_double:
+                in_single=True
+                index += 1
+                continue
+            if char == chr(34):
+                in_double=not in_double
+                index += 1
+                continue
+            if char == "$" and index + 1 < len(text) and text[index + 1] == "(" and not in_single:
+                nested_end=parse(index)
+                if nested_end < 0:
+                    return -1
+                index=nested_end + 1
+                continue
+            if char == ")" and not in_single and not in_double:
+                found.append(text[body_start:index])
+                return index
+            index += 1
+        return -1
+    index=0
+    in_single=False
+    in_double=False
+    while index < len(text):
+        char=text[index]
+        if char == "\\":
+            index += 2
+            continue
+        if in_single:
+            if char == SQ:
+                in_single=False
+            index += 1
+            continue
+        if char == SQ and not in_double:
+            in_single=True
+            index += 1
+            continue
+        if char == chr(34):
+            in_double=not in_double
+            index += 1
+            continue
+        if char == "$" and index + 1 < len(text) and text[index + 1] == "(" and not in_single:
+            end=parse(index)
+            if end < 0:
+                return None
+            index=end + 1
+            continue
+        index += 1
+    return found
+def nested_command_targets_root(text, base, unknown_variables):
+    # Command substitutions are parsed as commands, but option values carrying
+    # prose are not. This deliberately reports only a product-root touch; the
+    # outer loop applies the mode-specific policy to the enclosing segment.
+    try:
+        lexing_command=mark_attached_cd_fds(mark_unquoted_newlines(strip_unquoted_comments(text)))
+        lexer=shlex.shlex(lexing_command, posix=True, punctuation_chars=";&|><")
+        lexer.commenters=""
+        nested_tokens=join_home_expansion_tokens(list(lexer))
+    except Exception:
+        return True
+    nested_segments=[]
+    current=[]
+    for token in nested_tokens:
+        if token in {";", "&&", "||", "|", "&"}:
+            if current:
+                nested_segments.append(current)
+            current=[]
+        else:
+            current.append(token)
+    if current:
+        nested_segments.append(current)
+    redirections={">", ">>", "2>", "2>>", "&>", ">&", ">|"}
+    write_args={"-exec", "-execdir", "xargs", "--in-place", "-i"}
+    write_commands={"cp", "mv", "rm", "rmdir", "mkdir", "install", "ln", "touch", "truncate", "tee", "dd"}
+    git_write_commands={"add", "checkout", "cherry-pick", "commit", "merge", "mv", "rebase", "reset", "restore", "revert", "rm"}
+    for raw_parts in nested_segments:
+        expanded_raw_parts=expand_variable_tokens(raw_parts, {})
+        parts, leading_assignments, prefix_allowed=unwrap_command_prefix(expanded_raw_parts)
+        if not parts:
+            continue
+        name=os.path.basename(parts[0])
+        if not prefix_allowed:
+            for value in leading_assignments.values():
+                if "$(" not in value and "`" not in value and body_targets_root(value, base):
+                    return True
+        data_indices=data_argument_indices(name, parts)
+        path_values=[]
+        for index, token in enumerate(parts[1:], 1):
+            if index > 0 and parts[index - 1] in redirections and not redirection_is_writing(parts, index - 1):
+                continue
+            if token in redirections and index + 1 < len(parts) and redirection_is_writing(parts, index):
+                path_values.append(parts[index + 1])
+            elif token == "--output" and index + 1 < len(parts):
+                path_values.append(parts[index + 1])
+            elif token.startswith("--output="):
+                path_values.append(token.split("=", 1)[1])
+            elif index not in data_indices and path_like(token) and name not in PLAIN_PATH_TARGET_EXEMPT:
+                path_values.append(token)
+        if name == "git":
+            git_target=base
+            work_tree=None
+            git_dir=None
+            index=1
+            while index < len(parts):
+                token=parts[index]
+                if token == "-C" and index + 1 < len(parts):
+                    path_values.append(parts[index + 1])
+                    git_target=resolve(git_target, parts[index + 1])
+                    index += 2
+                    continue
+                if token.startswith("-C") and token != "-C":
+                    path_values.append(token[2:])
+                    git_target=resolve(git_target, token[2:])
+                    index += 1
+                    continue
+                if token in ("--work-tree", "--git-dir") and index + 1 < len(parts):
+                    path_values.append(parts[index + 1])
+                    value=resolve(git_target, parts[index + 1])
+                    if token == "--work-tree": work_tree=value
+                    else: git_dir=value
+                    index += 2
+                    continue
+                if token.startswith("--work-tree="):
+                    value=token.split("=", 1)[1]
+                    path_values.append(value)
+                    work_tree=resolve(git_target, value)
+                elif token.startswith("--git-dir="):
+                    value=token.split("=", 1)[1]
+                    path_values.append(value)
+                    git_dir=resolve(git_target, value)
+                index += 1
+            if work_tree is not None:
+                path_values.append(work_tree)
+            if git_dir is not None:
+                path_values.append(git_dir)
+        if name in write_commands or any(token in write_args for token in parts[1:]):
+            for index, token in enumerate(parts[1:], 1):
+                if index not in data_indices and not token.startswith("-") and token not in {";"}:
+                    path_values.append(token)
+        git_sub=""
+        git_sub_index=-1
+        if name == "git":
+            git_index=1
+            while git_index < len(parts):
+                token=parts[git_index]
+                if token in {"-C", "--work-tree", "--git-dir"}:
+                    git_index += 2
+                    continue
+                if token.startswith(("-C", "--work-tree=", "--git-dir=")) or token.startswith("-"):
+                    git_index += 1
+                    continue
+                git_sub=token
+                git_sub_index=git_index
+                break
+        legacy_readonly={
+            "pwd","ls","ll","cat","head","tail","grep","rg","find","stat","file","whoami","env","true","false","test","printf",
+            "diff","cmp","comm","wc","sort","uniq","cut","tr","shasum","sha256sum","md5","xxd","od","less","more","jq",
+        }
+        legacy_git_readonly={
+            "status","log","diff","show","rev-parse","ls-files","describe","for-each-ref",
+            "blame","cat-file","ls-tree","merge-base","merge-tree","rev-list","fetch","grep",
+        }
+        git_nested_readonly=name == "git" and git_sub in legacy_git_readonly
+        if name == "git" and git_sub_index >= 0:
+            git_sub_args=parts[git_sub_index + 1 :]
+            if git_sub == "branch":
+                branch_args=[token for token in git_sub_args if token != "--"]
+                git_nested_readonly=branch_args == ["--show-current"]
+            elif git_sub == "remote":
+                remote_action=""
+                remote_index=0
+                while remote_index < len(git_sub_args):
+                    token=git_sub_args[remote_index]
+                    if token in {"-v", "--verbose"}:
+                        remote_index += 1
+                        continue
+                    if token.startswith("-"):
+                        remote_index += 2
+                        continue
+                    remote_action=token
+                    break
+                git_nested_readonly=remote_action in {"", "show"}
+            elif git_sub == "worktree":
+                worktree_action=""
+                for token in git_sub_args:
+                    if not token.startswith("-"):
+                        worktree_action=token
+                        break
+                git_nested_readonly=worktree_action == "list"
+            elif git_sub == "tag":
+                tag_flags={"-l","--list","-n","--column","--no-column","-i","--ignore-case"}
+                tag_prefixes=("--sort=","--format=","--color","--contains=","--no-contains=","--points-at=")
+                tag_value_options={"--contains","--no-contains","--points-at","--merged","--no-merged","--sort","--format"}
+                tag_tokens=git_sub_args
+                tag_listing=any(token in {"-l","--list"} or token.startswith("-n") for token in tag_tokens)
+                tag_index=0
+                tag_glue=False
+                git_nested_readonly=True
+                while tag_index < len(tag_tokens):
+                    token=tag_tokens[tag_index]
+                    if token == ":" and tag_glue and tag_index + 1 < len(tag_tokens):
+                        tag_index += 2
+                        continue
+                    tag_glue=False
+                    if token in tag_flags or token.startswith(tag_prefixes) or (token.startswith("-n") and token[2:].isdigit()):
+                        tag_glue=token.startswith(("--sort=","--format="))
+                        tag_index += 1
+                        continue
+                    if token in tag_value_options and tag_index + 1 < len(tag_tokens):
+                        tag_index += 2
+                        continue
+                    if tag_listing and not token.startswith("-") and token != ":":
+                        tag_index += 1
+                        continue
+                    git_nested_readonly=False
+                    break
+        nested_is_readonly=name in legacy_readonly or git_nested_readonly
+        git_write = name == "git" and (
+            any(token in git_write_commands for token in parts[1:] if not token.startswith("-"))
+            or (git_sub in {"branch","tag","update-ref","config","remote","stash","gc","worktree"} and not git_nested_readonly)
+        )
+        write_shape = (
+            name in write_commands
+            or git_write
+            or any(token in write_args for token in parts[1:])
+            or any(redirection_is_writing(parts, index) for index in range(1, len(parts)))
+            or any(token == "--output" or token.startswith("--output=") for token in parts)
+        )
+        root_reference=any(
+            has_unknown_variable(value, unknown_variables) or under(resolve(base, value))
+            for value in path_values
+        )
+        if root_reference and (write_shape or not nested_is_readonly):
+            return True
+        if under(base) and (
+            write_shape
+        ):
+            return True
+    return False
 heredoc_stripped_command, heredoc_forced_deny_name=strip_heredocs(command)
 if heredoc_stripped_command is None:
     print("DENY\tunparseable\t" + (heredoc_forced_deny_name or "unparseable command"))
@@ -731,18 +1472,35 @@ try:
     lexing_command=mark_attached_cd_fds(mark_unquoted_newlines(strip_unquoted_comments(heredoc_stripped_command)))
     lexer=shlex.shlex(lexing_command, posix=True, punctuation_chars=";&|><")
     lexer.commenters=""
-    tokens=list(lexer)
+    tokens=join_home_expansion_tokens(list(lexer))
 except Exception:
     print("DENY\tunparseable\tunparseable command")
     raise SystemExit
 segments=[]; current=[]
+segment_boundary=None; segment_depth=0; nesting_depth=0
 for token in tokens:
     if token in {";","&&","||","|","&"}:
-        if current: segments.append(current)
+        if current: segments.append((current, segment_boundary, segment_depth, token))
         current=[]
-    else: current.append(token)
-if current: segments.append(current)
+        segment_boundary=token
+        continue
+    if not current:
+        segment_depth=nesting_depth
+    current.append(token)
+    if token in ("(", "{"):
+        nesting_depth += 1
+    elif token in (")", "}") and nesting_depth:
+        nesting_depth -= 1
+if current: segments.append((current, segment_boundary, segment_depth, None))
+all_substitution_bodies=command_substitution_bodies(command)
+if all_substitution_bodies is None:
+    print("DENY\tunparseable\tcommand substitution")
+    raise SystemExit
+substitution_cursor=0
 current_cwd=cwd
+# False once a segment could have moved the shell by a path the cd branch
+# does not model: pushd, popd, a subshell, builtin, eval, exec, source, env.
+cwd_trusted=True
 last_command_class=""
 allow=set()
 try:
@@ -750,10 +1508,124 @@ try:
         allow={line.strip() for line in fh if line.strip() and not line.lstrip().startswith("#")}
 except OSError:
     pass
-for parts in segments:
-    if not parts: continue
+shell_variables={}
+unknown_variables=set()
+for raw_parts, segment_boundary, segment_depth, segment_after in segments:
+    # A command substitution is executable code even when it appears in an
+    # assignment, while ordinary quoted argument text remains data.
+    substitution_text=re.sub(r"\$\s+\(", "$(", " ".join(raw_parts))
+    reconstructed_bodies=command_substitution_bodies(substitution_text)
+    if reconstructed_bodies is None:
+        print("DENY\tunparseable\tcommand substitution")
+        raise SystemExit
+    substitution_count=len(reconstructed_bodies)
+    substitution_bodies=all_substitution_bodies[substitution_cursor:substitution_cursor + substitution_count]
+    substitution_cursor += substitution_count
+    for substitution_body in substitution_bodies:
+        if nested_command_targets_root(substitution_body, current_cwd, unknown_variables):
+            print("DENY\tcommand substitution\tcommand substitution reaches a product path")
+            raise SystemExit
+    expanded_raw_parts=expand_variable_tokens(raw_parts, shell_variables)
+    parts, leading_assignments, prefix_allowed = unwrap_command_prefix(expanded_raw_parts)
+    # unwrap_command_prefix keeps wrapper options after the nested command so
+    # the command-specific checks can inspect them. An env -C form therefore
+    # needs one explicit safety check before the generic command policy runs:
+    # a write-capable nested command executes relative to that wrapper cwd.
+    if expanded_raw_parts and os.path.basename(expanded_raw_parts[0]) == "env" and parts:
+        env_chdir_targets=[]
+        for option_index, option in enumerate(parts[1:], 1):
+            if option == "--chdir" and option_index + 1 < len(parts):
+                env_chdir_targets.append(parts[option_index + 1])
+        if any(under(resolve(current_cwd, target)) for target in env_chdir_targets):
+            if os.path.basename(parts[0]) in {"cp", "mv", "rm", "rmdir", "mkdir", "install", "ln", "touch", "truncate", "tee", "dd"}:
+                print("DENY\tenv\twrite-capable command runs inside a product root")
+                raise SystemExit
+    assignment_names={match.group(1) for token in raw_parts if (match := ASSIGNMENT_RE.match(token))}
+    top_level_assignment=(
+        segment_depth == 0
+        and segment_boundary in (None, ";")
+        and segment_after in (None, ";")
+        and not any(token in ("(", ")", "{", "}") for token in raw_parts)
+    )
+    if not top_level_assignment and assignment_names:
+        unknown_variables.update(assignment_names)
+        for variable_name in assignment_names:
+            shell_variables.pop(variable_name, None)
+    if not parts:
+        if top_level_assignment:
+            for variable_name, variable_value in leading_assignments.items():
+                resolved_value=resolve_assignment_value(variable_value, shell_variables)
+                if "$(" in resolved_value or "`" in resolved_value or VARIABLE_REF_RE.search(resolved_value):
+                    unknown_variables.add(variable_name)
+                    shell_variables.pop(variable_name, None)
+                elif variable_name not in unknown_variables:
+                    shell_variables[variable_name]=resolved_value
+        continue
     deny_cause.clear()
+    unknown_path_reference=False
+    assignment_values=[value for value in leading_assignments.values() if "$(" not in value and "`" not in value]
+    prefix_reaches_root=any(body_targets_root(value, current_cwd) for value in assignment_values)
+    if not prefix_reaches_root and not leading_assignments and any(
+        token in {"-S", "--split-string"} or (token.startswith("-") and not token.startswith("--") and "S" in token) or token.startswith(("--split=", "--split-string=", "--sp=", "--split-string="))
+        for token in raw_parts
+    ):
+        prefix_reaches_root=body_targets_root(" ".join(raw_parts), current_cwd)
+    if not prefix_allowed and prefix_reaches_root:
+        print("DENY\t" + os.path.basename(raw_parts[0]) + "\tunsafe command prefix reaches a product path")
+        raise SystemExit
     name=os.path.basename(parts[0])
+    bare_name = parts[0] == name
+    segment_cwd_trusted=cwd_trusted
+    measured_wrapper=False
+    if not WORKER_MODE and name == "measure" and len(parts) >= 2:
+        # measure executes its argv as the command being measured. Validate the
+        # operations wrapper, then classify that argv through the same path as
+        # a top-level command so product reads and writes keep their verdicts.
+        scripts_dir=os.path.dirname(os.path.realpath(os.environ["DISPATCH_WRAPPER"]))
+        measure_wrapper=os.path.realpath(os.path.join(scripts_dir, "measure"))
+        measure_path_ok = (os.path.isabs(parts[0]) or segment_cwd_trusted) and os.path.realpath(resolve(current_cwd, parts[0])) == measure_wrapper
+        if measure_path_ok:
+            parts=parts[1:]
+            measured_wrapper=True
+            parts, measured_assignments, measured_prefix_allowed = unwrap_command_prefix(parts)
+            leading_assignments.update(measured_assignments)
+            prefix_allowed = prefix_allowed and measured_prefix_allowed
+            if not parts:
+                print("DENY\tmeasure\tmeasured command is missing")
+                raise SystemExit
+            name=os.path.basename(parts[0])
+            bare_name=parts[0] == name
+    substitution_indices=set()
+    substitution_depth=0
+    for token_index, token in enumerate(parts):
+        if token == "$(" or (token == "$" and token_index + 1 < len(parts) and parts[token_index + 1] == "("):
+            substitution_depth += 1
+            substitution_indices.add(token_index)
+            if token == "$(" and token_index + 1 < len(parts):
+                substitution_indices.add(token_index + 1)
+            continue
+        if substitution_depth:
+            substitution_indices.add(token_index)
+            if token == ")":
+                substitution_depth -= 1
+    if name == "eval" and len(parts) > 1:
+        eval_body=" ".join(parts[1:])
+        if (
+            body_targets_root(eval_body, current_cwd)
+            or redirects_into_root(eval_body, current_cwd)
+            or contains_cd_token(eval_body)
+            or under(current_cwd)
+        ):
+            print("DENY\teval\topaque eval body may contain an unparsed write")
+            raise SystemExit
+    # The simulated cwd follows plain cd segments only. Any other segment
+    # (pushd, a subshell or brace group, builtin, eval, a NAME=VALUE prefix
+    # such as CDPATH=..., anything at all) may have moved the shell in a way
+    # this model does not see, so a relative dispatch path is trusted only
+    # while every earlier segment was a modeled cd.
+    if name != "cd" or measured_wrapper:
+        cwd_trusted=False
+    measured_origin_cwd=current_cwd
     if name == "cd":
         operands, output_targets, input_targets, had_redirection = strip_cd_redirections(parts)
         if len(operands) != 2:
@@ -778,31 +1650,50 @@ for parts in segments:
             raise SystemExit
         if not had_redirection:
             current_cwd=target_cwd
+        if measured_wrapper:
+            current_cwd=measured_origin_cwd
         continue
     sub=""
     sub_pos=-1
     git_target=current_cwd
     work_tree=None
     git_dir=None
+    effective_assignments=dict(shell_variables)
+    effective_assignments.update(leading_assignments)
     if name == "git":
         i=1
         while i < len(parts):
             token=parts[i]
             if token == "-C":
                 if i+1 >= len(parts): print("DENY\tgit\tgit -C target is missing"); raise SystemExit
+                unknown_path_reference |= has_unknown_variable(parts[i+1], unknown_variables)
                 git_target=resolve(git_target, parts[i+1]); i+=2; continue
             if token.startswith("-C") and token != "-C":
+                unknown_path_reference |= has_unknown_variable(token[2:], unknown_variables)
                 git_target=resolve(git_target, token[2:]); i+=1; continue
             if token in ("--work-tree", "--git-dir"):
                 if i+1 >= len(parts): print("DENY\tgit\tgit target option is missing"); raise SystemExit
+                unknown_path_reference |= has_unknown_variable(parts[i+1], unknown_variables)
                 value=resolve(git_target, parts[i+1])
                 if token == "--work-tree": work_tree=value
                 else: git_dir=value
                 i+=2; continue
-            if token.startswith("--work-tree="): work_tree=resolve(git_target, token.split("=",1)[1]); i+=1; continue
-            if token.startswith("--git-dir="): git_dir=resolve(git_target, token.split("=",1)[1]); i+=1; continue
+            if token.startswith("--work-tree="):
+                value=token.split("=",1)[1]
+                unknown_path_reference |= has_unknown_variable(value, unknown_variables)
+                work_tree=resolve(git_target, value); i+=1; continue
+            if token.startswith("--git-dir="):
+                value=token.split("=",1)[1]
+                unknown_path_reference |= has_unknown_variable(value, unknown_variables)
+                git_dir=resolve(git_target, value); i+=1; continue
             if token.startswith("-"): i+=1; continue
             sub=token; sub_pos=i; break
+        if git_dir is None and effective_assignments.get("GIT_DIR"):
+            unknown_path_reference |= has_unknown_variable(effective_assignments["GIT_DIR"], unknown_variables)
+            git_dir=resolve(git_target, expand_home_var(effective_assignments["GIT_DIR"]))
+        if work_tree is None and effective_assignments.get("GIT_WORK_TREE"):
+            unknown_path_reference |= has_unknown_variable(effective_assignments["GIT_WORK_TREE"], unknown_variables)
+            work_tree=resolve(git_target, expand_home_var(effective_assignments["GIT_WORK_TREE"]))
         command_class="git" + (" " + sub if sub else "")
         if sub == "branch" and sub_pos >= 0:
             branch_args=[token for token in parts[sub_pos + 1 :] if token != "--"]
@@ -854,6 +1745,10 @@ for parts in segments:
                     prev_token=token
             else:
                 root_token_in_args = any(mentions_root(token) for token in parts[1:])
+            if name in {"bash", "sh", "dash", "ksh", "zsh"} and any(
+                under(resolve(current_cwd, token)) for token in parts[1:] if not token.startswith("-")
+            ):
+                root_token_in_args=True
             legacy_dash_c_body_denied=False
             if bare_dash_c and LEGACY_MODE and not under(current_cwd):
                 legacy_dash_c_body_denied = (
@@ -866,23 +1761,60 @@ for parts in segments:
             ):
                 print("DENY\t"+command_class+"\topaque interpreter command may contain an unparsed write")
                 raise SystemExit
+    if name == "orca":
+        # Text handed to a pane runs as a shell command there, so the payload
+        # of terminal send --text and terminal create --command gets the same
+        # body scrutiny as an interpreter -c string: a product root, a cd, or a
+        # redirection into a root inside it is denied before any touch test.
+        pane_bodies=[]
+        for index, token in enumerate(parts[1:], 1):
+            if token in {"--text", "--command", "--prompt"} and index + 1 < len(parts):
+                pane_bodies.append(parts[index + 1])
+            elif token.startswith(("--text=", "--command=", "--prompt=")):
+                pane_bodies.append(token.split("=", 1)[1])
+        for body in pane_bodies:
+            try:
+                body_tokens=shlex.split(body)
+            except Exception:
+                body_tokens=None
+            body_names_root = body_tokens is None or any(
+                under(resolve(current_cwd, token)) for token in body_tokens
+            )
+            if body_names_root or mentions_root(body) or contains_cd_token(body) or redirects_into_root(body, current_cwd):
+                print("DENY\torca\topaque pane input may contain an unparsed write")
+                raise SystemExit
     last_command_class=command_class
     target_hits=[]
     redirect_hits=[]
     write_hits=[]
+    data_indices=data_argument_indices(name, parts)
     for i,token in enumerate(parts[1:],1):
+        if i in substitution_indices:
+            continue
+        if i > 0 and parts[i - 1] in {">",">>","2>","2>>","&>",">&",">|"} and not redirection_is_writing(parts, i - 1):
+            continue
         if token in {">",">>","2>","2>>","&>",">&",">|"}:
             if i+1 >= len(parts): print("DENY\t"+command_class+"\tredirection target is missing"); raise SystemExit
-            target_hits.append(resolve(current_cwd, parts[i+1]))
-            redirect_hits.append(target_hits[-1])
-        elif (token.startswith("/") or token.startswith("~/")) and name not in PLAIN_PATH_TARGET_EXEMPT:
-            target_hits.append(resolve(current_cwd, token))
+            unknown_path_reference |= has_unknown_variable(parts[i+1], unknown_variables)
+            if redirection_is_writing(parts, i):
+                target_hits.append(resolve(current_cwd, parts[i+1]))
+                redirect_hits.append(target_hits[-1])
         elif token == "--output" and i + 1 < len(parts):
+            unknown_path_reference |= has_unknown_variable(parts[i + 1], unknown_variables)
             target_hits.append(resolve(current_cwd, parts[i + 1]))
             write_hits.append(target_hits[-1])
         elif token.startswith("--output="):
-            target_hits.append(resolve(current_cwd, token.split("=", 1)[1]))
+            value=token.split("=", 1)[1]
+            unknown_path_reference |= has_unknown_variable(value, unknown_variables)
+            target_hits.append(resolve(current_cwd, value))
             write_hits.append(target_hits[-1])
+        elif i not in data_indices and "=" in token and not token.startswith("-") and path_like(token.split("=", 1)[1]) and name not in PLAIN_PATH_TARGET_EXEMPT:
+            value=token.split("=", 1)[1]
+            unknown_path_reference |= has_unknown_variable(value, unknown_variables)
+            target_hits.append(resolve(current_cwd, value))
+        elif i not in data_indices and path_like(token) and name not in PLAIN_PATH_TARGET_EXEMPT:
+            unknown_path_reference |= has_unknown_variable(token, unknown_variables)
+            target_hits.append(resolve(current_cwd, token))
     git_dir_touches=bool(git_dir and under(git_dir))
     touches=under(target) or git_dir_touches or any(under(x) for x in target_hits)
     if "-exec" in parts and mentions_root(" ".join(parts)):
@@ -987,13 +1919,35 @@ for parts in segments:
                 source_operands=ln_operands[:-1] if len(ln_operands) >= 2 else ln_operands
             write_targets.extend(source_operands)
         else:
-            for token in parts[1:]:
-                if not token.startswith("-") and token not in {";"}:
+            for index,token in enumerate(parts[1:],1):
+                if index not in data_indices and not token.startswith("-") and token not in {";"}:
                     write_targets.append(token)
         for value in write_targets:
+            unknown_path_reference |= has_unknown_variable(value, unknown_variables)
             target_hits.append(resolve(current_cwd, value))
             write_hits.append(target_hits[-1])
         touches=under(target) or git_dir_touches or any(under(x) for x in target_hits)
+    # The checkout operand is a path even when it is relative. Resolve it
+    # against the simulated cwd before the no-touch fast path, otherwise a
+    # same-named core-dev-sync copy can hide a product-root target behind
+    # `../product`. Worker mode also keeps core-dev-sync master-only, even
+    # when its checkout happens to sit inside the worker write root.
+    if name == "core-dev-sync" and len(parts) >= 2:
+        checkout_target=resolve(current_cwd, parts[1])
+        if under(checkout_target):
+            target_hits.append(checkout_target)
+            touches=True
+    if WORKER_MODE and name == "core-dev-sync":
+        touches=True
+    if WORKER_MODE and name == "measure" and len(parts) >= 2:
+        if os.path.basename(parts[1]) == "core-dev-sync":
+            touches=True
+    if unknown_path_reference:
+        # An unresolved variable is conservative only when it can reach a path
+        # operand or write target. Text in an argument value, such as a sed
+        # program or a tracker description, is data and must not taint the
+        # segment by itself.
+        touches=True
     if not touches:
         continue
     if WORKER_MODE:
@@ -1011,7 +1965,10 @@ for parts in segments:
     if write_capable and touches:
         print("DENY\t"+command_class+"\twrite-capable argument is not admitted")
         raise SystemExit
-    if any(token in {">",">>","2>","2>>","&>",">&",">|"} for token in parts):
+    if write_hits and touches:
+        print("DENY\t"+command_class+"\toutput option target is a write")
+        raise SystemExit
+    if any(redirection_is_writing(parts, index) for index in range(1, len(parts))):
         print("DENY\t"+command_class+"\tshell redirection is a write")
         raise SystemExit
     if os.environ["FAIL_CLOSED"] == "1" and command_class not in allow:
@@ -1025,9 +1982,118 @@ for parts in segments:
         legacy_git_readonly={
             "git status","git log","git diff","git show","git rev-parse","git ls-files","git describe","git for-each-ref","git remote",
             "git blame","git cat-file","git ls-tree","git merge-base","git merge-tree","git rev-list",
-            "git branch --show-current","git worktree","git fetch",
+            "git branch --show-current","git worktree","git fetch","git grep","git tag",
         }
-        is_measured_readonly = command_class in legacy_readonly or command_class in legacy_git_readonly
+        is_measured_readonly = prefix_allowed and bare_name and (command_class in legacy_readonly or command_class in legacy_git_readonly)
+        if is_measured_readonly and command_class == "git grep":
+            # -O / --open-files-in-pager runs a program on the matched files. The
+            # letter can sit anywhere in a bundled short cluster (-nOrm), so any
+            # single-dash token that contains O is refused.
+            if any((token.startswith("-") and not token.startswith("--") and "O" in token) or token.startswith("--open-files-in-pager") for token in parts[sub_pos + 1 :]):
+                is_measured_readonly=False
+        if is_measured_readonly and command_class == "git tag":
+            # Listing grammar only: every token after `tag` must be a listing
+            # option below, and a bare operand is a pattern only once -l, --list,
+            # or -n has appeared. A tag name, -m, -d, -f, -a, -s, -u, -e, or any
+            # unknown option keeps the existing denial. The lexer splits ":" into its
+            # own token, so ":" plus the token after it are accepted only right
+            # after a --sort= or --format= value; quote such values to be safe.
+            tag_tokens=parts[sub_pos + 1 :]
+            tag_flags={"-l","--list","-n","--column","--no-column","--merged","--no-merged","-i","--ignore-case"}
+            tag_prefixes=("--sort=","--format=","--color","--contains=","--no-contains=","--points-at=")
+            tag_value_options={"--contains","--no-contains","--points-at","--merged","--no-merged","--sort","--format"}
+            tag_listing=any(token in {"-l","--list"} or token.startswith("-n") for token in tag_tokens)
+            tag_index=0
+            tag_glue=False
+            while tag_index < len(tag_tokens):
+                token=tag_tokens[tag_index]
+                if token == ":" and tag_glue and tag_index + 1 < len(tag_tokens):
+                    tag_index += 2
+                    continue
+                tag_glue=False
+                if token in tag_flags or token.startswith(tag_prefixes) or (token.startswith("-n") and token[2:].isdigit()):
+                    tag_glue=token.startswith(("--sort=","--format="))
+                    tag_index += 1
+                    continue
+                if token in tag_value_options and tag_index + 1 < len(tag_tokens):
+                    tag_index += 2
+                    continue
+                if tag_listing and not token.startswith("-") and token != ":":
+                    tag_index += 1
+                    continue
+                is_measured_readonly=False
+                break
+        if not is_measured_readonly and name == "git" and sub == "push" and sub_pos >= 0:
+            # The operations promotion path pushes the inspected checkout to
+            # its public remote. Other push destinations remain mutating.
+            push_args=parts[sub_pos + 1 :]
+            if push_args and push_args[0] == "public":
+                is_measured_readonly=True
+        if not is_measured_readonly and name == "orca" and parts[0] == "orca":
+            # Only the bare command name (a PATH lookup, never a file named orca)
+            # and these subcommand pairs as the first two words, with no global
+            # option in between. They create or inspect worktrees and read panes.
+            # terminal create and send can run text inside a product worktree,
+            # worktree rm deletes one, and a setup run or hook run executes
+            # repository code: all of those keep the existing denial.
+            orca_pairs={("worktree","create"),("worktree","list"),("worktree","show"),("worktree","current"),("worktree","ps"),("terminal","list"),("terminal","read"),("terminal","wait")}
+            orca_runs_code=any(token in {"--run-hooks","--setup=run"} or (token == "--setup" and index + 1 < len(parts) and parts[index + 1] == "run") for index, token in enumerate(parts))
+            if tuple(parts[1:3]) in orca_pairs and not orca_runs_code:
+                is_measured_readonly=True
+        if bare_name and not is_measured_readonly and name == "gh":
+            # GitHub CLI read commands may carry a local product path in a
+            # repository selector. Admit only read verbs so a path-bearing
+            # merge, edit, delete, or API mutation remains denied.
+            gh_pairs={("pr", "list"), ("pr", "view"), ("pr", "diff"), ("pr", "status"),
+                      ("issue", "list"), ("issue", "view"), ("repo", "view"),
+                      ("run", "list"), ("run", "view"), ("api", "")}
+            gh_args=parts[1:]
+            gh_index=0
+            gh_value_options={"--repo", "-R", "--hostname"}
+            while gh_index < len(gh_args):
+                token=gh_args[gh_index]
+                if token in gh_value_options:
+                    gh_index += 1
+                    if gh_index < len(gh_args):
+                        gh_index += 1
+                    if gh_index < len(gh_args) and gh_args[gh_index] == ":" and gh_index + 1 < len(gh_args):
+                        gh_index += 2
+                    continue
+                if any(token.startswith(option + "=") for option in gh_value_options):
+                    gh_index += 1
+                    continue
+                if token.startswith("-"):
+                    gh_index += 1
+                    continue
+                break
+            gh_action=tuple(gh_args[gh_index:gh_index + 2])
+            if len(gh_action) == 1:
+                gh_action=(gh_action[0], "")
+            gh_mutation_options={"-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"}
+            if gh_action in gh_pairs and not any(
+                token in gh_mutation_options or token.startswith("--method=")
+                for token in gh_args
+            ):
+                is_measured_readonly=True
+        if not is_measured_readonly and name == "dispatch":
+            # The ops dispatch wrapper, matched by resolved path, is the sanctioned
+            # way a product worktree path reaches a worker; a same-named file
+            # elsewhere is not. A relative path is resolved against the simulated
+            # cwd, which only follows plain cd segments, so it is trusted only
+            # while no earlier segment could have moved the shell another way.
+            wrapper=os.path.realpath(os.environ["DISPATCH_WRAPPER"])
+            if (os.path.isabs(parts[0]) or segment_cwd_trusted) and os.path.realpath(resolve(current_cwd, parts[0])) == wrapper:
+                is_measured_readonly=True
+        if not WORKER_MODE and not is_measured_readonly and name == "core-dev-sync":
+            # The ops core-dev-sync wrapper uses the same resolved-path boundary
+            # as dispatch; a same-named file elsewhere stays denied.
+            scripts_dir=os.path.dirname(os.path.realpath(os.environ["DISPATCH_WRAPPER"]))
+            wrapper=os.path.realpath(os.path.join(scripts_dir, "core-dev-sync"))
+            if (os.path.isabs(parts[0]) or segment_cwd_trusted) and os.path.realpath(resolve(current_cwd, parts[0])) == wrapper:
+                is_measured_readonly=True
+        if not WORKER_MODE and not is_measured_readonly and name == "redaction-scan.sh":
+            if "--repo-root" in parts or any(token.startswith("--repo-root=") for token in parts):
+                is_measured_readonly=True
         if is_measured_readonly and name in ("diff", "cmp", "sort"):
             output_flag_operand=None
             for index, token in enumerate(parts[1:], 1):
@@ -1044,7 +2110,7 @@ for parts in segments:
             positional_operands=collect_non_option_operands(parts, 1, value_options)
             if len(positional_operands) >= 2 and under(resolve(current_cwd, positional_operands[1])):
                 is_measured_readonly=False
-        if not is_measured_readonly and name in ("sed", "awk"):
+        if bare_name and not is_measured_readonly and name in ("sed", "awk"):
             has_inplace = any(
                 token.startswith("-") and not token.startswith("--") and "i" in token[1:]
                 for token in parts[1:]
@@ -1062,7 +2128,7 @@ for parts in segments:
                 )
             if not has_inplace and not has_external_script_file and not has_unsafe_command:
                 is_measured_readonly=True
-        if not is_measured_readonly and name == "python3" and not bare_dash_c:
+        if bare_name and not is_measured_readonly and name == "python3" and not bare_dash_c:
             non_flag_args=[token for token in parts[1:] if not token.startswith("-")]
             if non_flag_args:
                 first_arg=non_flag_args[0]

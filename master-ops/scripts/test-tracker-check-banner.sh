@@ -26,7 +26,16 @@ printf '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"command":"bash /x/h
 out2=$(env -u BEADS_DIR MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_SETTINGS_FILE="$TMP/settings2.json" MOGUI_HOOKS_DIR="$TMP/hooks" WORKSPACE_ROOT="$TMP" PATH="$TMP/bin:$PATH" bash "$T" 2>/dev/null | grep '^\[protections\]')
 case "${out2%%|*}" in *"b-warn"*) echo "  FAIL: mentioned-but-not-invoked hook counted as wired: '$out2'"; F=1;; *) echo "  ok:   mentioned-but-not-invoked hook stays NOT WIRED";; esac
 # Failability: a copy of the hook that reads no settings must call the wired hook NOT WIRED.
-sed 's/^wired_blob=\$(python3 -c/wired_blob=""; _ignored=\$(python3 -c/' "$T" > "$TMP/mutant.sh"
+python3 - "$T" "$TMP/mutant.sh" <<'PY'
+from pathlib import Path
+import sys
+
+source = Path(sys.argv[1]).read_text(encoding="utf-8")
+needle = 'print("\\n".join(h.get("command","") for arr in (d.get("hooks") or {}).values() for m in arr for h in (m.get("hooks") or [])))'
+if needle not in source:
+    raise SystemExit("tracker wiring output anchor not found")
+Path(sys.argv[2]).write_text(source.replace(needle, 'print("")', 1), encoding="utf-8")
+PY
 if [ ! -f "$TMP/mutant.sh" ] || cmp -s "$T" "$TMP/mutant.sh"; then
   echo "FAIL: mutant not generated" >&2
   exit 1

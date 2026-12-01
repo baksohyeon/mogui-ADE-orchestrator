@@ -19,7 +19,7 @@ RUNTIME_CONFIG="$TMP/instance-runtime.json"
 ROLE_STATE_FILE="$OPS_ROOT/docs/runbooks/role-state.md"
 LEGACY_RULE='Execution rule: Proposal -> Approval -> Execution.'
 # This script is standalone, so it keeps its expected hook line local.
-EXPECTED_ROLE_OUTPUT="[role-state] Current Role: master | Role Lock: ENABLED | Rules: charter §3. Product-repo implementation goes to dispatched workers, never inline."
+EXPECTED_ROLE_OUTPUT="[role-state] Current Role: master | Role Lock: ENABLED | Execution rule: Proposal -> Approval -> Execution. Product-repo implementation goes to dispatched workers, never inline."
 
 ok() { echo "  ok:   $*"; }
 fail() { echo "  FAIL: $*"; return 1; }
@@ -244,8 +244,10 @@ else
   fail "role-state hook output changed when an instance execution rule was present"
   exit 1
 fi
-if printf '%s\n' "$configured_role_output" | grep -Eq 'G0|Proposal'; then
-  fail "role-state hook output contains execution rule text"
+if printf '%s\n' "$configured_role_output" | grep -Fq 'Execution rule: Proposal -> Approval -> Execution.'; then
+  ok "role-state hook output includes the execution rule text"
+else
+  fail "role-state hook output omitted the execution rule text"
   exit 1
 fi
 

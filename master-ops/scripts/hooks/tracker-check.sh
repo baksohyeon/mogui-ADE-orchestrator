@@ -2,6 +2,7 @@
 # SessionStart: warn when the tracker does not resolve to the ops repository from the
 # workspace root (MASTER-OPERATIONS §7 — this failure is otherwise silent).
 
+PY="${MOGUI_PYTHON:-python3}"
 VERDICT="pass"
 HOOK_CWD="$PWD"
 STATE_ROOT="${MOGUI_STATE_DIR:-${HOME:-$(cd ~ && pwd)}/.mogui}"
@@ -88,16 +89,20 @@ HOOKS_DIR="${MOGUI_HOOKS_DIR:-$(cd "$(dirname "$0")" && pwd)}"
 # Seat settings live under the same root that passed the workspace-root gate.
 SEAT_ROOT="$WORKSPACE_ROOT_PATH"
 SETTINGS="${MOGUI_SETTINGS_FILE:-$SEAT_ROOT/.claude/settings.json}"
-wired_blob=$(python3 -c '
+if ! wired_blob=$("$PY" -c '
 import json,sys
 try: d=json.load(open(sys.argv[1]))
 except Exception: sys.exit(0)
-print("\n".join(h.get("command","") for arr in (d.get("hooks") or {}).values() for m in arr for h in (m.get("hooks") or [])))' "$SETTINGS" 2>/dev/null)
-active=""; unwired=""
-for f in "$HOOKS_DIR"/*.sh; do
-  n=$(basename "$f"); [ "$n" = "tracker-check.sh" ] && continue
-  # A hook counts as wired only when a command names it as a path token: /<name> followed by a quote, a space, or the end.
-  if printf '%s\n' "$wired_blob" | grep -qE "/$(printf '%s' "$n" | sed 's/\./\\./g')([\"' ]|\$)"; then active="$active ${n%.sh}"; else unwired="$unwired ${n%.sh}"; fi
-done
-[ -n "$unwired" ] && VERDICT="warn"
-echo "[protections] wired:${active:- none} (overrides logged: ${supp:-0}, ops-policy decisions: ${decisions:-0})${unwired:+ | NOT WIRED:$unwired}"
+print("\n".join(h.get("command","") for arr in (d.get("hooks") or {}).values() for m in arr for h in (m.get("hooks") or [])))' "$SETTINGS" 2>/dev/null); then
+  VERDICT="warn"
+  echo "[protections] undecided: MOGUI_PYTHON ($PY) failed to execute; hook-wiring check skipped"
+else
+  active=""; unwired=""
+  for f in "$HOOKS_DIR"/*.sh; do
+    n=$(basename "$f"); [ "$n" = "tracker-check.sh" ] && continue
+    # A hook counts as wired only when a command names it as a path token: /<name> followed by a quote, a space, or the end.
+    if printf '%s\n' "$wired_blob" | grep -qE "/$(printf '%s' "$n" | sed 's/\./\\./g')([\"' ]|\$)"; then active="$active ${n%.sh}"; else unwired="$unwired ${n%.sh}"; fi
+  done
+  [ -n "$unwired" ] && VERDICT="warn"
+  echo "[protections] wired:${active:- none} (overrides logged: ${supp:-0}, ops-policy decisions: ${decisions:-0})${unwired:+ | NOT WIRED:$unwired}"
+fi

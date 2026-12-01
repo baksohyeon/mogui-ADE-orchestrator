@@ -21,7 +21,8 @@ OPS_REPO_PATH="$GIT_ROOT"
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # Workspace root: from ops worktree path (.../<ops-repo>/.orca/worktrees/.../..)
 # We need to go up to the workspace directory
-WORKSPACE_ROOT="{{WORKSPACE_ROOT}}"
+OPS_COMMON_ROOT=$(git rev-parse --git-common-dir 2>/dev/null)
+WORKSPACE_ROOT=$(cd "$(dirname "$OPS_COMMON_ROOT")/.." && pwd)
 ADE_REPO_NAME="mogui-ADE-orchestrator"
 ADE_REPO_PATH="$WORKSPACE_ROOT/$ADE_REPO_NAME"
 SKELETON_DIR="master"$'-'"ops"

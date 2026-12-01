@@ -41,7 +41,7 @@ if [[ -f "$ROOT/scripts/harness-selfcheck.sh" ]]; then
   harness_out=""
   harness_rc=0
   harness_out=$(OPS_DIR="$fixture_ops" OPS_REPO="$fixture_ops" WORKSPACE_ROOT="$fixture_workspace" HOME="$fixture_home" \
-    FAKE_BD_STATE="$WORK/harness-state.json" PATH="$fixture_ops/scripts:$PATH" \
+    FAKE_BD_STATE="$WORK/harness-state.json" PATH="$fixture_ops/scripts:/usr/bin:/opt/homebrew/bin:$PATH" \
     "$fixture_ops/scripts/harness-selfcheck.sh" 2>&1) || harness_rc=$?
   expect_contains "$harness_out" 'Memory: not migrated (INFO)' 'self-check executes the absent-memory branch'
   [[ "$harness_rc" -ne 0 ]] && echo "  ok:   isolated self-check reports other fixture gaps (exit $harness_rc)" || \

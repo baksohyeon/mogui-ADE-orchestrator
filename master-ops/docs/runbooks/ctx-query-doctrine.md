@@ -72,8 +72,9 @@ instrument for present state.
 
 ## Coverage gate — required before citing ctx
 
-Reused verbatim in shape from [blame-agent](../../skills/blame-agent/SKILL.md), which already
-established this grammar. Do not invent a second one.
+This doctrine follows the coverage grammar established by [blame-agent](../../skills/blame-agent/SKILL.md).
+Keep the shared measurement order and add doctrine-specific checks only where this procedure
+needs them.
 
 0. Confirm the provider is indexed at all: `ctx status` or `mcp__ctx__status` lists it under
    agent histories. If the provider is missing, ctx is silent for every claim about that

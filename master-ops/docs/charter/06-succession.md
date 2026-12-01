@@ -17,15 +17,15 @@ Clean succession procedure:
 
 The spawn command is the measured succession entry point. It verifies placement against the
 workspace selector, closes the terminal and returns `SPAWN_PLACEMENT_MISMATCH = 26` when the
-session lands elsewhere, and attaches the host's measured approval posture. Its exact flags
-belong in the [succession boot card](../runbooks/succession-boot-card.md) step 2.
+session lands elsewhere. Successor launch posture is host-specific; worker-only flags such as
+`--approve-for-me` and `network_access=true` do not apply to this path. The spawn inputs and
+measured posture belong in the [succession boot card](../runbooks/succession-boot-card.md) step 2.
 
 Retirement is a teardown between two live agents, not a pane close. The handshake is
 `FIN -> ACK -> (flush) -> FIN -> ACK -> TIME_WAIT -> CLOSED`; the retire command is dry-run by
 default and refuses self-match or ambiguity. A close without the handshake is abortive and
-requires owner approval. A correctly seated agent can have a process cwd outside the workspace
-root, so cwd is not placement evidence; the selector, live terminal identity, and session
-artifact are the evidence set.
+requires owner approval. A correctly seated agent satisfies the placement evidence three-set
+below, including the process cwd, the selector, and the session artifact.
 
 Placement evidence three-set:
 

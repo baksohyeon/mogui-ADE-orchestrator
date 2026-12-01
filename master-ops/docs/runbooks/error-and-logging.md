@@ -39,9 +39,10 @@ records only classes such as `guarded_target`, `read_only_command`, and
 
 ## Operational error contract
 
-The runtime uses five severity levels mapped to RFC 5424: `fatal`, `error`, `warn`, `notice`,
-and `info`, with `debug` available for probe data. Severity describes importance. It does not
-choose the process exit code.
+The runtime uses five severity levels, `fatal`, `error`, `warn`, `notice`,
+and `info`, with `debug` available for probe data. `fatal` maps to RFC 5424 `crit`, and `warn`
+maps to `warning`; the other names match RFC 5424 directly. Severity describes importance. It
+does not choose the process exit code.
 
 The process contract has three outcomes:
 
@@ -57,8 +58,7 @@ An observation append may fail open, while a decision that cannot be measured fa
 The two logs stay separate. The fire log answers whether a hook fired. The event log answers
 what decision was made, from which evidence, and with which outcome. A fire-log event keeps
 `ts`, `hook`, `event`, `cwd`, `runtime_hint`, and `session_kind`. A decision event keeps the
-fixed schema described above and never includes raw commands, absolute paths, credentials, or
-message bodies.
+fixed schema described above.
 
 ## Emitter and probe invariants
 
@@ -66,6 +66,10 @@ Every emitter is fail open. Directory creation and append failures return contro
 original guard decision. Every gate prints a human summary derived from its structured event;
 the human line is not the source record. The `evidence` value is `configured`, `intended`,
 `observed`, or `unknown`, and runtime confirmation is required before using `observed`.
+
+The fixed schema does not authorize an arbitrary message field. The emitter's optional `msg`
+parameter remains outside this contract until an implementation gate rejects it; callers do not
+use it for these events.
 
 Every probe validates output as well as exit status. A command that exits 0 but prints no fact
 is `undetermined` and returns 2. Prefer a documented subcommand that must exist, such as

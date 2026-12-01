@@ -199,7 +199,7 @@ title written without it reads as a different project's work.
   refactor, test, chore, perf, or ci.
 - PR body: fill the repository's `.github/pull_request_template.md` sections by their
   own names. Do not invent a structure.
-- Voice: [docs/runbooks/review-voice.md](review-voice.md) rules 1-11, which also govern commit messages,
+- Voice: [docs/runbooks/review-voice.md](review-voice.md) rules 1-13, which also govern commit messages,
   code comments, and thread replies.
 - Assignee set at PR creation (house rule, clause 4).
 - No absolute path or username in the title, body, commits, or comments.
@@ -626,7 +626,7 @@ master measures clean merge, manifest state, removed lines, and public-surface r
 
 ## 21. Research clause: every outside source carries its retrieval date and state [measured]
 
-A research contract produces a report under `docs/reports/`. Its front matter lists every
+A research contract produces a report under `docs/research/`. Its front matter lists every
 outside source it relies on, one line each: URL or repository and ref, retrieval date, and one
 state from `read`, `cited`, or `unverified`. The body labels claims as the reports format rules
 require. Acceptance counts the sources and states before reading the body.
@@ -649,8 +649,9 @@ the new contract does not enter a session that still holds the earlier rounds.
 ## 23. Acceptance checks are written before dispatch [prose]
 
 The contract names the checks the master will run after completion in the words the master will
-use: an empty or unmeasurable input prints WARN, a classifier runs on one live input, and only
-the artifact that passed its gate is written. The worker runs the same checks before reporting.
+use. When a task adds a gate for empty or unmeasurable input, that gate prints WARN; when a task
+adds a classifier, it runs on one live input; when a task adds a gated artifact write, only the
+artifact that passed its gate is written. The worker runs each applicable check before reporting.
 The worker also performs one review pass on its final head and fixes Critical and Important
 findings in the same round. The master's review pass after completion remains.
 

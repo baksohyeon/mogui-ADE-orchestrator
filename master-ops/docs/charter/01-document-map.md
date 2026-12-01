@@ -36,7 +36,7 @@ maintains the harness it runs on, so the authoritative-copy question has one ans
 | Stage | Location | Role |
 |---|---|---|
 | dev | a local checkout of the operations repository | where the master works; a copy, never authoritative |
-| **SSOT** | **operations repository `origin/main`** | **canonical. Every disagreement resolves here** |
+| **harness SSOT** | **operations repository `origin/main`** | **canonical for harness machinery and values. Disagreements on harness files resolve here** |
 | prod | the template repository `origin/main` | the published template. Agent smoke tests run here in a `git worktree` |
 
 Improvement is born in dev, from real incidents in real sessions. It is promoted to SSOT,

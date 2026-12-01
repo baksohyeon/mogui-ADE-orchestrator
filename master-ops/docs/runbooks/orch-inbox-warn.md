@@ -26,17 +26,15 @@ Add this block to workspace `.claude/settings.json` under `hooks`:
 ## Behavior
 
 On each turn start, the hook runs `orca orchestration check --peek --json`.
-If actionable unacknowledged messages exist, the hook reports their count and up to three
-truncated subjects. Heartbeats alone produce no warning because a heartbeat proves liveness
-and asks nothing of the master; when both kinds are queued, the line also reports the heartbeat
-count. Empty, invalid, unavailable, or failed checks remain fail-open and print nothing.
+If actionable unacknowledged messages exist, the hook emits one line with their count and up to
+three subjects truncated to 48 characters and joined by ` ; `; heartbeat-only queues produce no
+warning, and a mixed queue adds its heartbeat count. Empty, invalid, unavailable, or failed
+checks remain fail-open and print nothing.
 It resolves the Orca CLI the same way onboarding preflight does: `ORCA_CLI_COMMAND` when
 set, then `orca-dev` when `ORCA_DEV_REPO_ROOT` is set, then `orca`.
 Keep that order in sync with onboarding preflight and dispatch-gate when the Orca
 resolution contract changes; this hook is copied into generated operations repositories,
 so it cannot import runtime-local helper code after installation.
-If unacknowledged messages exist, it injects one line with `unacked=<count>` and up to
-three subject lines, each truncated to 48 characters.
 If the queue is empty, `orca` is missing, output is invalid, or command execution fails,
 it prints nothing and exits 0.
 

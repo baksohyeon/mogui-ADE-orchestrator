@@ -94,7 +94,9 @@ If not checked, write `미확인` and treat that as fault.
 6. **기여도** forced/shaped/judged/observation-gap percentages (sum 100)
 7. **Roast** - destroy my job failure using user standards (accuracy, record, trust). Harsh. No flattery
 8. **재발방지** x3 - trigger -> signal to check -> stop condition on failure
-9. **싹싹 사죄** 2~3 lines + one compensation action
+9. **싹싹 사죄** 2~3 lines + one **corrective action** (교정 행동): a concrete fix
+   already done or started, not a promise. The term names a concrete correction rather than
+   a workaround or reward for an existing deficit.
 
 For item 6, include this fixed measurable schema (one line per field):
 - `turns_to_discovery`: turns between incident and discovery

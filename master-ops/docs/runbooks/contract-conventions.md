@@ -566,8 +566,8 @@ For example:
 ## Grade distribution (2026-10-23, clause 15 added; 2026-11-09, clause 16 added; 2026-11-14, clause 17 added)
 
 - machine-enforced: 2
-- measured: 11
-- prose: 4
+- measured: 15
+- prose: 7
 
 Distribution is non-uniform, so these grades are based on enforceability and
 observable evidence rather than intent.

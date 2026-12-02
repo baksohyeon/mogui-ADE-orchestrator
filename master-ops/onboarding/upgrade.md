@@ -94,8 +94,9 @@ configured for the previous window after this change, because those thresholds
 now use the pinned 1M window. The succession monitor's 70-90% band therefore
 uses 967000 effective tokens: 70% is about 677K and 90% about 870K. `CLAUDE_CODE_AUTO_COMPACT_WINDOW` takes precedence
 over `/autocompact`, the `--autocompact` flag, and the `autoCompactWindow`
-setting; removing this line exposes the configured value, or `auto` when none
-is set.
+setting; removal falls back to `/autocompact`, the
+`--autocompact` flag, or `autoCompactWindow`, whichever is configured next, and
+to `auto` only when none is set.
 
 Because `docs/runbooks/succession-boot-card.md` is instance-owned, include its
 path and reason `merge the effective-denominator succession guidance while

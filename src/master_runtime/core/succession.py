@@ -1407,25 +1407,21 @@ _PROBE_TIMEOUT_SEC = 5
 
 
 def _default_process_probe(pid: int) -> ProbeResult:
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return PROBE_FAILED
     try:
-        completed = subprocess.run(
-            ("ps", "-p", str(pid), "-o", "pid="),
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=_PROBE_TIMEOUT_SEC,
-        )
-    except subprocess.TimeoutExpired:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return PROBE_ABSENT
+    except PermissionError:
+        return PROBE_PRESENT
+    except (subprocess.TimeoutExpired, TimeoutError):
         # Unmeasurable within budget: report presence so the outcome refuses
         # instead of claiming a disappearance the probe never observed.
         return PROBE_PRESENT
-    except OSError:
+    except (TypeError, ValueError, OverflowError, OSError):
         return PROBE_FAILED
-    if completed.returncode == 0 and completed.stdout.strip():
-        return PROBE_PRESENT
-    if completed.returncode == 1:
-        return PROBE_ABSENT
-    return PROBE_FAILED
+    return PROBE_PRESENT
 
 
 def _tty_bare_name(tty: str) -> str:
@@ -1438,15 +1434,21 @@ def _tty_bare_name(tty: str) -> str:
 def _default_tty_probe(tty: str) -> ProbeResult:
     """Return a classified result when a login/process chain holds the tty.
 
-    Device nodes under /dev often persist after hangup on some hosts, so the
-    decisive measurement is whether any process still lists the tty. Inject a
-    ``tty_probe`` in tests rather than asserting this default. A stalled ``ps``
-    is treated as still present (fail-closed).
+    A tty device can be reused after a terminal closes, so an existing device
+    node is only an input to the process-list probe. A stalled ``ps`` is
+    treated as still present (fail-closed).
     """
 
     bare = _tty_bare_name(tty)
     if not bare:
         return PROBE_ABSENT
+    device_path = str(tty).strip() if str(tty).strip().startswith("/dev/") else "/dev/" + bare
+    try:
+        os.stat(device_path)
+    except FileNotFoundError:
+        return PROBE_ABSENT
+    except OSError:
+        return PROBE_FAILED
     try:
         completed = subprocess.run(
             ("ps", "-t", bare, "-o", "pid="),
@@ -1463,7 +1465,7 @@ def _default_tty_probe(tty: str) -> ProbeResult:
         return PROBE_FAILED
     if completed.returncode == 0 and completed.stdout.strip():
         return PROBE_PRESENT
-    if completed.returncode == 1:
+    if completed.returncode == 1 and not (completed.stderr or "").strip():
         return PROBE_ABSENT
     return PROBE_FAILED
 

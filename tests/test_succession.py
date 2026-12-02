@@ -807,12 +807,12 @@ def test_retire_blank_target_tty_is_skipped_not_measured() -> None:
 
 
 def test_default_process_probe_timeout_is_fail_closed() -> None:
-    """TimeoutExpired → still present is pure control flow, not host /dev behaviour."""
+    """A timeout-shaped kill failure is still present and refuses closure."""
 
     def raise_timeout(*_args, **_kwargs):
-        raise subprocess.TimeoutExpired(cmd=("ps",), timeout=5)
+        raise TimeoutError("process probe timed out")
 
-    with patch("master_runtime.core.succession.subprocess.run", side_effect=raise_timeout):
+    with patch("master_runtime.core.succession.os.kill", side_effect=raise_timeout):
         assert _default_process_probe(4242) == PROBE_PRESENT
 
 
@@ -822,80 +822,114 @@ def test_default_tty_probe_timeout_is_fail_closed() -> None:
     def raise_timeout(*_args, **_kwargs):
         raise subprocess.TimeoutExpired(cmd=("ps",), timeout=5)
 
-    with patch("master_runtime.core.succession.subprocess.run", side_effect=raise_timeout):
+    with patch("master_runtime.core.succession.os.stat", return_value=object()), patch(
+        "master_runtime.core.succession.subprocess.run", side_effect=raise_timeout
+    ):
         assert _default_tty_probe("/dev/ttys147") == PROBE_PRESENT
 
 
-def test_default_process_probe_reports_present_only_with_output() -> None:
-    completed = subprocess.CompletedProcess(("ps",), 0, " 4242\n", "")
-
-    with patch("master_runtime.core.succession.subprocess.run", return_value=completed):
+def test_default_process_probe_reports_present_when_kill_is_allowed() -> None:
+    with patch("master_runtime.core.succession.os.kill", return_value=None):
         assert _default_process_probe(4242) == PROBE_PRESENT
 
 
-def test_default_process_probe_reports_exit_one_as_absent() -> None:
-    completed = subprocess.CompletedProcess(("ps",), 1, "", "")
-
-    with patch("master_runtime.core.succession.subprocess.run", return_value=completed):
+def test_default_process_probe_reports_absent_on_process_lookup_error() -> None:
+    with patch(
+        "master_runtime.core.succession.os.kill",
+        side_effect=ProcessLookupError("no such process"),
+    ):
         assert _default_process_probe(4242) == PROBE_ABSENT
 
 
-def test_default_process_probe_reports_exit_two_as_probe_failed() -> None:
-    completed = subprocess.CompletedProcess(("ps",), 2, "", "usage: ps ...")
-
-    with patch("master_runtime.core.succession.subprocess.run", return_value=completed):
-        assert _default_process_probe(4242) == PROBE_FAILED
-
-
-def test_default_process_probe_reports_exit_127_as_probe_failed() -> None:
-    completed = subprocess.CompletedProcess(("ps",), 127, "", "ps: command not found")
-
-    with patch("master_runtime.core.succession.subprocess.run", return_value=completed):
-        assert _default_process_probe(4242) == PROBE_FAILED
-
-
-def test_default_process_probe_reports_missing_binary_as_probe_failed() -> None:
+def test_default_process_probe_reports_probe_failed_on_other_os_error() -> None:
     with patch(
-        "master_runtime.core.succession.subprocess.run",
-        side_effect=FileNotFoundError("ps"),
+        "master_runtime.core.succession.os.kill",
+        side_effect=OSError("process probe failed"),
     ):
         assert _default_process_probe(4242) == PROBE_FAILED
+
+
+def test_default_process_probe_reports_present_on_permission_error() -> None:
+    with patch(
+        "master_runtime.core.succession.os.kill",
+        side_effect=PermissionError("permission denied"),
+    ):
+        assert _default_process_probe(4242) == PROBE_PRESENT
+
+
+def test_default_process_probe_reports_invalid_pid_as_probe_failed() -> None:
+    with patch(
+        "master_runtime.core.succession.os.kill",
+        side_effect=ValueError("invalid process id"),
+    ):
+        assert _default_process_probe(4242) == PROBE_FAILED
+
+
+def test_default_process_probe_reports_probe_failed_on_invalid_pid() -> None:
+    assert _default_process_probe(0) == PROBE_FAILED
 
 
 def test_default_tty_probe_reports_present_only_with_output() -> None:
     completed = subprocess.CompletedProcess(("ps",), 0, " 4242\n", "")
 
-    with patch("master_runtime.core.succession.subprocess.run", return_value=completed):
+    with patch("master_runtime.core.succession.os.stat", return_value=object()), patch(
+        "master_runtime.core.succession.subprocess.run", return_value=completed
+    ):
         assert _default_tty_probe("/dev/ttys147") == PROBE_PRESENT
 
 
 def test_default_tty_probe_reports_exit_one_as_absent() -> None:
     completed = subprocess.CompletedProcess(("ps",), 1, "", "")
 
-    with patch("master_runtime.core.succession.subprocess.run", return_value=completed):
+    with patch("master_runtime.core.succession.os.stat", return_value=object()), patch(
+        "master_runtime.core.succession.subprocess.run", return_value=completed
+    ):
         assert _default_tty_probe("/dev/ttys147") == PROBE_ABSENT
 
 
 def test_default_tty_probe_reports_exit_two_as_probe_failed() -> None:
     completed = subprocess.CompletedProcess(("ps",), 2, "", "usage: ps ...")
 
-    with patch("master_runtime.core.succession.subprocess.run", return_value=completed):
+    with patch("master_runtime.core.succession.os.stat", return_value=object()), patch(
+        "master_runtime.core.succession.subprocess.run", return_value=completed
+    ):
         assert _default_tty_probe("/dev/ttys147") == PROBE_FAILED
 
 
 def test_default_tty_probe_reports_exit_127_as_probe_failed() -> None:
     completed = subprocess.CompletedProcess(("ps",), 127, "", "ps: command not found")
 
-    with patch("master_runtime.core.succession.subprocess.run", return_value=completed):
+    with patch("master_runtime.core.succession.os.stat", return_value=object()), patch(
+        "master_runtime.core.succession.subprocess.run", return_value=completed
+    ):
         assert _default_tty_probe("/dev/ttys147") == PROBE_FAILED
 
 
 def test_default_tty_probe_reports_missing_binary_as_probe_failed() -> None:
-    with patch(
+    with patch("master_runtime.core.succession.os.stat", return_value=object()), patch(
         "master_runtime.core.succession.subprocess.run",
         side_effect=FileNotFoundError("ps"),
     ):
         assert _default_tty_probe("/dev/ttys147") == PROBE_FAILED
+
+
+def test_default_tty_probe_reports_missing_device_as_absent() -> None:
+    with patch(
+        "master_runtime.core.succession.os.stat",
+        side_effect=FileNotFoundError("/dev/ttys147"),
+    ):
+        assert _default_tty_probe("/dev/ttys147") == PROBE_ABSENT
+
+
+def test_default_tty_probe_reports_exit_one_with_stderr_as_probe_failed() -> None:
+    completed = subprocess.CompletedProcess(
+        ("ps",), 1, "", "ps: process id too large: 999999"
+    )
+
+    with patch("master_runtime.core.succession.os.stat", return_value=object()), patch(
+        "master_runtime.core.succession.subprocess.run", return_value=completed
+    ):
+        assert _default_tty_probe("/dev/ttys006") == PROBE_FAILED
 
 
 def test_retire_probe_failure_is_reported_and_refuses_closure() -> None:

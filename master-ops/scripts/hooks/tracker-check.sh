@@ -120,7 +120,7 @@ except Exception as exc:
     raise SystemExit(2)' "$SETTINGS") || wired_status=$?
 if [ "$wired_status" -ne 0 ]; then
   VERDICT="warn"
-  if [ "$wired_status" -eq 127 ]; then
+  if [ "$wired_status" -eq 126 ] || [ "$wired_status" -eq 127 ]; then
     echo "[protections] undecided: MOGUI_PYTHON ($PY) failed to execute; hook-wiring check skipped"
   else
     echo "[protections] undecided: settings wiring could not be parsed; hook-wiring check skipped"

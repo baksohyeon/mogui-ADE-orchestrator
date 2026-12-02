@@ -16,8 +16,13 @@ for candidate in "$SCRIPT_DIR/$SELFCHECK_NAME" "$ROOT/$SELFCHECK_RELATIVE" "$TEM
   fi
 done
 if [ -z "$SELFCHECK_SOURCE" ]; then
-  echo "SKIP: $SELFCHECK_NAME not found (instance-owned, not part of a template-only checkout)"
-  exit 0
+  TEMPLATE_COMMON="$SCRIPT_DIR/template_common.py"
+  if [ -f "$TEMPLATE_COMMON" ] && grep -q '"scripts/harness-selfcheck.sh"' "$TEMPLATE_COMMON"; then
+    echo "SKIP: $SELFCHECK_NAME is instance-owned according to template_common.py"
+    exit 0
+  fi
+  echo "FAIL: could not find $SELFCHECK_NAME" >&2
+  exit 1
 fi
 TMP=$(mktemp -d)
 trap 'rm -rf "${TMP:?}"' EXIT

@@ -1713,7 +1713,11 @@ for raw_parts, segment_boundary, segment_depth, segment_after in segments:
     # assignment, while ordinary quoted argument text remains data.
     segment_text=" ".join(raw_parts)
     for marker, substitution_body in substitution_records:
-        if not re.search(r"(?<![A-Za-z0-9_])" + re.escape(marker) + r"(?![A-Za-z0-9_])", segment_text):
+        # The marker can touch ordinary text after shell expansion, so a
+        # boundary check would let an adjacent substitution body escape
+        # inspection. The marker is generated uniquely by the masker; direct
+        # containment keeps every recorded body tied to its source segment.
+        if marker not in segment_text:
             continue
         if nested_command_targets_root(substitution_body, current_cwd, unknown_variables):
             print("DENY\tcommand substitution\tcommand substitution reaches a product path")
@@ -2283,7 +2287,11 @@ for raw_parts, segment_boundary, segment_depth, segment_after in segments:
                         gh_method_is_valid=False
                 elif token.startswith("--method="):
                     gh_method=token.split("=", 1)[1]
-                elif token in gh_mutation_options or any(token.startswith(option + "=") for option in gh_mutation_options):
+                elif (
+                    token in gh_mutation_options
+                    or any(token.startswith(option + "=") for option in gh_mutation_options)
+                    or (token.startswith(("-f", "-F")) and len(token) > 2)
+                ):
                     has_gh_mutation_option=True
                 gh_index += 1
             if gh_action in gh_pairs and not has_gh_mutation_option:

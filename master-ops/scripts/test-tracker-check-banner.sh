@@ -30,6 +30,14 @@ printf '{"hooks":[]}' > "$TMP/invalid-settings.json"
 invalid_out=$(env -u BEADS_DIR MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_SETTINGS_FILE="$TMP/invalid-settings.json" MOGUI_HOOKS_DIR="$TMP/hooks" WORKSPACE_ROOT="$TMP" PATH="$TMP/bin:$PATH" bash "$T" 2>/dev/null)
 case "$invalid_out" in *"settings wiring could not be parsed"*) echo "  ok:   malformed settings produce a distinct warning";; *) echo "  FAIL: malformed settings warning missing: '$invalid_out'"; F=1;; esac
 case "$invalid_out" in *"NOT WIRED:"*) echo "  FAIL: malformed settings produced a partial hook inventory: '$invalid_out'"; F=1;; *) echo "  ok:   malformed settings suppress hook inventory";; esac
+# A non-executable interpreter returns 126, which is the same startup failure
+# class as a missing interpreter returning 127 and must not be mislabeled as
+# invalid settings JSON.
+NON_EXECUTABLE_PYTHON="$TMP/not-executable-python"
+printf '#!/bin/sh\nexit 0\n' > "$NON_EXECUTABLE_PYTHON"
+chmod 0644 "$NON_EXECUTABLE_PYTHON"
+exit126_out=$(env -u BEADS_DIR MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_SETTINGS_FILE="$TMP/settings.json" MOGUI_HOOKS_DIR="$TMP/hooks" WORKSPACE_ROOT="$TMP" MOGUI_PYTHON="$NON_EXECUTABLE_PYTHON" PATH="$TMP/bin:$PATH" bash "$T" 2>/dev/null)
+case "$exit126_out" in *"MOGUI_PYTHON ("*"failed to execute"*) echo "  ok:   non-executable interpreter reports startup failure";; *) echo "  FAIL: exit 126 startup warning missing: '$exit126_out'"; F=1;; esac
 # Failability: a copy of the hook that reads no settings must call the wired hook NOT WIRED.
 python3 - "$T" "$TMP/mutant.sh" <<'PY'
 from pathlib import Path

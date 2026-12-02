@@ -1161,6 +1161,7 @@ class DispatchGate:
                     os.O_RDONLY
                     | getattr(os, "O_NONBLOCK", 0)
                     | getattr(os, "O_BINARY", 0)
+                    | getattr(os, "O_NOFOLLOW", 0)
                 )
                 record_fd = os.open(record_path, record_flags)
             except OSError:
@@ -1185,6 +1186,41 @@ class DispatchGate:
                         ReasonCode.MODEL_EVIDENCE_INVALID,
                         message=f"session_record={record_path} is not a regular file",
                     )
+                try:
+                    fresh_record_path = record_path.resolve(strict=True)
+                except OSError:
+                    return GateDecision(
+                        False,
+                        ReasonCode.MODEL_EVIDENCE_INVALID,
+                        message=f"session_record={record_path}",
+                    )
+                if not any(
+                    _path_is_under(fresh_record_path, root) for root in roots
+                ):
+                    return GateDecision(
+                        False,
+                        ReasonCode.MODEL_EVIDENCE_OUTSIDE_ROOT,
+                        message=f"session_record={fresh_record_path}",
+                    )
+                try:
+                    fresh_record_stat = fresh_record_path.stat()
+                except OSError:
+                    return GateDecision(
+                        False,
+                        ReasonCode.MODEL_EVIDENCE_INVALID,
+                        message=f"session_record={fresh_record_path}",
+                    )
+                if (record_stat.st_dev, record_stat.st_ino) != (
+                    fresh_record_stat.st_dev,
+                    fresh_record_stat.st_ino,
+                ):
+                    return GateDecision(
+                        False,
+                        ReasonCode.MODEL_EVIDENCE_INVALID,
+                        message=(
+                            f"session_record={record_path} changed while opening"
+                        ),
+                    )
                 if record_stat.st_mtime < dispatch_ts:
                     return GateDecision(
                         False,
@@ -1201,7 +1237,17 @@ class DispatchGate:
                         ),
                     )
                 try:
-                    record_bytes = os.read(record_fd, MODEL_SESSION_MAX_BYTES + 1)
+                    chunks: list[bytes] = []
+                    total_bytes = 0
+                    while total_bytes <= MODEL_SESSION_MAX_BYTES:
+                        chunk = os.read(
+                            record_fd, MODEL_SESSION_MAX_BYTES + 1 - total_bytes
+                        )
+                        if not chunk:
+                            break
+                        chunks.append(chunk)
+                        total_bytes += len(chunk)
+                    record_bytes = b"".join(chunks)
                 except OSError:
                     return GateDecision(
                         False,
@@ -2913,9 +2959,9 @@ class LedgerLockTimeout(RuntimeError):
 
 
 def _ledger_lock_timeout_seconds() -> float:
-    raw_value = os.environ.get(LEDGER_LOCK_TIMEOUT_ENV, "")
-    if not raw_value:
+    if LEDGER_LOCK_TIMEOUT_ENV not in os.environ:
         return DEFAULT_LEDGER_LOCK_TIMEOUT_SECONDS
+    raw_value = os.environ[LEDGER_LOCK_TIMEOUT_ENV]
     try:
         value = float(raw_value)
     except ValueError:

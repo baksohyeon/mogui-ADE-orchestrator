@@ -4203,6 +4203,55 @@ def test_measure_model_uses_a_nonblocking_bounded_session_record_read(
     assert all(size <= dispatch_gate.MODEL_SESSION_MAX_BYTES + 1 for size in read_sizes)
 
 
+def test_measure_model_reads_the_session_record_until_eof(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    gate = _marked_registration(tmp_path, monkeypatch)
+    record = Path(os.environ["DISPATCH_MODEL_SESSION_ROOTS"]) / "session.jsonl"
+    present = json.dumps({"cwd": str(tmp_path / "worker"), "model": "future-model"})
+    content = (present + "\n" + json.dumps({"tail": True}) + "\n").encode("utf-8")
+    record.write_bytes(content)
+    chunks = [content[: len(present) // 2], content[len(present) // 2 :], b""]
+    read_sizes: list[int] = []
+
+    def short_read(fd, size):
+        read_sizes.append(size)
+        return chunks.pop(0)
+
+    monkeypatch.setattr(dispatch_gate.os, "read", short_read)
+
+    measured = gate.measure_model("job-marked", record, present)
+
+    assert measured.allow is True
+    assert chunks == []
+    assert len(read_sizes) == 3
+    assert all(size <= dispatch_gate.MODEL_SESSION_MAX_BYTES + 1 for size in read_sizes)
+
+
+def test_measure_model_rejects_a_record_descriptor_identity_mismatch(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    gate = _marked_registration(tmp_path, monkeypatch)
+    record = Path(os.environ["DISPATCH_MODEL_SESSION_ROOTS"]) / "session.jsonl"
+    present = json.dumps({"cwd": str(tmp_path / "worker"), "model": "future-model"})
+    record.write_text(present + "\n", encoding="utf-8")
+    real_fstat = dispatch_gate.os.fstat
+
+    def mismatched_fstat(fd):
+        values = list(real_fstat(fd))
+        values[1] += 1
+        return os.stat_result(values)
+
+    monkeypatch.setattr(dispatch_gate.os, "fstat", mismatched_fstat)
+
+    measured = gate.measure_model("job-marked", record, present)
+
+    assert measured.allow is False
+    assert measured.reason == ReasonCode.MODEL_EVIDENCE_INVALID
+
+
 @pytest.mark.skipif(
     dispatch_gate.fcntl is None,
     reason="ledger file locking is unavailable on this platform",
@@ -4420,6 +4469,21 @@ with lock_path.open('a', encoding='utf-8') as lock:
         assert error.reason is dispatch_gate.ReasonCode.LEDGER_LOCK_TIMEOUT
     finally:
         _finish_holder(holder)
+
+
+def test_empty_ledger_lock_timeout_override_warns(
+    monkeypatch,
+    capsys,
+) -> None:
+    monkeypatch.setenv(dispatch_gate.LEDGER_LOCK_TIMEOUT_ENV, "")
+
+    timeout = dispatch_gate._ledger_lock_timeout_seconds()
+
+    assert timeout == dispatch_gate.DEFAULT_LEDGER_LOCK_TIMEOUT_SECONDS
+    assert capsys.readouterr().err == (
+        "dispatch-gate: invalid DISPATCH_LEDGER_LOCK_TIMEOUT_SECONDS=''; "
+        "using default 60 seconds\n"
+    )
 
 
 def test_ledger_lock_expands_user_before_creating_parent(

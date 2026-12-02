@@ -67,9 +67,19 @@ The dry-run plan also shows the two merge-ready seed files when the install does
 "{{RUNTIME_ROOT}}/master-ops/scripts/template-apply" --ops "{{OPS_REPO}}" --template "{{RUNTIME_ROOT}}/master-ops" --placeholder WORKSPACE_NAME="{{WORKSPACE_NAME}}" --placeholder WORKSPACE_ROOT="{{WORKSPACE_ROOT}}" --placeholder OPS_REPO="{{OPS_REPO}}" --placeholder MONITOR_NS="{{MONITOR_NS}}" --placeholder MODEL_ID="{{MODEL_ID}}" --placeholder REPO_LIST="{{REPO_LIST}}" --placeholder RUNTIME_ROOT="{{RUNTIME_ROOT}}" --placeholder TEMPLATE_VERSION="{{TEMPLATE_VERSION}}"
 ```
 
+4. **Owner confirmation**: show the dry-run plan in the owner's language. Require an explicit confirmation before any write. There is no silent apply and no flag that skips confirmation on any run. If the owner declines, stop and leave the report.
+
 ### 2026-12-02 auto-compact window pin
 
-After the owner confirms the dry-run and before the upgraded master resumes,
+Include this host edit in the dry-run plan with path
+`{{WORKSPACE_ROOT}}/.claude/settings.json` and reason `pin the auto-compact
+window at 1M for the existing master`. After the owner confirms the dry-run,
+obtain the same separate host-edit approval used in `08-settings-and-skills.md`
+before changing this file. If that approval is declined, print the merge below,
+record the compact-window pin as pending, and leave the existing settings
+unchanged.
+
+After the owner confirms the host edit and before the upgraded master resumes,
 merge this entry into the existing master's `.claude/settings.json` `env`
 object, preserving unrelated entries. Create the `env` object when it is
 absent:
@@ -81,11 +91,18 @@ absent:
 The context monitor reads the statusline bridge and switches its
 `threshold_tokens` denominator at once. Re-check every percentage threshold
 configured for the previous window after this change, because those thresholds
-now use the pinned 1M window. `CLAUDE_CODE_AUTO_COMPACT_WINDOW` takes precedence
+now use the pinned 1M window. The succession monitor's 70-90% band therefore
+uses 967000 effective tokens: 70% is about 677K and 90% about 870K. `CLAUDE_CODE_AUTO_COMPACT_WINDOW` takes precedence
 over `/autocompact`, the `--autocompact` flag, and the `autoCompactWindow`
-setting; removing the line returns the session to the `auto` default.
+setting; removing this line exposes the configured value, or `auto` when none
+is set.
 
-4. **Owner confirmation**: show the dry-run plan in the owner's language. Require an explicit confirmation before any write. There is no silent apply and no flag that skips confirmation on any run. If the owner declines, stop and leave the report.
+Because `docs/runbooks/succession-boot-card.md` is instance-owned, include its
+path and reason `merge the effective-denominator succession guidance while
+preserving local content` in the same dry-run plan as a separate owner-approved
+card merge. After the owner confirms that merge, add the updated guidance while
+preserving local additions; record the card update as pending when the owner
+declines.
 
 ### Registering an intentionally removed template path
 

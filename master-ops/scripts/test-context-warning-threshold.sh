@@ -2,7 +2,7 @@
 # Assert the GSD context monitor boundaries for a pinned 1M window.
 set -u
 
-home_hook="${HOME:-}/.claude/hooks/gsd-context-monitor.js"
+home_hook="${HOME:+${HOME}/.claude/hooks/gsd-context-monitor.js}"
 hook="${GSD_CONTEXT_MONITOR_HOOK:-$home_hook}"
 
 if [ -z "$hook" ] || [ ! -f "$hook" ]; then
@@ -35,7 +35,7 @@ run_monitor() {
     return 1
   fi
 
-  sid="00000000-test-4000-8000-$(printf '%012d' "$$")-$used"
+  sid="00000000-test-4000-8000-$(printf '%012d' "$$")-$used-$(printf '%04x' "$RANDOM")"
   stem="claude-ctx-$sid"
   metrics="$tmp_dir/$stem.json"
   warned="$tmp_dir/$stem-warned.json"

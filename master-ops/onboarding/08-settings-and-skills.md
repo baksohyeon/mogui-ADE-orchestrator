@@ -97,7 +97,8 @@ the `Compaction near 400K on a 1M model` section of the Claude Code docs
 describes that behavior. Pinning `1000000` keeps the context monitor aligned
 with the intended 1M window. `CLAUDE_CODE_AUTO_COMPACT_WINDOW` takes precedence
 over `/autocompact`, the `--autocompact` flag, and the `autoCompactWindow`
-setting; removing the line returns the session to the `auto` default.
+setting; removing this line exposes the configured value, or `auto` when none
+is set.
 
 Register the compact rehydration hook in the existing `hooks` object. Append the
 PostToolUse entry to its event array and merge the UserPromptSubmit entry with

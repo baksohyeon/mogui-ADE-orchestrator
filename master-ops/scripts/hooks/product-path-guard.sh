@@ -2269,6 +2269,7 @@ for raw_parts, segment_boundary, segment_depth, segment_after in segments:
             gh_mutation_options={"-f", "-F", "--field", "--raw-field", "--input"}
             gh_method="GET"
             gh_method_is_valid=True
+            gh_short_bundle_is_valid=True
             has_gh_mutation_option=False
             gh_index=0
             while gh_index < len(gh_args):
@@ -2279,14 +2280,34 @@ for raw_parts, segment_boundary, segment_depth, segment_after in segments:
                     else:
                         gh_method=gh_args[gh_index + 1]
                         gh_index += 1
-                elif token.startswith("-X") and token != "-X":
-                    gh_method=token[2:]
-                    if gh_method.startswith("="):
-                        gh_method=gh_method[1:]
-                    if not gh_method:
-                        gh_method_is_valid=False
                 elif token.startswith("--method="):
                     gh_method=token.split("=", 1)[1]
+                elif token.startswith("-") and token != "-" and not token.startswith("--"):
+                    short_flags=token[1:]
+                    short_index=0
+                    while short_index < len(short_flags):
+                        short_flag=short_flags[short_index]
+                        if short_flag == "i":
+                            short_index += 1
+                            continue
+                        if short_flag in {"X", "f", "F", "H", "q", "t", "p"}:
+                            short_value=short_flags[short_index + 1:]
+                            if not short_value:
+                                if gh_index + 1 >= len(gh_args):
+                                    if short_flag == "X":
+                                        gh_method_is_valid=False
+                                else:
+                                    short_value=gh_args[gh_index + 1]
+                                    gh_index += 1
+                            if short_flag == "X":
+                                gh_method=short_value[1:] if short_value.startswith("=") else short_value
+                                if not gh_method:
+                                    gh_method_is_valid=False
+                            elif short_flag in {"f", "F"}:
+                                has_gh_mutation_option=True
+                            break
+                        gh_short_bundle_is_valid=False
+                        break
                 elif (
                     token in gh_mutation_options
                     or any(token.startswith(option + "=") for option in gh_mutation_options)
@@ -2296,7 +2317,7 @@ for raw_parts, segment_boundary, segment_depth, segment_after in segments:
                 gh_index += 1
             if gh_action in gh_pairs and not has_gh_mutation_option:
                 is_measured_readonly=True
-            if gh_action and gh_action[0] == "api" and gh_method_is_valid and not has_gh_mutation_option and gh_method.upper() in {"GET", "HEAD"}:
+            if gh_action and gh_action[0] == "api" and gh_short_bundle_is_valid and gh_method_is_valid and not has_gh_mutation_option and gh_method.upper() in {"GET", "HEAD"}:
                 is_measured_readonly=True
         if not is_measured_readonly and name == "dispatch":
             # The ops dispatch wrapper, matched by resolved path, is the sanctioned

@@ -97,9 +97,9 @@ the `Compaction near 400K on a 1M model` section of the Claude Code docs
 describes that behavior. Pinning `1000000` keeps the context monitor aligned
 with the intended 1M window. `CLAUDE_CODE_AUTO_COMPACT_WINDOW` takes precedence
 over `/autocompact`, the `--autocompact` flag, and the `autoCompactWindow`
-setting; removal falls back to `/autocompact`, the
-`--autocompact` flag, or `autoCompactWindow`, whichever is configured next, and
-to `auto` only when none is set.
+setting; after removing this line, the `--autocompact` flag for that launch
+takes precedence, followed by the window saved by `/autocompact` in
+`modelSettings`, then `autoCompactWindow`, and finally `auto` when none is set.
 
 Register the compact rehydration hook in the existing `hooks` object. Append the
 PostToolUse entry to its event array and merge the UserPromptSubmit entry with

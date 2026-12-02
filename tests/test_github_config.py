@@ -88,6 +88,19 @@ def test_gates_yml_has_top_level_permissions():
     assert re.search(r"^permissions:", text, re.MULTILINE)
 
 
+def test_gitleaks_downloads_retry_transient_release_failures():
+    text = (GITHUB_DIR / "workflows" / "gates.yml").read_text(encoding="utf-8")
+    curl_lines = [
+        line.strip()
+        for line in text.splitlines()
+        if "curl" in line and "gitleaks/gitleaks/releases/download/" in line
+    ]
+
+    assert curl_lines, "no gitleaks release download curl lines found"
+    missing_retry = [line for line in curl_lines if "--retry-all-errors" not in line]
+    assert not missing_retry, f"gitleaks downloads missing --retry-all-errors: {missing_retry}"
+
+
 def test_os_labeler_gates_on_the_bug_label():
     text = (GITHUB_DIR / "workflows" / "issue-os-labeler.yml").read_text(encoding="utf-8")
     assert "contains(github.event.issue.labels.*.name, 'bug')" in text

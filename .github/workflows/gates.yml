@@ -61,7 +61,7 @@ jobs:
             Windows) f=gitleaks_8.30.1_windows_x64.zip; sum=d29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e ;;
             *) echo "unmapped runner: $RUNNER_OS"; exit 1 ;;
           esac
-          curl -sSfL -o gitleaks.pkg "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/$f"
+          curl -sSfL --retry 5 --retry-all-errors --retry-delay 5 -o gitleaks.pkg "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/$f"
           if command -v shasum >/dev/null 2>&1; then
             echo "$sum  gitleaks.pkg" | shasum -a 256 -c -
           else
@@ -104,7 +104,7 @@ jobs:
             Darwin-arm64) f=gitleaks_8.30.1_darwin_arm64.tar.gz; sum=b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5 ;;
             *) echo "unmapped runner: $(uname -s)-$(uname -m)"; exit 1 ;;
           esac
-          curl -sSfL -o gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/$f"
+          curl -sSfL --retry 5 --retry-all-errors --retry-delay 5 -o gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/$f"
           echo "$sum  gitleaks.tgz" | shasum -a 256 -c -
           tar -xzf gitleaks.tgz gitleaks
           sudo install -m 0755 gitleaks /usr/local/bin/gitleaks
@@ -171,7 +171,7 @@ jobs:
             Darwin-arm64) f=gitleaks_8.30.1_darwin_arm64.tar.gz; sum=b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5 ;;
             *) echo "unmapped runner: $(uname -s)-$(uname -m)"; exit 1 ;;
           esac
-          curl -sSfL -o gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/$f"
+          curl -sSfL --retry 5 --retry-all-errors --retry-delay 5 -o gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/$f"
           echo "$sum  gitleaks.tgz" | shasum -a 256 -c -
           tar -xzf gitleaks.tgz gitleaks
           sudo install -m 0755 gitleaks /usr/local/bin/gitleaks
@@ -252,7 +252,7 @@ jobs:
             Darwin-arm64) f=gitleaks_8.30.1_darwin_arm64.tar.gz; sum=b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5 ;;
             *) echo "unmapped runner: $(uname -s)-$(uname -m)"; exit 1 ;;
           esac
-          curl -sSfL -o gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/$f"
+          curl -sSfL --retry 5 --retry-all-errors --retry-delay 5 -o gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/$f"
           echo "$sum  gitleaks.tgz" | shasum -a 256 -c -
           tar -xzf gitleaks.tgz gitleaks
           sudo install -m 0755 gitleaks /usr/local/bin/gitleaks

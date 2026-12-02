@@ -1,5 +1,5 @@
 #!/bin/bash
-# UserPromptSubmit/SessionStart: inject role state.
+# UserPromptSubmit/SessionStart: inject role state + execution rule.
 # Exists to counter host-injected autonomy defaults (MASTER-OPERATIONS §7/§8, owner-approved 2026-08-03).
 
 VERDICT="pass"
@@ -39,6 +39,7 @@ hook_event="${hook_event:-UserPromptSubmit}"
 
 trap 'log_fire "$hook_event"' EXIT
 
+RULE_PREFIX='Execution rule:'
 RS={{OPS_REPO}}/docs/runbooks/role-state.md
 if [ -r "$RS" ]; then
   role=$(grep -m1 '^Current Role:' "$RS")
@@ -46,7 +47,14 @@ if [ -r "$RS" ]; then
   role_value="${role#Current Role:}"
   lock_value="${lock#Role Lock:}"
   if [ -n "$role" ] && [ -n "$lock" ] && [ -n "$(printf '%s' "$role_value" | tr -d '[:space:]')" ] && [ -n "$(printf '%s' "$lock_value" | tr -d '[:space:]')" ]; then
-    echo "[role-state] ${role} | ${lock} | Rules: charter §3. Product-repo implementation goes to dispatched workers, never inline."
+    rule=$(grep -m1 "^${RULE_PREFIX}" "$RS")
+    rule_value="${rule#"$RULE_PREFIX"}"
+    if [ -z "$(printf '%s' "$rule_value" | tr -d '[:space:]')" ]; then
+      rule="Rules: charter §3."
+    else
+      rule="Rules: charter §3. ${rule}"
+    fi
+    echo "[role-state] ${role} | ${lock} | ${rule} Product-repo implementation goes to dispatched workers, never inline."
   else
     VERDICT="warn"
     echo "[role-state] WARNING: role-state markers missing in $RS — declare Current Role and Role Lock before proceeding."

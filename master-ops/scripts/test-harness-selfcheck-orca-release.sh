@@ -15,9 +15,34 @@ for candidate in "$SCRIPT_DIR/$SELFCHECK_NAME" "$ROOT/$SELFCHECK_RELATIVE" "$TEM
     break
   fi
 done
-[ -n "$SELFCHECK_SOURCE" ] || { echo "FAIL: could not find $SELFCHECK_NAME" >&2; exit 1; }
+if [ -z "$SELFCHECK_SOURCE" ]; then
+  TEMPLATE_COMMON="$SCRIPT_DIR/template_common.py"
+  if [ -f "$TEMPLATE_COMMON" ] && grep -Eq '^[[:space:]]*"scripts/harness-selfcheck\.sh",?[[:space:]]*$' "$TEMPLATE_COMMON"; then
+    echo "SKIP: $SELFCHECK_NAME is instance-owned according to template_common.py"
+    exit 0
+  fi
+  echo "FAIL: could not find $SELFCHECK_NAME" >&2
+  exit 1
+fi
 TMP=$(mktemp -d)
 trap 'rm -rf "${TMP:?}"' EXIT
+# The instance-owned fallback must require an actual ownership entry, not a
+# comment or stale string that happens to mention the self-check path.
+OWNERSHIP_FIXTURE="$TMP/ownership-check"
+mkdir -p "$OWNERSHIP_FIXTURE/ops/scripts" "$OWNERSHIP_FIXTURE/template/$OPS_NAME/scripts"
+cp "$0" "$OWNERSHIP_FIXTURE/ops/scripts/test-harness-selfcheck-orca-release.sh"
+printf '# comment mentioning "scripts/harness-selfcheck.sh"\n' > "$OWNERSHIP_FIXTURE/ops/scripts/template_common.py"
+if ORCA_TEMPLATE_ROOT="$OWNERSHIP_FIXTURE/template" bash "$OWNERSHIP_FIXTURE/ops/scripts/test-harness-selfcheck-orca-release.sh" > "$TMP/ownership-comment.out" 2>&1; then
+  echo 'FAIL: stale ownership comment caused a SKIP' >&2
+  exit 1
+fi
+printf 'OWNED = (\n    "scripts/harness-selfcheck.sh",\n)\n' > "$OWNERSHIP_FIXTURE/ops/scripts/template_common.py"
+ownership_entry_out=$(ORCA_TEMPLATE_ROOT="$OWNERSHIP_FIXTURE/template" bash "$OWNERSHIP_FIXTURE/ops/scripts/test-harness-selfcheck-orca-release.sh" 2>&1 || true)
+echo "$ownership_entry_out" | grep -Fq 'SKIP: harness-selfcheck.sh is instance-owned according to template_common.py' || {
+  echo "FAIL: structured ownership entry did not produce SKIP: $ownership_entry_out" >&2
+  exit 1
+}
+echo 'ok   : self-check fallback requires a structured ownership entry'
 OPS_DIR="$TMP/ops"
 mkdir -p "$OPS_DIR/scripts" "$TMP/home" "$TMP/state"
 BLOCK="$TMP/release-block.sh"

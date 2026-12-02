@@ -12,6 +12,7 @@
 # python's stdin for itself and the piped result would never reach json.load. Measured 2026-09-14
 # when the first version passed its own small-result test for exactly that reason.
 set -u
+PY="${MOGUI_PYTHON:-python3}"
 VERDICT="pass"
 FIRE_LOG="${MOGUI_HOOK_FIRE_LOG:-${HOME:-$(cd ~ && pwd)}/.mogui/hook-fire-log.jsonl}"
 json_str() {
@@ -44,7 +45,7 @@ if ! [[ "$THRESH" =~ ^[0-9]+$ ]]; then
   exit 0
 fi
 INPUT=$(cat)
-if ! out=$(printf '%s' "$INPUT" | python3 -c '
+if ! out=$(printf '%s' "$INPUT" | "$PY" -c '
 import json, sys
 try:
     d = json.load(sys.stdin)

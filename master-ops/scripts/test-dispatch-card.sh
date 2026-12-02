@@ -259,6 +259,12 @@ printf '{"tiers":{"efficient":["claude-haiku-4-5-20251001"],"top":[]}}\n' > "$T/
 printf '# production check-only fixture\n' > "$T/contract-production.md"
 cat > "$T/runtime/scripts/dispatch-gate" <<'EOF'
 #!/usr/bin/env bash
+for arg in "$@"; do
+  if [ "$arg" = lock-path ]; then
+    printf '%s\n' "${MOGUI_STATE_DIR:?}/dispatch-ledger.lock"
+    exit 0
+  fi
+done
 printf '%s\n' "$*" >> "${GATE_CALLS:-/dev/null}"
 if [ "${GATE_SETTLE_FAIL:-}" = 1 ]; then
   for arg in "$@"; do
@@ -384,6 +390,12 @@ production_failure_case() {
   printf '# production failure fixture\n' > "$work/contract.md"
   cat > "$work/runtime/scripts/dispatch-gate" <<'EOF'
 #!/usr/bin/env bash
+for arg in "$@"; do
+  if [ "$arg" = lock-path ]; then
+    printf '%s\n' "${MOGUI_STATE_DIR:?}/dispatch-ledger.lock"
+    exit 0
+  fi
+done
 register=0
 for arg in "$@"; do
   [ "$arg" = register ] && register=1

@@ -2,6 +2,7 @@
 # SessionStart: warn when the tracker does not resolve to the ops repository from the
 # workspace root (MASTER-OPERATIONS §7 — this failure is otherwise silent).
 
+PY="${MOGUI_PYTHON:-python3}"
 VERDICT="pass"
 HOOK_CWD="$PWD"
 STATE_ROOT="${MOGUI_STATE_DIR:-${HOME:-$(cd ~ && pwd)}/.mogui}"
@@ -88,16 +89,53 @@ HOOKS_DIR="${MOGUI_HOOKS_DIR:-$(cd "$(dirname "$0")" && pwd)}"
 # Seat settings live under the same root that passed the workspace-root gate.
 SEAT_ROOT="$WORKSPACE_ROOT_PATH"
 SETTINGS="${MOGUI_SETTINGS_FILE:-$SEAT_ROOT/.claude/settings.json}"
-wired_blob=$(python3 -c '
+wired_status=0
+wired_blob=$("$PY" -c '
 import json,sys
-try: d=json.load(open(sys.argv[1]))
-except Exception: sys.exit(0)
-print("\n".join(h.get("command","") for arr in (d.get("hooks") or {}).values() for m in arr for h in (m.get("hooks") or [])))' "$SETTINGS" 2>/dev/null)
-active=""; unwired=""
-for f in "$HOOKS_DIR"/*.sh; do
-  n=$(basename "$f"); [ "$n" = "tracker-check.sh" ] && continue
-  # A hook counts as wired only when a command names it as a path token: /<name> followed by a quote, a space, or the end.
-  if printf '%s\n' "$wired_blob" | grep -qE "/$(printf '%s' "$n" | sed 's/\./\\./g')([\"' ]|\$)"; then active="$active ${n%.sh}"; else unwired="$unwired ${n%.sh}"; fi
-done
-[ -n "$unwired" ] && VERDICT="warn"
-echo "[protections] wired:${active:- none} (overrides logged: ${supp:-0}, ops-policy decisions: ${decisions:-0})${unwired:+ | NOT WIRED:$unwired}"
+try:
+    try:
+        with open(sys.argv[1], encoding="utf-8") as stream:
+            data=json.load(stream)
+    except FileNotFoundError:
+        data={}
+    hooks=data.get("hooks", {})
+    if not isinstance(hooks, dict):
+        raise ValueError("hooks must be an object")
+    commands=[]
+    for group in hooks.values():
+        if not isinstance(group, list):
+            raise ValueError("hook groups must be arrays")
+        for matcher in group:
+            if not isinstance(matcher, dict):
+                raise ValueError("hook matcher must be an object")
+            entries=matcher.get("hooks", [])
+            if not isinstance(entries, list):
+                raise ValueError("hook entries must be arrays")
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    raise ValueError("hook entry must be an object")
+                command=entry.get("command", "")
+                if not isinstance(command, str):
+                    raise ValueError("hook command must be a string")
+                commands.append(command)
+    print("\n".join(commands))
+except Exception as exc:
+    print(f"settings wiring parse failed: {exc}", file=sys.stderr)
+    raise SystemExit(2)' "$SETTINGS") || wired_status=$?
+if [ "$wired_status" -ne 0 ]; then
+  VERDICT="warn"
+  if [ "$wired_status" -eq 126 ] || [ "$wired_status" -eq 127 ]; then
+    echo "[protections] undecided: MOGUI_PYTHON ($PY) failed to execute; hook-wiring check skipped"
+  else
+    echo "[protections] undecided: settings wiring could not be parsed; hook-wiring check skipped"
+  fi
+else
+  active=""; unwired=""
+  for f in "$HOOKS_DIR"/*.sh; do
+    n=$(basename "$f"); [ "$n" = "tracker-check.sh" ] && continue
+    # A hook counts as wired only when a command names it as a path token: /<name> followed by a quote, a space, or the end.
+    if printf '%s\n' "$wired_blob" | grep -qE "/$(printf '%s' "$n" | sed 's/\./\\./g')([\"' ]|\$)"; then active="$active ${n%.sh}"; else unwired="$unwired ${n%.sh}"; fi
+  done
+  [ -n "$unwired" ] && VERDICT="warn"
+  echo "[protections] wired:${active:- none} (overrides logged: ${supp:-0}, ops-policy decisions: ${decisions:-0})${unwired:+ | NOT WIRED:$unwired}"
+fi

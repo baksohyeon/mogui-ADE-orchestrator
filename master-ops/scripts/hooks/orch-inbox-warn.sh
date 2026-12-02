@@ -1,6 +1,7 @@
 #!/bin/bash
 # UserPromptSubmit: warn once when unacked orchestration messages exist.
 
+PY="${MOGUI_PYTHON:-python3}"
 VERDICT="pass"
 FIRE_LOG="${MOGUI_HOOK_FIRE_LOG:-${HOME:-$(cd ~ && pwd)}/.mogui/hook-fire-log.jsonl}"
 json_str() {
@@ -31,7 +32,7 @@ trap log_fire EXIT
 command -v orca >/dev/null 2>&1 || { VERDICT="skip"; exit 0; }
 # heartbeat is a liveness signal, not work: it is counted, never listed, and never wakes the master alone.
 out=$(orca orchestration check --peek --json 2>/dev/null) || { VERDICT="skip"; exit 0; }
-line=$(printf '%s' "$out" | python3 -c 'import json,sys
+if ! line=$(printf '%s' "$out" | "$PY" -c 'import json,sys
 try:
   payload=json.load(sys.stdin)
   if not isinstance(payload, dict) or "result" not in payload or not isinstance(payload.get("result"), dict):
@@ -52,10 +53,14 @@ try:
   s=[x for x in s if x]
   print(f"[orch-inbox] unacked={len(act)}" + ((" | " + " ; ".join(s)) if s else "") + (f" | heartbeats={hb}" if hb else ""))
 except Exception:
-  print("__SKIP__")' 2>/dev/null)
-case "$line" in
-  "__PASS__") ;;
-  "__SKIP__"|"") VERDICT="skip" ;;
-  *) VERDICT="warn"; echo "$line" ;;
-esac
+  print("__SKIP__")' 2>/dev/null); then
+  VERDICT="warn"
+  echo "[orch-inbox-warn] MOGUI_PYTHON ($PY) failed to execute; inbox check skipped for this call." >&2
+else
+  case "$line" in
+    "__PASS__") ;;
+    "__SKIP__"|"") VERDICT="skip" ;;
+    *) VERDICT="warn"; echo "$line" ;;
+  esac
+fi
 exit 0

@@ -2,6 +2,7 @@
 # PreToolUse(Bash) hook: warn when command starts with bare `cd`.
 # This hook is warning-only and never blocks execution.
 
+PY="${MOGUI_PYTHON:-python3}"
 VERDICT="pass"
 FIRE_LOG="${MOGUI_HOOK_FIRE_LOG:-${HOME:-$(cd ~ && pwd)}/.mogui/hook-fire-log.jsonl}"
 json_str() {
@@ -30,8 +31,8 @@ log_fire() {
 trap log_fire EXIT
 
 INPUT=$(cat)
-WARN=$(
-  printf '%s' "$INPUT" | python3 -c '
+if ! WARN=$(
+  printf '%s' "$INPUT" | "$PY" -c '
 import json
 import shlex
 import sys
@@ -74,9 +75,10 @@ for token in tokens:
 # Subshell-wrapped calls begin with "("; only bare first-token cd should warn.
 print("warn" if first == "cd" else "pass")
 '
-)
-
-if [ "$WARN" = "warn" ]; then
+); then
+  VERDICT="warn"
+  echo "[bash-bare-cd-warn] MOGUI_PYTHON ($PY) failed to execute; cd detection skipped for this call." >&2
+elif [ "$WARN" = "warn" ]; then
   VERDICT="warn"
   echo "[bash-bare-cd-warn] first token is bare cd; shell state persists between Bash calls, use git -C/gh --repo/absolute paths." >&2
 elif [ "$WARN" = "skip" ]; then

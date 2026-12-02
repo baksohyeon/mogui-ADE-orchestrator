@@ -2,6 +2,7 @@
 # PreToolUse(Bash) 경고형 훅: 대용량 출력 명령이 필터 없이 실행되면 한 줄 경고.
 # 차단하지 않는다. 토큰 절약 규칙(L0, Dorito 2026-08-03)의 리마인더다.
 
+PY="${MOGUI_PYTHON:-python3}"
 VERDICT="pass"
 FIRE_LOG="${MOGUI_HOOK_FIRE_LOG:-${HOME:-$(cd ~ && pwd)}/.mogui/hook-fire-log.jsonl}"
 json_str() {
@@ -30,8 +31,9 @@ log_fire() {
 trap log_fire EXIT
 
 INPUT=$(cat)
-if ! CMD=$(printf '%s' "$INPUT" | python3 -c "import json,sys; print(json.load(sys.stdin).get('tool_input',{}).get('command',''))" 2>/dev/null); then
-  VERDICT="skip"
+if ! CMD=$(printf '%s' "$INPUT" | "$PY" -c "import json,sys; print(json.load(sys.stdin).get('tool_input',{}).get('command',''))" 2>/dev/null); then
+  VERDICT="warn"
+  echo "[trim-warn] MOGUI_PYTHON ($PY) failed to execute; trim check could not inspect this call" >&2
   exit 0
 fi
 case "$CMD" in

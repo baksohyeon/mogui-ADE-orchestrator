@@ -188,21 +188,31 @@ def test_json_list_item_field_lost_with_same_help_is_r3(tmp_path: Path) -> None:
     assert "terminals[].handle" in result["smoke"]["terminal list"]["reason"]
 
 
-def test_dispatch_show_smoke_checks_unwrapped_status_field(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("command", "identifier"),
+    [
+        ("orchestration dispatch-show", "--task"),
+        ("orchestration worker-show", "--dispatch"),
+        ("terminal show", "--terminal"),
+    ],
+)
+def test_identifier_bound_show_is_unmeasured_unconditionally(
+    tmp_path: Path, command: str, identifier: str
+) -> None:
     data = _base_fixture()
     data["context"]["commands"].append(
-        {"command": "orchestration dispatch-show", "flags": ["task", "json"]}
+        {"command": command, "flags": [identifier.removeprefix("--"), "json"]}
     )
     data["context"]["commandCount"] = 3
-    data["help"]["orchestration dispatch-show"] = "Usage: dispatch-show --task --json"
-    data["json"]["orchestration dispatch-show"] = {
+    data["help"][command] = f"Usage: {command.split()[-1]} {identifier} --json"
+    data["json"][command] = {
         "ok": True,
         "result": {"status": "dispatched"},
     }
     binary, fixture = _fixture(tmp_path, data)
     baseline = _baseline()
-    baseline["watchedCommands"].append("orchestration dispatch-show")
-    baseline["smoke"]["orchestration dispatch-show"] = {"verdict": "ok", "fields": ["status"]}
+    baseline["watchedCommands"].append(command)
+    baseline["smoke"][command] = {"verdict": "ok", "fields": ["status"]}
     os.environ["FAKE_ORCA_FIXTURE"] = str(fixture)
     try:
         result = _module().run_check(
@@ -210,8 +220,52 @@ def test_dispatch_show_smoke_checks_unwrapped_status_field(tmp_path: Path) -> No
             baseline,
             [
                 {
-                    "command": "orchestration dispatch-show",
-                    "flags": ["--task", "--json"],
+                    "command": command,
+                    "flags": [identifier, "--json"],
+                    "sites": ["dispatch:3"],
+                }
+            ],
+        )
+    finally:
+        os.environ.pop("FAKE_ORCA_FIXTURE", None)
+
+    # Each command is listed in READ_ONLY_IDENTIFIER_FLAGS, so its smoke
+    # stays unmeasured before the JSON read for every argument set.
+    assert result["state"] == "R5"
+    assert result["exit_code"] == 2
+    assert result["commands"][command] == "unmeasured"
+    assert result["smoke"][command]["verdict"] == "unmeasured"
+    assert result["smoke"][command]["reason"] == (
+        f"read-only smoke requires {identifier}; no safe fixture identifier is configured"
+    )
+    assert result["smoke"][command]["fields"] == ["status"]
+
+
+def test_smoke_reads_unwrapped_status_field_for_peek_command(tmp_path: Path) -> None:
+    data = _base_fixture()
+    data["context"]["commands"].append(
+        {"command": "orchestration status", "flags": ["peek", "json"]}
+    )
+    data["context"]["commandCount"] = 3
+    data["help"]["orchestration status"] = "Usage: status --peek --json"
+    data["json"]["orchestration status --peek"] = {
+        "ok": True,
+        "result": {"status": "dispatched"},
+    }
+    binary, fixture = _fixture(tmp_path, data)
+    baseline = _baseline()
+    baseline["watchedCommands"].append("orchestration status")
+    baseline["smoke"]["orchestration status"] = {"verdict": "ok", "fields": ["status"]}
+    os.environ["FAKE_ORCA_FIXTURE"] = str(fixture)
+    try:
+        result = _module().run_check(
+            str(binary),
+            baseline,
+            [
+                {
+                    "command": "orchestration status",
+                    "flags": ["--peek", "--json"],
+                    "fields": ["status"],
                     "sites": ["dispatch:3"],
                 }
             ],
@@ -220,7 +274,9 @@ def test_dispatch_show_smoke_checks_unwrapped_status_field(tmp_path: Path) -> No
         os.environ.pop("FAKE_ORCA_FIXTURE", None)
 
     assert result["state"] == "R2"
-    assert result["smoke"]["orchestration dispatch-show"]["fields"] == ["status"]
+    assert result["commands"]["orchestration status"] == "ok"
+    assert result["smoke"]["orchestration status"]["verdict"] == "ok"
+    assert result["smoke"]["orchestration status"]["fields"] == ["status"]
 
 
 def test_unreachable_orca_is_r5(tmp_path: Path) -> None:
@@ -317,6 +373,19 @@ def test_refresh_baseline_refused_unless_r2(tmp_path: Path) -> None:
     assert refreshed["appVersion"] == "1.4.282"
     assert refreshed["verifiedAt"]
     assert refreshed["smoke"]
+
+
+def test_missing_baseline_refresh_returns_structured_r5(tmp_path: Path) -> None:
+    binary, fixture = _fixture(tmp_path, _base_fixture())
+    baseline = tmp_path / "missing-baseline.json"
+    state = tmp_path / "state.json"
+
+    result = _run_cli(tmp_path, binary, fixture, baseline, state, "--refresh-baseline")
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "Orca release: R5" in result.stdout
+    assert "UnboundLocalError" not in result.stderr
+    assert json.loads(state.read_text(encoding="utf-8"))["state"] == "R5"
 
 
 def test_refresh_refused_while_changed_command_unmeasured(tmp_path: Path) -> None:

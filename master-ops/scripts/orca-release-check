@@ -34,9 +34,17 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parents[1]
 DEFAULT_BASELINE = SCRIPT_DIR / "orca-surface-baseline.json"
 DEFAULT_STATE = Path.home() / ".mogui" / "orca-release-state.json"
-CHECKER_VERSION = "2"
+CHECKER_VERSION = "3"
 READ_ONLY_NAMES = {"status", "agent-context"}
 READ_ONLY_SUFFIXES = (" list", " show", " current")
+READ_ONLY_IDENTIFIER_FLAGS = {
+    "orchestration dispatch-show": "--task",
+    "orchestration worker-show": "--dispatch",
+    # Without --terminal, show answers no_active_terminal whenever no pane is
+    # focused. Callers always pass --terminal, so a bare smoke measures focus,
+    # not the command.
+    "terminal show": "--terminal",
+}
 DOC_URLS = (
     "https://orca.dev/changelog",
     "https://orca.dev/docs/cli/orchestration",
@@ -201,6 +209,14 @@ def _smoke_command(orca_bin: str | list[str], call: dict[str, Any], baseline: di
         return "broken", f"help is missing flags: {', '.join(sorted(missing_flags))}", fields
     if not _is_read_only(name, call):
         return "ok", "help flags present", fields
+
+    required_identifier = READ_ONLY_IDENTIFIER_FLAGS.get(name)
+    if required_identifier:
+        return (
+            "unmeasured",
+            f"read-only smoke requires {required_identifier}; no safe fixture identifier is configured",
+            fields,
+        )
 
     try:
         payload = _json_call(orca_bin, [*args, *smoke_args, "--json"])
@@ -559,14 +575,19 @@ def run_check(orca_bin: str | list[str], baseline: dict, calls: list[dict], docs
         smoke[name] = {"verdict": verdict, "reason": reason, "fields": fields}
         if verdict == "broken":
             reasons.append(f"{name}: {reason}")
+        elif verdict == "unmeasured" and name in changed_digests:
+            reasons.append(f"{name}: {reason}")
 
-    state = "R3" if "broken" in commands.values() else "R2"
+    unmeasured_changed = any(
+        commands.get(name) == "unmeasured" for name in changed_digests
+    )
+    state = "R3" if "broken" in commands.values() else "R5" if unmeasured_changed else "R2"
     if minimum_reason:
         reasons.append(minimum_reason)
         state = "R3"
     result = {
         "state": state,
-        "exit_code": 1 if state == "R3" else 0,
+        "exit_code": 1 if state == "R3" else 2 if state == "R5" else 0,
         "version": current_version,
         "baseline_version": baseline_version,
         "commands": commands,
@@ -594,9 +615,6 @@ def _write_json_atomic(path: Path, value: dict[str, Any]) -> None:
 
 
 def _refresh_baseline(path: Path, baseline: dict[str, Any], result: dict[str, Any]) -> None:
-    if result["state"] != "R2":
-        return
-    acknowledged = _acknowledged_notices(baseline)
     unmeasured = sorted(
         name
         for name in result.get("changed_commands", [])
@@ -606,6 +624,9 @@ def _refresh_baseline(path: Path, baseline: dict[str, Any], result: dict[str, An
         raise BaselineRefreshRefused(
             "changed watched commands are unmeasured: " + ", ".join(unmeasured)
         )
+    if result["state"] != "R2":
+        return
+    acknowledged = _acknowledged_notices(baseline)
     updated = dict(baseline)
     surface = result.get("surface", {})
     updated["appVersion"] = result["version"]
@@ -694,6 +715,7 @@ def main(argv: list[str] | None = None) -> int:
     state_path = args.state.expanduser()
     lock_path = state_path.with_name(state_path.name + ".lock")
     with _locked(lock_path):
+        baseline: dict[str, Any] = {}
         try:
             baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
             if not isinstance(baseline, dict):
@@ -730,14 +752,14 @@ def main(argv: list[str] | None = None) -> int:
             args.report.parent.mkdir(parents=True, exist_ok=True)
             args.report.write_text(_render_report(result), encoding="utf-8")
         refresh_error = None
-        if args.refresh_baseline and result["state"] == "R2":
+        if args.refresh_baseline:
             try:
                 _refresh_baseline(args.baseline, baseline, result)
             except BaselineRefreshRefused as exc:
                 refresh_error = str(exc)
 
     broken = sum(verdict == "broken" for verdict in result.get("commands", {}).values())
-    changed = sum(verdict in {"broken", "new"} for verdict in result.get("commands", {}).values())
+    changed = sum(verdict in {"broken", "new", "unmeasured"} for verdict in result.get("commands", {}).values())
     level = "WARN" if result["state"] in {"R3", "R5"} else "INFO"
     print(f"Orca release: {result['state']} ({changed} changed, {broken} broken)")
     if result["state"] == "R5":

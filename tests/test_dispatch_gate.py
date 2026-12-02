@@ -329,7 +329,7 @@ def test_dispatch_report_backticks_block_dispatch_when_version_changed(tmp_path:
     assert active_report.exists()
 
     state.write_text(
-        json.dumps({"version": "1.4.282", "state": "R2", "checkerVersion": "2"}),
+        json.dumps({"version": "1.4.282", "state": "R2", "checkerVersion": "3"}),
         encoding="utf-8",
     )
     log.unlink()
@@ -352,6 +352,61 @@ def test_dispatch_report_backticks_block_dispatch_when_version_changed(tmp_path:
     broken_unmeasured = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, check=False)
     assert broken_unmeasured.returncode == 2
     assert "blocks dispatch" in broken_unmeasured.stderr
+
+
+@skip_windows_exec_surface
+def test_dispatch_does_not_reuse_old_checker_version(tmp_path: Path) -> None:
+    dispatch = (Path(__file__).resolve().parents[1] / "master-ops" / "scripts" / "dispatch").read_text(
+        encoding="utf-8"
+    )
+    start = dispatch.index("orca_release_check_before_dispatch() {")
+    end = dispatch.index("\n}\n\n# Keep stdout and stderr separate", start) + 2
+    release_function = dispatch[start:end]
+
+    fake_orca = tmp_path / "orca"
+    fake_orca.write_text(
+        "#!/bin/bash\n"
+        "printf '%s\\n' '{\"result\":{\"runtime\":{\"appVersion\":\"1.4.282\"}}}'\n",
+        encoding="utf-8",
+    )
+    fake_orca.chmod(0o755)
+    release = tmp_path / "release-check"
+    release.write_text(
+        "#!/bin/bash\n"
+        "echo called >> \"$RELEASE_LOG\"\n"
+        "printf '%s\\n' 'Orca release: R5 (0 changed, 0 broken)'\n"
+        "exit 2\n",
+        encoding="utf-8",
+    )
+    release.chmod(0o755)
+    state = tmp_path / "state.json"
+    state.write_text(
+        json.dumps({"version": "1.4.282", "state": "R2", "checkerVersion": "2"}),
+        encoding="utf-8",
+    )
+    report = tmp_path / "report.md"
+    log = tmp_path / "calls.log"
+    script = tmp_path / "run.sh"
+    script.write_text(
+        "set -u\n" + release_function + "\n" + "orca_release_check_before_dispatch\n",
+        encoding="utf-8",
+    )
+    env = dict(
+        os.environ,
+        SCRIPTS_DIR=str(tmp_path),
+        STATE_DIR=str(tmp_path),
+        ORCA_RELEASE_CHECK=str(release),
+        ORCA_RELEASE_STATE=str(state),
+        ORCA_RELEASE_REPORT=str(report),
+        ORCA_BIN=str(fake_orca),
+        RELEASE_LOG=str(log),
+    )
+
+    result = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, check=False)
+
+    assert result.returncode == 0
+    assert "Orca release: cached R2" not in result.stdout
+    assert log.read_text(encoding="utf-8").splitlines() == ["called"]
 
 
 @skip_windows_exec_surface

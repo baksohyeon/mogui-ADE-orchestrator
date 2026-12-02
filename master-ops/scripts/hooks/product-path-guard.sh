@@ -633,12 +633,50 @@ def unwrap_command_prefix(parts):
                             wrapper_operands.append(parts[index])
                             index += 1
                         continue
-                if (
-                    parts[index] == "-S"
-                    or parts[index] == "--split-string"
-                    or parts[index].startswith("--split-string=")
-                    or (parts[index].startswith("-") and "S" in parts[index])
-                ):
+                if parts[index].startswith("-") and not parts[index].startswith("--"):
+                    short=parts[index][1:]
+                    short_index=0
+                    while short_index < len(short):
+                        flag=short[short_index]
+                        if flag == "i":
+                            wrapper_operands.append("-i")
+                            short_index += 1
+                            continue
+                        if flag == "S":
+                            # env -S executes a second shell-word parse inside
+                            # one argument. S consumes the rest of this bundle
+                            # as its value, so a capital S in an attached -C
+                            # directory is not mistaken for this option.
+                            prefix_allowed=False
+                            wrapper_operands.append("-S")
+                            remainder=short[short_index + 1:]
+                            if remainder:
+                                wrapper_operands.append(remainder)
+                            elif index + 1 < len(parts) and parts[index + 1] not in SHELL_OPERATOR_TOKENS:
+                                wrapper_operands.append(parts[index + 1])
+                                index += 1
+                            short_index=len(short)
+                            continue
+                        if flag == "C":
+                            # C consumes the remainder of this bundle as its
+                            # directory value, never as additional flags.
+                            wrapper_operands.append("--chdir")
+                            remainder=short[short_index + 1:]
+                            if remainder:
+                                wrapper_operands.append(remainder)
+                            elif index + 1 < len(parts) and parts[index + 1] not in SHELL_OPERATOR_TOKENS:
+                                wrapper_operands.append(parts[index + 1])
+                                index += 1
+                            short_index=len(short)
+                            continue
+                        # Unknown env short flags remain opaque and therefore
+                        # fail closed if their command reaches a guarded root.
+                        prefix_allowed=False
+                        wrapper_operands.append(parts[index])
+                        short_index=len(short)
+                    index += 1
+                    continue
+                if parts[index] in {"-S", "--split-string"} or parts[index].startswith("--split-string="):
                     # env -S executes a second shell-word parse inside one
                     # argument. Refusing that opaque form keeps the guard from
                     # admitting a command hidden in the split-string body.
@@ -649,20 +687,6 @@ def unwrap_command_prefix(parts):
                         wrapper_operands.append(parts[index])
                         index += 1
                     continue
-                if parts[index].startswith("-") and not parts[index].startswith("--"):
-                    short=parts[index][1:]
-                    c_position=short.find("C")
-                    if c_position >= 0 and all(char == "i" for char in short[:c_position]):
-                        wrapper_operands.extend("-i" for _ in short[:c_position])
-                        wrapper_operands.append("--chdir")
-                        remainder=short[c_position + 1:]
-                        if remainder:
-                            wrapper_operands.append(remainder)
-                        elif index + 1 < len(parts) and parts[index + 1] not in SHELL_OPERATOR_TOKENS:
-                            wrapper_operands.append(parts[index + 1])
-                            index += 1
-                        index += 1
-                        continue
                 if parts[index] in {"-i", "--ignore-environment"}:
                     wrapper_operands.append(parts[index])
                     index += 1
@@ -1479,7 +1503,13 @@ def nested_command_targets_root(text, base, unknown_variables):
                 return True
             if body_targets_root(cd_args[0], nested_cwd):
                 return True
-            nested_cwd=resolve(nested_cwd, cd_args[0])
+            next_cwd=resolve(nested_cwd, cd_args[0])
+            # A failed cd leaves the shell in the original directory, so do
+            # not move the simulated cwd to a non-directory. Failing closed
+            # also covers a path whose existence cannot be established here.
+            if not os.path.isdir(next_cwd):
+                return True
+            nested_cwd=next_cwd
             continue
         if not prefix_allowed:
             for value in leading_assignments.values():
@@ -2267,6 +2297,13 @@ for raw_parts, segment_boundary, segment_depth, segment_after in segments:
             if len(gh_action) == 1:
                 gh_action=(gh_action[0], "")
             gh_mutation_options={"-f", "-F", "--field", "--raw-field", "--input"}
+            gh_long_value_options={
+                "--template", "--jq", "--header", "--hostname", "--cache",
+                "--input", "--preview", "--raw-field", "--field", "--method",
+                "--repo", "--output",
+            }
+            gh_long_mutation_options={"--raw-field", "--field", "--input"}
+            gh_long_boolean_options={"--include", "--paginate", "--slurp", "--verbose", "--silent"}
             gh_method="GET"
             gh_method_is_valid=True
             gh_short_bundle_is_valid=True
@@ -2308,6 +2345,21 @@ for raw_parts, segment_boundary, segment_depth, segment_after in segments:
                             break
                         gh_short_bundle_is_valid=False
                         break
+                elif token.startswith("--"):
+                    if token in gh_long_value_options:
+                        if token in gh_long_mutation_options:
+                            has_gh_mutation_option=True
+                        if gh_index + 1 >= len(gh_args):
+                            gh_short_bundle_is_valid=False
+                        else:
+                            gh_index += 1
+                    elif any(token.startswith(option + "=") for option in gh_long_value_options):
+                        if any(token.startswith(option + "=") for option in gh_long_mutation_options):
+                            has_gh_mutation_option=True
+                    elif token not in gh_long_boolean_options:
+                        # Unknown long options may take values, so do not let a
+                        # later value that resembles -X alter the method.
+                        gh_short_bundle_is_valid=False
                 elif (
                     token in gh_mutation_options
                     or any(token.startswith(option + "=") for option in gh_mutation_options)

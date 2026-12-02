@@ -30,6 +30,25 @@ printf '{"hooks":[]}' > "$TMP/invalid-settings.json"
 invalid_out=$(env -u BEADS_DIR MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_SETTINGS_FILE="$TMP/invalid-settings.json" MOGUI_HOOKS_DIR="$TMP/hooks" WORKSPACE_ROOT="$TMP" PATH="$TMP/bin:$PATH" bash "$T" 2>/dev/null)
 case "$invalid_out" in *"settings wiring could not be parsed"*) echo "  ok:   malformed settings produce a distinct warning";; *) echo "  FAIL: malformed settings warning missing: '$invalid_out'"; F=1;; esac
 case "$invalid_out" in *"NOT WIRED:"*) echo "  FAIL: malformed settings produced a partial hook inventory: '$invalid_out'"; F=1;; *) echo "  ok:   malformed settings suppress hook inventory";; esac
+# A missing settings file is an unconfigured seat, not malformed JSON: every
+# shipped hook should remain visible as NOT WIRED.
+missing_out=$(env -u BEADS_DIR MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_SETTINGS_FILE="$TMP/missing-settings.json" MOGUI_HOOKS_DIR="$TMP/hooks" WORKSPACE_ROOT="$TMP" PATH="$TMP/bin:$PATH" bash "$T" 2>/dev/null)
+case "$missing_out" in *"NOT WIRED:"*) echo "  ok:   missing settings list shipped hooks as NOT WIRED";; *) echo "  FAIL: missing settings lost hook inventory: '$missing_out'"; F=1;; esac
+case "$missing_out" in *"settings wiring could not be parsed"*) echo "  FAIL: missing settings reported as parse failure: '$missing_out'"; F=1;; esac
+# Falsey values supplied where arrays or objects are required must remain
+# undecided rather than being coerced into an empty, apparently valid shape.
+for malformed_name in null-hooks false-hooks false-nested-hooks nonstring-command; do
+  case "$malformed_name" in
+    null-hooks) malformed_json='{"hooks":null}' ;;
+    false-hooks) malformed_json='{"hooks":false}' ;;
+    false-nested-hooks) malformed_json='{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":false}]}}' ;;
+    nonstring-command) malformed_json='{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"command":false}]}]}}' ;;
+  esac
+  printf '%s\n' "$malformed_json" > "$TMP/$malformed_name.json"
+  malformed_out=$(env -u BEADS_DIR MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_SETTINGS_FILE="$TMP/$malformed_name.json" MOGUI_HOOKS_DIR="$TMP/hooks" WORKSPACE_ROOT="$TMP" PATH="$TMP/bin:$PATH" bash "$T" 2>/dev/null)
+  case "$malformed_out" in *"settings wiring could not be parsed"*) echo "  ok:   $malformed_name is rejected as malformed settings";; *) echo "  FAIL: $malformed_name was accepted: '$malformed_out'"; F=1;; esac
+  case "$malformed_out" in *"NOT WIRED:"*) echo "  FAIL: $malformed_name produced a partial hook inventory: '$malformed_out'"; F=1;; esac
+done
 # A non-executable interpreter returns 126, which is the same startup failure
 # class as a missing interpreter returning 127 and must not be mislabeled as
 # invalid settings JSON.

@@ -93,11 +93,12 @@ wired_status=0
 wired_blob=$("$PY" -c '
 import json,sys
 try:
-    with open(sys.argv[1], encoding="utf-8") as stream:
-        data=json.load(stream)
-    hooks=data.get("hooks")
-    if hooks is None:
-        hooks={}
+    try:
+        with open(sys.argv[1], encoding="utf-8") as stream:
+            data=json.load(stream)
+    except FileNotFoundError:
+        data={}
+    hooks=data.get("hooks", {})
     if not isinstance(hooks, dict):
         raise ValueError("hooks must be an object")
     commands=[]
@@ -107,13 +108,16 @@ try:
         for matcher in group:
             if not isinstance(matcher, dict):
                 raise ValueError("hook matcher must be an object")
-            entries=matcher.get("hooks") or []
+            entries=matcher.get("hooks", [])
             if not isinstance(entries, list):
                 raise ValueError("hook entries must be arrays")
             for entry in entries:
                 if not isinstance(entry, dict):
                     raise ValueError("hook entry must be an object")
-                commands.append(str(entry.get("command", "")))
+                command=entry.get("command", "")
+                if not isinstance(command, str):
+                    raise ValueError("hook command must be a string")
+                commands.append(command)
     print("\n".join(commands))
 except Exception as exc:
     print(f"settings wiring parse failed: {exc}", file=sys.stderr)

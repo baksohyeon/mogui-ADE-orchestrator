@@ -908,7 +908,7 @@ Examples:
 
 Environment variables:
   SPAWN_TEST_RUNTIMES              Space-separated list of runtimes to test (default: claude codex grok agy cursor)
-  SPAWN_TEST_COORDINATOR_TERMINAL  Coordinator terminal handle (default: term_43169400-948d-48c7-a025-73c3db5daff2)
+  SPAWN_TEST_COORDINATOR_TERMINAL  Coordinator terminal handle (default: empty; use SPAWN_TEST_COORDINATOR_RUN when unset)
   SPAWN_TEST_AGENT_RESPONSE_TIMEOUT_SECONDS  Agent timeout in seconds (default: 120)
   SPAWN_TEST_WORKSPACE_ROOT        Owner-confirmed workspace root (required)
   SPAWN_TEST_ADE_REPO_PATH         Explicit ADE source path (optional)

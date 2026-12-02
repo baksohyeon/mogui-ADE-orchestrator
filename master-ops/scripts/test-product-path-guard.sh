@@ -23,17 +23,20 @@ product_legacy="$TMP/workspace/product-legacy"
 # Name carries a space on purpose: a quoted whitespace-tokenization fixture
 # needs a root whose own realpath spelling has an internal space.
 product_space="$TMP/workspace/product repo"
+# Capital S is deliberate: attached env short-option bundles must treat the
+# remainder after C as a directory value, not as more option letters.
+product_s="$TMP/Support/product"
 ops="$TMP/workspace/ops"
 workspace="$TMP/workspace"
 link="$TMP/workspace/product-link"
-mkdir -p "$product" "$product2" "$product_digit" "$product_legacy" "$product_space" "$ops" "$TMP/home" "$TMP/logs"
+mkdir -p "$product" "$product2" "$product_digit" "$product_legacy" "$product_space" "$product_s" "$ops" "$TMP/home" "$TMP/logs"
 ln -s "$product" "$link"
 product_real=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$product")
 product_space_real=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$product_space")
 # HOME is pinned to $TMP/home for every run_bash_hook* call below, so a
 # symlink here is what makes ~/product resolve to the product fixture.
 ln -s "$product_real" "$TMP/home/product"
-printf '{"master_host_runtime":"claude","product_repositories":["%s","%s","%s","%s"]}\n' "$product" "$product2" "$product_digit" "$product_space" >"$TMP/runtime.json"
+printf '{"master_host_runtime":"claude","product_repositories":["%s","%s","%s","%s","%s"]}\n' "$product" "$product2" "$product_digit" "$product_space" "$product_s" >"$TMP/runtime.json"
 # Legacy one-entry string form must stay covered by a valid fixture: the
 # array fixture above exercises only product_repositories, and the only
 # other product_repo fixture (below) is intentionally malformed.
@@ -547,6 +550,8 @@ expect_round2_blocked basename-shadowing "ln -s /bin/rm ./ls && ./ls -rf $produc
 expect_round2_blocked env-cluster-short-iC "env -iC $product touch env-cluster-short-iC.txt"
 expect_round2_blocked env-cluster-attached-iCP "env -iC$product touch env-cluster-attached-iCP.txt"
 expect_round2_blocked env-cluster-attached-CP "env -C$product touch env-cluster-attached-CP.txt"
+expect_round2_blocked env-cluster-attached-iCP-capital-s "env -iC$product_s touch env-cluster-attached-iCP-capital-s.txt"
+expect_round2_blocked env-cluster-attached-CP-capital-s "env -C$product_s touch env-cluster-attached-CP-capital-s.txt"
 expect_round2_blocked env-split-long-abbreviation "env --split='touch $product/env-split-long-abbreviation.txt'"
 expect_round2_blocked env-split-short-abbreviation "env --sp='touch $product/env-split-short-abbreviation.txt'"
 expect_round2_blocked env-chdir-long-abbreviation "env --chd $product touch env-chdir-long-abbreviation.txt"
@@ -638,9 +643,15 @@ expect_round2_blocked write-gh-api-bundled-lower-field "gh api repos/example/rep
 expect_round2_blocked write-gh-api-bundled-upper-field "gh api repos/example/repo -iFx=1 --repo path:$product"
 expect_round2_blocked write-gh-api-bundled-spaced-field "gh api repos/example/repo -if x=1 --repo path:$product"
 expect_round2_blocked write-gh-api-bundled-unknown-flag "gh api repos/example/repo -izfoo --repo path:$product"
+expect_round2_blocked write-gh-api-template-value-method-shadow "gh api repos/example/repo -X DELETE --template '-XGET' --repo path:$product"
+expect_round2_blocked write-gh-api-jq-value-method-shadow "gh api repos/example/repo -X DELETE --jq '-XGET' --repo path:$product"
+expect_round2_blocked write-gh-api-header-value-method-shadow "gh api repos/example/repo -X DELETE --header '-XGET' --repo path:$product"
+expect_round2_blocked write-gh-api-unknown-long-option "gh api repos/example/repo --unknown-option '-XGET' --repo path:$product"
 expect_allowed read-gh-api-include-short run_bash "gh api repos/example/repo -i --repo path:$product" "$ops"
 expect_allowed read-gh-api-include-long run_bash "gh api repos/example/repo --include --repo path:$product" "$ops"
 expect_allowed read-gh-api-jq-long run_bash "gh api repos/example/repo --jq .x --repo path:$product" "$ops"
+gh_template=$(printf '%s%s%s' '{' '{.x}' '}')
+expect_allowed read-gh-api-template-long run_bash "gh api repos/example/repo -X GET --template '$gh_template' --repo path:$product" "$ops"
 expect_allowed read-gh-api-jq-short run_bash "gh api repos/example/repo -q .x --repo path:$product" "$ops"
 expect_allowed read-gh-api-header-short run_bash "gh api repos/example/repo -H 'Accept: x' --repo path:$product" "$ops"
 expect_allowed read-gh-api-paginate run_bash "gh api repos/example/repo --paginate --repo path:$product" "$ops"
@@ -914,6 +925,12 @@ expect_blocked cd-operand-expansion-with-redirection-denied run_bash 'cd "$PWD/p
 expect_verdict block cd-operand-expansion-with-redirection-denied
 expect_blocked cd-operand-expansion-plain-denied run_bash 'cd $X/y && ls'
 expect_verdict block cd-operand-expansion-plain-denied
+
+# A cd target that is not a directory fails before the following semicolon
+# command runs, so nested analysis must retain the product-root cwd and deny
+# this relative write.
+expect_blocked nested-cd-non-directory-keeps-cwd run_bash 'printf "%s" "$(cd /dev/null; touch notes)"' "$product"
+expect_verdict block nested-cd-non-directory-keeps-cwd
 
 # Round four: a cd segment carrying any redirection, output or input, keeps
 # the simulated cwd where it was. Bash resolves that redirection before

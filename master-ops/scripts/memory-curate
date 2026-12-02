@@ -66,6 +66,10 @@ DEFAULT_MAX_MEMORY_CHARS = 12000
 MAX_INDEX_LINES = 200
 MAX_INDEX_BYTES = 25000
 STALE_DAYS = 30
+BD_METADATA_KEYS = {"schema_version"}
+BD_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+TESTING_ENV = "MEMORY_CURATE_TESTING"
+TEST_MARKER_ENV = "MEMORY_CURATE_TEST_MARKER"
 
 
 class MeasureError(RuntimeError):
@@ -109,6 +113,22 @@ class Violation:
 @dataclasses.dataclass
 class ApplyResult:
     changed: list[str]
+
+
+def _test_hooks_enabled() -> bool:
+    """Allow fault-injection hooks only from a marked temporary test run."""
+    if os.environ.get(TESTING_ENV) != "1":
+        return False
+    marker_value = os.environ.get(TEST_MARKER_ENV)
+    if not marker_value:
+        return False
+    try:
+        marker = Path(marker_value).resolve()
+        temp_root = Path(tempfile.gettempdir()).resolve()
+        marker.relative_to(temp_root)
+        return marker.is_file()
+    except (OSError, ValueError):
+        return False
 
 
 def _unquote(value: str) -> str:
@@ -303,20 +323,29 @@ class BdClient:
         except json.JSONDecodeError:
             values = {}
             for line in text.splitlines():
-                if line.strip():
-                    values[line.strip()] = ""
+                key = line.strip()
+                if key and key not in BD_METADATA_KEYS and BD_KEY_RE.fullmatch(key):
+                    values[key] = ""
             for key in values:
                 recalled = self._run(["recall", key])
                 values[key] = recalled.stdout
             return values
         if isinstance(payload, dict) and isinstance(payload.get("memories"), dict):
-            return {str(key): str(value) for key, value in payload["memories"].items()}
+            return {
+                str(key): str(value)
+                for key, value in payload["memories"].items()
+                if str(key) not in BD_METADATA_KEYS
+            }
         if isinstance(payload, dict):
-            return {str(key): str(value) for key, value in payload.items()}
+            return {
+                str(key): str(value)
+                for key, value in payload.items()
+                if str(key) not in BD_METADATA_KEYS
+            }
         if isinstance(payload, list):
             output: dict[str, str] = {}
             for item in payload:
-                if isinstance(item, dict) and "key" in item:
+                if isinstance(item, dict) and "key" in item and str(item["key"]) not in BD_METADATA_KEYS:
                     output[str(item["key"])] = str(item.get("content", item.get("value", "")))
             return output
         raise MeasureError("bd memories returned an unreadable JSON shape")
@@ -586,30 +615,41 @@ def _check_link_tool(memory_dir: Path, bd_keys: Iterable[str]) -> tuple[int, str
 
 def _budget_violations(memories: dict[str, str], bd: BdClient) -> list[Violation]:
     prime_output, max_memories, max_memory_chars = bd.prime()
-    names = sorted(memories)
-    dropped: list[str] = []
-    if len(names) > max_memories:
-        dropped.extend(names[max_memories:])
-    if len(prime_output.encode("utf-8")) > max_memory_chars:
-        used = 0
-        for name in names:
-            size = len(f"### {name}\n{memories[name]}\n".encode("utf-8"))
-            if used + size > max_memory_chars:
-                dropped.append(name)
-            else:
-                used += size
-    if len(prime_output.encode("utf-8")) > max_memory_chars and not dropped:
-        dropped.append("unknown (rendered bd prime block exceeds the configured byte cap)")
-    dropped = sorted(set(dropped))
+    dropped = _budget_dropped_names(memories, prime_output, max_memories, max_memory_chars)
     if not dropped:
         return []
     return [
         Violation(
             "I4",
             "bd prime",
-            f"memory budget exceeds {max_memories} entries or {max_memory_chars} bytes; items that would be dropped: {', '.join(dropped)}",
+            f"memory budget exceeds {max_memories} entries or {max_memory_chars} characters; items that would be dropped: {', '.join(dropped)}",
         )
     ]
+
+
+def _budget_dropped_names(
+    memories: dict[str, str], prime_output: str, max_memories: int, max_memory_chars: int
+) -> list[str]:
+    names = sorted(memories)
+    dropped: list[str] = []
+    if len(names) > max_memories:
+        dropped.extend(names[max_memories:])
+    elision_banner = re.compile(
+        r"(?im)^>\s+\d+\s+more\s+memories?\s+are\s+not\s+shown\s+here\s+"
+        # bd formats the reason as "capped by %s" with one or both caps
+        # (max-memories=N, max-memory-chars=N), and appends browse hints after the period.
+        r"\(capped\s+by\s+max-(?:memories|memory-chars)=\d+(?:[^)]*)\)\."
+    )
+    used_chars = 0
+    for name in names[:max_memories]:
+        rendered_chars = len(f"### {name}\n{memories[name]}\n")
+        if used_chars + rendered_chars > max_memory_chars:
+            dropped.append(name)
+        else:
+            used_chars += rendered_chars
+    if elision_banner.search(prime_output):
+        dropped.append("unknown (bd prime reported elided memory content)")
+    return sorted(set(dropped))
 
 
 def check(bodies: list[Body], bd: BdClient, host_dir: Path | None = None, memory_dir: Path | None = None) -> list[Violation]:
@@ -651,7 +691,7 @@ def check(bodies: list[Body], bd: BdClient, host_dir: Path | None = None, memory
         if key in expected and key not in memories:
             violations.append(Violation("I2", f"bd:{key}", "required Beads value is missing"))
         elif key in memories and key not in owned and key in names:
-            violations.append(Violation("I6", f"bd:{key}", "same-name Beads memory is not curator-owned and will not be overwritten"))
+            violations.append(Violation("I6", f"bd:{key}", f"unowned Beads key collides with Git body {names[key].path.name}; value is preserved"))
         elif key in owned and expected.get(key) != memories.get(key):
             violations.append(Violation("I2", f"bd:{key}", "curator-owned Beads value differs from Git body"))
         elif key in owned and key not in expected and key in memories:
@@ -724,7 +764,7 @@ def curate_lock(memory_dir: Path) -> Iterator[None]:
     lock_path = curate_dir / "lock"
     handle = lock_path.open("a+", encoding="utf-8")
     locked = False
-    test_hooks = os.environ.get("MEMORY_CURATE_TESTING") == "1"
+    test_hooks = _test_hooks_enabled()
     ready_path = os.environ.get("MEMORY_CURATE_READY_FILE") if test_hooks else None
     try:
         try:
@@ -777,6 +817,7 @@ def curate_lock(memory_dir: Path) -> Iterator[None]:
 def apply(bodies: list[Body], bd: BdClient, host_dir: Path | None, memory_dir: Path) -> ApplyResult:
     """Regenerate mechanical views in the order specified by the design."""
     changed: list[str] = []
+    test_hooks = _test_hooks_enabled()
     with curate_lock(memory_dir):
         bodies = load_bodies(memory_dir)
         invalid = [body for body in bodies if body.parse_error]
@@ -794,7 +835,7 @@ def apply(bodies: list[Body], bd: BdClient, host_dir: Path | None, memory_dir: P
             bd.kv_set(OWNERSHIP_KEY, claimed_value)
             changed.append(f"bd:{OWNERSHIP_KEY}")
         owned = claimed
-        if os.environ.get("MEMORY_CURATE_TESTING") == "1" and os.environ.get("MEMORY_CURATE_FAIL_AFTER_CLAIM"):
+        if test_hooks and os.environ.get("MEMORY_CURATE_FAIL_AFTER_CLAIM"):
             raise RuntimeError("injected interruption after ownership claim")
         for key, value in sorted(expected.items()):
             if key in memories and key not in owned:
@@ -817,7 +858,7 @@ def apply(bodies: list[Body], bd: BdClient, host_dir: Path | None, memory_dir: P
             bd.kv_set(OWNERSHIP_KEY, new_owned)
             changed.append(f"bd:{OWNERSHIP_KEY}")
 
-        if os.environ.get("MEMORY_CURATE_TESTING") == "1" and os.environ.get("MEMORY_CURATE_FAIL_AFTER_BD"):
+        if test_hooks and os.environ.get("MEMORY_CURATE_FAIL_AFTER_BD"):
             raise RuntimeError("injected interruption after bd step")
 
         if host_dir is not None:
@@ -897,7 +938,7 @@ def _candidate_names(payload: Any) -> list[tuple[str, str]]:
     return sorted(set(candidates))
 
 
-def _proposals(bodies: list[Body], bd: BdClient, memory_dir: Path, max_memories: int) -> list[dict[str, Any]]:
+def _proposals(bodies: list[Body], bd: BdClient, memory_dir: Path) -> list[dict[str, Any]]:
     by_name = {body.name: body for body in bodies if not body.parse_error}
     proposals: list[dict[str, Any]] = []
     audit = bd.rules_audit(memory_dir)
@@ -914,10 +955,10 @@ def _proposals(bodies: list[Body], bd: BdClient, memory_dir: Path, max_memories:
             "reason": "bd rules audit returned a candidate pair; owner judgment is required",
         })
     memories = bd.memories()
-    if len(memories) > max_memories:
-        for name in sorted(memories)[max_memories:]:
-            if name not in by_name:
-                continue
+    prime_output, max_memories, max_memory_chars = bd.prime()
+    owned = _owned_keys(bd)
+    for name in _budget_dropped_names(memories, prime_output, max_memories, max_memory_chars):
+        if name in by_name and name in owned:
             proposal_id = _proposal_id("demote", (name,))
             proposals.append({
                 "id": proposal_id,
@@ -925,7 +966,7 @@ def _proposals(bodies: list[Body], bd: BdClient, memory_dir: Path, max_memories:
                 "names": [name],
                 "path": by_name[name].path.name,
                 "updates": {"tier": "L2"},
-                "reason": "the Beads entry is beyond the configured always-loaded count",
+                "reason": "the Beads entry is beyond the configured always-loaded count or character budget",
             })
     today = dt.date.today()
     for body in sorted(by_name.values(), key=lambda item: item.name):
@@ -948,7 +989,7 @@ def _proposals(bodies: list[Body], bd: BdClient, memory_dir: Path, max_memories:
 
 
 def write_report(bodies: list[Body], bd: BdClient, memory_dir: Path, report_path: Path) -> list[dict[str, Any]]:
-    proposals = _proposals(bodies, bd, memory_dir, bd.config_int("prime.max-memories", DEFAULT_MAX_MEMORIES))
+    proposals = _proposals(bodies, bd, memory_dir)
     lines = ["# Memory curation proposals", "", "Judgment proposals are owner-approved; no body is changed by this report.", ""]
     for proposal in proposals:
         patch_path = _proposal_patch_path(memory_dir, proposal["id"])
@@ -1143,7 +1184,7 @@ def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = Fals
             )
         planned.append(body)
     memories = bd.memories()
-    adoptable_paths: dict[str, Path] = {}
+    used.update(memories)
     for key, value in sorted(memories.items()):
         migrated_from = f"bd:{key}"
         if key in existing_owned or migrated_from in existing_sources:
@@ -1152,14 +1193,12 @@ def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = Fals
         name = _unique_name(_safe_name(key), "-bd", used)
         base_name = _safe_name(key)
         if name != base_name:
-            print(f"migration collision: {key} kept as {name}; unowned Beads key preserved")
+            print(f"migration preserve: {key} kept as {name}; unowned Beads key preserved")
         used.add(name)
         tier = "L0" if value.startswith("[L0") else "L1"
         content = re.sub(r"^\[L[01]\]\s*", "", value)
         body = _migrated_body(memory_dir / f"{name}.md", name, content, migrated_from, tier)
         planned.append(body)
-        if name == base_name:
-            adoptable_paths[key] = body.path
     for body in planned:
         print(f"would create memory/{body.path.name} from {body.migrated_from}")
     print(f"migration plan: {len(planned)} bodies ({len(all_host_paths)} host files, {len(memories)} bd keys)")
@@ -1170,7 +1209,6 @@ def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = Fals
         memory_dir.mkdir(parents=True, exist_ok=True)
         fresh_bodies = load_bodies(memory_dir)
         fresh_sources = {body.migrated_from for body in fresh_bodies if body.migrated_from}
-        written_paths: set[Path] = set()
         for body in planned:
             if body.migrated_from in fresh_sources:
                 print(f"migration skip: {body.migrated_from} already imported")
@@ -1179,10 +1217,70 @@ def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = Fals
                 print(f"migration skip: memory/{body.path.name} already exists")
                 continue
             _atomic_write(body.path, render_body(body))
-            written_paths.add(body.path.resolve())
-        current_owned.update(key for key, path in adoptable_paths.items() if path.resolve() in written_paths)
+        fresh_bodies = load_bodies(memory_dir)
+        memories = bd.memories()
+        adopted = {
+            body.name
+            for body in fresh_bodies
+            if body.migrated_from
+            and not body.parse_error
+            and (body.name in current_owned or body.name not in memories)
+        }
+        for body in fresh_bodies:
+            if body.migrated_from and body.name in memories and body.name not in current_owned:
+                print(f"migration preserve: body {body.path.name} remains unclaimed; existing Beads key {body.name} is preserved")
+        current_owned.update(adopted)
         bd.kv_set(OWNERSHIP_KEY, json.dumps(sorted(current_owned), separators=(",", ":")))
     return planned
+
+
+def _migration_worktree_root(memory_dir: Path) -> Path:
+    """Return the Git worktree containing an explicit migration directory."""
+    target = memory_dir.resolve()
+    probe = target
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(probe), "rev-parse", "--show-toplevel"],
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            check=False,
+        )
+    except OSError as exc:
+        raise MeasureError(f"--migrate requires a Git work tree: {exc}") from exc
+    if result.returncode != 0 or not result.stdout.strip():
+        raise MeasureError("--migrate requires --memory-dir inside a Git work tree")
+    root = Path(result.stdout.strip()).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError as exc:
+        raise MeasureError("--migrate requires --memory-dir inside a Git work tree") from exc
+    expected_curator = root / "scripts" / "memory-curate"
+    if not expected_curator.is_file():
+        raise MeasureError("--migrate requires the curator's expected Git layout")
+    return root
+
+
+def _curate_is_ignored(memory_dir: Path) -> bool:
+    ignore_path = memory_dir / ".gitignore"
+    try:
+        lines = ignore_path.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return False
+    except (OSError, UnicodeError) as exc:
+        raise MeasureError(f"cannot read {ignore_path}: {exc}") from exc
+    for line in lines:
+        pattern = line.strip()
+        if pattern in {".curate", ".curate/", "/.curate", "/.curate/"}:
+            return True
+    return False
+
+
+def _print_curate_ignore_hint(memory_dir: Path) -> None:
+    if not _curate_is_ignored(memory_dir):
+        print("Hint: add .curate/ to memory/.gitignore")
 
 
 def configured_host_dir(config_path: Path | None, root: Path) -> Path | None:
@@ -1222,7 +1320,7 @@ def build_parser() -> argparse.ArgumentParser:
     modes.add_argument("--report", metavar="PATH")
     modes.add_argument("--apply-proposal", metavar="ID")
     modes.add_argument("--migrate", action="store_true")
-    parser.add_argument("--memory-dir", type=Path, default=Path("memory"))
+    parser.add_argument("--memory-dir", type=Path)
     parser.add_argument("--host-dir", type=Path)
     parser.add_argument("--from-host", type=Path)
     parser.add_argument("--config", type=Path)
@@ -1236,27 +1334,36 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     root = Path.cwd()
-    memory_dir = args.memory_dir
+    memory_dir = args.memory_dir or Path("memory")
     if not memory_dir.is_absolute():
         memory_dir = root / memory_dir
     host_dir = args.host_dir
     if host_dir is not None and not host_dir.is_absolute():
         host_dir = root / host_dir
+    from_host = args.from_host
+    if from_host is not None and not from_host.is_absolute():
+        from_host = root / from_host
     config_path = args.config
     if config_path is not None and not config_path.is_absolute():
         config_path = root / config_path
     if args.migrate and args.from_host is None:
         print("memory-curate: --migrate requires --from-host", file=sys.stderr)
         return 2
+    if args.migrate and args.memory_dir is None:
+        print("memory-curate: --migrate requires an explicit --memory-dir", file=sys.stderr)
+        return 2
     if args.dry_run and not args.migrate:
         print("memory-curate: --dry-run is only supported with --migrate", file=sys.stderr)
         return 2
     try:
+        if args.migrate:
+            _migration_worktree_root(memory_dir)
+        _print_curate_ignore_hint(memory_dir)
         if host_dir is None:
             host_dir = configured_host_dir(config_path, root)
         bd = BdClient(args.bd_bin)
         if args.migrate:
-            migrate(memory_dir, args.from_host, bd, args.dry_run)
+            migrate(memory_dir, from_host, bd, args.dry_run)
             if not args.dry_run:
                 apply(load_bodies(memory_dir), bd, host_dir, memory_dir)
             return 0

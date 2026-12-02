@@ -357,9 +357,12 @@ class WorkerReaper:
                             wt_merged = False
                             reason = "unpushed status unmeasured"
                         elif not remote_contains_tip:
-                            wt_clean = False
-                            wt_merged = False
-                            reason = "unpushed commits"
+                            if self._try_merged_pr_landing(worktree_path):
+                                measurements["worktree_unpushed"] = False
+                            else:
+                                wt_clean = False
+                                wt_merged = False
+                                reason = "unpushed commits"
                 if wt_clean and wt_merged:
                     measurements["worktree_landed_by"] = self._last_landing_rule
                     ignored_media = self._ignored_media(worktree_path)
@@ -1300,8 +1303,15 @@ class WorkerReaper:
             return None
         return bool(remote_output.strip())
 
+    def _try_merged_pr_landing(self, worktree_path: Path) -> bool:
+        """Record the merged-PR landing rule when its proof matches."""
+        if not self._squash_landing_proof(worktree_path):
+            return False
+        self._last_landing_rule = "merged_pr"
+        return True
+
     def _squash_landing_proof(self, worktree_path: Path) -> bool:
-        """Prove a virtual-merge failure landed through a same-repository PR."""
+        """Prove a branch landed through a same-repository PR."""
         branch, tip, _common_dir, repository, _reason = self._measure_branch_identity(
             worktree_path
         )

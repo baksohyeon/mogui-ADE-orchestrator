@@ -1953,6 +1953,54 @@ class RevisionTwoWorkerReapTests(unittest.TestCase):
                         self.assertEqual(runner.removed_commands, [])
                         self.assertEqual(runner.git_removed_commands, [])
 
+    def test_matching_squash_pr_reclaims_pruned_remote_after_virtual_merge(self) -> None:
+        for selector in (True, False):
+            with self.subTest(selector=selector), tempfile.TemporaryDirectory() as tmp:
+                runner = _RevisionTwoRunner(
+                    tmp,
+                    selector=selector,
+                    pr_case="match",
+                    unpushed=True,
+                    virtual_failure_mode="content",
+                )
+                record = WorkerReaper(orca_runner=runner).reap(task_id="t1")
+
+                self.assertEqual(record.measurements["worktree_landed_by"], "merged_pr")
+                self.assertFalse(record.measurements["worktree_unpushed"])
+                self.assertEqual(len(runner.closed_commands), 1)
+                if selector:
+                    self.assertEqual(len(runner.removed_commands), 1)
+                    self.assertEqual(runner.git_removed_commands, [])
+                else:
+                    self.assertEqual(runner.removed_commands, [])
+                    self.assertEqual(len(runner.git_removed_commands), 1)
+
+    def test_pruned_remote_tip_mismatch_checks_proof_and_keeps_worktree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = _RevisionTwoRunner(
+                tmp,
+                pr_case="tip",
+                unpushed=True,
+                virtual_failure_mode="content",
+            )
+            record = WorkerReaper(orca_runner=runner).reap(task_id="t1")
+
+            self.assertTrue(record.measurements["worktree_unpushed"])
+            self.assertIn("unpushed commits", record.actions_taken)
+            self.assertEqual(runner.closed_commands, [])
+            self.assertEqual(runner.removed_commands, [])
+            self.assertTrue(
+                any(cmd[:3] == ["gh", "pr", "list"] for cmd in runner.commands)
+            )
+
+    def test_pruned_remote_proof_maps_merged_pr_landing_rule(self) -> None:
+        reaper = WorkerReaper(orca_runner=_FakeRunner())
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(reaper, "_squash_landing_proof", return_value=True):
+                self.assertTrue(reaper._try_merged_pr_landing(Path(tmp)))
+
+        self.assertEqual(reaper._last_landing_rule, "merged_pr")
+
     def test_squash_proof_rejects_tip_fork_base_and_gh_failures(self) -> None:
         for case in ("tip", "fork", "wrong-owner", "base", "gh-fail"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:

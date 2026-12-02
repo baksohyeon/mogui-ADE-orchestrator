@@ -669,6 +669,21 @@ def unwrap_command_prefix(parts):
                                 index += 1
                             short_index=len(short)
                             continue
+                        if flag == "u":
+                            # env -u consumes the rest of this bundle, or the
+                            # next argument, as a variable name. It must not
+                            # be mistaken for the executable that follows.
+                            wrapper_operands.append("-u")
+                            remainder=short[short_index + 1:]
+                            if remainder:
+                                wrapper_operands.append(remainder)
+                            elif index + 1 < len(parts) and parts[index + 1] not in SHELL_OPERATOR_TOKENS:
+                                wrapper_operands.append(parts[index + 1])
+                                index += 1
+                            else:
+                                prefix_allowed=False
+                            short_index=len(short)
+                            continue
                         # Unknown env short flags remain opaque and therefore
                         # fail closed if their command reaches a guarded root.
                         prefix_allowed=False
@@ -2303,7 +2318,7 @@ for raw_parts, segment_boundary, segment_depth, segment_after in segments:
                 "--repo", "--output",
             }
             gh_long_mutation_options={"--raw-field", "--field", "--input"}
-            gh_long_boolean_options={"--include", "--paginate", "--slurp", "--verbose", "--silent"}
+            gh_long_boolean_options={"--include", "--paginate", "--slurp", "--verbose", "--silent", "--allow-escape-sequences"}
             gh_method="GET"
             gh_method_is_valid=True
             gh_short_bundle_is_valid=True

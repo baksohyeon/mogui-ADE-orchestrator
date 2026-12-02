@@ -32,10 +32,14 @@ scripts/spawn-test
 ### Required Prerequisites
 
 - `orca` in PATH and running (checked at startup)
-- Local clone of `mogui-ADE-orchestrator` at `{{WORKSPACE_ROOT}}`
+- Owner-confirmed workspace root in `$SPAWN_TEST_WORKSPACE_ROOT`
+- The default ADE source is `$SPAWN_TEST_WORKSPACE_ROOT/mogui-ADE-orchestrator`,
+  not necessarily the current repository; set `SPAWN_TEST_ADE_REPO_PATH` when
+  the source is elsewhere
 - Writable temp directory (uses `$TMPDIR` or `/tmp`)
 - `SPAWN_TEST_WORKSPACE_ROOT` exported to the owner-confirmed workspace root
-- `SPAWN_TEST_ADE_REPO_PATH` exported when the ADE source is not the current repository
+- `SPAWN_TEST_ADE_REPO_PATH` exported when the ADE source is not the default
+  workspace-root location
 - `SPAWN_TEST_COORDINATOR_TERMINAL` or `SPAWN_TEST_COORDINATOR_RUN` set so the
   spawned agent can send the round-trip message to the coordinator
 
@@ -162,7 +166,8 @@ Hook names, trigger times, and hook output are recorded here.
 
 ### Check Harness Exit Code
 ```bash
-SPAWN_TEST_WORKSPACE_ROOT="$PWD" SPAWN_TEST_RUNTIMES=claude ./scripts/spawn-test
+export SPAWN_TEST_WORKSPACE_ROOT="$PWD"
+SPAWN_TEST_RUNTIMES=claude ./scripts/spawn-test
 echo $?  # 0 = pass, 1 = fail
 ```
 

@@ -529,6 +529,11 @@ expect_round2_blocked env-wrapper-builtin-rm "env builtin rm -rf $product/builti
 expect_round2_blocked env-wrapper-exec-rm "env exec rm -rf $product/exec-wrapper.txt"
 expect_round2_blocked env-wrapper-xargs-rm "env xargs rm -rf $product/xargs-wrapper.txt"
 # xargs is already blocked by the pinned baseline's write-capable token rule.
+expect_round2_blocked env-unset-bypass "env -u python3 touch $product/env-unset-bypass.txt"
+expect_round2_blocked env-unset-attached "env -upython3 touch $product/env-unset-attached.txt"
+expect_round2_blocked env-unset-long "env --unset python3 touch $product/env-unset-long.txt"
+expect_round2_blocked env-unset-long-equals "env --unset=python3 touch $product/env-unset-long-equals.txt"
+expect_allowed env-unset-read-control run_bash "env -u NAME cat $product/env-unset-read-control.txt" "$ops"
 expect_round2_blocked env-split-string "env -S 'rm -rf $product/env-split-string.txt'"
 expect_round2_blocked env-split-string-attached "env -S\"rm -rf $product/env-split-string-attached.txt\""
 expect_round2_blocked env-split-string-long "env --split-string=\"rm -rf $product/env-split-string-long.txt\""
@@ -650,6 +655,7 @@ expect_round2_blocked write-gh-api-unknown-long-option "gh api repos/example/rep
 expect_allowed read-gh-api-include-short run_bash "gh api repos/example/repo -i --repo path:$product" "$ops"
 expect_allowed read-gh-api-include-long run_bash "gh api repos/example/repo --include --repo path:$product" "$ops"
 expect_allowed read-gh-api-jq-long run_bash "gh api repos/example/repo --jq .x --repo path:$product" "$ops"
+expect_allowed read-gh-api-allow-escape-sequences run_bash "gh api repos/example/repo --allow-escape-sequences --repo path:$product" "$ops"
 gh_template=$(printf '%s%s%s' '{' '{.x}' '}')
 expect_allowed read-gh-api-template-long run_bash "gh api repos/example/repo -X GET --template '$gh_template' --repo path:$product" "$ops"
 expect_allowed read-gh-api-jq-short run_bash "gh api repos/example/repo -q .x --repo path:$product" "$ops"

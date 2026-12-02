@@ -219,7 +219,14 @@ def test_dispatch_show_smoke_checks_unwrapped_status_field(tmp_path: Path) -> No
     finally:
         os.environ.pop("FAKE_ORCA_FIXTURE", None)
 
-    assert result["state"] == "R2"
+    # This fixture names --task but supplies no task identifier. The changed
+    # watched command therefore has no safe smoke input and stays unmeasured,
+    # so the release state is R5 and the fixture's status payload is not
+    # treated as measured evidence.
+    assert result["state"] == "R5"
+    assert result["exit_code"] == 2
+    assert result["commands"]["orchestration dispatch-show"] == "unmeasured"
+    assert result["smoke"]["orchestration dispatch-show"]["verdict"] == "unmeasured"
     assert result["smoke"]["orchestration dispatch-show"]["fields"] == ["status"]
 
 

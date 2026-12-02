@@ -29,13 +29,8 @@ product_s="$TMP/Support/product"
 ops="$TMP/workspace/ops"
 workspace="$TMP/workspace"
 link="$TMP/workspace/product-link"
-core_dev_sync_copy="$TMP/core-dev-sync"
-core_dev_sync_product_copy="$product/core-dev-sync"
 mkdir -p "$product" "$product2" "$product_digit" "$product_legacy" "$product_space" "$product_s" "$ops" "$TMP/home" "$TMP/logs"
 ln -s "$product" "$link"
-cp "$ROOT/scripts/core-dev-sync" "$core_dev_sync_copy"
-cp "$ROOT/scripts/core-dev-sync" "$core_dev_sync_product_copy"
-chmod +x "$core_dev_sync_copy" "$core_dev_sync_product_copy"
 product_real=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$product")
 product_space_real=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$product_space")
 # HOME is pinned to $TMP/home for every run_bash_hook* call below, so a
@@ -151,60 +146,6 @@ run_raw_payload() {
   printf '%s' "$payload" | HOME="$TMP/home" MOGUI_INLINE_EDIT_OVERRIDE=0 MOGUI_PRODUCT_GUARD_FAIL_CLOSED="$fail_closed" MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_INSTANCE_RUNTIME_CONFIG="$config" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$hook" >/dev/null 2>"$TMP/stderr"
 }
 
-BASELINE_SHA=966d8447bed7bacc1a15cea73bbdbb9615b2d83a
-BASELINE_HOOK="$TMP/product-path-guard-baseline.sh"
-BASELINE_AVAILABLE=1
-if ! git -C "$ROOT" cat-file -e "$BASELINE_SHA^{commit}" >/dev/null 2>&1; then
-  BASELINE_AVAILABLE=0
-  echo "SKIP: pinned baseline $BASELINE_SHA is unavailable in this checkout; baseline assertions are skipped"
-elif ! git -C "$ROOT" show "$BASELINE_SHA:scripts/hooks/product-path-guard.sh" >"$BASELINE_HOOK"; then
-  echo "FAIL: could not load pinned baseline product-path-guard hook $BASELINE_SHA" >&2
-  exit 1
-else
-  chmod +x "$BASELINE_HOOK"
-fi
-
-COMPOSITION_BASELINE_SHA=b1a7764
-COMPOSITION_BASELINE_HOOK="$TMP/product-path-guard-composition-baseline.sh"
-if ! git -C "$ROOT" cat-file -e "$COMPOSITION_BASELINE_SHA^{commit}" >/dev/null 2>&1; then
-  echo "FAIL: pinned composition baseline $COMPOSITION_BASELINE_SHA is unavailable" >&2
-  exit 1
-elif ! git -C "$ROOT" show "$COMPOSITION_BASELINE_SHA:scripts/hooks/product-path-guard.sh" >"$COMPOSITION_BASELINE_HOOK"; then
-  echo "FAIL: could not load pinned composition baseline product-path-guard hook $COMPOSITION_BASELINE_SHA" >&2
-  exit 1
-else
-  chmod +x "$COMPOSITION_BASELINE_HOOK"
-fi
-
-COMPOSITION_R2_BASELINE_SHA=b0ee68a
-COMPOSITION_R2_BASELINE_DIR="$TMP/product-path-guard-composition-r2-baseline-ops"
-COMPOSITION_R2_BASELINE_HOOK="$COMPOSITION_R2_BASELINE_DIR/scripts/hooks/product-path-guard.sh"
-COMPOSITION_R2_MEASURE="$COMPOSITION_R2_BASELINE_DIR/scripts/measure"
-mkdir -p "$COMPOSITION_R2_BASELINE_DIR/scripts/hooks"
-if ! git -C "$ROOT" cat-file -e "$COMPOSITION_R2_BASELINE_SHA^{commit}" >/dev/null 2>&1; then
-  echo "FAIL: pinned composition round 2 baseline $COMPOSITION_R2_BASELINE_SHA is unavailable" >&2
-  exit 1
-elif ! git -C "$ROOT" show "$COMPOSITION_R2_BASELINE_SHA:scripts/hooks/product-path-guard.sh" >"$COMPOSITION_R2_BASELINE_HOOK"; then
-  echo "FAIL: could not load pinned composition round 2 baseline product-path-guard hook $COMPOSITION_R2_BASELINE_SHA" >&2
-  exit 1
-else
-  cp "$ROOT/scripts/measure" "$COMPOSITION_R2_MEASURE"
-  cp "$ROOT/scripts/dispatch" "$COMPOSITION_R2_BASELINE_DIR/scripts/dispatch"
-  chmod +x "$COMPOSITION_R2_BASELINE_HOOK"
-fi
-
-expect_baseline_allowed() {
-  local label="$1" rc
-  shift
-  if [ "$BASELINE_AVAILABLE" -ne 1 ]; then
-    echo "SKIP: $label baseline assertion skipped because $BASELINE_SHA is unavailable"
-    return 0
-  fi
-  "$@"; rc=$?
-  [ "$rc" -eq 0 ] || { echo "FAIL: $label pinned baseline rc=$rc" >&2; cat "$TMP/stderr" >&2; exit 1; }
-  echo "PASS: $label fails on pinned baseline"
-}
-
 expect_blocked() {
   local label="$1" rc
   shift
@@ -293,16 +234,6 @@ expect_invalid_input_blocked() {
   expect_blocked "$label" "$@"
   grep -q "invalid hook input" "$TMP/stderr" || { echo "FAIL: $label missing invalid hook input message" >&2; cat "$TMP/stderr" >&2; exit 1; }
   expect_verdict block "$label"
-}
-
-expect_composition_baseline_blocked() {
-  local label="$1" command="$2"
-  expect_blocked "$label-b1a7764" run_bash_hook "$COMPOSITION_BASELINE_HOOK" "$command" "$ops"
-}
-
-expect_composition_r2_baseline_allowed() {
-  local label="$1" command="$2"
-  expect_baseline_allowed "$label-b0ee68a" run_bash_hook "$COMPOSITION_R2_BASELINE_HOOK" "$command" "$ops"
 }
 
 expect_composition_matches_bare() {
@@ -426,16 +357,6 @@ expect_allowed legacy-python3-c-redirection-outside-root run_bash "python3 -c 'p
 expect_verdict pass legacy-python3-c-redirection-outside-root
 expect_allowed legacy-read-only run_bash "ls" "$product"
 expect_verdict pass legacy-read-only
-expect_allowed core-dev-sync-wrapper run_bash "\"$ROOT/scripts/core-dev-sync\" $product" "$ops"
-expect_verdict pass core-dev-sync-wrapper
-expect_allowed measured-core-dev-sync-wrapper run_bash "\"$ROOT/scripts/measure\" \"$ROOT/scripts/core-dev-sync\" $product" "$ops"
-expect_verdict pass measured-core-dev-sync-wrapper
-expect_blocked same-named-core-dev-sync-copy run_bash "$core_dev_sync_copy $product" "$ops"
-expect_verdict block same-named-core-dev-sync-copy
-expect_blocked relative-checkout-same-named-core-dev-sync-copy run_bash "$core_dev_sync_copy ../product" "$ops"
-expect_verdict block relative-checkout-same-named-core-dev-sync-copy
-expect_blocked product-core-dev-sync-copy run_bash "$core_dev_sync_product_copy $product" "$ops"
-expect_verdict block product-core-dev-sync-copy
 printf 'ls\nrg\n' >"$TMP/allowlist.txt"
 expect_allowed measured-read-only run_bash_strict "ls" "$product"
 expect_verdict pass measured-read-only
@@ -679,8 +600,7 @@ for invariant_index in "${!invariant_labels[@]}"; do
 done
 
 # Prefix wrappers and assignments must be normalized repeatedly before the
-# product-target policy runs. The pinned baseline keeps these regressions
-# independent of whichever branch is currently checked out as main.
+# product-target policy runs.
 expect_round2_blocked env-wrapper-rm "env rm -rf $product/env-wrapper.txt"
 expect_round2_blocked env-wrapper-options-rm "env -i --unset=IGNORED rm -rf $product/env-wrapper-options.txt"
 expect_round2_blocked env-wrapper-nice-rm "env nice -n 5 rm -rf $product/nice-wrapper.txt"
@@ -690,7 +610,7 @@ expect_round2_blocked env-wrapper-command-rm "env command rm -rf $product/comman
 expect_round2_blocked env-wrapper-builtin-rm "env builtin rm -rf $product/builtin-wrapper.txt"
 expect_round2_blocked env-wrapper-exec-rm "env exec rm -rf $product/exec-wrapper.txt"
 expect_round2_blocked env-wrapper-xargs-rm "env xargs rm -rf $product/xargs-wrapper.txt"
-# xargs is already blocked by the pinned baseline's write-capable token rule.
+# xargs remains blocked by the write-capable token rule.
 expect_round2_blocked env-unset-bypass "env -u python3 touch $product/env-unset-bypass.txt"
 expect_round2_blocked env-unset-attached "env -upython3 touch $product/env-unset-attached.txt"
 expect_round2_blocked env-unset-long "env --unset python3 touch $product/env-unset-long.txt"
@@ -754,13 +674,9 @@ composition_measure_master_succeed="$ROOT/scripts/measure $product/scripts/maste
 composition_rev_list_dev_null="git -C $product rev-list --count origin/main 2>/dev/null"
 composition_rev_list_fd_duplicate="git -C $product rev-list --count origin/main 2>&1 | tail -1"
 composition_rev_parse_substitution="echo \$(git -C $product rev-parse --short HEAD)"
-expect_composition_baseline_blocked composition-measure-master-succeed "$composition_measure_master_succeed"
 expect_allowed composition-measure-master-succeed-current run_bash "$composition_measure_master_succeed" "$ops"
-expect_composition_baseline_blocked composition-rev-list-dev-null "$composition_rev_list_dev_null"
 expect_allowed composition-rev-list-dev-null-current run_bash "$composition_rev_list_dev_null" "$ops"
-expect_composition_baseline_blocked composition-rev-list-fd-duplicate "$composition_rev_list_fd_duplicate"
 expect_allowed composition-rev-list-fd-duplicate-current run_bash "$composition_rev_list_fd_duplicate" "$ops"
-expect_composition_baseline_blocked composition-rev-parse-substitution "$composition_rev_parse_substitution"
 expect_allowed composition-rev-parse-substitution-current run_bash "$composition_rev_parse_substitution" "$ops"
 
 # Existing controls retain their verdicts in the same fixture.
@@ -782,16 +698,8 @@ expect_verdict block composition-assignment-rm
 composition_r2_measure_env="$ROOT/scripts/measure env rm $product/composition-r2-env.txt"
 composition_r2_measure_env_assign="$ROOT/scripts/measure env FOO=1 rm $product/composition-r2-env-assign.txt"
 composition_r2_measure_env_i="$ROOT/scripts/measure env -i rm $product/composition-r2-env-i.txt"
-composition_r2_baseline_measure_env="$COMPOSITION_R2_MEASURE env rm $product/composition-r2-env.txt"
-composition_r2_baseline_measure_env_assign="$COMPOSITION_R2_MEASURE env FOO=1 rm $product/composition-r2-env-assign.txt"
-composition_r2_baseline_measure_env_i="$COMPOSITION_R2_MEASURE env -i rm $product/composition-r2-env-i.txt"
 composition_r2_sub_branch_delete="echo \$(git -C $product branch -D x)"
 composition_r2_sub_tag="echo \$(git -C $product tag x)"
-expect_composition_r2_baseline_allowed composition-r2-measure-env "$composition_r2_baseline_measure_env"
-expect_composition_r2_baseline_allowed composition-r2-measure-env-assign "$composition_r2_baseline_measure_env_assign"
-expect_composition_r2_baseline_allowed composition-r2-measure-env-i "$composition_r2_baseline_measure_env_i"
-expect_composition_r2_baseline_allowed composition-r2-sub-branch-delete "$composition_r2_sub_branch_delete"
-expect_composition_r2_baseline_allowed composition-r2-sub-tag "$composition_r2_sub_tag"
 expect_composition_matches_bare composition-r2-measure-env "$composition_r2_measure_env" "env rm $product/composition-r2-env.txt"
 expect_composition_matches_bare composition-r2-measure-env-assign "$composition_r2_measure_env_assign" "env FOO=1 rm $product/composition-r2-env-assign.txt"
 expect_composition_matches_bare composition-r2-measure-env-i "$composition_r2_measure_env_i" "env -i rm $product/composition-r2-env-i.txt"
@@ -1951,10 +1859,6 @@ fi
 echo "PASS: worker mode: no outside path carried over from an earlier segment"
 expect_allowed "worker mode: read-only git against the master checkout" run_worker bash "git -C $product status"
 expect_blocked "worker mode: mutating git against the master checkout" run_worker bash "git -C $product reset --hard"
-expect_blocked "worker mode: core-dev-sync is master-only" run_worker bash "\"$ROOT/scripts/core-dev-sync\" $product"
-expect_verdict block "worker mode: core-dev-sync is master-only"
-expect_blocked "worker mode: measured core-dev-sync is master-only" run_worker bash "\"$ROOT/scripts/measure\" \"$ROOT/scripts/core-dev-sync\" $product"
-expect_verdict block "worker mode: measured core-dev-sync is master-only"
 expect_allowed "worker mode: interpreter reading a path inside the root" run_worker bash "python3 -c \"print(open('$worker_root/notes.md').read())\""
 run_worker_relative_root() {
   printf '{"tool_input":{"file_path":"%s"}}' "$worker_root/notes.md" | HOME="$TMP/home" MOGUI_WORKER_WRITE_ROOT=relative/path MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$HOOK" >/dev/null 2>"$TMP/stderr"

@@ -830,64 +830,6 @@ print(f"{display}\t{owner}/{repository}\t{validated_url}")
 PY
 }
 
-resolve_dispatch_worktree_path() {
-  local selector="$1" placement_raw worktree_raw terminal_path
-  placement_raw=$(orca terminal list --worktree "$selector" --limit 1 --json 2>/dev/null || true)
-  terminal_path=$(PLACEMENT_JSON="$placement_raw" python3 - <<'PY'
-import json
-import os
-
-try:
-    payload = json.loads(os.environ.get("PLACEMENT_JSON", ""))
-except json.JSONDecodeError:
-    payload = {}
-result = payload.get("result") if isinstance(payload, dict) else None
-terminals = result.get("terminals") if isinstance(result, dict) else None
-if isinstance(terminals, list):
-    for item in terminals:
-        if not isinstance(item, dict):
-            continue
-        path = str(item.get("worktreePath") or item.get("worktree_path") or "")
-        if path:
-            print(path)
-PY
-  )
-  if [ -n "$terminal_path" ]; then
-    printf '%s\n' "$terminal_path"
-    return 0
-  fi
-  worktree_raw=$(orca worktree list --json 2>/dev/null || true)
-  WORKTREE_JSON="$worktree_raw" python3 - "$selector" <<'PY'
-import json
-import os
-import sys
-
-selector = sys.argv[1]
-selected = selector[3:] if selector.startswith("id:") else selector
-try:
-    payload = json.loads(os.environ.get("WORKTREE_JSON", ""))
-except json.JSONDecodeError:
-    payload = {}
-result = payload.get("result") if isinstance(payload, dict) else None
-worktrees = result.get("worktrees") if isinstance(result, dict) else None
-if isinstance(worktrees, list):
-    for item in worktrees:
-        if not isinstance(item, dict):
-            continue
-        identity = item.get("identity")
-        candidates = {
-            str(item.get("id") or ""),
-            str(item.get("instanceId") or ""),
-            str(identity.get("key") or "") if isinstance(identity, dict) else "",
-        }
-        if selected in candidates:
-            path = str(item.get("path") or "")
-            if path:
-                print(path)
-                break
-PY
-}
-
 markdown_code_span() {
   python3 - "$1" <<'PY'
 import sys

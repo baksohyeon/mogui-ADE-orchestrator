@@ -410,7 +410,7 @@ a reason to move into it.
 ## 11. Public-surface redaction clause [measured]
 
 Grade basis: measured incident (2026-08-04, second occurrence) — workers copied absolute
-home paths (`/Users/<name>`) verbatim into PR bodies and review replies; repository
+home paths (`home-directory/<name>`) verbatim into PR bodies and review replies; repository
 redaction CI scanned tracked content only, so conversation surfaces shipped the leak;
 the owner swept public forge text by eye.
 

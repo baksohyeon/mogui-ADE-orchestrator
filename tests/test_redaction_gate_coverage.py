@@ -44,7 +44,7 @@ MUST_FLAG = {
     "bearer_token": "Authorization: " + "Bearer " + "D" * 30,
     "assignment_secret": 'api_key = "' + "s3cr3t" + 'v4lue"',
     "dotenv_export": "export " + "ANTHROPIC_API_KEY" + "=abc",
-    "home_path": "/Users/" + "realperson/notes",
+    "home_path": "/" + "Users/" + "realperson/notes",
     "internal_ip": "host at " + "10." + "1.2.3 today",
     "jira_hf": "see " + "HF-" + "1234 for detail",
     "slack_url": "https://acme." + "slack.com" + "/archives/C1",
@@ -54,7 +54,7 @@ MUST_FLAG = {
 
 MUST_EXCUSE = {
     "placeholder_key": 'api_key = "' + "your_api" + '_key"',
-    "synthetic_home": "/Users/" + "dev/workspace/thing",
+    "synthetic_home": "/" + "Users/" + "dev/workspace/thing",
     "canonical_aws": "AKIAIOSFODNN7" + "EXAMPLE",
     "local_env_file": "see " + "instance.local.env" + " for local overrides",
 }

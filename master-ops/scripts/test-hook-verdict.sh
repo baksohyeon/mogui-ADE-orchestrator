@@ -10,7 +10,9 @@ ROLE="$S/hooks/role-state-inject.sh"
 BARE_CD="$S/hooks/bash-bare-cd-warn.sh"
 POLL="$S/hooks/bash-poll-warn.sh"
 # This script is standalone, so it keeps its expected hook line local.
-EXPECTED_ROLE_OUTPUT="[role-state] Current Role: master | Role Lock: ENABLED | Execution rule: Proposal -> Approval -> Execution. Product-repo implementation goes to dispatched workers, never inline."
+CUSTOM_RULE='Execution rule: classify the action first.'
+EXPECTED_ROLE_OUTPUT="[role-state] Current Role: master | Role Lock: ENABLED | Rules: charter §3. Product-repo implementation goes to dispatched workers, never inline."
+EXPECTED_CONFIGURED_ROLE_OUTPUT="[role-state] Current Role: master | Role Lock: ENABLED | ${CUSTOM_RULE} Product-repo implementation goes to dispatched workers, never inline."
 F=0
 
 T="$(mktemp -d)"
@@ -44,7 +46,7 @@ PY
   chmod +x "$out"
 }
 
-# bash-output-trim-warn: pass/warn/skip
+# bash-output-trim-warn: pass/warn
 out=$(printf '{"tool_input":{"command":"git log | head -20"}}' | MOGUI_HOOK_FIRE_LOG="$LOG" bash "$TRIM" 2>&1)
 [ -z "$out" ] && ok "trim-warn pass path stays silent" || fail "trim-warn pass path printed: $out"
 assert_verdict pass "trim-warn pass path"
@@ -87,8 +89,11 @@ for grep_command in \
   assert_verdict pass "trim-warn grep bounded form: $grep_command"
 done
 out=$(printf 'not json' | MOGUI_HOOK_FIRE_LOG="$LOG" bash "$TRIM" 2>&1)
-[ -z "$out" ] && ok "trim-warn skip path stays silent" || fail "trim-warn skip path printed: $out"
-assert_verdict skip "trim-warn skip path"
+printf '%s' "$out" | grep -q '\[trim-warn\]' && ok "trim-warn malformed input warns" || fail "trim-warn malformed input missing warning"
+assert_verdict warn "trim-warn malformed input"
+out=$(printf '%s' '{"tool_input":{"command":"rg pattern"}}' | MOGUI_PYTHON=/nonexistent MOGUI_HOOK_FIRE_LOG="$LOG" bash "$TRIM" 2>&1)
+printf '%s' "$out" | grep -q 'MOGUI_PYTHON' && ok "trim-warn interpreter failure warns" || fail "trim-warn interpreter failure missing warning"
+assert_verdict warn "trim-warn interpreter failure"
 
 # orch-inbox-warn: pass/warn/skip using a fake orca.
 mkdir -p "$T/bin"
@@ -157,18 +162,18 @@ cat > "$T/role.pass.md" <<'EOF'
 Current Role: master
 Role Lock: ENABLED
 EOF
-printf '%s\n' 'Execution rule: Proposal -> Approval -> Execution.' >> "$T/role.pass.md"
+printf '%s\n' "$CUSTOM_RULE" >> "$T/role.pass.md"
 ROLE_STATE="$T/role.pass.md"
 build_role_mutant "$ROLE" "$ROLE_STATE" "$T/role.pass.sh"
 role_pass_output=$(MOGUI_HOOK_FIRE_LOG="$LOG" bash "$T/role.pass.sh" 2>&1)
 assert_verdict pass "role-state pass path"
-if [ "$role_pass_output" = "$EXPECTED_ROLE_OUTPUT" ]; then
-  ok "role-state pass path emits role state and charter pointer"
+if [ "$role_pass_output" = "$EXPECTED_CONFIGURED_ROLE_OUTPUT" ]; then
+  ok "role-state pass path emits the configured execution rule"
 else
   printf '%s\n' "$role_pass_output"
   fail "role-state pass path output changed"
 fi
-if printf '%s\n' "$role_pass_output" | grep -Fq 'Execution rule: Proposal -> Approval -> Execution.'; then
+if printf '%s\n' "$role_pass_output" | grep -Fq "$CUSTOM_RULE"; then
   ok "role-state pass path emits execution rule text"
 else
   fail "role-state pass path omitted execution rule text"
@@ -259,7 +264,7 @@ if [ ! -f "$T/trim.mut.sh" ] || cmp -s "$TRIM" "$T/trim.mut.sh"; then
   exit 1
 fi
 chmod +x "$T/trim.mut.sh"
-printf '{"tool_input":{"command":"git diff"}}' | MOGUI_HOOK_FIRE_LOG="$LOG" bash "$T/trim.mut.sh" >/dev/null 2>&1
+printf 'not json' | MOGUI_HOOK_FIRE_LOG="$LOG" bash "$T/trim.mut.sh" >/dev/null 2>&1
 assert_warn_expectation_fails() {
   expected="$1"; label="$2"
   got="$(last_verdict 2>/dev/null || true)"

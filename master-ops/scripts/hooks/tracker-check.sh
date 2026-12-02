@@ -89,13 +89,42 @@ HOOKS_DIR="${MOGUI_HOOKS_DIR:-$(cd "$(dirname "$0")" && pwd)}"
 # Seat settings live under the same root that passed the workspace-root gate.
 SEAT_ROOT="$WORKSPACE_ROOT_PATH"
 SETTINGS="${MOGUI_SETTINGS_FILE:-$SEAT_ROOT/.claude/settings.json}"
-if ! wired_blob=$("$PY" -c '
+wired_status=0
+wired_blob=$("$PY" -c '
 import json,sys
-try: d=json.load(open(sys.argv[1]))
-except Exception: sys.exit(0)
-print("\n".join(h.get("command","") for arr in (d.get("hooks") or {}).values() for m in arr for h in (m.get("hooks") or [])))' "$SETTINGS" 2>/dev/null); then
+try:
+    with open(sys.argv[1], encoding="utf-8") as stream:
+        data=json.load(stream)
+    hooks=data.get("hooks")
+    if hooks is None:
+        hooks={}
+    if not isinstance(hooks, dict):
+        raise ValueError("hooks must be an object")
+    commands=[]
+    for group in hooks.values():
+        if not isinstance(group, list):
+            raise ValueError("hook groups must be arrays")
+        for matcher in group:
+            if not isinstance(matcher, dict):
+                raise ValueError("hook matcher must be an object")
+            entries=matcher.get("hooks") or []
+            if not isinstance(entries, list):
+                raise ValueError("hook entries must be arrays")
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    raise ValueError("hook entry must be an object")
+                commands.append(str(entry.get("command", "")))
+    print("\n".join(commands))
+except Exception as exc:
+    print(f"settings wiring parse failed: {exc}", file=sys.stderr)
+    raise SystemExit(2)' "$SETTINGS" 2>/dev/null) || wired_status=$?
+if [ "$wired_status" -ne 0 ]; then
   VERDICT="warn"
-  echo "[protections] undecided: MOGUI_PYTHON ($PY) failed to execute; hook-wiring check skipped"
+  if [ "$wired_status" -eq 127 ]; then
+    echo "[protections] undecided: MOGUI_PYTHON ($PY) failed to execute; hook-wiring check skipped"
+  else
+    echo "[protections] undecided: settings wiring could not be parsed; hook-wiring check skipped"
+  fi
 else
   active=""; unwired=""
   for f in "$HOOKS_DIR"/*.sh; do

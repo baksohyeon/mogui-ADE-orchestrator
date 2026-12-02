@@ -25,13 +25,18 @@ wired_part=${out%%|*}; case "$wired_part" in *"b-warn"*) echo "  FAIL: unwired h
 printf '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"command":"bash /x/hooks/a-guard.sh"},{"command":"echo see-also-b-warn.sh-disabled"}]}]}}' > "$TMP/settings2.json"
 out2=$(env -u BEADS_DIR MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_SETTINGS_FILE="$TMP/settings2.json" MOGUI_HOOKS_DIR="$TMP/hooks" WORKSPACE_ROOT="$TMP" PATH="$TMP/bin:$PATH" bash "$T" 2>/dev/null | grep '^\[protections\]')
 case "${out2%%|*}" in *"b-warn"*) echo "  FAIL: mentioned-but-not-invoked hook counted as wired: '$out2'"; F=1;; *) echo "  ok:   mentioned-but-not-invoked hook stays NOT WIRED";; esac
+# Malformed settings are a warning with no partial hook inventory.
+printf '{"hooks":[]}' > "$TMP/invalid-settings.json"
+invalid_out=$(env -u BEADS_DIR MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_SETTINGS_FILE="$TMP/invalid-settings.json" MOGUI_HOOKS_DIR="$TMP/hooks" WORKSPACE_ROOT="$TMP" PATH="$TMP/bin:$PATH" bash "$T" 2>/dev/null)
+case "$invalid_out" in *"settings wiring could not be parsed"*) echo "  ok:   malformed settings produce a distinct warning";; *) echo "  FAIL: malformed settings warning missing: '$invalid_out'"; F=1;; esac
+case "$invalid_out" in *"NOT WIRED:"*) echo "  FAIL: malformed settings produced a partial hook inventory: '$invalid_out'"; F=1;; *) echo "  ok:   malformed settings suppress hook inventory";; esac
 # Failability: a copy of the hook that reads no settings must call the wired hook NOT WIRED.
 python3 - "$T" "$TMP/mutant.sh" <<'PY'
 from pathlib import Path
 import sys
 
 source = Path(sys.argv[1]).read_text(encoding="utf-8")
-needle = 'print("\\n".join(h.get("command","") for arr in (d.get("hooks") or {}).values() for m in arr for h in (m.get("hooks") or [])))'
+needle = 'print("\\n".join(commands))'
 if needle not in source:
     raise SystemExit("tracker wiring output anchor not found")
 Path(sys.argv[2]).write_text(source.replace(needle, 'print("")', 1), encoding="utf-8")

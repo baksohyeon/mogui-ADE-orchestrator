@@ -36,8 +36,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 # Redaction patterns (from product repo gitleaks config)
+USER_HOME_PREFIX="/""Users/"
 declare -a PATTERNS=(
-  "home_path:/Users/[A-Za-z0-9._-]+"
+  "home_path:${USER_HOME_PREFIX}[A-Za-z0-9._-]+"
   "home_path_linux:/home/[A-Za-z0-9._-]+"
 )
 

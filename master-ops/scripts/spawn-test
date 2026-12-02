@@ -22,9 +22,14 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # Workspace root: from ops worktree path (.../<ops-repo>/.orca/worktrees/.../..)
 # We need to go up to the workspace directory
 OPS_COMMON_ROOT=$(git rev-parse --git-common-dir 2>/dev/null)
-WORKSPACE_ROOT=$(cd "$(dirname "$OPS_COMMON_ROOT")/.." && pwd)
 ADE_REPO_NAME="mogui-ADE-orchestrator"
-ADE_REPO_PATH="$WORKSPACE_ROOT/$ADE_REPO_NAME"
+# The workspace root is owner-confirmed configuration. Git's common directory
+# only identifies this checkout and must not infer a sibling workspace root.
+WORKSPACE_ROOT="${SPAWN_TEST_WORKSPACE_ROOT:-${WORKSPACE_ROOT:-}}"
+ADE_REPO_PATH="${SPAWN_TEST_ADE_REPO_PATH:-}"
+if [ -z "$ADE_REPO_PATH" ] && [ -n "$WORKSPACE_ROOT" ]; then
+  ADE_REPO_PATH="$WORKSPACE_ROOT/$ADE_REPO_NAME"
+fi
 SKELETON_DIR="master"$'-'"ops"
 # Sandbox ops repository name — not the live install name; a disposable fixture.
 SANDBOX_OPS_NAME="sandbox-ops"
@@ -905,6 +910,8 @@ Environment variables:
   SPAWN_TEST_RUNTIMES              Space-separated list of runtimes to test (default: claude codex grok agy cursor)
   SPAWN_TEST_COORDINATOR_TERMINAL  Coordinator terminal handle (default: term_43169400-948d-48c7-a025-73c3db5daff2)
   SPAWN_TEST_AGENT_RESPONSE_TIMEOUT_SECONDS  Agent timeout in seconds (default: 120)
+  SPAWN_TEST_WORKSPACE_ROOT        Owner-confirmed workspace root (required)
+  SPAWN_TEST_ADE_REPO_PATH         Explicit ADE source path (optional)
 EOF
 }
 
@@ -934,6 +941,21 @@ main() {
 
   if ! orca status &> /dev/null; then
     error "orca status check failed"
+    return 1
+  fi
+
+  if [ -z "$WORKSPACE_ROOT" ]; then
+    error "SPAWN_TEST_WORKSPACE_ROOT must name an owner-confirmed workspace root"
+    return 1
+  fi
+
+  if [ ! -d "$WORKSPACE_ROOT" ]; then
+    error "configured workspace root not found at $WORKSPACE_ROOT"
+    return 1
+  fi
+
+  if [ -z "$ADE_REPO_PATH" ]; then
+    error "SPAWN_TEST_ADE_REPO_PATH or a configured workspace root must identify the ADE source"
     return 1
   fi
 

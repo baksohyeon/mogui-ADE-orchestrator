@@ -39,6 +39,7 @@ hook_event="${hook_event:-UserPromptSubmit}"
 
 trap 'log_fire "$hook_event"' EXIT
 
+RULE_PREFIX='Execution rule:'
 RS={{OPS_REPO}}/docs/runbooks/role-state.md
 if [ -r "$RS" ]; then
   role=$(grep -m1 '^Current Role:' "$RS")
@@ -46,10 +47,10 @@ if [ -r "$RS" ]; then
   role_value="${role#Current Role:}"
   lock_value="${lock#Role Lock:}"
   if [ -n "$role" ] && [ -n "$lock" ] && [ -n "$(printf '%s' "$role_value" | tr -d '[:space:]')" ] && [ -n "$(printf '%s' "$lock_value" | tr -d '[:space:]')" ]; then
-    rule=$(grep -m1 '^Execution rule:' "$RS")
-    rule_value="${rule#Execution rule:}"
+    rule=$(grep -m1 "^${RULE_PREFIX}" "$RS")
+    rule_value="${rule#"$RULE_PREFIX"}"
     if [ -z "$(printf '%s' "$rule_value" | tr -d '[:space:]')" ]; then
-      rule="Execution rule: Proposal -> Approval -> Execution."
+      rule="Rules: charter §3."
     fi
     echo "[role-state] ${role} | ${lock} | ${rule} Product-repo implementation goes to dispatched workers, never inline."
   else

@@ -32,7 +32,8 @@ trap log_fire EXIT
 
 INPUT=$(cat)
 if ! CMD=$(printf '%s' "$INPUT" | "$PY" -c "import json,sys; print(json.load(sys.stdin).get('tool_input',{}).get('command',''))" 2>/dev/null); then
-  VERDICT="skip"
+  VERDICT="warn"
+  echo "[trim-warn] MOGUI_PYTHON ($PY) failed to execute; trim check could not inspect this call" >&2
   exit 0
 fi
 case "$CMD" in

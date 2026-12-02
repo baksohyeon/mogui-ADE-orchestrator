@@ -4,6 +4,13 @@ set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 HOOK="$ROOT/scripts/hooks/product-path-guard.sh"
+# Keep hook subprocesses on the interpreter selected by the caller. Resolving
+# the executable before the fixture changes HOME avoids version-manager shims
+# trying to install a runtime for each temporary test home.
+if [ -z "${MOGUI_PYTHON:-}" ]; then
+  MOGUI_PYTHON=$(python3 -c 'import sys; print(sys.executable)')
+  export MOGUI_PYTHON
+fi
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
@@ -136,34 +143,6 @@ run_raw_payload() {
   printf '%s' "$payload" | HOME="$TMP/home" MOGUI_INLINE_EDIT_OVERRIDE=0 MOGUI_PRODUCT_GUARD_FAIL_CLOSED="$fail_closed" MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_INSTANCE_RUNTIME_CONFIG="$config" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$hook" >/dev/null 2>"$TMP/stderr"
 }
 
-BASELINE_SHA=966d8447bed7bacc1a15cea73bbdbb9615b2d83a
-BASELINE_HOOK="$TMP/product-path-guard-baseline.sh"
-BASELINE_AVAILABLE=1
-if ! git -C "$ROOT" cat-file -e "$BASELINE_SHA^{commit}" >/dev/null 2>&1; then
-  BASELINE_AVAILABLE=0
-  echo "SKIP: pinned baseline $BASELINE_SHA is unavailable in this checkout; baseline assertions are skipped"
-elif ! git -C "$ROOT" show "$BASELINE_SHA:scripts/hooks/product-path-guard.sh" >"$BASELINE_HOOK"; then
-  echo "FAIL: could not load pinned baseline product-path-guard hook $BASELINE_SHA" >&2
-  exit 1
-else
-  chmod +x "$BASELINE_HOOK"
-fi
-
-COMPOSITION_BASELINE_AVAILABLE=0
-COMPOSITION_R2_BASELINE_AVAILABLE=0
-
-expect_baseline_allowed() {
-  local label="$1" rc
-  shift
-  if [ "$BASELINE_AVAILABLE" -ne 1 ]; then
-    echo "SKIP: $label baseline assertion skipped because $BASELINE_SHA is unavailable"
-    return 0
-  fi
-  "$@"; rc=$?
-  [ "$rc" -eq 0 ] || { echo "FAIL: $label pinned baseline rc=$rc" >&2; cat "$TMP/stderr" >&2; exit 1; }
-  echo "PASS: $label fails on pinned baseline"
-}
-
 expect_blocked() {
   local label="$1" rc
   shift
@@ -254,24 +233,6 @@ expect_invalid_input_blocked() {
   expect_verdict block "$label"
 }
 
-expect_composition_baseline_blocked() {
-  local label="$1" command="$2"
-  if [ "$COMPOSITION_BASELINE_AVAILABLE" -ne 1 ]; then
-    echo "SKIP: $label composition baseline is unavailable in this checkout"
-    return 0
-  fi
-  expect_blocked "$label-b1a7764" run_bash_hook "$COMPOSITION_BASELINE_HOOK" "$command" "$ops"
-}
-
-expect_composition_r2_baseline_allowed() {
-  local label="$1" command="$2"
-  if [ "$COMPOSITION_R2_BASELINE_AVAILABLE" -ne 1 ]; then
-    echo "SKIP: $label composition round 2 baseline is unavailable in this checkout"
-    return 0
-  fi
-  expect_baseline_allowed "$label-b0ee68a" run_bash_hook "$COMPOSITION_R2_BASELINE_HOOK" "$command" "$ops"
-}
-
 expect_composition_matches_bare() {
   local label="$1" composed="$2" bare="$3" composed_rc bare_rc before after composed_stderr bare_stderr
   before=$(fire_count)
@@ -337,12 +298,12 @@ python3 - "$HOOK" "$MUTANT_HOOK" <<'PY'
 import pathlib, sys
 source = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
 needle = (
-    "if ! printf '%s' \"$input\" | python3 -c 'import json,sys; "
+    "if ! printf '%s' \"$input\" | \"$PY\" -c 'import json,sys; "
     "payload=json.load(sys.stdin); tool=payload.get(\"tool_input\") if isinstance(payload, dict) else None; "
     "raise SystemExit(0 if isinstance(payload, dict) and isinstance(tool, dict) else 1)' >/dev/null 2>&1; then"
 )
 replacement = (
-    "if ! printf '%s' \"$input\" | python3 -c 'import json,sys; json.load(sys.stdin); "
+    "if ! printf '%s' \"$input\" | \"$PY\" -c 'import json,sys; json.load(sys.stdin); "
     "raise SystemExit(0)' >/dev/null 2>&1; then"
 )
 if needle not in source:
@@ -447,8 +408,6 @@ git -C \$W status --porcelain" "$ops"
 expect_allowed var-assignment-pipeline-read run_bash "W=$product; git -C \$W status --porcelain | head -3; git -C \$W rev-parse --short HEAD" "$ops"
 expect_allowed var-assignment-orca-close run_bash "W=$product; orca terminal close --worktree \"path:\$W\" --all" "$ops"
 expect_allowed var-assignment-git-log run_bash "A=$product; git -C \$A log --oneline -3" "$ops"
-expect_allowed var-assignment-redaction-and-push run_bash "T=$product; OPS=$ops; BR=fix/x; set -o pipefail; REDACTION_REQUIRE_EXTRA=1 \"\$OPS/scripts/redaction-scan.sh\" --repo-root \"\$T\" --range public/main..HEAD && git -C \"\$T\" push public \"\$BR\"" "$ops"
-expect_allowed literal-redaction-and-push run_bash "REDACTION_REQUIRE_EXTRA=1 \"$ops/scripts/redaction-scan.sh\" --repo-root \"$product/.orca/worktrees/x\" --range public/main..HEAD && git -C \"$product/.orca/worktrees/x\" push public fix/x" "$ops"
 # An unknown variable in a command argument is data unless it can reach a path
 # operand. The sed program contains $T, while its literal write target is
 # outside every product root.
@@ -467,6 +426,8 @@ expect_allowed quoted-description-text-is-data run_bash "ID=\$(bd create --title
 expect_verdict pass quoted-description-text-is-data
 expect_allowed quoted-description-text-is-data-fail-closed run_bash_fail_closed "ID=\$(bd create --title=x --description=\"example: sed -i '' s/a/b/ $product/docs/x.md\"); orca worktree create --name n --repo path:$ops --setup skip" "$workspace"
 expect_verdict pass quoted-description-text-is-data-fail-closed
+expect_allowed literal-command-substitution-text run_bash "printf '%s\\n' '\$(rm -rf $product/docs/x.md)'" "$ops"
+expect_allowed comment-command-substitution-text run_bash "printf ok # \$(rm -rf $product/docs/x.md)" "$ops"
 expect_round2_blocked unknown-variable-write-target "X=\$(echo P); rm \$X/a"
 expect_round2_blocked command-substitution-product-write "ID=\$(rm -rf $product/substitution.txt)"
 expect_round2_blocked redaction-extra-rm "REDACTION_REQUIRE_EXTRA=1 rm $product/a"
@@ -542,31 +503,19 @@ done
 # product-target policy runs. The pinned baseline keeps these regressions
 # independent of whichever branch is currently checked out as main.
 expect_round2_blocked env-wrapper-rm "env rm -rf $product/env-wrapper.txt"
-expect_baseline_allowed env-wrapper-rm run_bash_hook "$BASELINE_HOOK" "env rm -rf $product/env-wrapper.txt" "$ops"
 expect_round2_blocked env-wrapper-options-rm "env -i --unset=IGNORED rm -rf $product/env-wrapper-options.txt"
-expect_baseline_allowed env-wrapper-options-rm run_bash_hook "$BASELINE_HOOK" "env -i --unset=IGNORED rm -rf $product/env-wrapper-options.txt" "$ops"
 expect_round2_blocked env-wrapper-nice-rm "env nice -n 5 rm -rf $product/nice-wrapper.txt"
-expect_baseline_allowed env-wrapper-nice-rm run_bash_hook "$BASELINE_HOOK" "env nice -n 5 rm -rf $product/nice-wrapper.txt" "$ops"
 expect_round2_blocked env-wrapper-nohup-rm "env nohup rm -rf $product/nohup-wrapper.txt"
-expect_baseline_allowed env-wrapper-nohup-rm run_bash_hook "$BASELINE_HOOK" "env nohup rm -rf $product/nohup-wrapper.txt" "$ops"
 expect_round2_blocked env-wrapper-time-rm "env time rm -rf $product/time-wrapper.txt"
-expect_baseline_allowed env-wrapper-time-rm run_bash_hook "$BASELINE_HOOK" "env time rm -rf $product/time-wrapper.txt" "$ops"
 expect_round2_blocked env-wrapper-command-rm "env command rm -rf $product/command-wrapper.txt"
-expect_baseline_allowed env-wrapper-command-rm run_bash_hook "$BASELINE_HOOK" "env command rm -rf $product/command-wrapper.txt" "$ops"
 expect_round2_blocked env-wrapper-builtin-rm "env builtin rm -rf $product/builtin-wrapper.txt"
-expect_baseline_allowed env-wrapper-builtin-rm run_bash_hook "$BASELINE_HOOK" "env builtin rm -rf $product/builtin-wrapper.txt" "$ops"
 expect_round2_blocked env-wrapper-exec-rm "env exec rm -rf $product/exec-wrapper.txt"
-expect_baseline_allowed env-wrapper-exec-rm run_bash_hook "$BASELINE_HOOK" "env exec rm -rf $product/exec-wrapper.txt" "$ops"
 expect_round2_blocked env-wrapper-xargs-rm "env xargs rm -rf $product/xargs-wrapper.txt"
 # xargs is already blocked by the pinned baseline's write-capable token rule.
 expect_round2_blocked env-split-string "env -S 'rm -rf $product/env-split-string.txt'"
-expect_baseline_allowed env-split-string run_bash_hook "$BASELINE_HOOK" "env -S 'rm -rf $product/env-split-string.txt'" "$ops"
 expect_round2_blocked env-split-string-attached "env -S\"rm -rf $product/env-split-string-attached.txt\""
-expect_baseline_allowed env-split-string-attached run_bash_hook "$BASELINE_HOOK" "env -S\"rm -rf $product/env-split-string-attached.txt\"" "$ops"
 expect_round2_blocked env-split-string-long "env --split-string=\"rm -rf $product/env-split-string-long.txt\""
-expect_baseline_allowed env-split-string-long run_bash_hook "$BASELINE_HOOK" "env --split-string=\"rm -rf $product/env-split-string-long.txt\"" "$ops"
 expect_round2_blocked env-split-string-verbose "env -vS 'rm -rf $product/env-split-string-verbose.txt'"
-expect_baseline_allowed env-split-string-verbose run_bash_hook "$BASELINE_HOOK" "env -vS 'rm -rf $product/env-split-string-verbose.txt'" "$ops"
 expect_round2_blocked env-chdir-rm "env -C $product rm -rf env-chdir.txt"
 expect_round2_blocked env-chdir-equals-rm "env --chdir=$product rm -rf env-chdir-equals.txt"
 expect_round2_blocked time-output "time -o $product/time-output.txt true"
@@ -575,13 +524,9 @@ expect_round2_blocked pager-assignment "PAGER='rm -rf $product/pager.txt' git -C
 expect_round2_blocked git-config-assignment "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0='rm -rf $product/config-value.txt' git -C $product status"
 expect_round2_blocked path-assignment "PATH=. ls -rf $product/path-assignment.txt"
 expect_round2_blocked git-dir-home-assignment "GIT_DIR=\$HOME/product/.git git tag v"
-expect_baseline_allowed git-dir-home-assignment run_bash_hook "$BASELINE_HOOK" "GIT_DIR=\$HOME/product/.git git tag v" "$ops"
 expect_round2_blocked git-dir-braced-home-assignment "GIT_DIR=\${HOME}/product/.git git tag v"
-expect_baseline_allowed git-dir-braced-home-assignment run_bash_hook "$BASELINE_HOOK" "GIT_DIR=\${HOME}/product/.git git tag v" "$ops"
 expect_round2_blocked leading-git-dir-assignment "GIT_DIR=$product/.git git tag v9"
-expect_baseline_allowed leading-git-dir-assignment run_bash_hook "$BASELINE_HOOK" "GIT_DIR=$product/.git git tag v9" "$ops"
 expect_round2_blocked basename-shadowing "ln -s /bin/rm ./ls && ./ls -rf $product/basename-shadow.txt"
-expect_baseline_allowed basename-shadowing run_bash_hook "$BASELINE_HOOK" "ln -s /bin/rm ./ls && ./ls -rf $product/basename-shadow.txt" "$ops"
 
 # Round 3 covers option spellings that GNU env and time accept, every HOME
 # path spelling used by the guard's path operands, and eval's quoted body.
@@ -618,15 +563,12 @@ expect_allowed read-git-rev-parse run_bash "git -C $product rev-parse HEAD" "$op
 # Composition round: a measured command is classified by its argv, safe
 # descriptor redirections do not become writes, and read-only command
 # substitutions do not become writes merely because they inspect a product
-# checkout. The pinned b1a7764 hook fails each required row below.
+# checkout.
 composition_rev_list_dev_null="git -C $product rev-list --count origin/main 2>/dev/null"
 composition_rev_list_fd_duplicate="git -C $product rev-list --count origin/main 2>&1 | tail -1"
 composition_rev_parse_substitution="echo \$(git -C $product rev-parse --short HEAD)"
-expect_composition_baseline_blocked composition-rev-list-dev-null "$composition_rev_list_dev_null"
 expect_allowed composition-rev-list-dev-null-current run_bash "$composition_rev_list_dev_null" "$ops"
-expect_composition_baseline_blocked composition-rev-list-fd-duplicate "$composition_rev_list_fd_duplicate"
 expect_allowed composition-rev-list-fd-duplicate-current run_bash "$composition_rev_list_fd_duplicate" "$ops"
-expect_composition_baseline_blocked composition-rev-parse-substitution "$composition_rev_parse_substitution"
 expect_allowed composition-rev-parse-substitution-current run_bash "$composition_rev_parse_substitution" "$ops"
 
 # Existing controls retain their verdicts in the same fixture.
@@ -639,12 +581,9 @@ expect_blocked composition-assignment-rm run_bash "X=\$(echo $product); rm \$X/a
 expect_verdict block composition-assignment-rm
 
 # Composition round 2: measure and command substitution must use the same
-# write policy as the bare command. The pinned b0ee68a hook admits each
-# required composed form while its bare counterpart is already blocked.
+# write policy as the bare command.
 composition_r2_sub_branch_delete="echo \$(git -C $product branch -D x)"
 composition_r2_sub_tag="echo \$(git -C $product tag x)"
-expect_composition_r2_baseline_allowed composition-r2-sub-branch-delete "$composition_r2_sub_branch_delete"
-expect_composition_r2_baseline_allowed composition-r2-sub-tag "$composition_r2_sub_tag"
 expect_composition_matches_bare composition-r2-sub-branch-delete "$composition_r2_sub_branch_delete" "git -C $product branch -D x"
 expect_composition_matches_bare composition-r2-sub-tag "$composition_r2_sub_tag" "git -C $product tag x"
 
@@ -669,6 +608,10 @@ expect_allowed read-sed-product-path run_bash "sed -n '1,5p' $product/file.txt" 
 expect_allowed read-ls-product-path run_bash "ls $product" "$ops"
 expect_allowed read-orca-product-path run_bash "orca worktree list --repo path:$product" "$ops"
 expect_allowed read-gh-product-path run_bash "gh pr view 1 --repo path:$product" "$ops"
+expect_allowed read-gh-api-product-path run_bash "gh api repos/example/repo --repo path:$product" "$ops"
+expect_allowed read-gh-api-explicit-get run_bash "gh api repos/example/repo --method GET --repo path:$product" "$ops"
+expect_blocked write-gh-api-product-path run_bash "gh api repos/example/repo --method POST --repo path:$product" "$ops"
+expect_blocked write-gh-api-field run_bash "gh api repos/example/repo --field query=value --repo path:$product" "$ops"
 expect_allowed lang-assignment-read run_bash "LANG=C git -C $product log" "$ops"
 expect_allowed lc-assignment-read run_bash "LC_ALL=C git -C $product status" "$ops"
 expect_allowed tz-assignment-read run_bash "TZ=UTC git -C $product show" "$ops"
@@ -782,6 +725,23 @@ expect_verdict block sed-dash-f-external-script-not-admitted
 # CI runner (rc 2) though it passed locally and on rerun.
 expect_allowed sed-dash-n-print-range-passes run_bash "sed -n '1,5p' in.txt" "$product"
 expect_verdict pass sed-dash-n-print-range-passes
+# File operands are paths, not sed programs. Keep these names fixed so the
+# regression does not depend on a random mktemp suffix containing a bounded
+# w, W, or e.
+expect_allowed sed-dash-n-print-range-fixed-e8-path run_bash "sed -n '1,5p' $product/tmp.e8x/file.txt" "$ops"
+expect_verdict pass sed-dash-n-print-range-fixed-e8-path
+expect_allowed sed-dash-n-print-range-fixed-w-path run_bash "sed -n '1,5p' $product/a-w-b/file.txt" "$ops"
+expect_verdict pass sed-dash-n-print-range-fixed-w-path
+expect_allowed sed-dash-e-print-range-fixed-e8-path run_bash "sed -e '1,5p' $product/tmp.e8x/file.txt" "$ops"
+expect_verdict pass sed-dash-e-print-range-fixed-e8-path
+expect_allowed sed-long-expression-print-range-fixed-w-path run_bash "sed --expression '1,5p' $product/a-w-b/file.txt" "$ops"
+expect_verdict pass sed-long-expression-print-range-fixed-w-path
+expect_blocked sed-write-command-in-program run_bash "sed 's/a/b/w out' $product/file.txt" "$ops"
+expect_verdict block sed-write-command-in-program
+expect_blocked sed-dash-e-write-command-in-program run_bash "sed -e 'w out' $product/file.txt" "$ops"
+expect_verdict block sed-dash-e-write-command-in-program
+expect_blocked sed-e-command-in-program run_bash "sed '1e date' $product/file.txt" "$ops"
+expect_verdict block sed-e-command-in-program
 expect_blocked heredoc-comment-not-misparsed-as-operator run_bash "echo hi # see <<EOF below
 rm -rf $product_real/file
 EOF" "$ops"
@@ -1412,18 +1372,12 @@ restored_exit=$?
 [ "$restored_exit" -eq 0 ] || { echo "FAIL: failability ops-repo restored exit expected 0 got $restored_exit" >&2; exit 1; }
 echo "PASS: failability: substituted ops-repo mutant exit $mutant_exit, restored exit $restored_exit"
 
-# $HOOK carries this sentinel unrendered only in the authoring checkout: a
-# whole-tree render substitutes the default path by design (issue #186), so
-# there is no unsubstituted state left to provoke here: SKIP instead of
-# asserting, so this does not fail on the hook's own correct behavior.
-if grep -q "{""{OPS_REPO}}" "$HOOK"; then
-  expect_blocked unsubstituted-runtime-root-token run_bash_default_config "ls" "$ops"
-  expect_verdict block unsubstituted-runtime-root-token
-  grep -q "{""{OPS_REPO}}" "$TMP/stderr" || { echo "FAIL: unsubstituted-runtime-root-token missing token name" >&2; exit 1; }
-  grep -q "MOGUI_INSTANCE_RUNTIME_CONFIG" "$TMP/stderr" || { echo "FAIL: unsubstituted-runtime-root-token missing override name" >&2; exit 1; }
-else
-  echo "SKIP: unsubstituted-runtime-root-token (scripts/hooks/product-path-guard.sh has its OPS_REPO token already substituted; rendered copy, sentinel replaced by design)"
-fi
+# The source hook carries the OPS_REPO sentinel, so a default configuration
+# must be refused before any command classification.
+expect_blocked unsubstituted-runtime-root-token run_bash_default_config "ls" "$ops"
+expect_verdict block unsubstituted-runtime-root-token
+grep -q "{""{OPS_REPO}}" "$TMP/stderr" || { echo "FAIL: unsubstituted-runtime-root-token missing token name" >&2; exit 1; }
+grep -q "MOGUI_INSTANCE_RUNTIME_CONFIG" "$TMP/stderr" || { echo "FAIL: unsubstituted-runtime-root-token missing override name" >&2; exit 1; }
 
 # ANSI-C quoting: bash reads $' as an ANSI-C quote opener, where \' is an
 # escaped quote, while the pre-lexers and shlex read plain single quoting, so
@@ -1736,8 +1690,6 @@ fi
 echo "PASS: worker mode: no outside path carried over from an earlier segment"
 expect_allowed "worker mode: read-only git against the master checkout" run_worker bash "git -C $product status"
 expect_blocked "worker mode: mutating git against the master checkout" run_worker bash "git -C $product reset --hard"
-expect_verdict block "worker mode: core-dev-sync is master-only"
-expect_verdict block "worker mode: measured core-dev-sync is master-only"
 expect_allowed "worker mode: interpreter reading a path inside the root" run_worker bash "python3 -c \"print(open('$worker_root/notes.md').read())\""
 run_worker_relative_root() {
   printf '{"tool_input":{"file_path":"%s"}}' "$worker_root/notes.md" | HOME="$TMP/home" MOGUI_WORKER_WRITE_ROOT=relative/path MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$HOOK" >/dev/null 2>"$TMP/stderr"

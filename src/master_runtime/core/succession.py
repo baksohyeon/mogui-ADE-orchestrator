@@ -87,6 +87,10 @@ class SessionInfo:
 # CLOSED_PARTIAL so a partial measurement cannot read as a full three-way close.
 DISAPPEARANCE_MEASURED = "measured"
 DISAPPEARANCE_STILL_PRESENT = "still_present"
+DISAPPEARANCE_PROBE_FAILED = "probe_failed"
+PROBE_PRESENT = "present"
+PROBE_ABSENT = "absent"
+PROBE_FAILED = "probe_failed"
 STATUS_CLOSED = "CLOSED"
 STATUS_CLOSED_PARTIAL = "CLOSED_PARTIAL"
 STATUS_REFUSED = "REFUSED"
@@ -130,8 +134,9 @@ class SpawnReport:
 
 
 OrcaRunner = Callable[[Sequence[str]], Tuple[int, str, str]]
-ProcessProbe = Callable[[int], bool]
-TtyProbe = Callable[[str], bool]
+ProbeResult = str
+ProcessProbe = Callable[[int], ProbeResult]
+TtyProbe = Callable[[str], ProbeResult]
 
 SPAWN_CREATE_ERROR = 20
 SPAWN_PARSE_ERROR = 21
@@ -482,10 +487,8 @@ def _measure_disappearances(
 
     if process_skip is not None:
         process = process_skip
-    elif process_probe(process_pid):  # type: ignore[arg-type]
-        process = DISAPPEARANCE_STILL_PRESENT
     else:
-        process = DISAPPEARANCE_MEASURED
+        process = _probe_result_to_disappearance(process_probe(process_pid))  # type: ignore[arg-type]
 
     # Whitespace-only or "/dev/"-only values normalize to an empty bare name.
     # Treat those as skipped, never as measured — an unusable target is not a
@@ -496,12 +499,20 @@ def _measure_disappearances(
         bare_tty = _tty_bare_name(str(target_tty))
         if not bare_tty:
             tty = "skipped:target-tty has no device name after normalization"
-        elif tty_probe(str(target_tty).strip()):
-            tty = DISAPPEARANCE_STILL_PRESENT
         else:
-            tty = DISAPPEARANCE_MEASURED
+            tty = _probe_result_to_disappearance(tty_probe(str(target_tty).strip()))
 
     return {"pane": pane, "process": process, "tty": tty}, process_pid
+
+
+def _probe_result_to_disappearance(result: object) -> str:
+    """Translate a probe result while accepting the legacy boolean shape."""
+
+    if result is True or result == PROBE_PRESENT:
+        return DISAPPEARANCE_STILL_PRESENT
+    if result is False or result == PROBE_ABSENT:
+        return DISAPPEARANCE_MEASURED
+    return DISAPPEARANCE_PROBE_FAILED
 
 
 def _retirement_outcome(
@@ -512,7 +523,7 @@ def _retirement_outcome(
     """Map per-check results to status / closed / reason.
 
     Vocabulary:
-    - REFUSED: any check is still_present, or pane was not measured.
+    - REFUSED: any check is still_present or probe_failed, or pane was not measured.
     - CLOSED: pane, process, and tty are all measured (full three-disappearance).
     - CLOSED_PARTIAL: pane measured, nothing still_present, but process and/or
       tty is skipped:* — partial measurement must not read as a full CLOSED.
@@ -537,6 +548,17 @@ def _retirement_outcome(
             STATUS_REFUSED,
             False,
             "target tty still present after close: {0}; {1}".format(target_tty, summary),
+        )
+    failed = [
+        "{0}={1}".format(key, value)
+        for key, value in disappearances.items()
+        if value == DISAPPEARANCE_PROBE_FAILED
+    ]
+    if failed:
+        return (
+            STATUS_REFUSED,
+            False,
+            "retirement probe failed ({0}); {1}".format(";".join(failed), summary),
         )
     if disappearances.get("pane") != DISAPPEARANCE_MEASURED:
         return STATUS_REFUSED, False, "pane disappearance not measured; " + summary
@@ -1384,7 +1406,7 @@ def _default_orca_runner(command: Sequence[str]) -> Tuple[int, str, str]:
 _PROBE_TIMEOUT_SEC = 5
 
 
-def _default_process_probe(pid: int) -> bool:
+def _default_process_probe(pid: int) -> ProbeResult:
     try:
         completed = subprocess.run(
             ("ps", "-p", str(pid), "-o", "pid="),
@@ -1396,8 +1418,14 @@ def _default_process_probe(pid: int) -> bool:
     except subprocess.TimeoutExpired:
         # Unmeasurable within budget: report presence so the outcome refuses
         # instead of claiming a disappearance the probe never observed.
-        return True
-    return completed.returncode == 0 and bool(completed.stdout.strip())
+        return PROBE_PRESENT
+    except OSError:
+        return PROBE_FAILED
+    if completed.returncode == 0 and completed.stdout.strip():
+        return PROBE_PRESENT
+    if completed.returncode == 1:
+        return PROBE_ABSENT
+    return PROBE_FAILED
 
 
 def _tty_bare_name(tty: str) -> str:
@@ -1407,8 +1435,8 @@ def _tty_bare_name(tty: str) -> str:
     return text
 
 
-def _default_tty_probe(tty: str) -> bool:
-    """Return True when a login/process chain still holds the tty.
+def _default_tty_probe(tty: str) -> ProbeResult:
+    """Return a classified result when a login/process chain holds the tty.
 
     Device nodes under /dev often persist after hangup on some hosts, so the
     decisive measurement is whether any process still lists the tty. Inject a
@@ -1418,7 +1446,7 @@ def _default_tty_probe(tty: str) -> bool:
 
     bare = _tty_bare_name(tty)
     if not bare:
-        return False
+        return PROBE_ABSENT
     try:
         completed = subprocess.run(
             ("ps", "-t", bare, "-o", "pid="),
@@ -1430,8 +1458,14 @@ def _default_tty_probe(tty: str) -> bool:
     except subprocess.TimeoutExpired:
         # Unmeasurable within budget: report presence so the outcome refuses
         # instead of claiming a disappearance the probe never observed.
-        return True
-    return completed.returncode == 0 and bool(completed.stdout.strip())
+        return PROBE_PRESENT
+    except OSError:
+        return PROBE_FAILED
+    if completed.returncode == 0 and completed.stdout.strip():
+        return PROBE_PRESENT
+    if completed.returncode == 1:
+        return PROBE_ABSENT
+    return PROBE_FAILED
 
 
 def _optional_int(value: object) -> Optional[int]:
@@ -1497,6 +1531,7 @@ def _require_boot_card_reference(kickoff_text: str) -> str:
 
 __all__ = (
     "DISAPPEARANCE_MEASURED",
+    "DISAPPEARANCE_PROBE_FAILED",
     "DISAPPEARANCE_STILL_PRESENT",
     "FrozenState",
     "RetirementReport",
@@ -1504,6 +1539,9 @@ __all__ = (
     "STATUS_CLOSED_PARTIAL",
     "STATUS_DRY_RUN",
     "STATUS_REFUSED",
+    "PROBE_ABSENT",
+    "PROBE_FAILED",
+    "PROBE_PRESENT",
     "SessionInfo",
     "SpawnReport",
     "SuccessionError",

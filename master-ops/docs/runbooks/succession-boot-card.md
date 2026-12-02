@@ -10,6 +10,7 @@ summary: defines clean succession, handshake evidence, and retirement steps
 - Normal operation is continue-and-compact. Promote accepted knowledge, active tracks, and open decisions into the issue tracker or Git so only disposable context is lost.
 - Succession is a clean-spawn procedure triggered by explicit user instruction. Automatic succession is not allowed.
 - After compaction or clear, first reload issue-tracker context and reconfirm active tracks.
+- The context monitor's 70-90% band is measured against the statusline bridge's `threshold_tokens` denominator, 967000 for the pinned 1M window after its 33K bridge reserve, so 70% is about 677K and 90% about 870K tokens; it is advisory for a succession proposal and has no token-count trigger. The band uses the monitor's configured `context_warning_threshold` and `context_critical_threshold` values when those thresholds are configured. The CI-safe check uses 30% remaining for warning and 10% remaining for critical in its fixture; the template does not configure those thresholds in an installed monitor, so the 1M pin alone does not set them.
 
 ## Clean Succession Procedure
 

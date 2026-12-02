@@ -69,6 +69,39 @@ The dry-run plan also shows the two merge-ready seed files when the install does
 
 4. **Owner confirmation**: show the dry-run plan in the owner's language. Require an explicit confirmation before any write. There is no silent apply and no flag that skips confirmation on any run. If the owner declines, stop and leave the report.
 
+### 2026-12-02 auto-compact window pin
+
+Include this host edit in the dry-run plan with path
+`{{WORKSPACE_ROOT}}/.claude/settings.json` and reason `pin the auto-compact
+window at 1M for the existing master`. After the owner confirms the dry-run,
+obtain the same separate host-edit approval used in `08-settings-and-skills.md`
+before changing this file. If that approval is declined, print the merge below,
+record the compact-window pin as pending, and leave the existing settings
+unchanged.
+
+After the owner confirms the host edit and before the upgraded master resumes,
+merge this entry into the existing master's `.claude/settings.json` `env`
+object, preserving unrelated entries. Create the `env` object when it is
+absent:
+
+```json
+"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1000000"
+```
+
+The context monitor reads the statusline bridge and switches its
+`threshold_tokens` denominator at once. Re-check every percentage threshold
+configured for the previous window after this change, because those thresholds
+now use the pinned 1M window. The succession monitor's 70-90% band therefore
+uses 967000 effective tokens: 70% is about 677K and 90% about 870K.
+`CLAUDE_CODE_AUTO_COMPACT_WINDOW` takes precedence over `/autocompact`, the
+`--autocompact` flag, and the `autoCompactWindow`
+setting; after removing this line, the `--autocompact` flag for that launch
+takes precedence, followed by the window saved by `/autocompact` in
+`modelSettings`, then `autoCompactWindow`, and finally `auto` when none is set.
+
+`docs/runbooks/succession-boot-card.md` is instance-owned and skipped by
+`template-apply`; the installed card text remains the installer's to edit.
+
 ### Registering an intentionally removed template path
 
 Register a path only when the installation removed that manifest path on

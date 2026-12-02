@@ -80,3 +80,125 @@ echo "$r5" | grep -Fq 'Orca release: R5' || { echo 'FAIL: R5 summary missing' >&
 echo "$r5" | grep -Fq 'INFO: Orca release check is unmeasurable' || { echo 'FAIL: R5 informational line missing' >&2; exit 1; }
 grep -Fq 'echo "$orca_line"' "$SELFCHECK_SOURCE" || { echo 'FAIL: existing Orca version line changed' >&2; exit 1; }
 echo 'ok   : harness self-check runs Orca release response with R2, R3 and R5 grading'
+
+# An id-requiring read-only show is a known measurement gap. The fake Orca
+# rejects each show unless its identifier flag is present, so removing the
+# release check's identifier map turns this case into a measured break.
+ID_CHECK_BASELINE="$TMP/id-check-baseline.json"
+ID_CHECK_CONTEXT="$TMP/id-check-context.json"
+ID_FAKE_ORCA="$TMP/id-check-orca"
+ID_CHECK_STATE="$TMP/id-check-state.json"
+cat > "$ID_CHECK_BASELINE" <<'EOF'
+{
+  "appVersion": "1.0.0",
+  "minimumAppVersion": "1.0.0",
+  "commandCount": 3,
+  "commandDigests": {
+    "orchestration dispatch-show": "baseline-dispatch",
+    "orchestration worker-show": "baseline-worker",
+    "terminal show": "baseline-terminal"
+  },
+  "watchedCommands": [
+    "orchestration dispatch-show",
+    "orchestration worker-show",
+    "terminal show"
+  ],
+  "acknowledgedNotices": []
+}
+EOF
+cat > "$ID_CHECK_CONTEXT" <<'EOF'
+{
+  "schemaVersion": 1,
+  "commandCount": 3,
+  "commands": [
+    {"command": "orchestration dispatch-show", "flags": ["--task"], "usage": ""},
+    {"command": "orchestration worker-show", "flags": ["--dispatch"], "usage": ""},
+    {"command": "terminal show", "flags": ["--terminal"], "usage": ""}
+  ]
+}
+EOF
+cat > "$ID_FAKE_ORCA" <<'EOF'
+#!/bin/bash
+set -u
+if [ "$*" = "status --json" ]; then
+  printf '%s\n' '{"result":{"runtime":{"appVersion":"1.0.1"}}}'
+  exit 0
+fi
+if [ "$*" = "agent-context --json" ]; then
+  cat "$ID_CHECK_CONTEXT"
+  exit 0
+fi
+if [ "${3:-}" = "--help" ]; then
+  case "$1 $2" in
+    "orchestration dispatch-show") printf '%s\n' '--task' ;;
+    "orchestration worker-show") printf '%s\n' '--dispatch' ;;
+    "terminal show") printf '%s\n' '--terminal' ;;
+    *) exit 1 ;;
+  esac
+  exit 0
+fi
+case "$1 $2" in
+  "orchestration dispatch-show")
+    [ "$*" = "orchestration dispatch-show --task fixture --json" ] || { echo 'task identifier required' >&2; exit 1; }
+    printf '%s\n' '{"ok":true,"result":{"status":"completed"}}'
+    ;;
+  "orchestration worker-show")
+    [ "$*" = "orchestration worker-show --dispatch fixture --json" ] || { echo 'dispatch identifier required' >&2; exit 1; }
+    printf '%s\n' '{"ok":true,"result":{"projection":{"stage":{"activity":"idle"}}}}'
+    ;;
+  "terminal show")
+    [ "$*" = "terminal show --terminal fixture --json" ] || { echo 'terminal identifier required' >&2; exit 1; }
+    printf '%s\n' '{"ok":true,"result":{"status":"open"}}'
+    ;;
+  *)
+    echo "unexpected fake Orca command: $*" >&2
+    exit 1
+    ;;
+esac
+EOF
+chmod +x "$ID_FAKE_ORCA"
+export ID_CHECK_CONTEXT
+ID_RELEASE_CHECK="${ID_RELEASE_CHECK:-$SCRIPT_DIR/orca-release-check}" \
+ID_CHECK_BASELINE="$ID_CHECK_BASELINE" \
+ID_CHECK_STATE="$ID_CHECK_STATE" \
+ID_FAKE_ORCA="$ID_FAKE_ORCA" \
+python3 - <<'PY'
+import json
+import importlib.util
+import os
+from pathlib import Path
+from importlib.machinery import SourceFileLoader
+
+release_check = Path(os.environ["ID_RELEASE_CHECK"])
+loader = SourceFileLoader("orca_release_check", str(release_check))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+if spec is None or spec.loader is None:
+    raise SystemExit("could not load orca-release-check")
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+baseline_path = Path(os.environ["ID_CHECK_BASELINE"])
+baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+commands = [
+    "orchestration dispatch-show",
+    "orchestration worker-show",
+    "terminal show",
+]
+result = module.run_check(os.environ["ID_FAKE_ORCA"], baseline, [], docs=None)
+if result["state"] != "R2":
+    raise SystemExit(f"expected R2, got {result['state']}: {result['reasons']}")
+for command in commands:
+    if result["commands"].get(command) != "unmeasured":
+        raise SystemExit(f"expected {command} to be unmeasured: {result['commands']}")
+    if result["commands"].get(command) == "broken":
+        raise SystemExit(f"{command} was reported broken")
+try:
+    module._refresh_baseline(Path(os.environ["ID_CHECK_STATE"]), baseline, result)
+except module.BaselineRefreshRefused as exc:
+    expected = "changed watched commands are unmeasured: " + ", ".join(commands)
+    if str(exc) != expected:
+        raise SystemExit(f"unexpected refresh refusal: {exc}")
+else:
+    raise SystemExit("baseline refresh unexpectedly succeeded")
+print("ok   : id-requiring show commands are unmeasured and block refresh")
+PY

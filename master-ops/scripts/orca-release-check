@@ -37,6 +37,14 @@ DEFAULT_STATE = Path.home() / ".mogui" / "orca-release-state.json"
 CHECKER_VERSION = "2"
 READ_ONLY_NAMES = {"status", "agent-context"}
 READ_ONLY_SUFFIXES = (" list", " show", " current")
+READ_ONLY_IDENTIFIER_FLAGS = {
+    "orchestration dispatch-show": "--task",
+    "orchestration worker-show": "--dispatch",
+    # Without --terminal, show answers no_active_terminal whenever no pane is
+    # focused. Callers always pass --terminal, so a bare smoke measures focus,
+    # not the command.
+    "terminal show": "--terminal",
+}
 DOC_URLS = (
     "https://orca.dev/changelog",
     "https://orca.dev/docs/cli/orchestration",
@@ -201,6 +209,14 @@ def _smoke_command(orca_bin: str | list[str], call: dict[str, Any], baseline: di
         return "broken", f"help is missing flags: {', '.join(sorted(missing_flags))}", fields
     if not _is_read_only(name, call):
         return "ok", "help flags present", fields
+
+    required_identifier = READ_ONLY_IDENTIFIER_FLAGS.get(name)
+    if required_identifier:
+        return (
+            "unmeasured",
+            f"read-only smoke requires {required_identifier}; no safe fixture identifier is configured",
+            fields,
+        )
 
     try:
         payload = _json_call(orca_bin, [*args, *smoke_args, "--json"])

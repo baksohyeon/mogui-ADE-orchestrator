@@ -88,6 +88,8 @@ ID_CHECK_BASELINE="$TMP/id-check-baseline.json"
 ID_CHECK_CONTEXT="$TMP/id-check-context.json"
 ID_FAKE_ORCA="$TMP/id-check-orca"
 ID_CHECK_STATE="$TMP/id-check-state.json"
+ID_CHECK_ROOT="$TMP/id-check-root"
+mkdir -p "$ID_CHECK_ROOT"
 cat > "$ID_CHECK_BASELINE" <<'EOF'
 {
   "appVersion": "1.0.0",
@@ -162,6 +164,7 @@ ID_RELEASE_CHECK="${ID_RELEASE_CHECK:-$SCRIPT_DIR/orca-release-check}" \
 ID_CHECK_BASELINE="$ID_CHECK_BASELINE" \
 ID_CHECK_STATE="$ID_CHECK_STATE" \
 ID_FAKE_ORCA="$ID_FAKE_ORCA" \
+ID_CHECK_ROOT="$ID_CHECK_ROOT" \
 python3 - <<'PY'
 import json
 import importlib.util
@@ -185,8 +188,8 @@ commands = [
     "terminal show",
 ]
 result = module.run_check(os.environ["ID_FAKE_ORCA"], baseline, [], docs=None)
-if result["state"] != "R2":
-    raise SystemExit(f"expected R2, got {result['state']}: {result['reasons']}")
+if result["state"] != "R5" or result["exit_code"] != 2:
+    raise SystemExit(f"expected R5 with exit 2, got {result['state']} and {result['exit_code']}: {result['reasons']}")
 for command in commands:
     if result["commands"].get(command) != "unmeasured":
         raise SystemExit(f"expected {command} to be unmeasured: {result['commands']}")
@@ -200,5 +203,33 @@ except module.BaselineRefreshRefused as exc:
         raise SystemExit(f"unexpected refresh refusal: {exc}")
 else:
     raise SystemExit("baseline refresh unexpectedly succeeded")
-print("ok   : id-requiring show commands are unmeasured and block refresh")
+
+os.environ["ORCA_BIN"] = os.environ["ID_FAKE_ORCA"]
+os.environ["ORCA_RELEASE_SKIP_DOCS"] = "1"
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+
+stdout = StringIO()
+stderr = StringIO()
+main_status = None
+with redirect_stdout(stdout), redirect_stderr(stderr):
+    main_status = module.main([
+        "--check",
+        "--refresh-baseline",
+        "--baseline", str(baseline_path),
+        "--state", os.environ["ID_CHECK_STATE"],
+        "--root", os.environ["ID_CHECK_ROOT"],
+    ])
+combined = stdout.getvalue() + stderr.getvalue()
+if main_status != 1:
+    raise SystemExit(f"expected refresh refusal exit 1, got {main_status}: {combined}")
+if "Orca release: R5 (3 changed, 0 broken)" not in combined:
+    raise SystemExit(f"R5 summary did not count unmeasured commands: {combined}")
+expected_refusal = "Refusing baseline refresh: changed watched commands are unmeasured: " + ", ".join(commands)
+if expected_refusal not in combined:
+    raise SystemExit(f"refresh refusal message missing: {combined}")
+state = json.loads(Path(os.environ["ID_CHECK_STATE"]).read_text(encoding="utf-8"))
+if state.get("state") != "R5":
+    raise SystemExit(f"persisted release state was not R5: {state}")
+print("ok   : id-requiring show commands record R5, count as changed, and block refresh")
 PY

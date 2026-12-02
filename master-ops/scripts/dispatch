@@ -441,7 +441,7 @@ PY
     if current_json=$("$orca_bin" status --json 2>/dev/null); then
       current=$(printf '%s' "$current_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("result", {}).get("runtime", {}).get("appVersion", ""))' 2>/dev/null) || current=""
     fi
-    if [ -n "$current" ] && [ "$current" = "$(printf '%s\n' "$cached" | sed -n '1p')" ] && [ "$(printf '%s\n' "$cached" | sed -n '3p')" = "2" ]; then
+    if [ -n "$current" ] && [ "$current" = "$(printf '%s\n' "$cached" | sed -n '1p')" ] && [ "$(printf '%s\n' "$cached" | sed -n '3p')" = "3" ]; then
       case "$(printf '%s\n' "$cached" | sed -n '2p')" in
         R0|R2)
           echo "Orca release: cached $(printf '%s\n' "$cached" | sed -n '2p') ($current)"

@@ -34,7 +34,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parents[1]
 DEFAULT_BASELINE = SCRIPT_DIR / "orca-surface-baseline.json"
 DEFAULT_STATE = Path.home() / ".mogui" / "orca-release-state.json"
-CHECKER_VERSION = "2"
+CHECKER_VERSION = "3"
 READ_ONLY_NAMES = {"status", "agent-context"}
 READ_ONLY_SUFFIXES = (" list", " show", " current")
 READ_ONLY_IDENTIFIER_FLAGS = {
@@ -715,6 +715,7 @@ def main(argv: list[str] | None = None) -> int:
     state_path = args.state.expanduser()
     lock_path = state_path.with_name(state_path.name + ".lock")
     with _locked(lock_path):
+        baseline: dict[str, Any] = {}
         try:
             baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
             if not isinstance(baseline, dict):

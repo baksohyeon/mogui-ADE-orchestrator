@@ -96,9 +96,12 @@ def test_gitleaks_downloads_retry_transient_release_failures():
         if "curl" in line and "gitleaks/gitleaks/releases/download/" in line
     ]
 
-    assert curl_lines, "no gitleaks release download curl lines found"
-    missing_retry = [line for line in curl_lines if "--retry-all-errors" not in line]
-    assert not missing_retry, f"gitleaks downloads missing --retry-all-errors: {missing_retry}"
+    assert len(curl_lines) == 4, (
+        f"expected four gitleaks release download curl lines, found {len(curl_lines)}"
+    )
+    for option in ("--retry 5", "--retry-all-errors", "--retry-delay 5"):
+        missing = [line for line in curl_lines if option not in line]
+        assert not missing, f"gitleaks downloads missing {option}: {missing}"
 
 
 def test_os_labeler_gates_on_the_bug_label():

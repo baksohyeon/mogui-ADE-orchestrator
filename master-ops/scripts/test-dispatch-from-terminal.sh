@@ -29,6 +29,12 @@ printf '# test contract\n' > "$contract"
 # the two orca argv shapes after the gate has allowed the run.
 cat > "$gate" <<'EOF'
 #!/bin/bash
+for arg in "$@"; do
+  if [ "$arg" = lock-path ]; then
+    printf '%s\n' "${MOGUI_STATE_DIR:?}/dispatch-ledger.lock"
+    exit 0
+  fi
+done
 printf '{"allow":true,"contract_sha":"abcdef0123456789","warnings":[]}\n'
 EOF
 chmod +x "$gate"

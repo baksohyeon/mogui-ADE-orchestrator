@@ -924,7 +924,7 @@ guard_worker_public_origin() {
   public_slug=$(git -C "$worktree_path" config --get mogui.publicSlug 2>/dev/null || true)
   public_slug_compare=$(printf '%s' "$public_slug" | tr '[:upper:]' '[:lower:]')
   [ -n "$public_slug_compare" ] || {
-    echo 'dispatch: refused: public template slug is unavailable' >&2
+    echo 'dispatch: refused: public template slug is unavailable; set it with: git config mogui.publicSlug <owner/repo>' >&2
     return 1
   }
   origin_push_urls=$(git -C "$worktree_path" remote get-url --push --all origin 2>/dev/null || true)
@@ -940,8 +940,7 @@ guard_worker_public_origin() {
         return 1
       fi
     fi
-    origin_slug_compare=$(printf '%s' "$origin_slug" | tr '[:upper:]' '[:lower:]')
-    if [ "$origin_slug_compare" = "$public_slug_compare" ]; then
+    if [ "$origin_slug" = "$public_slug_compare" ]; then
       echo 'dispatch: refused: worker origin is the public template; re-point origin to the private dev repository' >&2
       return 1
     fi

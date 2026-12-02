@@ -1157,7 +1157,12 @@ class DispatchGate:
                     message=f"dispatch_id={dispatch_id} has no timestamp",
                 )
             try:
-                record_fd = os.open(record_path, os.O_RDONLY | os.O_NONBLOCK)
+                record_flags = (
+                    os.O_RDONLY
+                    | getattr(os, "O_NONBLOCK", 0)
+                    | getattr(os, "O_BINARY", 0)
+                )
+                record_fd = os.open(record_path, record_flags)
             except OSError:
                 return GateDecision(
                     False,

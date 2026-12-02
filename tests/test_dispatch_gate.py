@@ -4165,8 +4165,8 @@ def test_measure_model_requires_the_quoted_line_to_be_in_the_record(
 
 
 @pytest.mark.skipif(
-    dispatch_gate.fcntl is None,
-    reason="ledger file locking is unavailable on this platform",
+    not hasattr(os, "O_NONBLOCK"),
+    reason="O_NONBLOCK is unavailable on this platform",
 )
 def test_measure_model_uses_a_nonblocking_bounded_session_record_read(
     tmp_path: Path,

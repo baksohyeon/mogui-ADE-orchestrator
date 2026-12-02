@@ -293,18 +293,25 @@ expect_invalid_input_blocked strict-json-string-input-block run_raw_payload '"st
 expect_invalid_input_blocked strict-json-null-input-block run_raw_payload "null" 1
 expect_invalid_input_blocked strict-tool-input-null-block run_raw_payload '{"tool_input": null}' 1
 
+missing_python_stderr=$(printf '%s' '{"tool_input":{"command":"ls"}}' | MOGUI_PYTHON=/nonexistent/interpreter MOGUI_INSTANCE_RUNTIME_CONFIG="$TMP/runtime.json" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$HOOK" 2>&1 >/dev/null || true)
+printf '%s' "$missing_python_stderr" | grep -q 'MOGUI_PYTHON could not start' || {
+  echo "FAIL: missing-python-startup did not identify the interpreter failure" >&2
+  exit 1
+}
+echo "PASS: missing-python-startup is distinct from invalid hook input"
+
 MUTANT_HOOK="$TMP/product-path-guard-mutant.sh"
 python3 - "$HOOK" "$MUTANT_HOOK" <<'PY'
 import pathlib, sys
 source = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
 needle = (
-    "if ! printf '%s' \"$input\" | \"$PY\" -c 'import json,sys; "
+    "validation_output=$(printf '%s' \"$input\" | \"$PY\" -c 'import json,sys; "
     "payload=json.load(sys.stdin); tool=payload.get(\"tool_input\") if isinstance(payload, dict) else None; "
-    "raise SystemExit(0 if isinstance(payload, dict) and isinstance(tool, dict) else 1)' >/dev/null 2>&1; then"
+    "raise SystemExit(0 if isinstance(payload, dict) and isinstance(tool, dict) else 1)' 2>&1)"
 )
 replacement = (
-    "if ! printf '%s' \"$input\" | \"$PY\" -c 'import json,sys; json.load(sys.stdin); "
-    "raise SystemExit(0)' >/dev/null 2>&1; then"
+    "validation_output=$(printf '%s' \"$input\" | \"$PY\" -c 'import json,sys; json.load(sys.stdin); "
+    "raise SystemExit(0)' 2>&1)"
 )
 if needle not in source:
     raise SystemExit("mutant patch anchor not found")
@@ -430,10 +437,13 @@ expect_allowed literal-command-substitution-text run_bash "printf '%s\\n' '\$(rm
 expect_allowed comment-command-substitution-text run_bash "printf ok # \$(rm -rf $product/docs/x.md)" "$ops"
 expect_round2_blocked unknown-variable-write-target "X=\$(echo P); rm \$X/a"
 expect_round2_blocked command-substitution-product-write "ID=\$(rm -rf $product/substitution.txt)"
+expect_round2_blocked command-substitution-output-write "touch \"\$(printf '%s' '$product/substitution.txt')\""
 expect_round2_blocked redaction-extra-rm "REDACTION_REQUIRE_EXTRA=1 rm $product/a"
 expect_round2_blocked var-assignment-rm "X=$product; rm \$X/a"
 expect_round2_blocked var-assignment-export-git-work-tree "X=$product; export GIT_WORK_TREE=\$X; git checkout ."
 expect_round2_blocked var-assignment-export-literal-git-work-tree "export GIT_WORK_TREE=$product; git checkout ."
+expect_allowed var-assignment-export-n-git-work-tree run_bash "export GIT_WORK_TREE=$product; export -n GIT_WORK_TREE; git -C $ops status" "$ops"
+expect_verdict pass var-assignment-export-n-git-work-tree
 expect_round2_blocked var-assignment-redirection "X=$product; echo hi > \$X/a"
 expect_round2_blocked var-assignment-group-taint "X=$product; (X=/tmp; rm \$X/a)"
 expect_round2_blocked var-assignment-brace-taint "X=$product; { X=/tmp; rm \$X/a; }"
@@ -610,6 +620,9 @@ expect_allowed read-orca-product-path run_bash "orca worktree list --repo path:$
 expect_allowed read-gh-product-path run_bash "gh pr view 1 --repo path:$product" "$ops"
 expect_allowed read-gh-api-product-path run_bash "gh api repos/example/repo --repo path:$product" "$ops"
 expect_allowed read-gh-api-explicit-get run_bash "gh api repos/example/repo --method GET --repo path:$product" "$ops"
+expect_blocked write-gh-api-attached-post run_bash "gh api repos/example/repo -XPOST --repo path:$product" "$ops"
+expect_blocked write-gh-api-attached-equals-post run_bash "gh api repos/example/repo -X=POST --repo path:$product" "$ops"
+expect_allowed read-gh-api-attached-head run_bash "gh api repos/example/repo -XHEAD --repo path:$product" "$ops"
 expect_blocked write-gh-api-product-path run_bash "gh api repos/example/repo --method POST --repo path:$product" "$ops"
 expect_blocked write-gh-api-field run_bash "gh api repos/example/repo --field query=value --repo path:$product" "$ops"
 expect_allowed lang-assignment-read run_bash "LANG=C git -C $product log" "$ops"
@@ -718,6 +731,14 @@ expect_blocked sed-dash-e-write-command-not-admitted run_bash "sed -e 'w $produc
 expect_verdict block sed-dash-e-write-command-not-admitted
 expect_blocked sed-dash-f-external-script-not-admitted run_bash "sed -f script.sed $product/in.txt" "$ops"
 expect_verdict block sed-dash-f-external-script-not-admitted
+expect_blocked sed-long-file-external-script-not-admitted run_bash "sed --file script.sed $product/in.txt" "$ops"
+expect_verdict block sed-long-file-external-script-not-admitted
+expect_blocked sed-grouped-file-external-script-not-admitted run_bash "sed -nf script.sed $product/in.txt" "$ops"
+expect_verdict block sed-grouped-file-external-script-not-admitted
+expect_blocked sed-line-length-write-command-not-admitted run_bash "sed -l 5 'w $product/out' $product/in.txt" "$ops"
+expect_verdict block sed-line-length-write-command-not-admitted
+expect_blocked sed-grouped-expression-write-command-not-admitted run_bash "sed -ne 'w $product/out' -e p $product/in.txt" "$ops"
+expect_verdict block sed-grouped-expression-write-command-not-admitted
 # A relative target with a matching working directory, not an absolute path under $product: the
 # scratch $product directory name is a random mktemp suffix, and the guard's sed/awk unsafe-command
 # check scans every non-flag operand (including a file path) for a bare w, W, or e letter between
@@ -1373,11 +1394,16 @@ restored_exit=$?
 echo "PASS: failability: substituted ops-repo mutant exit $mutant_exit, restored exit $restored_exit"
 
 # The source hook carries the OPS_REPO sentinel, so a default configuration
-# must be refused before any command classification.
-expect_blocked unsubstituted-runtime-root-token run_bash_default_config "ls" "$ops"
-expect_verdict block unsubstituted-runtime-root-token
-grep -q "{""{OPS_REPO}}" "$TMP/stderr" || { echo "FAIL: unsubstituted-runtime-root-token missing token name" >&2; exit 1; }
-grep -q "MOGUI_INSTANCE_RUNTIME_CONFIG" "$TMP/stderr" || { echo "FAIL: unsubstituted-runtime-root-token missing override name" >&2; exit 1; }
+# must be refused before any command classification. Rendered copies replace
+# this source-only sentinel, so the assertion is skipped there.
+if grep -q "{""{OPS_REPO}}" "$HOOK"; then
+  expect_blocked unsubstituted-runtime-root-token run_bash_default_config "ls" "$ops"
+  expect_verdict block unsubstituted-runtime-root-token
+  grep -q "{""{OPS_REPO}}" "$TMP/stderr" || { echo "FAIL: unsubstituted-runtime-root-token missing token name" >&2; exit 1; }
+  grep -q "MOGUI_INSTANCE_RUNTIME_CONFIG" "$TMP/stderr" || { echo "FAIL: unsubstituted-runtime-root-token missing override name" >&2; exit 1; }
+else
+  echo "SKIP: unsubstituted-runtime-root-token (OPS_REPO sentinel is substituted in this rendered hook)"
+fi
 
 # ANSI-C quoting: bash reads $' as an ANSI-C quote opener, where \' is an
 # escaped quote, while the pre-lexers and shlex read plain single quoting, so

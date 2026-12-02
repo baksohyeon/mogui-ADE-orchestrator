@@ -15,7 +15,10 @@ for candidate in "$SCRIPT_DIR/$SELFCHECK_NAME" "$ROOT/$SELFCHECK_RELATIVE" "$TEM
     break
   fi
 done
-[ -n "$SELFCHECK_SOURCE" ] || { echo "FAIL: could not find $SELFCHECK_NAME" >&2; exit 1; }
+if [ -z "$SELFCHECK_SOURCE" ]; then
+  echo "SKIP: $SELFCHECK_NAME not found (instance-owned, not part of a template-only checkout)"
+  exit 0
+fi
 TMP=$(mktemp -d)
 trap 'rm -rf "${TMP:?}"' EXIT
 OPS_DIR="$TMP/ops"

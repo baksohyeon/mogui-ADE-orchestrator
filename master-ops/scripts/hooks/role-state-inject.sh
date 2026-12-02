@@ -51,6 +51,8 @@ if [ -r "$RS" ]; then
     rule_value="${rule#"$RULE_PREFIX"}"
     if [ -z "$(printf '%s' "$rule_value" | tr -d '[:space:]')" ]; then
       rule="Rules: charter §3."
+    else
+      rule="Rules: charter §3. ${rule}"
     fi
     echo "[role-state] ${role} | ${lock} | ${rule} Product-repo implementation goes to dispatched workers, never inline."
   else

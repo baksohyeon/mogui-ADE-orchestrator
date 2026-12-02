@@ -117,7 +117,7 @@ try:
     print("\n".join(commands))
 except Exception as exc:
     print(f"settings wiring parse failed: {exc}", file=sys.stderr)
-    raise SystemExit(2)' "$SETTINGS" 2>/dev/null) || wired_status=$?
+    raise SystemExit(2)' "$SETTINGS") || wired_status=$?
 if [ "$wired_status" -ne 0 ]; then
   VERDICT="warn"
   if [ "$wired_status" -eq 127 ]; then

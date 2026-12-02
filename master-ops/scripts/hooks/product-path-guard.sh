@@ -187,7 +187,11 @@ blocked() {
 }
 
 input=$(cat)
-if ! printf '%s' "$input" | "$PY" -c 'import json,sys; payload=json.load(sys.stdin); tool=payload.get("tool_input") if isinstance(payload, dict) else None; raise SystemExit(0 if isinstance(payload, dict) and isinstance(tool, dict) else 1)' >/dev/null 2>&1; then
+validation_output=$(printf '%s' "$input" | "$PY" -c 'import json,sys; payload=json.load(sys.stdin); tool=payload.get("tool_input") if isinstance(payload, dict) else None; raise SystemExit(0 if isinstance(payload, dict) and isinstance(tool, dict) else 1)' 2>&1)
+validation_status=$?
+if [ "$validation_status" -eq 126 ] || [ "$validation_status" -eq 127 ]; then
+  blocked "MOGUI_PYTHON could not start: ${PY}" "" interpreter_startup
+elif [ "$validation_status" -ne 0 ]; then
   blocked "invalid hook input" ""
 fi
 if [ -n "$WORKER_ROOT" ]; then
@@ -1178,12 +1182,14 @@ def collect_non_option_operands(parts, start, options_with_values):
         index += 1
     return out
 def collect_sed_program_operands(parts):
-    # sed file operands are paths, not programs. Inspect every -e/--expression
-    # value when an expression option is present; otherwise only the first
-    # non-option operand is the program and later operands are input files.
+    # sed file operands are paths, not programs. Parse the options with their
+    # argument arity so every expression is inspected while input files stay
+    # outside the program scan. Unknown options are marked unparseable by the
+    # caller rather than guessed as either a program or a path.
     expressions=[]
     positional=[]
     saw_expression=False
+    unknown_option=False
     index=1
     while index < len(parts):
         token=parts[index]
@@ -1203,16 +1209,58 @@ def collect_sed_program_operands(parts):
             expressions.append(token.split("=", 1)[1])
             index += 1
             continue
-        if token.startswith("-e") and token != "-e" and not token.startswith("--"):
-            saw_expression=True
-            expressions.append(token[2:])
+        if token in {"--file", "-f", "--line-length", "-l"}:
+            if index + 1 >= len(parts):
+                unknown_option=True
+                index += 1
+            else:
+                index += 2
+            continue
+        if token.startswith("--file=") or token.startswith("--line-length="):
             index += 1
             continue
         if token.startswith("-") and token != "-":
+            short=token[1:]
+            short_index=0
+            option_consumed=False
+            while short_index < len(short):
+                flag=short[short_index]
+                if flag == "e":
+                    saw_expression=True
+                    expression=short[short_index + 1 :]
+                    if expression:
+                        expressions.append(expression)
+                    elif index + 1 < len(parts):
+                        expressions.append(parts[index + 1])
+                        index += 1
+                    else:
+                        unknown_option=True
+                    option_consumed=True
+                    break
+                if flag == "f":
+                    if short_index + 1 == len(short) and index + 1 >= len(parts):
+                        unknown_option=True
+                    option_consumed=True
+                    break
+                if flag == "l":
+                    if short_index + 1 == len(short):
+                        if index + 1 >= len(parts):
+                            unknown_option=True
+                        else:
+                            index += 1
+                    option_consumed=True
+                    break
+                if flag not in "nrsEibzud":
+                    unknown_option=True
+                    option_consumed=True
+                    break
+                short_index += 1
             index += 1
             continue
         positional.append(token)
         index += 1
+    if unknown_option:
+        return ["__UNPARSEABLE_SED_OPTION__"]
     return expressions if saw_expression else positional[:1]
 def has_install_directory_mode(option_tokens):
     install_value_short={"g", "m", "o", "S", "t"}
@@ -1413,15 +1461,29 @@ def nested_command_targets_root(text, base, unknown_variables):
     if current:
         nested_segments.append(current)
     write_args=WRITE_ARGUMENT_FLAGS | {"-i"}
+    nested_cwd=base
     for raw_parts in nested_segments:
         expanded_raw_parts=expand_variable_tokens(raw_parts, {})
         parts, leading_assignments, prefix_allowed=unwrap_command_prefix(expanded_raw_parts)
         if not parts:
             continue
         name=os.path.basename(parts[0])
+        if name == "cd":
+            cd_args=[token for token in parts[1:] if token != "--"]
+            if (
+                len(cd_args) != 1
+                or has_unknown_variable(cd_args[0], unknown_variables)
+                or "$(" in cd_args[0]
+                or "`" in cd_args[0]
+            ):
+                return True
+            if body_targets_root(cd_args[0], nested_cwd):
+                return True
+            nested_cwd=resolve(nested_cwd, cd_args[0])
+            continue
         if not prefix_allowed:
             for value in leading_assignments.values():
-                if "$(" not in value and "`" not in value and body_targets_root(value, base):
+                if "$(" not in value and "`" not in value and body_targets_root(value, nested_cwd):
                     return True
         data_indices=data_argument_indices(name, parts)
         path_values=[]
@@ -1437,7 +1499,7 @@ def nested_command_targets_root(text, base, unknown_variables):
             elif index not in data_indices and path_like(token) and name not in PLAIN_PATH_TARGET_EXEMPT:
                 path_values.append(token)
         if name == "git":
-            git_target=base
+            git_target=nested_cwd
             work_tree=None
             git_dir=None
             index=1
@@ -1555,13 +1617,16 @@ def nested_command_targets_root(text, base, unknown_variables):
             or any(redirection_is_writing(parts, index) for index in range(1, len(parts)))
             or any(token == "--output" or token.startswith("--output=") for token in parts)
         )
+        unresolved_destination=any("MOGUISUBSTITUTION" in value for value in path_values)
+        if unresolved_destination and write_shape:
+            return True
         root_reference=any(
-            has_unknown_variable(value, unknown_variables) or under(resolve(base, value))
+            has_unknown_variable(value, unknown_variables) or under(resolve(nested_cwd, value))
             for value in path_values
         )
         if root_reference and (write_shape or not nested_is_readonly):
             return True
-        if under(base) and (
+        if under(nested_cwd) and (
             write_shape
         ):
             return True
@@ -1648,7 +1713,7 @@ for raw_parts, segment_boundary, segment_depth, segment_after in segments:
     # assignment, while ordinary quoted argument text remains data.
     segment_text=" ".join(raw_parts)
     for marker, substitution_body in substitution_records:
-        if marker not in segment_text:
+        if not re.search(r"(?<![A-Za-z0-9_])" + re.escape(marker) + r"(?![A-Za-z0-9_])", segment_text):
             continue
         if nested_command_targets_root(substitution_body, current_cwd, unknown_variables):
             print("DENY\tcommand substitution\tcommand substitution reaches a product path")
@@ -1680,24 +1745,33 @@ for raw_parts, segment_boundary, segment_depth, segment_after in segments:
         for variable_name in assignment_names:
             shell_variables.pop(variable_name, None)
     if expanded_raw_parts and os.path.basename(expanded_raw_parts[0]) == "export":
+        unexport_mode = "-n" in expanded_raw_parts[1:]
         export_names=set(leading_assignments)
         for token in expanded_raw_parts[1:]:
+            if token == "-n":
+                continue
             match=ASSIGNMENT_RE.match(token)
             if match:
                 export_names.add(match.group(1))
             elif re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", token):
                 export_names.add(token)
-        exported_variables.update(export_names)
-        for variable_name in export_names:
-            if variable_name in shell_variables:
-                exported_assignments[variable_name]=shell_variables[variable_name]
-            elif variable_name in leading_assignments:
-                resolved_value=resolve_assignment_value(leading_assignments[variable_name], shell_variables)
-                if "$(" in resolved_value or "`" in resolved_value or "MOGUISUBSTITUTION" in resolved_value or VARIABLE_REF_RE.search(resolved_value):
-                    unknown_variables.add(variable_name)
-                    exported_assignments.pop(variable_name, None)
-                else:
-                    exported_assignments[variable_name]=resolved_value
+        if unexport_mode:
+            exported_variables.difference_update(export_names)
+            for variable_name in export_names:
+                exported_assignments.pop(variable_name, None)
+        else:
+            exported_variables.update(export_names)
+        if not unexport_mode:
+            for variable_name in export_names:
+                if variable_name in shell_variables:
+                    exported_assignments[variable_name]=shell_variables[variable_name]
+                elif variable_name in leading_assignments:
+                    resolved_value=resolve_assignment_value(leading_assignments[variable_name], shell_variables)
+                    if "$(" in resolved_value or "`" in resolved_value or "MOGUISUBSTITUTION" in resolved_value or VARIABLE_REF_RE.search(resolved_value):
+                        unknown_variables.add(variable_name)
+                        exported_assignments.pop(variable_name, None)
+                    else:
+                        exported_assignments[variable_name]=resolved_value
     if not parts:
         if top_level_assignment:
             for variable_name, variable_value in leading_assignments.items():
@@ -2067,6 +2141,7 @@ for raw_parts, segment_boundary, segment_depth, segment_after in segments:
                     write_targets.append(token)
         for value in write_targets:
             unknown_path_reference |= has_unknown_variable(value, unknown_variables)
+            unknown_path_reference |= "MOGUISUBSTITUTION" in value
             target_hits.append(resolve(current_cwd, value))
             write_hits.append(target_hits[-1])
         touches=under(target) or git_dir_touches or any(under(x) for x in target_hits)
@@ -2200,6 +2275,12 @@ for raw_parts, segment_boundary, segment_depth, segment_after in segments:
                     else:
                         gh_method=gh_args[gh_index + 1]
                         gh_index += 1
+                elif token.startswith("-X") and token != "-X":
+                    gh_method=token[2:]
+                    if gh_method.startswith("="):
+                        gh_method=gh_method[1:]
+                    if not gh_method:
+                        gh_method_is_valid=False
                 elif token.startswith("--method="):
                     gh_method=token.split("=", 1)[1]
                 elif token in gh_mutation_options or any(token.startswith(option + "=") for option in gh_mutation_options):
@@ -2239,12 +2320,19 @@ for raw_parts, segment_boundary, segment_depth, segment_after in segments:
                 token.startswith("-") and not token.startswith("--") and "i" in token[1:]
                 for token in parts[1:]
             )
-            has_external_script_file = any(token == "-f" or token.startswith("-f") for token in parts[1:])
+            has_external_script_file = any(
+                token in {"-f", "--file"}
+                or token.startswith(("-f", "--file="))
+                or (token.startswith("-") and not token.startswith("--") and "f" in token[1:])
+                for token in parts[1:]
+            )
             program_option_values = {"-v"} if name == "awk" else set()
             program_operands = collect_sed_program_operands(parts) if name == "sed" else collect_non_option_operands(parts, 1, program_option_values)
             if name == "sed":
                 has_unsafe_command = any(
-                    re.search(r"(^|[^A-Za-z])[wWe]($|[^A-Za-z])", operand) for operand in program_operands
+                    operand == "__UNPARSEABLE_SED_OPTION__"
+                    or re.search(r"(^|[^A-Za-z])[wWe]($|[^A-Za-z])", operand)
+                    for operand in program_operands
                 )
             else:
                 has_unsafe_command = any(

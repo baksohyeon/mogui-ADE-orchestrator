@@ -36,6 +36,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 # Redaction patterns (from product repo gitleaks config)
+# Split so the redaction scan does not flag this script's own pattern source.
 USER_HOME_PREFIX="/""Users/"
 declare -a PATTERNS=(
   "home_path:${USER_HOME_PREFIX}[A-Za-z0-9._-]+"

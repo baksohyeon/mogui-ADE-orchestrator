@@ -2523,12 +2523,12 @@ def test_contract_lint_warns_for_path_outside_known_roots(
 ) -> None:
     known_roots = tmp_path / "known-roots.json"
     known_roots.write_text(
-        json.dumps(["/workspace/example-product"]),
+        json.dumps(["/Users/dev/workspace/example-product"]),
         encoding="utf-8",
     )
     contract = _contract(
         tmp_path,
-        "Inspect /workspace/projects/mogui-ADE-orchestrator/src.",
+        "Inspect /Users/dev/projects/mogui-ADE-orchestrator/src.",
     )
     gate = _gate(tmp_path, now=1_000, known_roots_path=known_roots)
 
@@ -2545,12 +2545,12 @@ def test_contract_lint_accepts_paths_inside_known_roots(
 ) -> None:
     known_roots = tmp_path / "known-roots.json"
     known_roots.write_text(
-        json.dumps(["/workspace/example-product"]),
+        json.dumps(["/Users/dev/workspace/example-product"]),
         encoding="utf-8",
     )
     contract = _contract(
         tmp_path,
-        "Inspect /workspace/example-product/example-ops.",
+        "Inspect /Users/dev/workspace/example-product/example-ops.",
     )
     gate = _gate(tmp_path, now=1_000, known_roots_path=known_roots)
 
@@ -2566,7 +2566,7 @@ def test_contract_lint_skips_path_check_without_known_roots(
 ) -> None:
     contract = _contract(
         tmp_path,
-        "Inspect /workspace/projects/mogui-ADE-orchestrator/src.",
+        "Inspect /Users/dev/projects/mogui-ADE-orchestrator/src.",
     )
     gate = _gate(tmp_path, now=1_000, known_roots_path=tmp_path / "missing.json")
 
@@ -2582,7 +2582,7 @@ def test_contract_lint_warns_for_worktree_as_repo_root(
 ) -> None:
     contract = _contract(
         tmp_path,
-        "repo_root=/workspace/example-product/.orca/worktrees/unit-a",
+        "repo_root=/Users/dev/workspace/example-product/.orca/worktrees/unit-a",
     )
     gate = _gate(tmp_path, now=1_000)
 
@@ -2598,7 +2598,7 @@ def test_contract_lint_accepts_worktree_path_without_repo_root_context(
 ) -> None:
     contract = _contract(
         tmp_path,
-        "workspace=/workspace/example-product/.orca/worktrees/unit-a",
+        "workspace=/Users/dev/workspace/example-product/.orca/worktrees/unit-a",
     )
     gate = _gate(tmp_path, now=1_000)
 
@@ -5162,8 +5162,8 @@ def _dispatch_contract(tmp_path: Path, runtime: str) -> Path:
     payload = {
         "job_id": "u5-ticket-impl-mogui-20260723",
         "runtime": runtime,
-        "workspace": "/workspace/example-product",
-        "repo": "/workspace/projects/mogui-ADE-orchestrator",
+        "workspace": "/Users/dev/workspace/example-product",
+        "repo": "/Users/dev/projects/mogui-ADE-orchestrator",
         "objective": "Implement U5 dispatch gate ticket issuance",
         "scope": {
             "include": [

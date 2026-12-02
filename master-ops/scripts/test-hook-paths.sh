@@ -17,10 +17,10 @@ SETTINGS="$WORKSPACE_ROOT/.claude/settings.json"
 TRACKER="$OPS_ROOT/scripts/hooks/tracker-check.sh"
 RUNTIME_CONFIG="$TMP/instance-runtime.json"
 ROLE_STATE_FILE="$OPS_ROOT/docs/runbooks/role-state.md"
-LEGACY_RULE='Execution rule: classify the action first.'
+CONFIGURED_RULE='Execution rule: classify the action first.'
 # This script is standalone, so it keeps its expected hook line local.
 EXPECTED_ROLE_OUTPUT="[role-state] Current Role: master | Role Lock: ENABLED | Rules: charter §3. Product-repo implementation goes to dispatched workers, never inline."
-EXPECTED_CONFIGURED_ROLE_OUTPUT="[role-state] Current Role: master | Role Lock: ENABLED | ${LEGACY_RULE} Product-repo implementation goes to dispatched workers, never inline."
+EXPECTED_CONFIGURED_ROLE_OUTPUT="[role-state] Current Role: master | Role Lock: ENABLED | Rules: charter §3. ${CONFIGURED_RULE} Product-repo implementation goes to dispatched workers, never inline."
 
 ok() { echo "  ok:   $*"; }
 fail() { echo "  FAIL: $*"; return 1; }
@@ -233,7 +233,7 @@ else
   fail "role-state hook output did not match EXPECTED_ROLE_OUTPUT"
   exit 1
 fi
-printf '%s\n' "$LEGACY_RULE" >> "$ROLE_STATE_FILE"
+printf '%s\n' "$CONFIGURED_RULE" >> "$ROLE_STATE_FILE"
 configured_role_output=$(cd "$WORKTREE" && \
   MOGUI_HOOK_FIRE_LOG="$TMP/configured-role-fire.jsonl" \
   WORKSPACE_ROOT="$WORKSPACE_ROOT" \
@@ -245,7 +245,7 @@ else
   fail "role-state hook output did not include the configured execution rule"
   exit 1
 fi
-if printf '%s\n' "$configured_role_output" | grep -Fq "$LEGACY_RULE"; then
+if printf '%s\n' "$configured_role_output" | grep -Fq "$CONFIGURED_RULE"; then
   ok "role-state hook output includes the execution rule text"
 else
   fail "role-state hook output omitted the execution rule text"

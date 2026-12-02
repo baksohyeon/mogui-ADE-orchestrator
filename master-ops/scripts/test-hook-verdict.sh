@@ -11,8 +11,8 @@ BARE_CD="$S/hooks/bash-bare-cd-warn.sh"
 POLL="$S/hooks/bash-poll-warn.sh"
 # This script is standalone, so it keeps its expected hook line local.
 CUSTOM_RULE='Execution rule: classify the action first.'
-EXPECTED_ROLE_OUTPUT="[role-state] Current Role: master | Role Lock: ENABLED | Rules: charter §3. Product-repo implementation goes to dispatched workers, never inline."
-EXPECTED_CONFIGURED_ROLE_OUTPUT="[role-state] Current Role: master | Role Lock: ENABLED | ${CUSTOM_RULE} Product-repo implementation goes to dispatched workers, never inline."
+EXPECTED_ROLE_OUTPUT="[role-state] Current Role: master | Role Lock: ENABLED | Rules: charter §3. ${CUSTOM_RULE} Product-repo implementation goes to dispatched workers, never inline."
+EXPECTED_CONFIGURED_ROLE_OUTPUT="[role-state] Current Role: master | Role Lock: ENABLED | Rules: charter §3. ${CUSTOM_RULE} Product-repo implementation goes to dispatched workers, never inline."
 F=0
 
 T="$(mktemp -d)"

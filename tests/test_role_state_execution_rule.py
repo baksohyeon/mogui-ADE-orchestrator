@@ -35,12 +35,14 @@ def test_role_state_output(tmp_path: Path):
 
 
 @skip_windows_exec_surface
-def test_instance_execution_rule_does_not_change_output(tmp_path: Path):
+def test_instance_execution_rule_is_echoed(tmp_path: Path):
     out = _inject(
         tmp_path,
         "Current Role: Maintenance\nRole Lock: ENABLED\n"
         "Execution rule: classify the action first.\n",
     )
-    assert "Execution rule: classify the action first." in out
-    assert "G0" not in out
-    assert "Execution rule: classify the action first." in out
+    assert out == (
+        "[role-state] Current Role: Maintenance | Role Lock: ENABLED | "
+        "Rules: charter §3. Execution rule: classify the action first. "
+        "Product-repo implementation goes to dispatched workers, never inline.\n"
+    )

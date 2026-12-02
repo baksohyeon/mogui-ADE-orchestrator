@@ -188,7 +188,7 @@ def test_json_list_item_field_lost_with_same_help_is_r3(tmp_path: Path) -> None:
     assert "terminals[].handle" in result["smoke"]["terminal list"]["reason"]
 
 
-def test_dispatch_show_smoke_checks_unwrapped_status_field(tmp_path: Path) -> None:
+def test_dispatch_show_is_unmeasured_unconditionally(tmp_path: Path) -> None:
     data = _base_fixture()
     data["context"]["commands"].append(
         {"command": "orchestration dispatch-show", "flags": ["task", "json"]}
@@ -219,15 +219,54 @@ def test_dispatch_show_smoke_checks_unwrapped_status_field(tmp_path: Path) -> No
     finally:
         os.environ.pop("FAKE_ORCA_FIXTURE", None)
 
-    # This fixture names --task but supplies no task identifier. The changed
-    # watched command therefore has no safe smoke input and stays unmeasured,
-    # so the release state is R5 and the fixture's status payload is not
-    # treated as measured evidence.
+    # dispatch-show is listed in READ_ONLY_IDENTIFIER_FLAGS, so its smoke
+    # stays unmeasured before the JSON read for every argument set.
     assert result["state"] == "R5"
     assert result["exit_code"] == 2
     assert result["commands"]["orchestration dispatch-show"] == "unmeasured"
     assert result["smoke"]["orchestration dispatch-show"]["verdict"] == "unmeasured"
+    assert result["smoke"]["orchestration dispatch-show"]["reason"] == (
+        "read-only smoke requires --task; no safe fixture identifier is configured"
+    )
     assert result["smoke"]["orchestration dispatch-show"]["fields"] == ["status"]
+
+
+def test_smoke_reads_unwrapped_status_field_for_peek_command(tmp_path: Path) -> None:
+    data = _base_fixture()
+    data["context"]["commands"].append(
+        {"command": "orchestration status", "flags": ["peek", "json"]}
+    )
+    data["context"]["commandCount"] = 3
+    data["help"]["orchestration status"] = "Usage: status --peek --json"
+    data["json"]["orchestration status --peek"] = {
+        "ok": True,
+        "result": {"status": "dispatched"},
+    }
+    binary, fixture = _fixture(tmp_path, data)
+    baseline = _baseline()
+    baseline["watchedCommands"].append("orchestration status")
+    baseline["smoke"]["orchestration status"] = {"verdict": "ok", "fields": ["status"]}
+    os.environ["FAKE_ORCA_FIXTURE"] = str(fixture)
+    try:
+        result = _module().run_check(
+            str(binary),
+            baseline,
+            [
+                {
+                    "command": "orchestration status",
+                    "flags": ["--peek", "--json"],
+                    "fields": ["status"],
+                    "sites": ["dispatch:3"],
+                }
+            ],
+        )
+    finally:
+        os.environ.pop("FAKE_ORCA_FIXTURE", None)
+
+    assert result["state"] == "R2"
+    assert result["commands"]["orchestration status"] == "ok"
+    assert result["smoke"]["orchestration status"]["verdict"] == "ok"
+    assert result["smoke"]["orchestration status"]["fields"] == ["status"]
 
 
 def test_unreachable_orca_is_r5(tmp_path: Path) -> None:

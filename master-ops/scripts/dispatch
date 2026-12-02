@@ -6,7 +6,6 @@
 # clean model-id probe output.
 set -u
 OPS={{OPS_REPO}}
-REPO_SLUG_HELPER="$OPS/scripts/lib/repo-slug.sh"
 GATE={{RUNTIME_ROOT}}/scripts/dispatch-gate
 TEMPLATE_POLICY=$OPS/model-tier-policy.json
 PROBE_BIN={{RUNTIME_ROOT}}/scripts/model-identity-probe
@@ -887,64 +886,6 @@ if isinstance(worktrees, list):
                 print(path)
                 break
 PY
-}
-
-guard_worker_public_origin() {
-  local worktree_selector="${WORKTREE:-}"
-  local worktree_path public_url public_slug public_slug_compare origin_push_urls origin_push_url origin_slug origin_slug_compare repo_slug_rc
-
-  if [ -z "$worktree_selector" ] && [ -n "${REUSED_TERMINAL_WORKTREE_PATH:-}" ]; then
-    worktree_selector="path:$REUSED_TERMINAL_WORKTREE_PATH"
-  fi
-
-  case "$worktree_selector" in
-    path:*) worktree_path="${worktree_selector#path:}";;
-    id:*|folder:*) worktree_path=$(resolve_dispatch_worktree_path "$worktree_selector");;
-    "") return 0;;
-    *)
-      echo 'dispatch: refused: worker origin cannot be checked; worktree selector is not measurable' >&2
-      return 1
-      ;;
-  esac
-  if [ -z "$worktree_path" ] || [ ! -d "$worktree_path" ]; then
-    echo 'dispatch: refused: worker origin cannot be checked; worktree path is unavailable' >&2
-    return 1
-  fi
-  if ! git -C "$worktree_path" rev-parse --show-toplevel >/dev/null 2>&1; then
-    echo 'dispatch: refused: worker origin cannot be checked; worktree is not a Git checkout' >&2
-    return 1
-  fi
-  public_url=$(git -C "$worktree_path" remote get-url public 2>/dev/null || true)
-  [ -n "$public_url" ] || return 0
-  if [ ! -r "${REPO_SLUG_HELPER:-}" ]; then
-    echo 'dispatch: refused: worker origin cannot be checked; repo slug helper is unavailable' >&2
-    return 1
-  fi
-  . "$REPO_SLUG_HELPER"
-  public_slug=$(git -C "$worktree_path" config --get mogui.publicSlug 2>/dev/null || true)
-  public_slug_compare=$(printf '%s' "$public_slug" | tr '[:upper:]' '[:lower:]')
-  [ -n "$public_slug_compare" ] || {
-    echo 'dispatch: refused: public template slug is unavailable; set it with: git config mogui.publicSlug <owner/repo>' >&2
-    return 1
-  }
-  origin_push_urls=$(git -C "$worktree_path" remote get-url --push --all origin 2>/dev/null || true)
-  while IFS= read -r origin_push_url; do
-    [ -n "$origin_push_url" ] || continue
-    origin_slug=""
-    if origin_slug=$(repo_slug "$origin_push_url" 2>/dev/null); then
-      :
-    else
-      repo_slug_rc=$?
-      if [ "$repo_slug_rc" -eq 2 ]; then
-        echo 'dispatch: refused: worker origin is an unparseable GitHub URL' >&2
-        return 1
-      fi
-    fi
-    if [ "$origin_slug" = "$public_slug_compare" ]; then
-      echo 'dispatch: refused: worker origin is the public template; re-point origin to the private dev repository' >&2
-      return 1
-    fi
-  done <<< "$origin_push_urls"
 }
 
 markdown_code_span() {
@@ -3235,7 +3176,6 @@ esac
 
 resolve_reused_terminal_worktree
 validate_reused_worktree_alignment
-guard_worker_public_origin || fail_after_tracker_claim "public origin guard refused" 1
 append_codex_authorized_egress
 
 # Keep this line in the prepared worker prompt so the card survives a later

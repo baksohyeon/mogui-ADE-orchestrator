@@ -17,9 +17,10 @@ SETTINGS="$WORKSPACE_ROOT/.claude/settings.json"
 TRACKER="$OPS_ROOT/scripts/hooks/tracker-check.sh"
 RUNTIME_CONFIG="$TMP/instance-runtime.json"
 ROLE_STATE_FILE="$OPS_ROOT/docs/runbooks/role-state.md"
-LEGACY_RULE='Execution rule: Proposal -> Approval -> Execution.'
+CONFIGURED_RULE='Execution rule: classify the action first.'
 # This script is standalone, so it keeps its expected hook line local.
 EXPECTED_ROLE_OUTPUT="[role-state] Current Role: master | Role Lock: ENABLED | Rules: charter §3. Product-repo implementation goes to dispatched workers, never inline."
+EXPECTED_CONFIGURED_ROLE_OUTPUT="[role-state] Current Role: master | Role Lock: ENABLED | Rules: charter §3. ${CONFIGURED_RULE} Product-repo implementation goes to dispatched workers, never inline."
 
 ok() { echo "  ok:   $*"; }
 fail() { echo "  FAIL: $*"; return 1; }
@@ -232,20 +233,22 @@ else
   fail "role-state hook output did not match EXPECTED_ROLE_OUTPUT"
   exit 1
 fi
-printf '%s\n' "$LEGACY_RULE" >> "$ROLE_STATE_FILE"
+printf '%s\n' "$CONFIGURED_RULE" >> "$ROLE_STATE_FILE"
 configured_role_output=$(cd "$WORKTREE" && \
   MOGUI_HOOK_FIRE_LOG="$TMP/configured-role-fire.jsonl" \
   WORKSPACE_ROOT="$WORKSPACE_ROOT" \
   bash "$OPS_ROOT/scripts/hooks/role-state-inject.sh" </dev/null 2>&1)
-if [ "$configured_role_output" = "$EXPECTED_ROLE_OUTPUT" ]; then
-  ok "role-state hook output is unchanged when an instance execution rule is present"
+if [ "$configured_role_output" = "$EXPECTED_CONFIGURED_ROLE_OUTPUT" ]; then
+  ok "role-state hook output includes the configured execution rule"
 else
   printf '%s\n' "$configured_role_output"
-  fail "role-state hook output changed when an instance execution rule was present"
+  fail "role-state hook output did not include the configured execution rule"
   exit 1
 fi
-if printf '%s\n' "$configured_role_output" | grep -Eq 'G0|Proposal'; then
-  fail "role-state hook output contains execution rule text"
+if printf '%s\n' "$configured_role_output" | grep -Fq "$CONFIGURED_RULE"; then
+  ok "role-state hook output includes the execution rule text"
+else
+  fail "role-state hook output omitted the execution rule text"
   exit 1
 fi
 

@@ -55,10 +55,11 @@ run_check() {
 # Fixture paths are assembled at runtime so this file itself never carries a
 # literal home path the redaction gate would flag.
 GLOB_PATH="codex-accounts/*/home/sessions"
-USERS_LEAK="/Users/""realuser/notes"
+USER_HOME_PREFIX="/""Users/"
+USERS_LEAK="${USER_HOME_PREFIX}realuser/notes"
 HOME_LEAK="/home/""realuser/leak-here"
-REAL_THEN_GLOB="/Users/""realuser4/*/notes"
-COMMA_JOINED="codex-accounts/*/home/sessions,/Users/""realuser5"
+REAL_THEN_GLOB="${USER_HOME_PREFIX}realuser4/*/notes"
+COMMA_JOINED="codex-accounts/*/home/sessions,${USER_HOME_PREFIX}realuser5"
 
 # 1. A glob segment must not be flagged as a leak.
 body_with "Because $GLOB_PATH is a glob, not a leak." >"$T/glob.md"

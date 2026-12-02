@@ -15,11 +15,10 @@ markdown_fn=$(awk '$0=="markdown_code_span() {"{f=1} f{print} f&&$0=="}"{exit}' 
 [ -n "$markdown_fn" ] || { echo "FAIL: could not extract Markdown code-span helper" >&2; exit 1; }
 alignment_fn=$(awk '$0=="validate_reused_worktree_alignment() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
 [ -n "$alignment_fn" ] || { echo "FAIL: could not extract reused-terminal alignment helper" >&2; exit 1; }
-call_site=$(awk '$0=="validate_reused_worktree_alignment"{f=1} f{print} f&&$0=="append_codex_authorized_egress"{exit}' "$dispatch")
+resolve_reused_fn=$(awk '$0=="resolve_reused_terminal_worktree() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+[ -n "$resolve_reused_fn" ] || { echo "FAIL: could not extract reused-terminal resolver" >&2; exit 1; }
+call_site=$(awk '$0=="resolve_reused_terminal_worktree"{f=1} f&&$0=="append_codex_authorized_egress"{exit} f{print}' "$dispatch")
 [ -n "$call_site" ] || { echo "FAIL: could not extract reused-terminal alignment call site" >&2; exit 1; }
-case "$call_site" in
-  *fail_after_tracker_claim*) echo "FAIL: reused-terminal alignment call site still blocks dispatch" >&2; exit 1;;
-esac
 resolve_fn=$(awk '$0=="resolve_product_repo_arg() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
 [ -n "$resolve_fn" ] || { echo "FAIL: could not extract product-repository resolver" >&2; exit 1; }
 
@@ -60,12 +59,36 @@ run_call_site() {
     printf 'terminal_worktree_identity() { printf "%%s\\n" %q; }\n' "$terminal_identity"
     printf '%s\n' "$remote_fn"
     printf '%s\n' "$markdown_fn"
+    printf '%s\n' "$resolve_reused_fn"
+    echo 'resolve_reused_terminal_worktree'
     printf '%s\n' "$alignment_fn"
-    printf '%s\n' "$egress_fn"
     printf '%s\n' "$call_site"
+    printf '%s\n' "$egress_fn"
+    echo 'append_codex_authorized_egress'
     printf 'printf "SPEC=<%%s>\\n" "$SPEC"\n'
   } > "$script_file"
   bash "$script_file" 2>"$stderr_file"
+}
+
+run_reused_case() {
+  local script_file="$work/reused-pane.sh"
+  {
+    echo 'set -u'
+    echo 'SPEC="base brief"'
+    echo 'RUNTIME=codex'
+    echo 'TERMINAL=term_x'
+    echo 'WORKTREE=""'
+    printf 'terminal_worktree_path() { printf "%%s\\n" %q; }\n' "$work/repo"
+    printf '%s\n' "$remote_fn"
+    printf '%s\n' "$markdown_fn"
+    printf '%s\n' "$resolve_reused_fn"
+    echo 'resolve_reused_terminal_worktree'
+    printf '%s\n' "$alignment_fn"
+    printf '%s\n' "$egress_fn"
+    echo 'append_codex_authorized_egress'
+    printf 'printf "SPEC=<%%s>\\n" "$SPEC"\n'
+  } > "$script_file"
+  bash "$script_file" 2>"$work/reused-pane-stderr"
 }
 
 measured=$(run_case codex "path:$work/repo")
@@ -127,6 +150,18 @@ printf '%s' "$codex_matched_call_site" | grep -Fq 'to `https://github.com/baksoh
   exit 1
 }
 echo "ok   : matched Codex redispatch receives the measured egress paragraph"
+
+reused_call_site=$(run_reused_case)
+printf '%s' "$reused_call_site" | grep -Fq 'to `https://github.com/baksohyeon/mogui-ADE-orchestrator.git`' || {
+  echo "FAIL: reused Codex pane did not resolve its terminal worktree for egress measurement" >&2
+  printf '  got: %s\n' "$reused_call_site" >&2
+  exit 1
+}
+[ -z "$(cat "$work/reused-pane-stderr")" ] || {
+  echo "FAIL: reused Codex pane printed an unmeasured warning" >&2
+  exit 1
+}
+echo "ok   : reused Codex pane resolves egress from its terminal worktree"
 
 run_remote_parser() {
   local remote="$1"

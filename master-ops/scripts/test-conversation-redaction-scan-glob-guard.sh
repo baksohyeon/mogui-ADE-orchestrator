@@ -23,7 +23,7 @@ build_harness() {
   local src="$1" out="$2"
   {
     printf '#!/usr/bin/env bash\nset -euo pipefail\n'
-    printf 'declare -a PATTERNS=(\n  "home_path:/Users/[A-Za-z0-9._-]+"\n  "home_path_linux:/home/[A-Za-z0-9._-]+"\n)\n'
+    printf 'USER_HOME_PREFIX="/""Users/"\ndeclare -a PATTERNS=(\n  "home_path:${USER_HOME_PREFIX}[A-Za-z0-9._-]+"\n  "home_path_linux:/home/[A-Za-z0-9._-]+"\n)\n'
     sed -n '/^scan_text()/,/^}/p' "$src"
     printf 'scan_text "$@"\n'
   } >"$out"
@@ -38,9 +38,10 @@ run() { "$HARNESS" surf 1 auth loc "$1"; }
 # Fixture paths are assembled at runtime so this file itself never carries a
 # literal home path the redaction gate would flag.
 GLOB_PATH="codex-accounts/*/home/sessions"
-REAL_THEN_GLOB="/Users/""realuser6/*/notes"
-COMMA_JOINED="codex-accounts/*/home/sessions,/Users/""realuser7"
-PLAIN_LEAK="/Users/""realuser8/notes"
+USER_HOME_PREFIX="/""Users/"
+REAL_THEN_GLOB="${USER_HOME_PREFIX}realuser6/*/notes"
+COMMA_JOINED="codex-accounts/*/home/sessions,${USER_HOME_PREFIX}realuser7"
+PLAIN_LEAK="${USER_HOME_PREFIX}realuser8/notes"
 NO_MATCH="just some ordinary line with no leak in it"
 
 out="$(run "$GLOB_PATH")"; rc=$?

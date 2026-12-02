@@ -189,7 +189,7 @@ scripts/master-succeed retire \
   --execute
 ```
 
-Each disappearance is reported separately under `disappearances`. `pane` is `measured` or `still_present` only. `process` and `tty` may also be `skipped:<why>` when the caller did not supply a usable target. Full `CLOSED` requires all three `measured` and none `still_present`. When process or tty was skipped, status is `CLOSED_PARTIAL` so a skip cannot read as a full pass. A survivor is a refusal. Without `--execute` the command dry-runs.
+Each disappearance is reported separately under `disappearances`. `pane` is `measured` or `still_present` only. `process` and `tty` may also be `skipped:<why>` when the caller did not supply a usable target, or `probe_failed` when the probe could not classify the target. Full `CLOSED` requires all three `measured` and none `still_present` or `probe_failed`. When process or tty was skipped, status is `CLOSED_PARTIAL` so a skip cannot read as a full pass; `probe_failed` refuses the retire. A survivor is a refusal. Without `--execute` the command dry-runs.
 
 Sweep the predecessor's scratchpad before CLOSED. It dies with the session and is often the only place uncommitted work had to live. Copy the tree somewhere durable that is not a git repository, then diff each file against the trunk branch and record the verdict — including when salvage value is zero.
 

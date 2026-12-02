@@ -806,14 +806,14 @@ def test_retire_blank_target_tty_is_skipped_not_measured() -> None:
         assert probe_calls == [], blank_tty
 
 
-def test_default_process_probe_timeout_is_fail_closed() -> None:
-    """A timeout-shaped kill failure is still present and refuses closure."""
+def test_default_process_probe_timeout_is_probe_failed() -> None:
+    """A timeout-shaped kill failure is an unmeasured probe failure."""
 
     def raise_timeout(*_args, **_kwargs):
         raise TimeoutError("process probe timed out")
 
     with patch("master_runtime.core.succession.os.kill", side_effect=raise_timeout):
-        assert _default_process_probe(4242) == PROBE_PRESENT
+        assert _default_process_probe(4242) == PROBE_FAILED
 
 
 def test_default_tty_probe_timeout_is_fail_closed() -> None:

@@ -9,7 +9,7 @@ import shlex
 import subprocess
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Callable, Mapping, Optional, Sequence, Tuple
+from typing import Callable, Mapping, Optional, Sequence, Tuple, Union
 
 from master_runtime.core.bootstrap import RoleState
 from master_runtime.core.instance_runtime_config import (
@@ -134,7 +134,7 @@ class SpawnReport:
 
 
 OrcaRunner = Callable[[Sequence[str]], Tuple[int, str, str]]
-ProbeResult = str
+ProbeResult = Union[str, bool]
 ProcessProbe = Callable[[int], ProbeResult]
 TtyProbe = Callable[[str], ProbeResult]
 
@@ -1414,10 +1414,6 @@ def _default_process_probe(pid: int) -> ProbeResult:
     except ProcessLookupError:
         return PROBE_ABSENT
     except PermissionError:
-        return PROBE_PRESENT
-    except (subprocess.TimeoutExpired, TimeoutError):
-        # Unmeasurable within budget: report presence so the outcome refuses
-        # instead of claiming a disappearance the probe never observed.
         return PROBE_PRESENT
     except (TypeError, ValueError, OverflowError, OSError):
         return PROBE_FAILED

@@ -59,11 +59,20 @@ to merge the `code-review-graph` entry, confirm `enabledMcpjsonServers` names it
 absolute path when it is not itself a `{{REPO_LIST}}` member) that is not already a path in
 `~/.code-review-graph/registry.json`, the same registry file `harness-selfcheck.md` reads directly.
 
+3. **Dry-run apply (always first)**: print the exact file list and the reason for each path. No write yet. Pass the same eight measured `--placeholder` values as step 5; a dry run that omits them prints the missing-placeholder report and exits 2 by design, since a planned file still carries each unsupplied token.
+
+The dry-run plan also shows the two merge-ready seed files when the install does not have them. Their plan reason says they are created only when absent; an existing file is reported as instance-owned and remains untouched.
+
+```console
+"{{RUNTIME_ROOT}}/master-ops/scripts/template-apply" --ops "{{OPS_REPO}}" --template "{{RUNTIME_ROOT}}/master-ops" --placeholder WORKSPACE_NAME="{{WORKSPACE_NAME}}" --placeholder WORKSPACE_ROOT="{{WORKSPACE_ROOT}}" --placeholder OPS_REPO="{{OPS_REPO}}" --placeholder MONITOR_NS="{{MONITOR_NS}}" --placeholder MODEL_ID="{{MODEL_ID}}" --placeholder REPO_LIST="{{REPO_LIST}}" --placeholder RUNTIME_ROOT="{{RUNTIME_ROOT}}" --placeholder TEMPLATE_VERSION="{{TEMPLATE_VERSION}}"
+```
+
 ### 2026-12-02 auto-compact window pin
 
 After the owner confirms the dry-run and before the upgraded master resumes,
 merge this entry into the existing master's `.claude/settings.json` `env`
-object, preserving unrelated entries:
+object, preserving unrelated entries. Create the `env` object when it is
+absent:
 
 ```json
 "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1000000"
@@ -72,15 +81,9 @@ object, preserving unrelated entries:
 The context monitor reads the statusline bridge and switches its
 `threshold_tokens` denominator at once. Re-check every percentage threshold
 configured for the previous window after this change, because those thresholds
-now use the pinned 1M window.
-
-3. **Dry-run apply (always first)**: print the exact file list and the reason for each path. No write yet. Pass the same eight measured `--placeholder` values as step 5; a dry run that omits them prints the missing-placeholder report and exits 2 by design, since a planned file still carries each unsupplied token.
-
-The dry-run plan also shows the two merge-ready seed files when the install does not have them. Their plan reason says they are created only when absent; an existing file is reported as instance-owned and remains untouched.
-
-```console
-"{{RUNTIME_ROOT}}/master-ops/scripts/template-apply" --ops "{{OPS_REPO}}" --template "{{RUNTIME_ROOT}}/master-ops" --placeholder WORKSPACE_NAME="{{WORKSPACE_NAME}}" --placeholder WORKSPACE_ROOT="{{WORKSPACE_ROOT}}" --placeholder OPS_REPO="{{OPS_REPO}}" --placeholder MONITOR_NS="{{MONITOR_NS}}" --placeholder MODEL_ID="{{MODEL_ID}}" --placeholder REPO_LIST="{{REPO_LIST}}" --placeholder RUNTIME_ROOT="{{RUNTIME_ROOT}}" --placeholder TEMPLATE_VERSION="{{TEMPLATE_VERSION}}"
-```
+now use the pinned 1M window. `CLAUDE_CODE_AUTO_COMPACT_WINDOW` takes precedence
+over `/autocompact`, the `--autocompact` flag, and the `autoCompactWindow`
+setting; removing the line returns the session to the `auto` default.
 
 4. **Owner confirmation**: show the dry-run plan in the owner's language. Require an explicit confirmation before any write. There is no silent apply and no flag that skips confirmation on any run. If the owner declines, stop and leave the report.
 

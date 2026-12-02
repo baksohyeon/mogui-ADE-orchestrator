@@ -2,10 +2,8 @@
 # Assert the GSD context monitor boundaries for a pinned 1M window.
 set -u
 
-hook="${GSD_CONTEXT_MONITOR_HOOK:-}"
-if [ -z "$hook" ] && [ -n "${HOME:-}" ] && [ -f "$HOME/.claude/hooks/gsd-context-monitor.js" ]; then
-  hook="$HOME/.claude/hooks/gsd-context-monitor.js"
-fi
+home_hook="${HOME:-}/.claude/hooks/gsd-context-monitor.js"
+hook="${GSD_CONTEXT_MONITOR_HOOK:-$home_hook}"
 
 if [ -z "$hook" ] || [ ! -f "$hook" ]; then
   echo "SKIP: GSD context monitor hook not found"
@@ -19,26 +17,28 @@ fi
 WINDOW_TOKENS=967000
 WARNING_REMAINING=30
 CRITICAL_REMAINING=10
+cleanup() {
+  rm -rf -- "${scratch:?}"
+}
 scratch="$(mktemp -d)"
+trap cleanup EXIT
 fixture="$scratch/project"
 mkdir -p "$fixture/.planning"
 printf '{"hooks":{"context_warning_threshold":%d,"context_critical_threshold":%d}}\n' \
   "$WARNING_REMAINING" "$CRITICAL_REMAINING" > "$fixture/.planning/config.json"
-cleanup() {
-  rm -rf "$scratch"
-}
-trap cleanup EXIT
+tmp_dir="$(node -e 'process.stdout.write(require("os").tmpdir())')"
 
 run_monitor() {
-  local used="$1" sid metrics warned remaining now out rc
+  local used="$1" sid stem metrics warned remaining now out rc
   if ! [[ "$used" =~ ^[0-9]+$ ]]; then
     echo "FAIL: used token count must be an integer" >&2
     return 1
   fi
 
   sid="00000000-test-4000-8000-$(printf '%012d' "$$")-$used"
-  metrics="$(node -e 'process.stdout.write(require("os").tmpdir())')/claude-ctx-$sid.json"
-  warned="$(node -e 'process.stdout.write(require("os").tmpdir())')/claude-ctx-$sid-warned.json"
+  stem="claude-ctx-$sid"
+  metrics="$tmp_dir/$stem.json"
+  warned="$tmp_dir/$stem-warned.json"
   remaining=$((100 - (used * 100 + WINDOW_TOKENS / 2) / WINDOW_TOKENS))
   now="$(date +%s)"
   printf '{"session_id":"%s","remaining_percentage":%d,"used_pct":%d,"used_tokens":%d,"threshold_tokens":%d,"timestamp":%d}\n' \

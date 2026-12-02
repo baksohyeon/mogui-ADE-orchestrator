@@ -282,7 +282,7 @@ def gap4_fallback_accepts_only_bd_key_shape():
     }
 
 
-def gap5_migrate_requires_explicit_git_memory_dir():
+def gap5_migrate_requires_explicit_memory_dir():
     root = work_root / "gap5"
     root.mkdir(parents=True)
     host = root / "host"
@@ -304,8 +304,9 @@ def gap5_migrate_requires_explicit_git_memory_dir():
         command_env(state),
         cwd=root,
     )
-    assert result.returncode == 2, result.stdout + result.stderr
-    assert not (outside / ".curate").exists()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (outside / "note.md").is_file()
+    assert (outside / ".curate").is_dir()
 
 
 def gap6_curate_ignore_hint():
@@ -324,7 +325,7 @@ case("gap1_windows_ready_file_handshake", gap1_windows_ready_file_handshake)
 case("gap2_fault_hooks_require_marker", gap2_fault_hooks_require_marker)
 case("gap3_migration_reconciles_ownership_on_rerun", gap3_migration_reconciles_ownership_on_rerun)
 case("gap4_fallback_accepts_only_bd_key_shape", gap4_fallback_accepts_only_bd_key_shape)
-case("gap5_migrate_requires_explicit_git_memory_dir", gap5_migrate_requires_explicit_git_memory_dir)
+case("gap5_migrate_requires_explicit_memory_dir", gap5_migrate_requires_explicit_memory_dir)
 case("gap6_curate_ignore_hint", gap6_curate_ignore_hint)
 
 if failed:

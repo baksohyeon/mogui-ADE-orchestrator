@@ -30,6 +30,10 @@ def run_curate(
     env["BD_BIN"] = str(bd_bin or FAKE_BD)
     if extra_env:
         env.update(extra_env)
+    if env.get("MEMORY_CURATE_TESTING") == "1":
+        marker = tmp_path / "memory-curate-test.marker"
+        marker.write_text("pytest memory-curate test\n", encoding="utf-8")
+        env["MEMORY_CURATE_TEST_MARKER"] = str(marker)
     return subprocess.run(
         [*CURATE_COMMAND, *args],
         cwd=ROOT,

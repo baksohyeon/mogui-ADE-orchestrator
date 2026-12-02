@@ -108,10 +108,13 @@ def test_concurrent_apply_one_proceeds(tmp_path: Path):
     state = tmp_path / "bd-state.json"
     env = os.environ.copy()
     ready = tmp_path / "curation-ready"
+    marker = tmp_path / "memory-curate-test.marker"
+    marker.write_text("pytest memory-curate test\n", encoding="utf-8")
     env.update({
         "FAKE_BD_STATE": str(state),
         "BD_BIN": str(FAKE_BD),
         "MEMORY_CURATE_TESTING": "1",
+        "MEMORY_CURATE_TEST_MARKER": str(marker),
         "MEMORY_CURATE_HOLD": "0.8",
         "MEMORY_CURATE_READY_FILE": str(ready),
     })
@@ -142,7 +145,10 @@ def test_interrupt_between_bd_and_index_converges(tmp_path: Path):
     memory.mkdir()
     body(memory, "one", tier="L0")
     env = os.environ.copy()
+    marker = tmp_path / "memory-curate-test.marker"
+    marker.write_text("pytest memory-curate test\n", encoding="utf-8")
     env.update({"MEMORY_CURATE_TESTING": "1", "MEMORY_CURATE_FAIL_AFTER_BD": "1"})
+    env["MEMORY_CURATE_TEST_MARKER"] = str(marker)
     state = tmp_path / "bd-state.json"
     state.write_text(json.dumps({"memories": {}, "kv": {}, "audit": {}}), encoding="utf-8")
     env.update({"FAKE_BD_STATE": str(state), "BD_BIN": str(FAKE_BD)})

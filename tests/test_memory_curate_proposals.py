@@ -10,9 +10,19 @@ def read_state(tmp_path: Path) -> dict:
     return json.loads((tmp_path / "bd-state.json").read_text(encoding="utf-8"))
 
 
-def state_with(tmp_path: Path, memories: dict[str, str], audit: dict | None = None) -> None:
+def state_with(
+    tmp_path: Path,
+    memories: dict[str, str],
+    audit: dict | None = None,
+    owned: list[str] | None = None,
+) -> None:
     (tmp_path / "bd-state.json").write_text(
-        json.dumps({"memories": memories, "kv": {}, "audit": audit or {}}), encoding="utf-8"
+        json.dumps({
+            "memories": memories,
+            "kv": {"memory-curator.keys": json.dumps(owned)} if owned is not None else {},
+            "audit": audit or {},
+        }),
+        encoding="utf-8",
     )
 
 
@@ -35,7 +45,11 @@ def test_report_demote_proposals_when_over_budget(tmp_path: Path):
     for index in range(16):
         name = f"item-{index:02d}"
         body(memory, name, tier="L0" if index % 2 else "L1")
-    state_with(tmp_path, {f"item-{index:02d}": "[L0] value" for index in range(16)})
+    state_with(
+        tmp_path,
+        {f"item-{index:02d}": "[L0] value" for index in range(16)},
+        owned=[f"item-{index:02d}" for index in range(16)],
+    )
     report = tmp_path / "report.md"
     result = run_curate(tmp_path, "--report", str(report), "--memory-dir", str(memory))
     assert result.returncode == 0
@@ -63,7 +77,11 @@ def test_apply_proposal_requires_answer(tmp_path: Path):
         name = f"item-{index:02d}"
         body(memory, name, tier="L0")
     body(memory, "one", tier="L0")
-    state_with(tmp_path, {f"item-{index:02d}": "[L0] A short rule." for index in range(15)} | {"one": "[L0] A short rule."})
+    state_with(
+        tmp_path,
+        {f"item-{index:02d}": "[L0] A short rule." for index in range(15)} | {"one": "[L0] A short rule."},
+        owned=[*(f"item-{index:02d}" for index in range(15)), "one"],
+    )
     report = tmp_path / "report.md"
     assert run_curate(tmp_path, "--report", str(report), "--memory-dir", str(memory)).returncode == 0
     assert (memory / ".curate/proposals/demote-one.patch").is_file()
@@ -214,7 +232,7 @@ def test_report_uses_configured_memory_cap(tmp_path: Path):
     (tmp_path / "bd-state.json").write_text(
         json.dumps({
             "memories": {"item-00": "[L0] first", "item-01": "[L0] second"},
-            "kv": {},
+            "kv": {"memory-curator.keys": json.dumps(["item-00", "item-01"])},
             "audit": {},
             "config": {"prime.max-memories": "1", "prime.max-memory-chars": "12000"},
         }),

@@ -1184,7 +1184,8 @@ def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = Fals
             )
         planned.append(body)
     memories = bd.memories()
-    used.update(memories)
+    memory_keys = set(memories)
+    adoptable_paths: dict[str, Path] = {}
     for key, value in sorted(memories.items()):
         migrated_from = f"bd:{key}"
         if key in existing_owned or migrated_from in existing_sources:
@@ -1192,13 +1193,18 @@ def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = Fals
             continue
         name = _unique_name(_safe_name(key), "-bd", used)
         base_name = _safe_name(key)
+        if base_name.endswith("-bd") and base_name[:-3] in memory_keys:
+            used.add(base_name)
+            name = _unique_name(base_name, "-bd", used)
         if name != base_name:
-            print(f"migration preserve: {key} kept as {name}; unowned Beads key preserved")
+            print(f"migration collision: {key} kept as {name}; unowned Beads key preserved")
         used.add(name)
         tier = "L0" if value.startswith("[L0") else "L1"
         content = re.sub(r"^\[L[01]\]\s*", "", value)
         body = _migrated_body(memory_dir / f"{name}.md", name, content, migrated_from, tier)
         planned.append(body)
+        if name == base_name:
+            adoptable_paths[key] = body.path
     for body in planned:
         print(f"would create memory/{body.path.name} from {body.migrated_from}")
     print(f"migration plan: {len(planned)} bodies ({len(all_host_paths)} host files, {len(memories)} bd keys)")
@@ -1209,6 +1215,7 @@ def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = Fals
         memory_dir.mkdir(parents=True, exist_ok=True)
         fresh_bodies = load_bodies(memory_dir)
         fresh_sources = {body.migrated_from for body in fresh_bodies if body.migrated_from}
+        written_paths: set[Path] = set()
         for body in planned:
             if body.migrated_from in fresh_sources:
                 print(f"migration skip: {body.migrated_from} already imported")
@@ -1217,50 +1224,27 @@ def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = Fals
                 print(f"migration skip: memory/{body.path.name} already exists")
                 continue
             _atomic_write(body.path, render_body(body))
+            written_paths.add(body.path.resolve())
         fresh_bodies = load_bodies(memory_dir)
         memories = bd.memories()
-        adopted = {
-            body.name
-            for body in fresh_bodies
-            if body.migrated_from
-            and not body.parse_error
-            and (body.name in current_owned or body.name not in memories)
-        }
+        planned_sources = {body.migrated_from for body in planned}
+        current_owned.update(
+            key
+            for key, path in adoptable_paths.items()
+            if path.resolve() in written_paths
+        )
         for body in fresh_bodies:
-            if body.migrated_from and body.name in memories and body.name not in current_owned:
+            if (
+                body.migrated_from
+                and body.migrated_from.startswith("host:")
+                and body.migrated_from not in planned_sources
+                and not body.parse_error
+            ):
+                current_owned.add(body.name)
+            elif body.migrated_from and body.name in memories and body.name not in current_owned:
                 print(f"migration preserve: body {body.path.name} remains unclaimed; existing Beads key {body.name} is preserved")
-        current_owned.update(adopted)
         bd.kv_set(OWNERSHIP_KEY, json.dumps(sorted(current_owned), separators=(",", ":")))
     return planned
-
-
-def _migration_worktree_root(memory_dir: Path) -> Path:
-    """Return the Git worktree containing an explicit migration directory."""
-    target = memory_dir.resolve()
-    probe = target
-    while not probe.exists() and probe != probe.parent:
-        probe = probe.parent
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(probe), "rev-parse", "--show-toplevel"],
-            text=True,
-            encoding="utf-8",
-            capture_output=True,
-            check=False,
-        )
-    except OSError as exc:
-        raise MeasureError(f"--migrate requires a Git work tree: {exc}") from exc
-    if result.returncode != 0 or not result.stdout.strip():
-        raise MeasureError("--migrate requires --memory-dir inside a Git work tree")
-    root = Path(result.stdout.strip()).resolve()
-    try:
-        target.relative_to(root)
-    except ValueError as exc:
-        raise MeasureError("--migrate requires --memory-dir inside a Git work tree") from exc
-    expected_curator = root / "scripts" / "memory-curate"
-    if not expected_curator.is_file():
-        raise MeasureError("--migrate requires the curator's expected Git layout")
-    return root
 
 
 def _curate_is_ignored(memory_dir: Path) -> bool:
@@ -1356,8 +1340,6 @@ def main(argv: list[str] | None = None) -> int:
         print("memory-curate: --dry-run is only supported with --migrate", file=sys.stderr)
         return 2
     try:
-        if args.migrate:
-            _migration_worktree_root(memory_dir)
         _print_curate_ignore_hint(memory_dir)
         if host_dir is None:
             host_dir = configured_host_dir(config_path, root)

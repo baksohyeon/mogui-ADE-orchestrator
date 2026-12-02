@@ -1157,42 +1157,71 @@ class DispatchGate:
                     message=f"dispatch_id={dispatch_id} has no timestamp",
                 )
             try:
-                record_stat = record_path.stat()
+                record_fd = os.open(record_path, os.O_RDONLY | os.O_NONBLOCK)
             except OSError:
                 return GateDecision(
                     False,
                     ReasonCode.MODEL_EVIDENCE_MISSING,
                     message=f"session_record={record_path}",
                 )
-            if not stat.S_ISREG(record_stat.st_mode):
-                return GateDecision(
-                    False,
-                    ReasonCode.MODEL_EVIDENCE_INVALID,
-                    message=f"session_record={record_path} is not a regular file",
-                )
-            if record_stat.st_mtime < dispatch_ts:
-                return GateDecision(
-                    False,
-                    ReasonCode.MODEL_EVIDENCE_STALE,
-                    message=f"session_record={record_path} predates dispatch",
-                )
-            if record_stat.st_size > MODEL_SESSION_MAX_BYTES:
-                return GateDecision(
-                    False,
-                    ReasonCode.MODEL_EVIDENCE_TOO_LARGE,
-                    message=(
-                        f"session_record={record_path} exceeds "
-                        f"{MODEL_SESSION_MAX_BYTES} bytes"
-                    ),
-                )
             try:
-                record_text = record_path.read_bytes().decode("utf-8")
-            except (OSError, UnicodeError):
+                record_stat = os.fstat(record_fd)
+            except OSError:
+                os.close(record_fd)
                 return GateDecision(
                     False,
                     ReasonCode.MODEL_EVIDENCE_INVALID,
                     message=f"session_record={record_path}",
                 )
+            try:
+                if not stat.S_ISREG(record_stat.st_mode):
+                    return GateDecision(
+                        False,
+                        ReasonCode.MODEL_EVIDENCE_INVALID,
+                        message=f"session_record={record_path} is not a regular file",
+                    )
+                if record_stat.st_mtime < dispatch_ts:
+                    return GateDecision(
+                        False,
+                        ReasonCode.MODEL_EVIDENCE_STALE,
+                        message=f"session_record={record_path} predates dispatch",
+                    )
+                if record_stat.st_size > MODEL_SESSION_MAX_BYTES:
+                    return GateDecision(
+                        False,
+                        ReasonCode.MODEL_EVIDENCE_TOO_LARGE,
+                        message=(
+                            f"session_record={record_path} exceeds "
+                            f"{MODEL_SESSION_MAX_BYTES} bytes"
+                        ),
+                    )
+                try:
+                    record_bytes = os.read(record_fd, MODEL_SESSION_MAX_BYTES + 1)
+                except OSError:
+                    return GateDecision(
+                        False,
+                        ReasonCode.MODEL_EVIDENCE_INVALID,
+                        message=f"session_record={record_path}",
+                    )
+                if len(record_bytes) > MODEL_SESSION_MAX_BYTES:
+                    return GateDecision(
+                        False,
+                        ReasonCode.MODEL_EVIDENCE_TOO_LARGE,
+                        message=(
+                            f"session_record={record_path} exceeds "
+                            f"{MODEL_SESSION_MAX_BYTES} bytes"
+                        ),
+                    )
+                try:
+                    record_text = record_bytes.decode("utf-8")
+                except UnicodeError:
+                    return GateDecision(
+                        False,
+                        ReasonCode.MODEL_EVIDENCE_INVALID,
+                        message=f"session_record={record_path}",
+                    )
+            finally:
+                os.close(record_fd)
             _, _, session_start = _record_context(record_text, runtime)
             if session_start is not None and session_start < dispatch_ts:
                 return GateDecision(
@@ -2433,28 +2462,6 @@ def _model_from_evidence(
     return None
 
 
-def _record_model_ids(
-    record_text: str,
-    runtime: str | None = None,
-) -> tuple[str, ...]:
-    """Collect main-session model ids from a runtime-shaped JSONL record."""
-
-    return tuple(
-        model
-        for turn in _record_model_turns(record_text, runtime)
-        for model in turn
-    )
-
-
-def _record_model_turns(
-    record_text: str,
-    runtime: str | None,
-) -> tuple[tuple[str, ...], ...]:
-    """Return model ids grouped by the record's explicit turn identity."""
-
-    return tuple(models for _, models in _record_model_turns_with_keys(record_text, runtime))
-
-
 def _record_model_turns_with_keys(
     record_text: str,
     runtime: str | None,
@@ -2902,13 +2909,26 @@ class LedgerLockTimeout(RuntimeError):
 
 def _ledger_lock_timeout_seconds() -> float:
     raw_value = os.environ.get(LEDGER_LOCK_TIMEOUT_ENV, "")
+    if not raw_value:
+        return DEFAULT_LEDGER_LOCK_TIMEOUT_SECONDS
     try:
         value = float(raw_value)
     except ValueError:
+        _warn_invalid_ledger_lock_timeout(raw_value)
         return DEFAULT_LEDGER_LOCK_TIMEOUT_SECONDS
     if not math.isfinite(value) or value <= 0:
+        _warn_invalid_ledger_lock_timeout(raw_value)
         return DEFAULT_LEDGER_LOCK_TIMEOUT_SECONDS
     return value
+
+
+def _warn_invalid_ledger_lock_timeout(raw_value: str) -> None:
+    safe_value = repr(raw_value)
+    print(
+        f"dispatch-gate: invalid {LEDGER_LOCK_TIMEOUT_ENV}={safe_value}; "
+        f"using default {DEFAULT_LEDGER_LOCK_TIMEOUT_SECONDS:g} seconds",
+        file=sys.stderr,
+    )
 
 
 # flock(LOCK_NB) reports contention through one of these on the platforms the

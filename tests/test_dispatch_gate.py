@@ -3084,6 +3084,82 @@ def test_cli_check_creates_default_ticket_directory(tmp_path: Path) -> None:
 
 
 @skip_windows_exec_surface
+@pytest.mark.skipif(
+    dispatch_gate.fcntl is None,
+    reason="ledger file locking is unavailable on this platform",
+)
+def test_cli_check_reports_held_lock_timeout_and_bad_override(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+) -> None:
+    script = runpy.run_path(str(_script()), run_name="dispatch_gate_lock_timeout_test")
+    monkeypatch.setattr(dispatch_gate, "DEFAULT_LEDGER_LOCK_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv(dispatch_gate.LEDGER_LOCK_TIMEOUT_ENV, "not-a-duration")
+
+    contract = _dispatch_contract(tmp_path, runtime="codex")
+    ledger = tmp_path / "cli-ledger.jsonl"
+    policy = _tier_policy(tmp_path)
+    lock_path = dispatch_gate.ledger_lock_path(ledger)
+    holder_script = """
+import fcntl, sys
+from pathlib import Path
+lock_path = Path(sys.argv[1])
+with lock_path.open('a', encoding='utf-8') as lock:
+    fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    print('ready', flush=True)
+    sys.stdin.read(1)
+"""
+    holder = subprocess.Popen(
+        [sys.executable, "-c", holder_script, str(lock_path)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout is not None
+        assert holder.stdout.readline().strip() == "ready"
+
+        returncode = script["main"](
+            [
+                "--ledger",
+                str(ledger),
+                "check",
+                "--runtime",
+                "codex",
+                "--model",
+                "gpt-5.6-luna",
+                "--tier-policy",
+                str(policy),
+                "--contract",
+                str(contract),
+                "--agents",
+                "1",
+                "--est-chars",
+                "1000",
+                "--completion-channel",
+                "sentinel-log",
+            ]
+        )
+        captured = capsys.readouterr()
+        payload = json.loads(captured.out)
+
+        assert returncode == 2
+        assert payload["reason"] == "LEDGER_LOCK_TIMEOUT"
+        assert str(lock_path) in payload["message"]
+        warning_lines = [
+            line for line in captured.err.splitlines() if "invalid" in line
+        ]
+        assert warning_lines == [
+            "dispatch-gate: invalid DISPATCH_LEDGER_LOCK_TIMEOUT_SECONDS="
+            "'not-a-duration'; using default 0.01 seconds"
+        ]
+    finally:
+        _finish_holder(holder)
+
+
+@skip_windows_exec_surface
 def test_cli_check_honors_mogui_state_dir_for_ticket_and_known_roots(
     tmp_path: Path,
 ) -> None:
@@ -4092,6 +4168,45 @@ def test_measure_model_requires_the_quoted_line_to_be_in_the_record(
     dispatch_gate.fcntl is None,
     reason="ledger file locking is unavailable on this platform",
 )
+def test_measure_model_uses_a_nonblocking_bounded_session_record_read(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    gate = _marked_registration(tmp_path, monkeypatch)
+    record = Path(os.environ["DISPATCH_MODEL_SESSION_ROOTS"]) / "session.jsonl"
+    present = json.dumps({"cwd": str(tmp_path / "worker"), "model": "future-model"})
+    record.write_text(present + "\n", encoding="utf-8")
+    opened: list[tuple[Path, int]] = []
+    read_sizes: list[int] = []
+    real_open = dispatch_gate.os.open
+    real_read = dispatch_gate.os.read
+
+    def observed_open(path, flags, *args):
+        opened.append((Path(path), flags))
+        return real_open(path, flags, *args)
+
+    def observed_read(fd, size):
+        read_sizes.append(size)
+        return real_read(fd, size)
+
+    monkeypatch.setattr(dispatch_gate.os, "open", observed_open)
+    monkeypatch.setattr(dispatch_gate.os, "read", observed_read)
+
+    measured = gate.measure_model("job-marked", record, present)
+
+    assert measured.allow is True
+    assert opened
+    assert opened[0][0] == record
+    assert opened[0][1] & os.O_NONBLOCK
+    assert read_sizes
+    assert read_sizes[0] == dispatch_gate.MODEL_SESSION_MAX_BYTES + 1
+    assert all(size <= dispatch_gate.MODEL_SESSION_MAX_BYTES + 1 for size in read_sizes)
+
+
+@pytest.mark.skipif(
+    dispatch_gate.fcntl is None,
+    reason="ledger file locking is unavailable on this platform",
+)
 def test_measure_model_preserves_an_append_waiting_on_the_ledger_lock(
     tmp_path: Path,
     monkeypatch,
@@ -4187,11 +4302,7 @@ with lock_path.open('a', encoding='utf-8') as lock:
         assert not worker.is_alive()
         assert entered.is_set()
     finally:
-        if holder.poll() is None:
-            if holder.stdin is not None:
-                holder.stdin.write("release")
-                holder.stdin.flush()
-            holder.wait(timeout=2)
+        _finish_holder(holder)
 
 
 @pytest.mark.skipif(
@@ -4245,11 +4356,7 @@ with lock_path.open('a', encoding='utf-8') as lock:
     finally:
         if separate_fd is not None:
             separate_fd.close()
-        if holder.poll() is None:
-            if holder.stdin is not None:
-                holder.stdin.write("release")
-                holder.stdin.flush()
-            holder.wait(timeout=2)
+        _finish_holder(holder)
 
 
 @pytest.mark.skipif(
@@ -4312,11 +4419,7 @@ with lock_path.open('a', encoding='utf-8') as lock:
         assert str(lock_path) in str(error)
         assert error.reason is dispatch_gate.ReasonCode.LEDGER_LOCK_TIMEOUT
     finally:
-        if holder.poll() is None:
-            if holder.stdin is not None:
-                holder.stdin.write("release")
-                holder.stdin.flush()
-            holder.wait(timeout=2)
+        _finish_holder(holder)
 
 
 def test_ledger_lock_expands_user_before_creating_parent(
@@ -5260,6 +5363,22 @@ def _ledger_entries(tmp_path: Path) -> list[dict[str, object]]:
 
 def _script() -> Path:
     return Path(__file__).resolve().parents[1] / "scripts" / "dispatch-gate"
+
+
+def _finish_holder(holder) -> None:
+    if holder.poll() is not None:
+        return
+    if holder.stdin is not None:
+        try:
+            holder.stdin.write("release")
+            holder.stdin.flush()
+        except (BrokenPipeError, OSError):
+            pass
+    try:
+        holder.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        holder.kill()
+        holder.wait(timeout=2)
 
 
 def test_probe_contract_exit_code_zero_and_job_id_in_stdout(monkeypatch) -> None:

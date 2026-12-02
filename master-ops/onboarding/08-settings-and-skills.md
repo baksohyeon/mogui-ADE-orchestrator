@@ -56,7 +56,8 @@ script appears below or in the compact rehydration block that follows.
 
 ```json
 "env": {
-  "MOGUI_OPS_REPO": "{{OPS_REPO}}"
+  "MOGUI_OPS_REPO": "{{OPS_REPO}}",
+  "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1000000"
 },
 "bashOutputMaxChars": 6000,
 "hooks": {
@@ -89,6 +90,12 @@ preserving unrelated entries. This persistent setting reaches fresh master
 sessions and their tools, including `master-succeed`, `model-identity-probe`,
 and the product-path hooks. Codex workers do not need this variable: `dispatch`
 exports `INSTANCE_RUNTIME_CONFIG` itself when it launches them.
+
+Keep `CLAUDE_CODE_AUTO_COMPACT_WINDOW` as an installer-editable value. Claude
+Code v2.1.334 defaults native 1M-context models to a 400K auto-compact window;
+the `Compaction near 400K on a 1M model` section of the Claude Code docs
+describes that behavior. Pinning `1000000` keeps the context monitor aligned
+with the intended 1M window.
 
 Register the compact rehydration hook in the existing `hooks` object. Append the
 PostToolUse entry to its event array and merge the UserPromptSubmit entry with

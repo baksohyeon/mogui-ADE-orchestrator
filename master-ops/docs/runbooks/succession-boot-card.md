@@ -10,6 +10,7 @@ summary: defines clean succession, handshake evidence, and retirement steps
 - Normal operation is continue-and-compact. Promote accepted knowledge, active tracks, and open decisions into the issue tracker or Git so only disposable context is lost.
 - Succession is a clean-spawn procedure triggered by explicit user instruction. Automatic succession is not allowed.
 - After compaction or clear, first reload issue-tracker context and reconfirm active tracks.
+- The context monitor's 70-90% band is measured against the pinned 1M window from `CLAUDE_CODE_AUTO_COMPACT_WINDOW`; it is advisory for a succession proposal and has no token-count trigger.
 
 ## Clean Succession Procedure
 

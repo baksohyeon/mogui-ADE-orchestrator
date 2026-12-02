@@ -59,6 +59,21 @@ to merge the `code-review-graph` entry, confirm `enabledMcpjsonServers` names it
 absolute path when it is not itself a `{{REPO_LIST}}` member) that is not already a path in
 `~/.code-review-graph/registry.json`, the same registry file `harness-selfcheck.md` reads directly.
 
+### 2026-12-02 auto-compact window pin
+
+After the owner confirms the dry-run and before the upgraded master resumes,
+merge this entry into the existing master's `.claude/settings.json` `env`
+object, preserving unrelated entries:
+
+```json
+"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1000000"
+```
+
+The context monitor reads the statusline bridge and switches its
+`threshold_tokens` denominator at once. Re-check every percentage threshold
+configured for the previous window after this change, because those thresholds
+now use the pinned 1M window.
+
 3. **Dry-run apply (always first)**: print the exact file list and the reason for each path. No write yet. Pass the same eight measured `--placeholder` values as step 5; a dry run that omits them prints the missing-placeholder report and exits 2 by design, since a planned file still carries each unsupplied token.
 
 The dry-run plan also shows the two merge-ready seed files when the install does not have them. Their plan reason says they are created only when absent; an existing file is reported as instance-owned and remains untouched.

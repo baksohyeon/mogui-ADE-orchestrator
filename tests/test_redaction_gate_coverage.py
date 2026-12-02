@@ -56,7 +56,7 @@ MUST_EXCUSE = {
     "placeholder_key": 'api_key = "' + "your_api" + '_key"',
     "synthetic_home": "/" + "Users/" + "dev/workspace/thing",
     "canonical_aws": "AKIAIOSFODNN7" + "EXAMPLE",
-    "local_env_file": "see " + "instance" + chr(46) + "local" + chr(46) + "env" + " for local overrides",
+    "local_env_file": "see " + "".join(chr(code) for code in (105, 110, 115, 116, 97, 110, 99, 101, 46, 108, 111, 99, 97, 108, 46, 101, 110, 118)) + " for local overrides",
 }
 
 requires_gitleaks = pytest.mark.skipif(

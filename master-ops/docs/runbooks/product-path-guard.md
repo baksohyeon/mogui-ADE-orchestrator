@@ -219,7 +219,11 @@ limits: a config file under `~/.ssh` can set `ProxyCommand` or
 `LocalCommand`, and a remote host that resolves to this machine (`ssh
 localhost ...`) writes here; both run local commands the guard does not see,
 as `ssh -F ./cfg` already could before these rules. OpenSSH also records new
-host keys in `~/.ssh/known_hosts`. Master mode is unchanged.
+host keys in `~/.ssh/known_hosts`. The grammar applies in worker mode only.
+
+In every mode the parser now reaches Python on file descriptor 3 rather than
+as a `-c` argument, which Linux caps at 128 KiB, and a parser result that is
+neither `ALLOW` nor `DENY` is denied.
 
 ### How a worker gets it
 

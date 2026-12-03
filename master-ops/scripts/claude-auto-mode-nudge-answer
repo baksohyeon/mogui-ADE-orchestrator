@@ -1,34 +1,40 @@
 #!/usr/bin/env bash
-# Answer claude's "Make auto mode your default permission mode?" question with
-# "No, keep <current mode>" in a live terminal, before the dispatch spec is injected.
+# Decline claude's "Make auto mode your default permission mode?" question with Esc in a live
+# terminal, before the dispatch spec is injected.
 #
 # Measured 2026-12-02 (dispatched workers, claude 2.1.33x): the question opened on a fresh
 # worker's first screen, read as idle, and swallowed the injected spec until the master
-# chose "No, keep bypass permissions" by hand. Read from the 2.1.335 binary: it shows once
-# per config dir while hasSeenAutoDefaultNudge is unset and user settings carry a
-# defaultMode other than auto; declining sets that flag and changes no setting. The
-# options have no index numbers and ignore printable keys, focus starts on "Yes", and
-# keys arriving right after it opens can be refused, so this moves with arrow keys and
-# sends Enter only after a re-read shows the cursor on the "No, keep" line.
+# declined it by hand. Read from the 2.1.335 binary: it shows once per config dir while
+# hasSeenAutoDefaultNudge is unset and user settings carry a defaultMode other than auto.
 #
-# Measured 2026-12-03 (claude 2.1.335, Orca 1.4.287): the question is the first frame the
-# REPL draws and replaces the input prompt, so a screen showing the prompt footer twice in
-# a row has no question coming. The accumulated output of a pane with the question open
-# lacks the title line, so only the rendered screen (--screen) is read.
+# Measured 2026-12-03 (claude 2.1.335, Orca 1.4.287, throwaway config dirs):
+# - Esc closed the question, set hasSeenAutoDefaultNudge, and left defaultMode at
+#   bypassPermissions, both on first sight and with the cursor moved onto "Yes". The option
+#   list wraps, so an arrow key read against a stale frame can land on "Yes"; Esc is the only
+#   key this sends.
+# - The question is the first frame the REPL draws and replaces the input prompt. A claude
+#   that draws late leaves the shell line on screen for seconds, so only the input prompt read
+#   twice in a row means no question is coming.
+# - The accumulated output of a pane with the question open lacks its title line, so only the
+#   rendered screen (--screen) is read. A narrow pane hard-wraps the title and the options
+#   onto several rows, so they are matched with whitespace removed.
 #
 # Owner 2026-12-03: keep bypass permissions; never choose "Yes".
 #
 #   claude-auto-mode-nudge-answer <terminal-handle>
 #
-# Exit 0: a rendered screen showed no question, or it was answered "No, keep ..." and a
-# rendered screen showed it gone. Exit 1: the question was not answered, or no rendered
-# screen could be read; the last screen read is printed to stderr. Exit 2: usage.
+# Exit 0: claude's input prompt was read twice in a row, with no question shown or after Esc
+# closed it. Exit 1: anything else; no key but Esc was sent, and the last screen read is printed
+# to stderr. Exit 2: usage.
 set -u
 H="${1:-}"
 [ -n "$H" ] || { echo "usage: claude-auto-mode-nudge-answer <terminal-handle>" >&2; exit 2; }
 ORCA="${ORCA_BIN:-orca}"
 PAUSE="${NUDGE_PAUSE_SECONDS:-2}"
 POLL="${NUDGE_POLL_SECONDS:-0.5}"
+WAIT_READS=30
+SETTLE_READS=6
+ESC_TRIES=3
 
 jget() { python3 -I -c "import json,sys
 try: d=json.load(sys.stdin)
@@ -38,35 +44,34 @@ for k in sys.argv[1].split('.'):
     o=o.get(k,{}) if isinstance(o,dict) else {}
 print(o if not isinstance(o,(dict,list)) else '')" "$1"; }
 
-# ready | absent | on-decline | move-down | move-up | unknown, from the last copy of the question on screen.
+# ready | question | other. question: from a row that starts with the title to the bottom of the
+# screen, nothing but the title, its description, "Yes, set auto mode ..." and "No, keep ...".
+# ready: claude's input box (a rule, the ❯ row, a rule, then the mode footer) is the bottom of the
+# screen, so a shell line or another dialog below an old frame is not ready.
 screen_state() {
   python3 -I -c '
-import json, sys
-title = "Make auto mode your default"
-accept, decline_text = "Yes, set auto mode as my default", "No, keep "
-footers = ("(shift+tab to cycle)", "? for shortcuts", "⏵⏵ ")
+import json, re, sys
+question = re.compile(r"Makeautomodeyourdefaultpermissionmode\?(AutomodeletsClaudehandle[^❯]*)?"
+                      r"❯?Yes,setautomodeasmydefaultpermissionmode❯?No,keep[^❯]{1,80}")
+footers = ("(shift+tabtocycle)", "?forshortcuts", "⏵⏵")
 try:
     terminal = json.load(sys.stdin)["result"]["terminal"]
     lines = [str(l) for l in terminal["tail"]]
 except Exception:
-    print("unknown"); sys.exit()
-if terminal.get("source") != "screen" or not any(l.strip() for l in lines):
-    print("unknown"); sys.exit()
-lines = [l.replace(" ", " ").strip(" \t│┃|") for l in lines]
-prompt = [i for i, l in enumerate(lines) if any(f in l for f in footers)]
-marks = [i for i, l in enumerate(lines) if title in l or accept in l or decline_text in l]
-if not marks or (prompt and prompt[-1] > marks[-1]):
-    print("ready" if prompt else "absent"); sys.exit()
-titles = [i for i in marks if title in lines[i]]
-options = [l for l in lines[titles[-1] + 1 if titles else 0:] if accept in l or decline_text in l]
-decline = [i for i, l in enumerate(options) if decline_text in l]
-focus = [i for i, l in enumerate(options) if l.startswith("❯")]
-if len(decline) != 1 or len(focus) != 1:
-    print("unknown")
-elif focus[0] == decline[0]:
-    print("on-decline")
-else:
-    print("move-down" if decline[0] > focus[0] else "move-up")
+    print("other"); sys.exit()
+if terminal.get("source") != "screen":
+    print("other"); sys.exit()
+rows = ["".join(l.split()).strip("│┃|") for l in lines]
+while rows and not rows[-1]:
+    rows.pop()
+titles = [i for i, r in enumerate(rows) if r.startswith("Makeautomodeyourdefault")]
+if titles and question.fullmatch("".join(rows[titles[-1]:])):
+    print("question"); sys.exit()
+inputs = [i for i, r in enumerate(rows) if r.startswith("❯")]
+box = bool(inputs) and 0 < inputs[-1] < len(rows) - 2 \
+    and rows[inputs[-1] - 1].startswith("─") and rows[inputs[-1] + 1].startswith("─") \
+    and any(f in "".join(rows[inputs[-1] + 2:]) for f in footers)
+print("ready" if box else "other")
 '
 }
 
@@ -75,14 +80,26 @@ observe() {
   STATE=$(printf '%s' "$SCREEN" | screen_state)
 }
 
-send_raw() {
+# Reads until ready or question shows on two reads in a row; other never settles.
+settle() {
+  local prev="" i
+  for i in $(seq 1 "$1"); do
+    observe
+    case "$STATE" in ready|question) [ "$STATE" = "$prev" ] && return 0;; esac
+    prev=$STATE
+    [ "$i" -lt "$1" ] && sleep "$POLL"
+  done
+  return 1
+}
+
+send_esc() {
   local out rid
-  out=$("$ORCA" terminal send --terminal "$H" --text "$1" --json 2>/dev/null)
+  out=$("$ORCA" terminal send --terminal "$H" --text $'\x1b' --json 2>/dev/null)
   [ "$(printf '%s' "$out" | jget ok)" = "True" ] && return 0
   rid=$(printf '%s' "$out" | jget error.data.orchestrationRequestId)
-  [ -n "$rid" ] || { echo "auto-mode-nudge: send refused without a retry id: $out" >&2; return 1; }
-  out=$("$ORCA" terminal send --terminal "$H" --text "$1" --retry-request "$rid" --json 2>/dev/null)
-  [ "$(printf '%s' "$out" | jget ok)" = "True" ] || { echo "auto-mode-nudge: retry-request refused: $out" >&2; return 1; }
+  [ -n "$rid" ] || { echo "auto-mode-nudge: Esc refused without a retry id: $out" >&2; return 1; }
+  out=$("$ORCA" terminal send --terminal "$H" --text $'\x1b' --retry-request "$rid" --json 2>/dev/null)
+  [ "$(printf '%s' "$out" | jget ok)" = "True" ] || { echo "auto-mode-nudge: Esc retry-request refused: $out" >&2; return 1; }
 }
 
 give_up() {
@@ -95,42 +112,13 @@ print("\n".join(str(l) for l in (t.get("tail") or [])[-12:]))' >&2
   exit 1
 }
 
-READY=0
-for _ in 1 2 3 4 5 6; do
-  observe
-  case "$STATE" in
-    ready) READY=$((READY + 1)); [ "$READY" -ge 2 ] && break;;
-    absent|unknown) READY=0;;
-    *) break;;
-  esac
-  sleep "$POLL"
-done
-case "$STATE" in
-  ready) [ "$READY" -ge 2 ] || give_up "input prompt seen on the last read only; not confirmed"
-    echo "auto-mode-nudge: not shown"; exit 0;;
-  absent) echo "auto-mode-nudge: not shown"; exit 0;;
-  unknown) give_up "no rendered screen showed whether the question is open; not answering";;
-esac
+settle "$WAIT_READS" || give_up "neither claude's input prompt nor the auto-mode question was read twice in a row ($STATE); nothing sent"
+[ "$STATE" = ready ] && { echo "auto-mode-nudge: not shown"; exit 0; }
 
-for _ in 1 2 3; do
-  case "$STATE" in
-    on-decline) break;;
-    move-down) send_raw $'\x1b[B' || give_up "could not move the cursor; not answering";;
-    move-up) send_raw $'\x1b[A' || give_up "could not move the cursor; not answering";;
-    unknown) ;;
-    *) give_up "question closed before 'No, keep' was chosen";;
-  esac
+for _ in $(seq 1 "$ESC_TRIES"); do
+  send_esc || give_up "could not send Esc to the auto-mode question"
   sleep "$PAUSE"
-  observe
+  settle "$SETTLE_READS" || give_up "after Esc, neither the input prompt nor the question was read twice in a row ($STATE)"
+  [ "$STATE" = ready ] && { echo "auto-mode-nudge ✓ claude · declined the auto-mode question with Esc; permission mode unchanged"; exit 0; }
 done
-[ "$STATE" = on-decline ] || give_up "cursor did not reach the 'No, keep' line ($STATE); Enter not sent"
-
-send_raw $'\r' || give_up "could not send Enter on the 'No, keep' line"
-for _ in 1 2 3; do
-  sleep "$PAUSE"
-  observe
-  case "$STATE" in
-    ready|absent) echo "auto-mode-nudge ✓ claude · chose 'No, keep' on the auto-mode question; permission mode unchanged"; exit 0;;
-  esac
-done
-give_up "no rendered screen showed the question closed after choosing 'No, keep' ($STATE)"
+give_up "the auto-mode question stayed open after $ESC_TRIES Esc"

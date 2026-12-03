@@ -456,6 +456,7 @@ exit 0
 EOF
   chmod +x "$work/sleep"
   cp "$S/approval-prompt-markers.txt" "$work/harness/approval-prompt-markers.txt"
+  cp "$S/claude-auto-mode-nudge-answer" "$work/harness/claude-auto-mode-nudge-answer"
   mkdir -p "$work/harness/lib"
   cp "$S/lib/orca_json.py" "$work/harness/lib/orca_json.py"
   cp "$S/mogui_log.py" "$work/harness/mogui_log.py"

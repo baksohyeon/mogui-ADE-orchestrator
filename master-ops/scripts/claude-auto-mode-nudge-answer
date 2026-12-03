@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Answer claude's "Make auto mode your default permission mode?" question with
+# "No, keep <current mode>" in a live terminal, before the dispatch spec is injected.
+#
+# Measured 2026-12-02 (dispatched workers, claude 2.1.33x): the question opened on a fresh
+# worker's first screen, read as idle, and swallowed the injected spec until the master
+# chose "No, keep bypass permissions" by hand. Read from the 2.1.335 binary: it shows once
+# per config dir while hasSeenAutoDefaultNudge is unset and user settings carry a
+# defaultMode other than auto; declining sets that flag and changes no setting. The
+# options have no index numbers and ignore printable keys, focus starts on "Yes", and
+# keys arriving right after it opens can be refused, so this moves with arrow keys and
+# sends Enter only after a re-read shows the cursor on the "No, keep" line.
+#
+# Owner 2026-12-03: keep bypass permissions; never choose "Yes".
+#
+#   claude-auto-mode-nudge-answer <terminal-handle>
+#
+# Exit 0: question not shown, or answered "No, keep ..." and gone. Exit 1: question shown
+# and not answered or still present; the pane tail is printed to stderr. Exit 2: usage or
+# orca unreachable.
+set -u
+H="${1:-}"
+[ -n "$H" ] || { echo "usage: claude-auto-mode-nudge-answer <terminal-handle>" >&2; exit 2; }
+ORCA="${ORCA_BIN:-orca}"
+PAUSE="${NUDGE_PAUSE_SECONDS:-2}"
+TITLE='Make auto mode your default permission mode?'
+
+jget() { python3 -c "import json,sys
+try: d=json.load(sys.stdin)
+except Exception: print(''); sys.exit(0)
+o=d
+for k in sys.argv[1].split('.'):
+    o=o.get(k,{}) if isinstance(o,dict) else {}
+print(o if not isinstance(o,(dict,list)) else '')" "$1"; }
+
+read_pane() { "$ORCA" terminal read --terminal "$H" --limit 40 2>/dev/null; }
+
+# absent | on-decline | move-down | move-up | unreadable, from the last copy of the question on screen.
+cursor_state() {
+  printf '%s' "$1" | python3 -c '
+import sys
+title = sys.argv[1]
+lines = sys.stdin.read().splitlines()
+starts = [i for i, l in enumerate(lines) if title in l]
+if not starts:
+    print("absent"); sys.exit()
+options = [l.strip(" \t │┃|") for l in lines[starts[-1] + 1:]]
+options = [l for l in options if "Yes, set auto mode as my default" in l or "No, keep " in l]
+if not options:
+    print("absent"); sys.exit()
+decline = [i for i, l in enumerate(options) if "No, keep " in l]
+focus = [i for i, l in enumerate(options) if l.startswith("❯")]
+if len(decline) != 1 or len(focus) != 1:
+    print("unreadable")
+elif focus[0] == decline[0]:
+    print("on-decline")
+else:
+    print("move-down" if decline[0] > focus[0] else "move-up")
+' "$TITLE"
+}
+
+send_raw() {
+  local out rid
+  out=$("$ORCA" terminal send --terminal "$H" --text "$1" --json 2>/dev/null)
+  [ "$(printf '%s' "$out" | jget ok)" = "True" ] && return 0
+  rid=$(printf '%s' "$out" | jget error.data.orchestrationRequestId)
+  [ -n "$rid" ] || { echo "auto-mode-nudge: send refused without a retry id: $out" >&2; return 1; }
+  out=$("$ORCA" terminal send --terminal "$H" --text "$1" --retry-request "$rid" --json 2>/dev/null)
+  [ "$(printf '%s' "$out" | jget ok)" = "True" ] || { echo "auto-mode-nudge: retry-request refused: $out" >&2; return 1; }
+}
+
+give_up() {
+  echo "auto-mode-nudge: $1" >&2
+  read_pane | tail -n 12 >&2
+  exit 1
+}
+
+PANE=$(read_pane)
+[ -n "$PANE" ] || { echo "auto-mode-nudge: orca unreachable or returned nothing for terminal read" >&2; exit 2; }
+STATE=$(cursor_state "$PANE")
+for _ in 1 2; do
+  [ "$STATE" = absent ] || break
+  sleep "$PAUSE"
+  STATE=$(cursor_state "$(read_pane)")
+done
+if [ "$STATE" = absent ]; then echo "auto-mode-nudge: not shown"; exit 0; fi
+
+for _ in 1 2 3; do
+  case "$STATE" in
+    on-decline) break;;
+    move-down) send_raw $'\x1b[B' || give_up "could not move the cursor; not answering";;
+    move-up) send_raw $'\x1b[A' || give_up "could not move the cursor; not answering";;
+    *) give_up "question shown but its options are unreadable; not answering";;
+  esac
+  sleep "$PAUSE"
+  STATE=$(cursor_state "$(read_pane)")
+done
+[ "$STATE" = on-decline ] || give_up "cursor did not reach the 'No, keep' line ($STATE); Enter not sent"
+
+send_raw $'\r' || give_up "could not send Enter on the 'No, keep' line"
+for _ in 1 2 3; do
+  sleep "$PAUSE"
+  STATE=$(cursor_state "$(read_pane)")
+  [ "$STATE" = absent ] && { echo "auto-mode-nudge ✓ claude · chose 'No, keep' on the auto-mode question; permission mode unchanged"; exit 0; }
+done
+give_up "question still present after choosing 'No, keep'"

@@ -1243,6 +1243,42 @@ claude_hook_trust_marker_test() (
 )
 claude_hook_trust_marker_test "$dispatch" || exit 1
 
+# 2026-12-02: claude's "Make auto mode your default permission mode?" question
+# opened on fresh worker panes and swallowed the spec. A late copy that appears
+# after inject must classify as hook-trust in the last eight lines, whichever
+# option holds the cursor.
+claude_auto_mode_marker_test() (
+  set +e
+  set -u
+  local dispatch="$1" markers classify_fn work out mutant_markers focus pane
+  markers=$(grep -E '^(LIMIT_MARKERS|HOOK_TRUST_MARKERS|PREPARED_PROMPT_MARKERS|PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS)=' "$dispatch")
+  classify_fn=$(awk '$0=="pane_classify_text() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  markers="$markers"$'\n'"SCRIPTS_DIR=$(printf '%q' "$(dirname "$dispatch")")"
+  work="${TMPDIR:-/tmp}/mogui-dispatch-claude-auto-mode-test.$$"
+  mkdir -p "$work"
+  trap 'rm -rf "${work:?}"' EXIT
+  classify() {
+    { echo 'set -u'; printf '%s\n' "$1"; printf '%s\n' "$classify_fn"; printf 'pane_classify_text %s\n' "$(printf '%q' "$2")"; } > "$work/run.sh"
+    bash "$work/run.sh" 2>&1
+  }
+  for focus in yes no; do
+    if [ "$focus" = yes ]; then
+      pane=$' Make auto mode your default permission mode?\n\n Auto mode lets Claude handle permission prompts automatically. Claude checks each\n tool call for risky actions and prompt injection before executing, runs the ones it\n assesses as lower-risk, and blocks the rest.\n\n ❯ Yes, set auto mode as my default permission mode\n   No, keep bypass permissions'
+    else
+      pane=$' Make auto mode your default permission mode?\n\n Auto mode lets Claude handle permission prompts automatically. Claude checks each\n tool call for risky actions and prompt injection before executing, runs the ones it\n assesses as lower-risk, and blocks the rest.\n\n   Yes, set auto mode as my default permission mode\n ❯\xc2\xa0No, keep bypass permissions\n\n ↑/↓ to choose · Esc to cancel'
+    fi
+    out=$(classify "$markers" "$pane")
+    [ "$out" = hook-trust ] || { echo "FAIL: auto-mode question with the cursor on '$focus' should classify as hook-trust, got '$out'" >&2; return 1; }
+    echo "ok   : auto-mode question with the cursor on '$focus' classifies as hook-trust"
+  done
+  mutant_markers=${markers/'|Make auto mode your default permission mode.*|(❯[^[:alnum:]]*)?No, keep bypass permissions.*'/}
+  [ "$mutant_markers" != "$markers" ] || { echo "FAIL: auto-mode marker mutant did not change the source" >&2; return 1; }
+  out=$(classify "$mutant_markers" "$pane")
+  [ "$out" != hook-trust ] || { echo "FAIL: failability: dropping the auto-mode markers should misclassify the pane" >&2; return 1; }
+  echo "ok   : failability: dropping the auto-mode markers misclassifies the question pane (got '$out')"
+)
+claude_auto_mode_marker_test "$dispatch" || exit 1
+
 # --- Feature: fresh claude TUI prompt classifies as prepared-prompt --------
 #
 # 2026-10-23: a fresh `claude` pane's arrow line carries placeholder text

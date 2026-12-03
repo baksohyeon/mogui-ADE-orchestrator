@@ -184,10 +184,49 @@ def test_interrupted_after_ownership_claim_converges(tmp_path: Path):
     assert interrupted.returncode == 1
     state = read_state(tmp_path)
     assert json.loads(state["kv"]["memory-curator.keys"]) == ["one"]
-    assert state["memories"] == {}
+    assert state["memories"] == {"one": "[L0] first"}
     recovered = run_curate(tmp_path, "--apply", "--memory-dir", str(memory), "--host-dir", str(tmp_path / "host"))
     assert recovered.returncode == 0, recovered.stdout + recovered.stderr
     assert read_state(tmp_path)["memories"]["one"] == "[L0] first"
+
+
+def test_claim_after_write_preserves_intervening_owner_value(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    body(memory, "foo", tier="L1", text="A stable test rule.")
+
+    interrupted = run_curate(
+        tmp_path,
+        "--apply",
+        "--memory-dir",
+        str(memory),
+        extra_env={
+            "MEMORY_CURATE_TESTING": "1",
+            "MEMORY_CURATE_FAIL_BEFORE_CLAIM": "1",
+        },
+    )
+    assert interrupted.returncode == 1, interrupted.stdout + interrupted.stderr
+    after_write = read_state(tmp_path)
+    assert after_write["memories"]["foo"] == "[L1] foo description (memory/foo.md)"
+    assert "memory-curator.keys" not in after_write["kv"]
+
+    after_write["memories"]["foo"] = "OWNER VALUE"
+    (tmp_path / "bd-state.json").write_text(json.dumps(after_write), encoding="utf-8")
+    recovered = run_curate(tmp_path, "--apply", "--memory-dir", str(memory))
+    assert recovered.returncode == 1, recovered.stdout + recovered.stderr
+    final = read_state(tmp_path)
+    assert final["memories"]["foo"] == "OWNER VALUE"
+    assert json.loads(final["kv"].get("memory-curator.keys", "[]")) == []
+
+    (tmp_path / "bd-state.json").write_text(json.dumps({"memories": {}, "kv": {}, "audit": {}}), encoding="utf-8")
+    uninterrupted = run_curate(tmp_path, "--apply", "--memory-dir", str(memory))
+    assert uninterrupted.returncode == 0, uninterrupted.stdout + uninterrupted.stderr
+    stable_state = read_state(tmp_path)
+    assert stable_state["memories"]["foo"] == "[L1] foo description (memory/foo.md)"
+    assert json.loads(stable_state["kv"]["memory-curator.keys"]) == ["foo"]
+    repeated = run_curate(tmp_path, "--apply", "--memory-dir", str(memory))
+    assert repeated.returncode == 0, repeated.stdout + repeated.stderr
+    assert read_state(tmp_path) == stable_state
 
 
 def test_fault_injection_requires_explicit_test_mode(tmp_path: Path):

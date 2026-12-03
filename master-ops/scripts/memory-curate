@@ -837,10 +837,28 @@ def apply(bodies: list[Body], bd: BdClient, host_dir: Path | None, memory_dir: P
         memories = bd.memories()
         owned = _owned_keys(bd)
         expected = _expected_bd_values(bodies)
+        writable: list[tuple[str, str]] = []
+        for key, value in sorted(expected.items()):
+            if key in memories and key not in owned:
+                print(f"I6 bd:{key}: same-name unowned Beads memory preserved")
+                continue
+            writable.append((key, value))
+        for key, value in writable:
+            if memories.get(key) != value:
+                bd.remember(key, value)
+                changed.append(f"bd:{key}")
+
+        # The claim follows the write. Re-read Beads so only values that still
+        # equal the curator's rendered value become owned.
+        written_memories = bd.memories()
         claimed = set(owned)
-        for key in expected:
-            if key not in memories or key in owned:
+        for key, value in writable:
+            if written_memories.get(key) == value:
                 claimed.add(key)
+            else:
+                claimed.discard(key)
+        if test_hooks and os.environ.get("MEMORY_CURATE_FAIL_BEFORE_CLAIM"):
+            raise RuntimeError("injected interruption before ownership claim")
         claimed_value = json.dumps(sorted(claimed), ensure_ascii=False, separators=(",", ":"))
         if bd.kv_get(OWNERSHIP_KEY) != claimed_value:
             bd.kv_set(OWNERSHIP_KEY, claimed_value)
@@ -848,14 +866,6 @@ def apply(bodies: list[Body], bd: BdClient, host_dir: Path | None, memory_dir: P
         owned = claimed
         if test_hooks and os.environ.get("MEMORY_CURATE_FAIL_AFTER_CLAIM"):
             raise RuntimeError("injected interruption after ownership claim")
-        for key, value in sorted(expected.items()):
-            if key in memories and key not in owned:
-                print(f"I6 bd:{key}: same-name unowned Beads memory preserved")
-                continue
-            if memories.get(key) != value:
-                bd.remember(key, value)
-                changed.append(f"bd:{key}")
-            owned.add(key)
         for key in sorted(set(body.name for body in bodies) - set(expected)):
             if key in memories and key not in owned:
                 print(f"I6 bd:{key}: same-name unowned Beads memory preserved")

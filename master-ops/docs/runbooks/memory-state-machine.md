@@ -78,11 +78,22 @@ host copy or Beads values without writing either source.
 ## Ownership and limits
 
 The curator owns bd keys listed in the `memory-curator.keys` Beads kv entry.
-The curator writes that JSON array before the first `bd remember` during an
-apply and prunes it after obsolete owned keys are removed. The marker line
+During an apply, the curator writes each eligible curator-rendered Beads value,
+re-reads Beads, and then records only keys whose current value still matches
+the rendered value in that JSON array; obsolete owned keys are pruned after
+their values are removed. The marker line
 `<!-- memory-curate: generated -->` identifies host files that the curator
 may rewrite or remove. `MAX_INDEX_LINES` is 200 and `MAX_INDEX_BYTES` is
 25,000; both constants apply to the Git index and the marked host index.
+
+Two limits remain for follow-up:
+
+- A write that succeeds before an interruption remains unclaimed on retry, so
+  the retry can preserve an intervening owner value.
+- The Beads re-read is a snapshot, so ownership recording does not form an
+  atomic check-and-claim and a concurrent change can race after the re-read.
+
+The master will open a follow-up issue to track these two limits.
 
 During installation, an owner may set the Beads prime caps explicitly:
 

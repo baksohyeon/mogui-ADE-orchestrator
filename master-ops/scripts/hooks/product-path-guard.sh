@@ -2936,7 +2936,7 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
             raise SystemExit
 print("ALLOW\t" + (last_command_class or "empty") + "\tread-only allowlist")
 GUARD_PARSER
-result=$(PRODUCT_ROOTS="$repos" WORKER_MODE="${WORKER_ROOT:+1}" ALLOWLIST="$ALLOWLIST" FAIL_CLOSED="$FAIL_CLOSED" DISPATCH_WRAPPER="$HOOK_DIR/../dispatch" "$PY" /dev/fd/3 <<<"$input")
+result=$(PRODUCT_ROOTS="$repos" WORKER_MODE="${WORKER_ROOT:+1}" ALLOWLIST="$ALLOWLIST" FAIL_CLOSED="$FAIL_CLOSED" DISPATCH_WRAPPER="$HOOK_DIR/../dispatch" "$PY" -c 'import sys; sys.path[:] = [p for p in sys.path if p != ""]; exec(compile(open(3, encoding="utf-8", closefd=False).read(), "product-path-guard", "exec"))' <<<"$input")
 parser_status=$?
 exec 3<&-
 if [ "$parser_status" -ne 0 ]; then

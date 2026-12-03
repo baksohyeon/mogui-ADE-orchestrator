@@ -4,7 +4,9 @@
   redirections outside the root stay denied. Commands outside the grammar get the
   earlier check unchanged.
   Known limits: an `~/.ssh` config can set `ProxyCommand` or `LocalCommand`, and a
-  host that resolves to this machine runs its remote command here.
-- In every mode the guard's parser is read from file descriptor 3 instead of a
-  `-c` argument, which Linux caps at 128 KiB, and an empty or malformed parser
-  result is denied instead of allowed.
+  host that resolves to this machine runs its remote command here. OpenSSH also
+  records new host keys in `~/.ssh/known_hosts`, outside the root.
+- In every mode the guard's parser body is read from file descriptor 3 instead of
+  a `-c` argument, which Linux caps at 128 KiB, without importing modules from the
+  working directory, and an empty or malformed parser result is denied instead of
+  allowed.

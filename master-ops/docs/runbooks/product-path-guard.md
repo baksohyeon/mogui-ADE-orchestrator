@@ -181,8 +181,9 @@ worker mode only, a segment whose command word is exactly `ssh`, `scp`, or
 `rsync` (not a path such as `./ssh`) is read as whole shell words when every
 word fits a narrow grammar. The grammar trusts that name to run the installed
 program, so it applies only while every earlier segment of the command is
-`cat`, `cd`, `echo`, `ls`, `mkdir`, `pwd`, or `true` with plain words (no
-`$`, backquote, or shell operator, so no expansion such as `$((PATH=1))`), or
+`cat`, `cd`, `echo`, `ls`, `mkdir`, `pwd`, or `true` whose words fit the
+character rule below and hold no redirection (so no expansion such as
+`$((PATH=1))`), or
 another `ssh`, `scp`, or `rsync` segment that fits the grammar itself: anything
 else before it, such as a `PATH` assignment, `hash`, `alias`, or `source`,
 could change what the name runs. A segment that does
@@ -190,11 +191,19 @@ not fit gets the same token-level check as before these rules.
 
 The grammar:
 
-- Characters: outside the `ssh` remote command, a word holds only letters,
-  digits, and `_ . @ : = / -`, with an optional leading `~/`. No word in the
-  segment holds `$`, a backtick, or a command substitution, and no word is
-  punctuation alone (`|&`) unless it is a redirection. Braces, globs, `~+`,
-  quotes inside a word, and spaces inside a word do not fit.
+- Characters: the shell, zsh as much as bash, must pass every word through
+  unchanged. Outside quotes (a backslash quotes the character after it), a
+  word holds only letters, digits, and `_ . @ : / , + % - = ~`. It does not
+  start with `=` or `~`, except a leading `~/` that the shell expands to the
+  home directory, holds no `==`, and holds no `~` when it holds `=`. So zsh
+  `=cmd` and `=(...)`, glob qualifiers such as `*(e:...:)`, globs, braces,
+  `!`, and bash's `name=~/x` do not fit, in the `ssh` remote command too;
+  quoted, they go to the server as written. No word, quoted or not, holds
+  `$`, a backtick, or a command substitution, and no unquoted word is
+  punctuation alone (`|&`) unless it is a redirection.
+- Local words: outside the `ssh` remote command, an option value or a local
+  operand holds only letters, digits, and `_ . @ : = / -`, with an optional
+  leading `~/`; quotes inside a word and spaces inside a word do not fit.
 - Options: `ssh` takes the flags `46aCfKkNnqsTtvxy` and the values `-i`,
   `-F`, `-p`, `-l`, `-J`. `scp` takes `346BCOpqRrTv` and `-i`, `-F`, `-P`,
   `-l`, `-J`, and no option after its first operand. `-o` takes only
@@ -202,7 +211,8 @@ The grammar:
   `ConnectionAttempts`, `IdentitiesOnly`, `LogLevel`, `Port`, `RequestTTY`,
   `ServerAliveCountMax`, `ServerAliveInterval`, `StrictHostKeyChecking`,
   `TCPKeepAlive`, and `User`. `rsync` takes its single-letter flags without a
-  value, a short list of long options, `--exclude`, `--include`, `--chmod`,
+  value except `-K`, which writes through a link to a directory in the root,
+  a short list of long options, `--exclude`, `--include`, `--chmod`,
   and `-e` or `--rsh` only when the value is `ssh` with options that fit.
   The `-i` and `-F` values are files under `~/.ssh/`. OpenSSH expands a
   leading `~` in `-i` itself but not in `-F`, so a `-F` value fits only as
@@ -218,26 +228,40 @@ The grammar:
   `RSYNC_RSH`.
 - Hosts: a destination or remote operand host that names this machine
   does not fit: `localhost`, a name ending in `.localhost`, this machine's
-  host name (also as `<short name>.local`), a name `/etc/hosts` maps to a
-  loopback address, `0.0.0.0`, or any `127.0.0.0/8` address, including short
+  host name (also as `<short name>.local`), `localhost.localdomain`,
+  `ip6-localhost`, `ip6-loopback`, a name the hosts file maps to a
+  loopback address (`/etc/hosts`, or the file
+  `MOGUI_PRODUCT_GUARD_HOSTS_FILE` names), `0.0.0.0`, or any `127.0.0.0/8` address, including short
   and numeric forms such as `127.1` or `2130706433`. IPv6 addresses such as
   `::1` hold a `:` and do not fit either. No name is looked up in DNS.
 - `ssh`: the destination holds no `/` or `:`. Options after it are still
   options, as OpenSSH parses them. The first word after them starts the
-  remote command, whose words are not checked.
+  remote command, whose words meet the character rule and are otherwise not
+  checked.
 - Redirections: after the first redirection, the rest is redirections whose
   targets are local paths, except fd duplications such as `2>&1` and `>&-`.
 
 In a segment that fits, the local operands and the redirection targets are
 the write targets, each resolved as one path against the working directory;
-`/dev/null` and the other writable devices stay exempt. The `-i` and `-F`
+`/dev/null` and the other writable devices stay exempt. When `scp`
+downloads into an existing directory, the name each remote source gets there
+(the last part of its remote path) is a write target too, so a link of that
+name in the root that points outside is denied; a remote path whose last part
+is not a plain name (empty, `.`, `..`, a glob, `~`) does not fit. `scp -r`
+into a directory where that name already is a directory is denied, because
+scp writes through the links inside it. `rsync` without `-K` replaces a link
+in the root instead of writing through it. The `-i` and `-F`
 files are read, not written, so a key under `~/.ssh` is admitted. Known
 limits: a config file under `~/.ssh` can set `ProxyCommand` or
 `LocalCommand`, and a host name that only resolves to this machine through
-DNS (for example a wildcard DNS name for `127.0.0.1`), a `HostName` line in
+DNS (for example a wildcard DNS name for `127.0.0.1`) or through a name the
+system resolver makes itself (such as systemd's `_gateway` or the macOS
+LocalHostName), a `HostName` line in
 `~/.ssh/config`, or one of this machine's network addresses writes here; both run local commands the guard
 does not see, as `ssh -F ./cfg` already could before these rules. OpenSSH also records new
-host keys in `~/.ssh/known_hosts`. The grammar applies in worker mode only.
+host keys in `~/.ssh/known_hosts`. After `cd -` the guard still resolves
+against the earlier directory, as it does for every other command. The
+grammar applies in worker mode only.
 
 In every mode the parser body reaches Python as a script on a process
 substitution (`/dev/fd/N`) rather than as a `-c` argument, which Linux caps

@@ -21,6 +21,7 @@ else
 fi
 HOOK_DIR=$(cd "$(dirname "$0")" && pwd)
 ALLOWLIST="${MOGUI_PRODUCT_GUARD_ALLOWLIST:-$HOOK_DIR/product-path-guard-readonly-allowlist.txt}"
+HOSTS_FILE="${MOGUI_PRODUCT_GUARD_HOSTS_FILE:-/etc/hosts}"
 FIRE_LOG="${MOGUI_HOOK_FIRE_LOG:-${HOME:-$(cd ~ && pwd)}/.mogui/hook-fire-log.jsonl}"
 FAIL_CLOSED="${MOGUI_PRODUCT_GUARD_FAIL_CLOSED:-0}"
 
@@ -234,7 +235,7 @@ command=$(printf '%s' "$input" | "${PY[@]}" -c 'import json,sys; print(json.load
 
 guard_parser() {
   cat <<'GUARD_PARSER'
-import atexit, json, os, re, shlex, socket, sys
+import atexit, collections, functools, json, os, re, shlex, socket, sys
 payload=json.load(sys.stdin)
 tool=payload.get("tool_input", {})
 command=tool.get("command", "")
@@ -263,7 +264,11 @@ PLAIN_PATH_TARGET_EXEMPT = {"cp", "install", "ln"} | (INTERPRETER_NAMES if LEGAC
 ASSIGNMENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=")
 WRAPPER_NAMES = {"env", "nice", "nohup", "time", "command", "builtin", "exec", "xargs"}
 SHELL_REDIRECTION_OPERATORS = {"<", "<<", ">", ">>", "2>", "2>>", "&>", ">&", ">|"}
-SHELL_OPERATOR_TOKENS = {";", "&&", "||", "|", "&"} | SHELL_REDIRECTION_OPERATORS
+SEGMENT_SEPARATORS = {";", "&&", "||", "|", "&"}
+SHELL_OPERATOR_TOKENS = SEGMENT_SEPARATORS | SHELL_REDIRECTION_OPERATORS
+SHELL_PUNCTUATION_CHARS = ";&|><"
+CD_FD_SENTINEL_OPEN = "MOGUICDFDSENTINEL"
+CD_FD_SENTINEL_CLOSE = "ENDSENTINEL"
 SAFE_ASSIGNMENT_NAMES = {"LANG", "TZ", "GIT_DIR", "GIT_WORK_TREE", "REDACTION_REQUIRE_EXTRA"}
 SQ=chr(39)
 WRITE_REDIRECTION_OPERATORS={">",">>","2>","2>>","&>",">&",">|"}
@@ -355,13 +360,13 @@ def find_heredoc_operators(line):
     return operators
 def heredoc_bearing_interpreter_segments(line):
     try:
-        line_tokens=list(shlex.shlex(line, posix=True, punctuation_chars=";&|><"))
+        line_tokens=list(shlex.shlex(line, posix=True, punctuation_chars=SHELL_PUNCTUATION_CHARS))
     except Exception:
         return []
     segments=[]
     current=[]
     for token in line_tokens:
-        if token in {";","&&","||","|","&"}:
+        if token in SEGMENT_SEPARATORS:
             if current: segments.append(current)
             current=[]
         else:
@@ -477,7 +482,7 @@ def contains_cd_token(value):
     return re.search(r"(^|[\s;&|()])cd([\s;&|()]|$)", value) is not None
 def redirects_into_root(value, base):
     try:
-        body_tokens=list(shlex.shlex(value, posix=True, punctuation_chars=";&|><"))
+        body_tokens=list(shlex.shlex(value, posix=True, punctuation_chars=SHELL_PUNCTUATION_CHARS))
     except Exception:
         return False
     i=0
@@ -1053,7 +1058,7 @@ def function_body_is_readonly(body_tokens):
     current=[]
     commands=[]
     for token in body_tokens:
-        if token in {";", "&&", "||", "|", "&"}:
+        if token in SEGMENT_SEPARATORS:
             if current:
                 commands.append(current)
             current=[]
@@ -1130,7 +1135,7 @@ def function_body_commands(body_tokens):
     current=[]
     commands=[]
     for token in body_tokens:
-        if token in {";", "&&", "||", "|", "&"}:
+        if token in SEGMENT_SEPARATORS:
             if current:
                 commands.append(current)
             current=[]
@@ -1206,7 +1211,7 @@ def body_targets_root(value, base):
         if looks_path_shaped and under(resolve(base, expand_home_var(token))):
             return True
     return False
-FD_SENTINEL_RE=re.compile(r"^MOGUICDFDSENTINEL(\d+)ENDSENTINEL$")
+FD_SENTINEL_RE=re.compile("^" + CD_FD_SENTINEL_OPEN + r"(\d+)" + CD_FD_SENTINEL_CLOSE + "$")
 def mark_unquoted_newlines(text):
     # An unquoted, unescaped newline ends a command, so it becomes " ; " (the
     # spaces keep it from fusing with a neighbouring && or |). A backslash
@@ -1320,7 +1325,7 @@ def mark_attached_cd_fds(text):
             while j < n and mask[j] and text[j].isdigit():
                 j += 1
             if j < n and mask[j] and text[j] in "><":
-                out.append("MOGUICDFDSENTINEL" + text[i:j] + "ENDSENTINEL")
+                out.append(CD_FD_SENTINEL_OPEN + text[i:j] + CD_FD_SENTINEL_CLOSE)
             else:
                 out.append(text[i:j])
             i=j
@@ -1650,7 +1655,7 @@ def nested_command_targets_root(text, base, unknown_variables):
         return True
     try:
         lexing_command=mark_attached_cd_fds(mark_unquoted_newlines(strip_unquoted_comments(text)))
-        lexer=shlex.shlex(lexing_command, posix=True, punctuation_chars=";&|><")
+        lexer=shlex.shlex(lexing_command, posix=True, punctuation_chars=SHELL_PUNCTUATION_CHARS)
         lexer.commenters=""
         nested_tokens=join_home_expansion_tokens(list(lexer))
     except Exception:
@@ -1673,7 +1678,7 @@ def nested_command_targets_root(text, base, unknown_variables):
     current_start=None
     segment_boundary=None
     for token_index, token in enumerate(nested_tokens):
-        if token in {";", "&&", "||", "|", "&"}:
+        if token in SEGMENT_SEPARATORS:
             if current:
                 nested_segments.append((current, segment_boundary, current_start))
             current=[]
@@ -1896,15 +1901,20 @@ class RemoteShellMismatch(Exception):
 REMOTE_SHELL_PLAIN_WORD_RE=re.compile(r"(?:~/)?[A-Za-z0-9_.@:=/-]+\Z")
 REMOTE_SHELL_PATTERN_VALUE_RE=re.compile(r"\S*\Z")
 REMOTE_SHELL_EXPANSION_RE=re.compile(r"[$`]|MOGUISUBSTITUTION")
-REMOTE_SHELL_BOOLEAN_FLAGS={"ssh": "46aCfKkNnqsTtvxy", "scp": "346BCOpqRrTv", "rsync": "0468aAbcCdDEgHhIikKlLmnoOpPqrRStuvWxXyz"}
+REMOTE_SHELL_UNQUOTED_RE=re.compile(r"[A-Za-z0-9_.@:/,+%~=-]*\Z")
+REMOTE_SHELL_DOWNLOAD_NAME_RE=re.compile(r"(?!\.\.?\Z)[A-Za-z0-9_.@:=,+%-]+\Z")
+QUOTED_CHAR="_"
+REMOTE_SHELL_BOOLEAN_FLAGS={"ssh": "46aCfKkNnqsTtvxy", "scp": "346BCOpqRrTv", "rsync": "0468aAbcCdDEgHhIiklLmnoOpPqrRStuvWxXyz"}
 REMOTE_SHELL_VALUE_FLAGS={"ssh": "iFplJo", "scp": "iFPlJo", "rsync": "e"}
 SSH_PLAIN_OPTION_KEYS={"batchmode", "compression", "connecttimeout", "connectionattempts", "identitiesonly", "loglevel", "port", "requesttty", "serveralivecountmax", "serveraliveinterval", "stricthostkeychecking", "tcpkeepalive", "user"}
+SSH_CONFIG_DIR="/.ssh/"
 RSYNC_FLAG_LONG_OPTIONS={"--archive", "--checksum", "--compress", "--delete", "--dry-run", "--human-readable", "--ignore-existing", "--itemize-changes", "--links", "--mkpath", "--no-group", "--no-owner", "--no-perms", "--omit-dir-times", "--partial", "--perms", "--progress", "--quiet", "--recursive", "--size-only", "--stats", "--times", "--update", "--verbose"}
 RSYNC_PATTERN_LONG_OPTIONS={"--chmod", "--exclude", "--include"}
 RSYNC_PLAIN_LONG_OPTIONS={"--bwlimit", "--timeout"}
-SEGMENT_SEPARATORS={";", "&&", "||", "|", "&"}
 REMOTE_SHELL_PRECEDING_COMMANDS={"cat", "cd", "echo", "ls", "mkdir", "pwd", "true"}
+RESOLVER_LOOPBACK_NAMES={"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"}
 HOME_TILDE="MOGUIHOMETILDE"
+RemoteShellWrites=collections.namedtuple("RemoteShellWrites", "paths destination download_names recursive")
 def is_loopback_address(address):
     try:
         packed=socket.inet_aton(address)
@@ -1914,12 +1924,13 @@ def is_loopback_address(address):
         except OSError:
             return False
     return packed[0] == 127 or packed == bytes(4)
+@functools.lru_cache(maxsize=None)
 def this_machine_names():
     host_name=socket.gethostname().lower().rstrip(".")
     short_name=host_name.partition(".")[0]
-    names={"localhost", host_name, short_name, short_name + ".local"}
+    names=RESOLVER_LOOPBACK_NAMES | {host_name, short_name, short_name + ".local"}
     try:
-        with open("/etc/hosts", encoding="utf-8", errors="replace") as hosts:
+        with open(os.environ["HOSTS_FILE"], encoding="utf-8", errors="replace") as hosts:
             for line in hosts:
                 fields=line.partition("#")[0].split()
                 if len(fields) > 1 and is_loopback_address(fields[0]):
@@ -1927,7 +1938,6 @@ def this_machine_names():
     except OSError:
         pass
     return names
-THIS_MACHINE_NAMES=this_machine_names()
 def mark_home_tildes(text):
     out=[]
     in_single=False
@@ -1954,51 +1964,83 @@ def mark_home_tildes(text):
         out.append(ch)
         i += 1
     return "".join(out)
+def blank_quoted_chars(text):
+    out=[]
+    quote=""
+    escaped=False
+    for ch in text:
+        if escaped:
+            out.append(QUOTED_CHAR)
+            escaped=False
+        elif quote and ch == quote:
+            quote=""
+            out.append(ch)
+        elif ch == "\\" and quote != SQ:
+            escaped=True
+            out.append(QUOTED_CHAR if quote else ch)
+        elif quote:
+            out.append(QUOTED_CHAR)
+        else:
+            if ch in (SQ, chr(34)):
+                quote=ch
+            out.append(ch)
+    return "".join(out)
 def is_redirection_word(word):
     return bool(word) and set(word) <= set("<>&|") and bool(set(word) & set("<>"))
+def shell_leaves_word_alone(word, shape):
+    if REMOTE_SHELL_EXPANSION_RE.search(word):
+        return False
+    if is_redirection_word(shape):
+        return True
+    return bool(REMOTE_SHELL_UNQUOTED_RE.match(shape)) and not shape.startswith(("=", "~")) and "==" not in shape and not ("~" in shape and "=" in shape)
+def lex_whole_words(text):
+    lexer=shlex.shlex(text, posix=True, punctuation_chars=SHELL_PUNCTUATION_CHARS)
+    lexer.whitespace_split=True
+    lexer.commenters=""
+    return list(lexer)
 def whole_words_by_segment(text, token_segments):
     if HOME_TILDE in text:
         return {}
+    marked=mark_home_tildes(text)
     try:
-        lexer=shlex.shlex(mark_home_tildes(text), posix=True, punctuation_chars=";&|><")
-        lexer.whitespace_split=True
-        lexer.commenters=""
-        words=list(lexer)
+        words=lex_whole_words(marked)
+        shapes=lex_whole_words(blank_quoted_chars(marked))
     except ValueError:
+        return {}
+    if len(words) != len(shapes):
         return {}
     word_segments=[]
     current=[]
-    for word in words:
-        if word in SEGMENT_SEPARATORS:
+    for word, shape in zip(words, shapes):
+        if shape in SEGMENT_SEPARATORS:
             if current:
                 word_segments.append(current)
             current=[]
             continue
-        current.append(word)
+        current.append((word, shape))
     if current:
         word_segments.append(current)
     if len(word_segments) != len(token_segments):
         return {}
     return {
-        segment[4]: segment_words
-        for segment_index, (segment, segment_words) in enumerate(zip(token_segments, word_segments))
-        if "".join(segment[0]) == "".join(segment_words).replace(HOME_TILDE, "~")
+        segment[4]: [word for word, _ in pairs]
+        for segment, pairs in zip(token_segments, word_segments)
+        if "".join(segment[0]) == "".join(word for word, _ in pairs).replace(HOME_TILDE, "~")
+        and all(shell_leaves_word_alone(word, shape) for word, shape in pairs)
     }
 def remote_shell_segment_words(text, token_segments):
     words_by_start=whole_words_by_segment(text, token_segments)
     admitted={}
     for segment in token_segments:
         words=words_by_start.get(segment[4])
-        if words and words[0] in REMOTE_SHELL_VALUE_FLAGS and remote_shell_local_targets(words, words[0]) is not None:
+        if words and words[0] in REMOTE_SHELL_VALUE_FLAGS and remote_shell_writes(words, words[0]) is not None:
             admitted[segment[4]]=words
-        elif not words or words[0] not in REMOTE_SHELL_PRECEDING_COMMANDS or not all(is_inert_word(word) for word in words):
+        elif not words or words[0] not in REMOTE_SHELL_PRECEDING_COMMANDS or any(is_redirection_word(word) for word in words):
             break
     return admitted
-def is_inert_word(word):
-    return not REMOTE_SHELL_EXPANSION_RE.search(word) and not set(word) & set(";&|<>()!")
 def is_this_machine(host):
     name=host.rpartition("@")[2].lower().rstrip(".")
-    return name in THIS_MACHINE_NAMES or name.endswith(".localhost") or is_loopback_address(name)
+    return name in this_machine_names() or name.endswith(".localhost") or is_loopback_address(name)
 def plain_word(word, colon=True):
     if not REMOTE_SHELL_PLAIN_WORD_RE.match(word) or (not colon and ":" in word):
         raise RemoteShellMismatch
@@ -2017,10 +2059,18 @@ def check_option_value(name, flag, value):
     plain_word(value)
     if flag == "o" and value.partition("=")[0].lower() not in SSH_PLAIN_OPTION_KEYS:
         raise RemoteShellMismatch
-    if flag == "i" and (not value.startswith(("~/.ssh/", HOME_TILDE + "/.ssh/")) or "/../" in value):
+    if flag in "iF" and "/../" in value:
         raise RemoteShellMismatch
-    if flag == "F" and (not value.startswith(HOME_TILDE + "/.ssh/") or "/../" in value):
+    if flag == "i" and not value.startswith(("~" + SSH_CONFIG_DIR, HOME_TILDE + SSH_CONFIG_DIR)):
         raise RemoteShellMismatch
+    if flag == "F" and not value.startswith(HOME_TILDE + SSH_CONFIG_DIR):
+        raise RemoteShellMismatch
+def boolean_flags(word, name):
+    flags=word[1:]
+    for position, flag in enumerate(flags):
+        if flag in REMOTE_SHELL_VALUE_FLAGS[name]:
+            return flags[:position]
+    return flags
 def take_option(words, index, name):
     flags=plain_word(words[index])[1:]
     if not flags:
@@ -2058,7 +2108,7 @@ def take_rsync_long_option(words, index):
     else:
         plain_word(value)
     return index + 1
-REDIRECTION_FD_RE=re.compile(r"(?:MOGUICDFDSENTINEL)?\d+(?:ENDSENTINEL)?\Z")
+REDIRECTION_FD_RE=re.compile("(?:" + CD_FD_SENTINEL_OPEN + r")?\d+(?:" + CD_FD_SENTINEL_CLOSE + r")?\Z")
 def starts_redirection(words, index):
     if is_redirection_word(words[index]):
         return True
@@ -2074,41 +2124,46 @@ def take_redirections(words, index):
         if index + 1 >= len(words):
             raise RemoteShellMismatch
         target=words[index + 1]
-        if operator in (">&", "<&") and (target.isdigit() or target == "-"):
-            pass
-        elif os.path.realpath(plain_word(target, colon=False)) not in WRITABLE_DEVICES:
-            targets.append(target)
+        if not (operator in (">&", "<&") and (target.isdigit() or target == "-")):
+            targets.append(plain_word(target, colon=False))
         index += 2
     return targets
-def remote_operand(word):
+def remote_path_of(word):
     host, colon, remote_path=word.partition(":")
     if not colon:
         plain_word(word)
-        return False
+        return None
     if remote_path.startswith("//"):
-        authority=plain_word(remote_path[2:].partition("/")[0]).rpartition("@")[2]
+        authority, _, remote_path=remote_path[2:].partition("/")
+        authority=plain_word(authority).rpartition("@")[2]
         if authority.startswith("[") or is_this_machine(authority.partition(":")[0]):
             raise RemoteShellMismatch
     if "/" in plain_word(host) or is_this_machine(host) or remote_path.startswith(":") or word.lower().startswith("rsync://") or not REMOTE_SHELL_PATTERN_VALUE_RE.match(remote_path):
         raise RemoteShellMismatch
-    return True
-def remote_shell_local_targets(words, name):
+    return remote_path
+def download_name(remote_path):
+    name=remote_path.rstrip("/").rpartition("/")[2]
+    if not REMOTE_SHELL_DOWNLOAD_NAME_RE.match(name):
+        raise RemoteShellMismatch
+    return name
+def remote_shell_writes(words, name):
     try:
-        if words[0] != name or any(REMOTE_SHELL_EXPANSION_RE.search(word) for word in words):
-            raise RemoteShellMismatch
-        if any(set(word) <= set(";&|<>()!") and not is_redirection_word(word) for word in words):
+        if words[0] != name:
             raise RemoteShellMismatch
         local=[]
+        remote_paths=[]
+        operands=[]
+        redirections=[]
         index=1
         options_done=False
-        operand_seen=False
-        remote_seen=False
+        recursive=False
         transport_given=False
         while index < len(words):
             word=words[index]
             if starts_redirection(words, index):
-                return local + take_redirections(words, index)
-            if name == "ssh" and operand_seen:
+                redirections=take_redirections(words, index)
+                break
+            if name == "ssh" and operands:
                 if not options_done and word == "--":
                     options_done=True
                 elif not options_done and word.startswith("-"):
@@ -2125,25 +2180,31 @@ def remote_shell_local_targets(words, name):
                 index=take_rsync_long_option(words, index)
                 continue
             elif not options_done and word.startswith("-"):
-                if name == "scp" and operand_seen:
+                if name == "scp" and operands:
                     raise RemoteShellMismatch
                 transport_given |= name == "rsync" and "e" in word[1:]
+                recursive |= "r" in boolean_flags(plain_word(word), name)
                 index=take_option(words, index, name)
                 continue
             elif name == "ssh":
                 if "/" in plain_word(word) or ":" in word or is_this_machine(word):
                     raise RemoteShellMismatch
-                operand_seen=True
+                operands.append(word)
             else:
-                operand_seen=True
-                if remote_operand(word):
-                    remote_seen=True
-                else:
+                operands.append(word)
+                remote_path=remote_path_of(word)
+                if remote_path is None:
                     local.append(word)
+                else:
+                    remote_paths.append(remote_path)
             index += 1
-        if not operand_seen or (name == "rsync" and remote_seen and not transport_given):
+        if not operands or (name == "rsync" and remote_paths and not transport_given):
             raise RemoteShellMismatch
-        return local
+        destination=operands[-1]
+        download_names=[]
+        if name == "scp" and remote_paths and local and local[-1] == destination:
+            download_names=[download_name(remote_path) for remote_path in remote_paths]
+        return RemoteShellWrites(local + redirections, destination, download_names, recursive)
     except RemoteShellMismatch:
         return None
 heredoc_stripped_command, heredoc_forced_deny_name=strip_heredocs(command)
@@ -2153,7 +2214,7 @@ if heredoc_stripped_command is None:
 if heredoc_forced_deny_name:
     print("DENY\t" + heredoc_forced_deny_name + "\topaque interpreter heredoc body may contain an unparsed write")
     raise SystemExit
-if "MOGUICDFDSENTINEL" in heredoc_stripped_command:
+if CD_FD_SENTINEL_OPEN in heredoc_stripped_command:
     # The sentinel mark_attached_cd_fds injects must be unique in the text it
     # marks; if the literal token already occurs in the source, a mark would
     # be indistinguishable from source text and the fd/operand split below
@@ -2186,7 +2247,7 @@ try:
         print("DENY\tunparseable\tcommand substitution")
         raise SystemExit
     lexing_command=mark_attached_cd_fds(mark_unquoted_newlines(masked_command))
-    lexer=shlex.shlex(lexing_command, posix=True, punctuation_chars=";&|><")
+    lexer=shlex.shlex(lexing_command, posix=True, punctuation_chars=SHELL_PUNCTUATION_CHARS)
     lexer.commenters=""
     tokens=join_home_expansion_tokens(list(lexer))
 except Exception:
@@ -2209,7 +2270,7 @@ else:
 segments=[]; current=[]; current_start=None
 segment_boundary=None; segment_depth=0; nesting_depth=0
 for token_index, token in enumerate(tokens):
-    if token in {";","&&","||","|","&"}:
+    if token in SEGMENT_SEPARATORS:
         if current: segments.append((current, segment_boundary, segment_depth, token, current_start))
         current=[]; current_start=None
         segment_boundary=token
@@ -2570,7 +2631,7 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
                 raise SystemExit
     last_command_class=command_class
     remote_shell_words=whole_words.get(segment_start) if name in REMOTE_SHELL_VALUE_FLAGS and parts == raw_parts else None
-    remote_shell_targets=remote_shell_local_targets(remote_shell_words, name) if remote_shell_words else None
+    remote_shell_targets=remote_shell_writes(remote_shell_words, name) if remote_shell_words else None
     target_hits=[]
     redirect_hits=[]
     write_hits=[]
@@ -2606,8 +2667,17 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
         elif remote_shell_targets is None and i not in data_indices and path_like(token) and name not in PLAIN_PATH_TARGET_EXEMPT:
             unknown_path_reference |= has_unknown_variable(token, unknown_variables)
             target_hits.append(resolve(current_cwd, token))
-    for word in remote_shell_targets or []:
-        target_hits.append(resolve(current_cwd, word.replace(HOME_TILDE, "~")))
+    if remote_shell_targets:
+        for word in remote_shell_targets.paths:
+            target_hits.append(resolve(current_cwd, word.replace(HOME_TILDE, "~")))
+        download_directory=remote_shell_targets.download_names and resolve(current_cwd, remote_shell_targets.destination.replace(HOME_TILDE, "~"))
+        if download_directory and os.path.isdir(download_directory):
+            for download_name in remote_shell_targets.download_names:
+                download_path=os.path.realpath(os.path.join(download_directory, download_name))
+                target_hits.append(download_path)
+                if remote_shell_targets.recursive and os.path.isdir(download_path) and not under(download_path):
+                    print("DENY\t" + command_class + "\tscp -r into an existing directory follows the links inside it")
+                    raise SystemExit
     git_dir_touches=bool(git_dir and under(git_dir))
     touches=under(target) or git_dir_touches or any(under(x) for x in target_hits)
     if "-exec" in parts and mentions_root(" ".join(parts)):
@@ -3013,7 +3083,7 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
 print("ALLOW\t" + (last_command_class or "empty") + "\tread-only allowlist")
 GUARD_PARSER
 }
-result=$(PRODUCT_ROOTS="$repos" WORKER_MODE="${WORKER_ROOT:+1}" ALLOWLIST="$ALLOWLIST" FAIL_CLOSED="$FAIL_CLOSED" DISPATCH_WRAPPER="$HOOK_DIR/../dispatch" "${PY[@]}" <(guard_parser) <<<"$input")
+result=$(PRODUCT_ROOTS="$repos" WORKER_MODE="${WORKER_ROOT:+1}" ALLOWLIST="$ALLOWLIST" HOSTS_FILE="$HOSTS_FILE" FAIL_CLOSED="$FAIL_CLOSED" DISPATCH_WRAPPER="$HOOK_DIR/../dispatch" "${PY[@]}" <(guard_parser) <<<"$input")
 parser_status=$?
 if [ "$parser_status" -ne 0 ]; then
   blocked "$PARSE_FAILURE" "" unresolved_target

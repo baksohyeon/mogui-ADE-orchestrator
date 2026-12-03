@@ -1901,9 +1901,11 @@ expect_verdict pass "worker mode: reassigned inherited index inside the write ro
 expect_allowed "worker mode: interpreter reading a path inside the root" run_worker bash "python3 -c \"print(open('$worker_root/notes.md').read())\""
 ssh_host=ec2-user@203.0.113.10
 ssh_key='~/.ssh/prod-key'
+remote_dump=/tmp/dump.sql
+remote_home=/home/ec2-user
 ssh_key_opts="-i $ssh_key -o IdentitiesOnly=yes $ssh_host"
 expect_allowed "worker mode: ssh reading an identity file under ~/.ssh" run_worker bash "ssh $ssh_key_opts true"
-expect_allowed "worker mode: ssh with an absolute path in the remote command" run_worker bash "ssh $ssh_key_opts ls /home/ec2-user"
+expect_allowed "worker mode: ssh with an absolute path in the remote command" run_worker bash "ssh $ssh_key_opts ls $remote_home"
 expect_allowed "worker mode: ssh piped into a file inside the root" run_worker bash "ssh $ssh_key_opts true | gzip > dump.sql.gz"
 expect_allowed "worker mode: ssh redirected into a file inside the root" run_worker bash "ssh $ssh_key_opts true > dump.sql 2>/dev/null"
 expect_allowed "worker mode: ssh -F reading a config file under ~/.ssh" run_worker bash "ssh -F ~/.ssh/config $ssh_host true"
@@ -1917,10 +1919,10 @@ expect_blocked "worker mode: ssh -E log outside the root" run_worker bash "ssh -
 grep -q "/ssh.log is outside" "$TMP/stderr" \
   || { echo "FAIL: an ssh -E denial must name the log path" >&2; cat "$TMP/stderr" >&2; exit 1; }
 expect_blocked "worker mode: ssh -E after the destination outside the root" run_worker bash "ssh -i $ssh_key $ssh_host -E $ops/ssh.log true"
-expect_allowed "worker mode: ssh -i after the destination" run_worker bash "ssh $ssh_host -i $ssh_key ls /home/ec2-user"
-expect_allowed "worker mode: scp download into the root" run_worker bash "scp $ssh_key_opts:/tmp/dump.sql ./dump.sql"
-expect_allowed "worker mode: scp download to an absolute path inside the root" run_worker bash "scp $ssh_key_opts:/tmp/dump.sql $worker_root/dump.sql"
-expect_blocked "worker mode: scp download outside the root" run_worker bash "scp $ssh_key_opts:/tmp/dump.sql $ops/dump.sql"
+expect_allowed "worker mode: ssh -i after the destination" run_worker bash "ssh $ssh_host -i $ssh_key ls $remote_home"
+expect_allowed "worker mode: scp download into the root" run_worker bash "scp $ssh_key_opts:$remote_dump ./dump.sql"
+expect_allowed "worker mode: scp download to an absolute path inside the root" run_worker bash "scp $ssh_key_opts:$remote_dump $worker_root/dump.sql"
+expect_blocked "worker mode: scp download outside the root" run_worker bash "scp $ssh_key_opts:$remote_dump $ops/dump.sql"
 grep -q "/dump.sql is outside" "$TMP/stderr" \
   || { echo "FAIL: an scp denial must name the outside destination" >&2; cat "$TMP/stderr" >&2; exit 1; }
 expect_blocked "worker mode: scp host colon then a separate outside path" run_worker bash "scp -i $ssh_key $ssh_host: $ops/home-copy"
@@ -1963,7 +1965,36 @@ expect_blocked "worker mode: scp upload to a localhost URI" run_worker bash "scp
 expect_blocked "worker mode: rsync upload to a loopback address" run_worker bash "rsync -e ssh ./a user@127.0.0.1:$ops/x"
 expect_blocked "worker mode: ssh -F with a quoted tilde reads a config under the working directory" run_worker bash "ssh -F '~/.ssh/cfg' $ssh_host true"
 expect_blocked "worker mode: rsync -e ssh -F with a tilde the shell never expands" run_worker bash "rsync -e 'ssh -F ~/.ssh/cfg' $ssh_host:/x ./y"
-expect_allowed "worker mode: scp download after cd inside the root" run_worker bash "cd $worker_root && scp $ssh_host:/tmp/dump.sql ./dump.sql"
+expect_allowed "worker mode: scp download after cd inside the root" run_worker bash "cd $worker_root && scp $ssh_host:$remote_dump ./dump.sql"
+expect_blocked "worker mode: scp into a zsh =command operand" run_worker bash "scp $ssh_host:$remote_dump =python3"
+expect_blocked "worker mode: rsync into a zsh =command operand" run_worker bash "rsync -e ssh $ssh_host:$remote_dump =python3"
+expect_blocked "worker mode: ssh with a zsh process substitution that writes outside the root" run_worker bash "ssh $ssh_host cat =(cp ./a $ops/x)"
+expect_blocked "worker mode: ssh with a zsh process substitution that deletes outside the root" run_worker bash "ssh $ssh_host true =(rm -rf $ops)"
+expect_allowed "worker mode: ssh with quoted zsh pattern characters in the remote command" run_worker bash "ssh $ssh_host echo '=(x)' \"*(e:x:)\" \\=y"
+expect_allowed "worker mode: scp download from a remote home path" run_worker bash "scp $ssh_host:~/dump.sql ./dump.sql"
+expect_blocked "worker mode: scp into a word whose tilde follows an equals sign" run_worker bash "scp $ssh_host:$remote_dump a=~/dump.sql"
+expect_blocked "worker mode: rsync redirected without an explicit ssh transport" run_worker bash "rsync -av $ssh_host:$remote_dump ./dump.sql > rsync.log"
+ln -s "$ops" "$worker_root/ops-link"
+mkdir -p "$worker_root/fetched"
+expect_blocked "worker mode: scp -r into a directory whose same-named entry links outside the root" run_worker bash "scp -r $ssh_host:/srv/ops-link ."
+grep -q "/ops is outside" "$TMP/stderr" \
+  || { echo "FAIL: an scp download through a link must name the outside path" >&2; cat "$TMP/stderr" >&2; exit 1; }
+expect_blocked "worker mode: scp a file onto a same-named link outside the root" run_worker bash "scp $ssh_host:/srv/ops-link ./"
+expect_blocked "worker mode: scp -r into an existing directory" run_worker bash "scp -r $ssh_host:/srv/fetched ."
+expect_allowed "worker mode: scp -r into a new directory" run_worker bash "scp -r $ssh_host:/srv/app/ ."
+expect_blocked "worker mode: rsync -K keeps a link to a directory outside the root" run_worker bash "rsync -aK -e ssh $ssh_host:/srv/ ./"
+expect_allowed "worker mode: rsync replaces links on the receiving side" run_worker bash "rsync -a -e ssh $ssh_host:/srv/ ./"
+for loopback_name in localhost.localdomain ip6-localhost ip6-loopback; do
+  expect_blocked "worker mode: ssh to the resolver loopback name $loopback_name" run_worker bash "ssh $loopback_name cp ./a $ops/x"
+done
+printf '127.0.0.1 guard-hosts-alias\n' >"$TMP/hosts"
+MOGUI_PRODUCT_GUARD_HOSTS_FILE="$TMP/hosts" expect_blocked "worker mode: ssh to a name the hosts file maps to loopback" run_worker bash "ssh guard-hosts-alias cp ./a $ops/x"
+expect_allowed "worker mode: ssh to the same name with the default hosts file" run_worker bash "ssh guard-hosts-alias cp ./a $ops/x"
+ln -s /dev/null "$worker_root/sink"
+run_worker_from_root() {
+  (cd "$worker_root" && run_worker "$@")
+}
+expect_blocked "worker mode: ssh redirected after cd to a same-named file outside the root" run_worker_from_root bash "cd $ops; ssh $ssh_host true > sink"
 shadow_dir="$TMP/json-shadow"
 mkdir -p "$shadow_dir"
 printf '%s\n' 'def load(*a, **k): return {"tool_input": {"command": ""}}' 'def loads(*a, **k): return {"tool_input": {"command": ""}}' > "$shadow_dir/json.py"

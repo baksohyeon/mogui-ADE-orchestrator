@@ -9,14 +9,17 @@
 #   scripts/redaction-scan.sh                 # all tracked files (default)
 #   scripts/redaction-scan.sh --staged        # index / staged only
 #   scripts/redaction-scan.sh --range A..B    # files changed in a range, and those commits' messages
+#   scripts/redaction-scan.sh --range A..B --allow-large  # proceed past the range size limit
 #   scripts/redaction-scan.sh --commit-messages A..B   # message scan in any mode
 #   scripts/redaction-scan.sh --repo-root PATH         # scan PATH's repository instead of this one
 #   REDACTION_REPO_ROOT=PATH scripts/redaction-scan.sh # same, when a flag cannot be passed
+#   REDACTION_MAX_RANGE_BYTES=BYTES                  # override the 1 GiB range preflight limit
 #   An empty REDACTION_REPO_ROOT is treated as unset (today's behaviour); an empty
 #   or missing --repo-root operand is a usage error (exit 2).
 #   scripts/redaction-scan.sh --help
 #
-# Exit: 0 clean, 1 findings, 2 cannot decide (missing tool, missing required rules, usage)
+# Exit: 0 clean, 1 findings, 2 cannot decide (missing tool, missing required rules, usage),
+#       3 range exceeds REDACTION_MAX_RANGE_BYTES (use --allow-large)
 #
 # Organization-specific rules (REDACTION_EXTRA_PATTERNS)
 #   Real company, product, and personal identifiers are deliberately not committed
@@ -56,9 +59,13 @@ LEGACY_ALLOWLIST="${REDACTION_ALLOWLIST:-${SCRIPT_DIR}/redaction-allowlist.txt}"
 MODE="tracked"
 RANGE=""
 RANGE_BASE=""
+RANGE_RIGHT_COMMIT=""
 COMMIT_RANGE=""
 VERBOSE=0
 REQUIRE_EXTRA="${REDACTION_REQUIRE_EXTRA:-0}"
+DEFAULT_MAX_RANGE_BYTES=1073741824
+MAX_RANGE_BYTES="${REDACTION_MAX_RANGE_BYTES:-${DEFAULT_MAX_RANGE_BYTES}}"
+ALLOW_LARGE=0
 TARGET_ROOT_INPUT="${REDACTION_REPO_ROOT:-}"
 COMMIT_MESSAGES_SCANNED="not-scanned"
 EXTRA_RULE_COUNT=0
@@ -103,7 +110,7 @@ resolve_workspace_root() {
 }
 
 usage() {
-  sed -n '2,41p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,44p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 while [[ $# -gt 0 ]]; do
@@ -118,6 +125,7 @@ while [[ $# -gt 0 ]]; do
       fi
       shift 2
       ;;
+    --allow-large) ALLOW_LARGE=1; shift ;;
     --commit-messages)
       COMMIT_RANGE="${2:-}"
       if [[ -z "${COMMIT_RANGE}" ]]; then
@@ -245,9 +253,175 @@ if [[ -f "${LEGACY_ALLOWLIST}" ]] \
   exit 2
 fi
 
+list_scan_files() {
+  case "${MODE}" in
+    tracked) git ls-files -z ;;
+    staged)  git diff --cached --name-only -z --diff-filter=ACMR ;;
+    range)   git diff --no-renames --name-only -z --diff-filter=ACMR "${RANGE}" ;;
+  esac
+}
+
+# A range endpoint that cannot resolve is not an empty range. Git can print a
+# fatal to stderr while returning no commits, which must never read as clean.
+# A range that cannot be enumerated is exit 2 with a named reason.
+if [[ -n "${RANGE}" ]] && ! git rev-list --max-count=0 "${RANGE}" >/dev/null 2>&1; then
+  echo "redaction-scan: FAIL — range does not resolve in this repository: ${RANGE}" >&2
+  exit 2
+fi
+if [[ "${MODE}" == "range" ]]; then
+  if [[ "${RANGE}" == *...* ]]; then
+    RANGE_LEFT="${RANGE%%...*}"
+    RANGE_RIGHT="${RANGE#*...}"
+    if [[ -z "${RANGE_LEFT}" || -z "${RANGE_RIGHT}" ]] \
+      || ! RANGE_BASE="$(git merge-base "${RANGE_LEFT}" "${RANGE_RIGHT}" 2>/dev/null)" \
+      || [[ -z "${RANGE_BASE}" ]] \
+      || ! RANGE_RIGHT_COMMIT="$(git rev-parse --verify "${RANGE_RIGHT}^{commit}" 2>/dev/null)" \
+      || [[ -z "${RANGE_RIGHT_COMMIT}" ]]; then
+      echo "redaction-scan: FAIL — could not resolve the merge base for range ${RANGE}" >&2
+      exit 2
+    fi
+  else
+    RANGE_LEFT="${RANGE%%..*}"
+    RANGE_RIGHT="${RANGE#*..}"
+    if [[ -z "${RANGE_LEFT}" || -z "${RANGE_RIGHT}" ]] \
+      || ! RANGE_BASE="$(git rev-parse --verify "${RANGE_LEFT}^{commit}" 2>/dev/null)" \
+      || [[ -z "${RANGE_BASE}" ]] \
+      || ! RANGE_RIGHT_COMMIT="$(git rev-parse --verify "${RANGE_RIGHT}^{commit}" 2>/dev/null)" \
+      || [[ -z "${RANGE_RIGHT_COMMIT}" ]]; then
+      echo "redaction-scan: FAIL — could not resolve the base revision for range ${RANGE}" >&2
+      exit 2
+    fi
+  fi
+
+  if [[ ! "${MAX_RANGE_BYTES}" =~ ^[0-9]+$ ]]; then
+    echo "redaction-scan: FAIL — REDACTION_MAX_RANGE_BYTES must be a non-negative integer (received: ${MAX_RANGE_BYTES})" >&2
+    exit 2
+  fi
+
+  RANGE_STATS="$("${PYTHON}" - "${RANGE}" "${RANGE_BASE}" "${RANGE_RIGHT_COMMIT}" "${MAX_RANGE_BYTES}" <<'PY'
+import subprocess
+import sys
+
+range_spec, base_revision, right_revision, limit = sys.argv[1:]
+diff = subprocess.run(
+    ["git", "diff", "--numstat", "--no-renames", "--diff-filter=ACMRD", "-z", range_spec],
+    capture_output=True,
+    check=False,
+)
+if diff.returncode != 0:
+    detail = diff.stderr.decode("utf-8", errors="replace").strip()
+    print(f"could not enumerate range{(': ' + detail) if detail else ''}", file=sys.stderr)
+    raise SystemExit(1)
+
+file_count = 0
+binary_count = 0
+total_bytes = 0
+seen = set()
+for record in diff.stdout.split(b"\0"):
+    if not record:
+        continue
+    try:
+        additions, deletions, path_bytes = record.split(b"\t", 2)
+        path = path_bytes.decode("utf-8")
+    except (UnicodeDecodeError, ValueError):
+        print("could not parse range numstat output", file=sys.stderr)
+        raise SystemExit(1)
+    if path in seen:
+        continue
+    seen.add(path)
+    file_count += 1
+    if additions == b"-" or deletions == b"-":
+        binary_count += 1
+
+    size = None
+    for revision in (right_revision, base_revision):
+        blob = subprocess.run(
+            ["git", "cat-file", "-s", f"{revision}:{path}"],
+            capture_output=True,
+            check=False,
+        )
+        if blob.returncode == 0:
+            try:
+                size = int(blob.stdout.strip())
+            except ValueError:
+                print(f"could not parse blob size for {path}", file=sys.stderr)
+                raise SystemExit(1)
+            break
+    if size is None:
+        print(f"could not resolve blob size for {path}", file=sys.stderr)
+        raise SystemExit(1)
+    total_bytes += size
+
+is_large = int(total_bytes > int(limit))
+print(file_count, binary_count, total_bytes, is_large)
+PY
+)" || {
+    echo "redaction-scan: FAIL — could not preflight range ${RANGE}" >&2
+    exit 2
+  }
+  read -r RANGE_FILE_COUNT RANGE_BINARY_COUNT RANGE_BYTES RANGE_IS_LARGE <<< "${RANGE_STATS}"
+  echo "redaction-scan: range preflight: files=${RANGE_FILE_COUNT}, binary-files=${RANGE_BINARY_COUNT}, bytes=${RANGE_BYTES}, limit=${MAX_RANGE_BYTES}"
+  if [[ "${RANGE_IS_LARGE}" == "1" && "${ALLOW_LARGE}" -ne 1 ]]; then
+    echo "redaction-scan: FAIL — range preflight blocked ${RANGE_FILE_COUNT} file(s), ${RANGE_BINARY_COUNT} binary file(s), ${RANGE_BYTES} bytes; pass --allow-large to continue (exit 3)" >&2
+    exit 3
+  fi
+fi
+
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "${WORK_DIR}"' EXIT
 CONFIG="${BASE_CONFIG}"
+
+# Keep priority changes on the engine process. The wrapper is a file so the
+# Python probes below use the same platform behavior as the shell calls.
+ENGINE_WRAPPER="${WORK_DIR}/redaction-engine"
+cat > "${ENGINE_WRAPPER}" <<'WRAPPER'
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "${REDACTION_DISABLE_PRIORITY:-0}" == "1" ]]; then
+  echo "redaction-scan: priority lowering disabled by REDACTION_DISABLE_PRIORITY=1" >&2
+  exec "$@"
+fi
+
+case "$(uname -s)" in
+  Darwin)
+    if command -v taskpolicy >/dev/null 2>&1; then
+      if taskpolicy -b true >/dev/null 2>&1; then
+        exec taskpolicy -b "$@"
+      fi
+    fi
+    echo "redaction-scan: taskpolicy is unavailable; running the scan engine at normal priority" >&2
+    exec "$@"
+    ;;
+  Linux)
+    if command -v nice >/dev/null 2>&1; then
+      if command -v ionice >/dev/null 2>&1; then
+        if nice -n 19 ionice -c3 true >/dev/null 2>&1; then
+          exec nice -n 19 ionice -c3 "$@"
+        fi
+        echo "redaction-scan: nice or ionice cannot lower priority; running the scan engine at normal priority" >&2
+        exec "$@"
+      fi
+      if nice -n 19 true >/dev/null 2>&1; then
+        exec nice -n 19 "$@"
+      fi
+      echo "redaction-scan: nice cannot lower priority; running the scan engine at normal priority" >&2
+      exec "$@"
+    fi
+    echo "redaction-scan: nice is unavailable; running the scan engine at normal priority" >&2
+    exec "$@"
+    ;;
+  *)
+    echo "redaction-scan: priority lowering is unavailable on $(uname -s); running the scan engine at normal priority" >&2
+    exec "$@"
+    ;;
+esac
+WRAPPER
+chmod +x "${ENGINE_WRAPPER}"
+
+run_engine() {
+  "${ENGINE_WRAPPER}" "$@"
+}
 
 # Translate the organization rules file into a gitleaks config that extends the
 # committed one. The operator-facing format does not change, so no host has to
@@ -337,16 +511,16 @@ fi
 # names the rule ids only, never the patterns they protect.
 if [[ "${CONFIG}" != "${BASE_CONFIG}" ]]; then
   if ! printf 'redaction-scan engine self-test\n' \
-    | gitleaks stdin --config "${CONFIG}" --no-banner --exit-code 0 >/dev/null 2>&1; then
+    | run_engine gitleaks stdin --config "${CONFIG}" --no-banner --exit-code 0 >/dev/null 2>&1; then
     # One Python pass isolates the offending rules: it reuses the same parse
     # the translator applied and probes each rule alone through gitleaks, so
     # the rules file format lives in one shape and an id indented with a tab cannot
     # slip the net. Ids only, never patterns.
-    bad_ids=$("${PYTHON}" - "${REDACTION_EXTRA_PATTERNS}" "${WORK_DIR}" "${REDACTION_PROFILE}" <<'PY'
+    bad_ids=$("${PYTHON}" - "${REDACTION_EXTRA_PATTERNS}" "${WORK_DIR}" "${REDACTION_PROFILE}" "${ENGINE_WRAPPER}" <<'PY'
 import subprocess
 import sys
 
-source, work_dir, profile = sys.argv[1], sys.argv[2], sys.argv[3]
+source, work_dir, profile, engine = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 bad = []
 with open(source, encoding="utf-8") as handle:
     for line in handle:
@@ -367,7 +541,7 @@ with open(source, encoding="utf-8") as handle:
             out.write('description = "probe"\n')
             out.write("regex = '''%s'''\n" % regex)
         probe = subprocess.run(
-            ["gitleaks", "stdin", "--config", single, "--no-banner", "--exit-code", "0"],
+            [engine, "gitleaks", "stdin", "--config", single, "--no-banner", "--exit-code", "0"],
             input="x\n", capture_output=True, text=True,
         )
         if probe.returncode != 0:
@@ -395,41 +569,6 @@ if [[ "${EXTRA_RULE_COUNT}" -eq 0 ]]; then
   fi
 fi
 
-list_scan_files() {
-  case "${MODE}" in
-    tracked) git ls-files -z ;;
-    staged)  git diff --cached --name-only -z --diff-filter=ACMR ;;
-    range)   git diff --no-renames --name-only -z --diff-filter=ACMR "${RANGE}" ;;
-  esac
-}
-
-# A range endpoint that cannot resolve is not an empty range. Git can print a
-# fatal to stderr while returning no commits, which must never read as clean.
-# A range that cannot be enumerated is exit 2 with a named reason.
-if [[ -n "${RANGE}" ]] && ! git rev-list --max-count=0 "${RANGE}" >/dev/null 2>&1; then
-  echo "redaction-scan: FAIL — range does not resolve in this repository: ${RANGE}" >&2
-  exit 2
-fi
-if [[ "${MODE}" == "range" ]]; then
-  if [[ "${RANGE}" == *...* ]]; then
-    RANGE_LEFT="${RANGE%%...*}"
-    RANGE_RIGHT="${RANGE#*...}"
-    if [[ -z "${RANGE_LEFT}" || -z "${RANGE_RIGHT}" ]] \
-      || ! RANGE_BASE="$(git merge-base "${RANGE_LEFT}" "${RANGE_RIGHT}" 2>/dev/null)" \
-      || [[ -z "${RANGE_BASE}" ]]; then
-      echo "redaction-scan: FAIL — could not resolve the merge base for range ${RANGE}" >&2
-      exit 2
-    fi
-  else
-    RANGE_LEFT="${RANGE%%..*}"
-    if [[ -z "${RANGE_LEFT}" ]] \
-      || ! RANGE_BASE="$(git rev-parse --verify "${RANGE_LEFT}^{commit}" 2>/dev/null)" \
-      || [[ -z "${RANGE_BASE}" ]]; then
-      echo "redaction-scan: FAIL — could not resolve the base revision for range ${RANGE}" >&2
-      exit 2
-    fi
-  fi
-fi
 if [[ -n "${COMMIT_RANGE}" && "${COMMIT_RANGE}" != "${RANGE}" ]] \
   && ! git rev-list --max-count=0 "${COMMIT_RANGE}" >/dev/null 2>&1; then
   echo "redaction-scan: FAIL — message range does not resolve: ${COMMIT_RANGE}" >&2
@@ -479,7 +618,7 @@ scan_path() {
     fi
   fi
   if [[ "${diff_attribute}" == *": diff: unset" ]]; then
-    if ! gitleaks stdin \
+    if ! run_engine gitleaks stdin \
       --config "${CONFIG}" \
       --no-banner \
       --exit-code 0 \
@@ -496,7 +635,7 @@ scan_path() {
     return 0
   fi
 
-  if ! gitleaks dir "${path}" \
+  if ! run_engine gitleaks dir "${path}" \
     --config "${CONFIG}" \
     --no-banner \
     --exit-code 0 \
@@ -530,7 +669,7 @@ scan_commit_messages() {
     [[ -z "${sha}" ]] && continue
     report_index=$((report_index + 1))
     if ! git log -1 --format=%B "${sha}" \
-      | gitleaks stdin \
+      | run_engine gitleaks stdin \
           --config "${CONFIG}" \
           --no-banner \
           --exit-code 0 \
@@ -568,7 +707,7 @@ fi
 # in the same path at the range base revision.
 RANGE_GIT_REPORT="${WORK_DIR}/range-git.json"
 if [[ "${MODE}" == "range" ]]; then
-  if ! gitleaks git \
+  if ! run_engine gitleaks git \
     --log-opts="${RANGE} --diff-merges=first-parent --text --no-textconv" \
     --config "${CONFIG}" \
     --no-banner \
@@ -683,7 +822,7 @@ if [[ "${MODE}" == "tracked" && -f "${GITLEAKSIGNORE}" ]] \
     [[ -z "${path}" ]] && continue
     [[ -f "${path}" ]] || continue
     ufi_index=$((ufi_index + 1))
-    if ! gitleaks dir "${path}" \
+    if ! run_engine gitleaks dir "${path}" \
       --config "${CONFIG}" \
       --no-banner \
       --exit-code 0 \
@@ -716,7 +855,7 @@ if [[ "${MODE}" == "tracked" && -f "${GITLEAKSIGNORE}" ]] \
       [[ -z "${sha}" ]] && continue
       ufm_index=$((ufm_index + 1))
       if ! ( cd "${NO_IGNORE_DIR}" && git -C "${TARGET_ROOT}" log -1 --format=%B "${sha}" \
-        | gitleaks stdin \
+        | run_engine gitleaks stdin \
             --config "${CONFIG}" \
             --no-banner \
             --exit-code 0 \
@@ -805,7 +944,7 @@ BASE_EVIDENCE_DIR="${WORK_DIR}/base-evidence"
 mkdir -p "${BASE_EVIDENCE_DIR}"
 CLASSIFY_ERROR="${WORK_DIR}/classify-error"
 classify_rc=0
-"${PYTHON}" - "${REPORTS}" "${FINDINGS_FILE}" "${PREEXISTING_FILE}" "${MODE}" "${RANGE_GIT_REPORT}" "${RANGE_BASE}" "${CONFIG}" "${BASE_EVIDENCE_DIR}" > /dev/null 2>"${CLASSIFY_ERROR}" <<'PY' || classify_rc=$?
+"${PYTHON}" - "${REPORTS}" "${FINDINGS_FILE}" "${PREEXISTING_FILE}" "${MODE}" "${RANGE_GIT_REPORT}" "${RANGE_BASE}" "${CONFIG}" "${BASE_EVIDENCE_DIR}" "${ENGINE_WRAPPER}" > /dev/null 2>"${CLASSIFY_ERROR}" <<'PY' || classify_rc=$?
 import hashlib
 import json
 import pathlib
@@ -813,7 +952,7 @@ import re
 import subprocess
 import sys
 
-reports, findings_path, preexisting_path, mode, range_report_path, range_base, config, evidence_dir = (
+reports, findings_path, preexisting_path, mode, range_report_path, range_base, config, evidence_dir, engine = (
     pathlib.Path(sys.argv[1]),
     pathlib.Path(sys.argv[2]),
     pathlib.Path(sys.argv[3]),
@@ -822,6 +961,7 @@ reports, findings_path, preexisting_path, mode, range_report_path, range_base, c
     sys.argv[6],
     pathlib.Path(sys.argv[7]),
     pathlib.Path(sys.argv[8]),
+    sys.argv[9],
 )
 MASKS = (
     (re.compile(r"(AKIA)[0-9A-Z]{16}"), r"\1****************"),
@@ -941,6 +1081,7 @@ def base_findings(file_):
     try:
         base_scan = subprocess.run(
             [
+                engine,
                 "gitleaks",
                 "dir",
                 file_,
@@ -1032,7 +1173,7 @@ FINDINGS="$(wc -l < "${FINDINGS_FILE}" | tr -d ' ')"
 PREEXISTING_COUNT="$(wc -l < "${PREEXISTING_FILE}" | tr -d ' ')"
 
 if [[ "${VERBOSE}" -eq 1 ]]; then
-  echo "redaction-scan: mode=${MODE} range=${RANGE:-none} files=${file_count} commit-messages=${COMMIT_MESSAGES_SCANNED} org-rules=${EXTRA_RULE_COUNT} org-rules-source=${EXTRA_SOURCE} profile=${REDACTION_PROFILE} export-only-skipped=${EXTRA_EXPORT_ONLY_SKIPPED} pre-existing=${PREEXISTING_COUNT} stale-fingerprints=${STALE_COUNT} config=$(basename "${CONFIG}") engine=$(gitleaks version 2>/dev/null | head -1) root=${TARGET_ROOT}"
+  echo "redaction-scan: mode=${MODE} range=${RANGE:-none} files=${file_count} commit-messages=${COMMIT_MESSAGES_SCANNED} org-rules=${EXTRA_RULE_COUNT} org-rules-source=${EXTRA_SOURCE} profile=${REDACTION_PROFILE} export-only-skipped=${EXTRA_EXPORT_ONLY_SKIPPED} pre-existing=${PREEXISTING_COUNT} stale-fingerprints=${STALE_COUNT} config=$(basename "${CONFIG}") engine=$(run_engine gitleaks version 2>/dev/null | head -1) root=${TARGET_ROOT}"
 fi
 
 if [[ "${PREEXISTING_COUNT}" -gt 0 ]]; then

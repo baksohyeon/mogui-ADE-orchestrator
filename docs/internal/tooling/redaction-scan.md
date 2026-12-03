@@ -14,6 +14,9 @@ scripts/redaction-scan.sh --staged
 # Commits about to be pushed, and those commits' messages (pre-push)
 scripts/redaction-scan.sh --range "$remote_sha..$local_sha"
 
+# Continue after the range-size preflight reports an oversized range
+scripts/redaction-scan.sh --range "$remote_sha..$local_sha" --allow-large
+
 # Commit messages for any range, in any mode
 scripts/redaction-scan.sh --commit-messages "$remote_sha..$local_sha"
 ```
@@ -45,6 +48,7 @@ A full-tree or staged scan flags every match on the file, full stop. `--range` u
 
 ```console
 $ scripts/redaction-scan.sh --range origin/main..HEAD
+redaction-scan: range preflight: files=3, binary-files=0, bytes=18432, limit=1073741824
 redaction-scan: WARNING — 1 pre-existing finding(s) found in the range base blob (not blocking in range mode, still exempt only via .gitleaksignore):
   notes.md:40  [internal_host] Internal or corp hostname  :: ci.cor…
 redaction-scan: OK: 0 findings (mode=range, files=3, ..., pre-existing=1, ...)
@@ -53,6 +57,14 @@ redaction-scan: OK: 0 findings (mode=range, files=3, ..., pre-existing=1, ...)
 The warning set is a tip-scan finding whose `RuleID` and `Secret` are also reported when the same path's base blob is scanned with the same generated gitleaks config. For `A..B`, the base is `A`; for `A...B`, it is the merge base. The scanner reads that blob with `git show <base>:<path>` without filters or text conversion, materializes it in a temporary tree, and scans it once per path. A path absent at the base or a finding that the base scan does not reproduce remains blocking. A path with a filter attribute follows the same evidence rule, with no attribute-specific downgrade. An uncommitted finding in a changed path follows this evidence rule and blocks when the base scan does not reproduce the same `RuleID` and `Secret`. A deleted path marked `-diff` exits 2 with a named undecidable reason when git mode cannot report it. Commit-message scanning remains separate and unchanged, and commit-message findings always block. Full-file and staged modes do not use the range report. A malformed range report or an unresolvable base exits 2 with a named reason.
 
 The range must resolve before either gitleaks scan starts. A missing commit or an otherwise unresolvable range exits 2 with a named reason; it never becomes an empty, passing scan. CI checks out complete history before invoking range mode for a pull request.
+
+### Range size preflight and engine priority
+
+Every `--range` run reports the number of touched files, the number classified as binary by Git's numstat output, and the total blob bytes represented by the range. The default limit is `1073741824` bytes (1 GiB), chosen below the reported 3,366 MB range that saturated the host. A range above the limit exits 3 before gitleaks starts and names the counts together with `--allow-large`; passing that flag records the same preflight and continues the scan.
+
+The limit is controlled by `REDACTION_MAX_RANGE_BYTES`, which accepts a non-negative integer. For example, `REDACTION_MAX_RANGE_BYTES=536870912` sets a 512 MiB limit. The preflight counts the final blob for a changed path and the base blob for a deleted path, so binary files contribute their stored size even though Git reports their line counts as `-`.
+
+The gitleaks engine runs at background priority for the scan process. macOS uses `taskpolicy -b`; Linux uses `nice -n 19` and `ionice -c3` when available. If the platform wrapper is unavailable, the scanner reports the fallback on stderr and runs normally. Set `REDACTION_DISABLE_PRIORITY=1` when a caller explicitly needs normal priority; the scanner reports that choice on stderr. Only gitleaks subprocesses are wrapped.
 
 ### Stale `.gitleaksignore` fingerprints
 
@@ -102,7 +114,7 @@ push, make that gap fail instead:
 bash scripts/redaction-scan.sh --require-extra    # or REDACTION_REQUIRE_EXTRA=1
 ```
 
-Exit codes: `0` clean, `1` findings, `2` cannot decide — `gitleaks` missing, required organization rules missing, retired allowlist entries present, or a usage error.
+Exit codes: `0` clean, `1` findings, `2` cannot decide — `gitleaks` missing, required organization rules missing, retired allowlist entries present, or a usage error. Exit `3` means the range exceeds `REDACTION_MAX_RANGE_BYTES`; pass `--allow-large` to continue.
 
 ## What this scan does not cover
 

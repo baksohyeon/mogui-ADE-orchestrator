@@ -186,7 +186,9 @@ character rule below and hold no redirection (so no expansion such as
 `$((PATH=1))`), or
 another `ssh`, `scp`, or `rsync` segment that fits the grammar itself: anything
 else before it, such as a `PATH` assignment, `hash`, `alias`, or `source`,
-could change what the name runs. A segment that does
+could change what the name runs. For the same reason it does not apply while
+the hook's environment exports a bash function of that name
+(`BASH_FUNC_ssh%%`). A segment that does
 not fit gets the same token-level check as before these rules.
 
 The grammar:

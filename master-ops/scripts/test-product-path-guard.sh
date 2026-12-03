@@ -1959,7 +1959,9 @@ expect_blocked "worker mode: ssh after an arithmetic expansion reassigns PATH" r
 expect_blocked "worker mode: scp after a command substitution in an earlier segment" run_worker bash "ls \`true\`; scp ./f $ssh_host:$ops/x"
 expect_blocked "worker mode: ssh to localhost runs its command here" run_worker bash "ssh localhost cp ./a $ops/x"
 expect_blocked "worker mode: ssh to a short loopback address" run_worker bash "ssh 127.1 cp ./a $ops/x"
-expect_blocked "worker mode: ssh to this machine's host name" run_worker bash "ssh $(hostname) cp ./a $ops/x"
+this_host=$(python3 -c 'import socket; print(socket.gethostname())')
+[ -n "$this_host" ] || { echo "FAIL: socket.gethostname() printed nothing" >&2; exit 1; }
+expect_blocked "worker mode: ssh to this machine's host name" run_worker bash "ssh $this_host cp ./a $ops/x"
 expect_blocked "worker mode: scp upload to localhost" run_worker bash "scp ./a localhost:$ops/x"
 expect_blocked "worker mode: scp upload to a localhost URI" run_worker bash "scp ./a scp://localhost/$ops/x"
 expect_blocked "worker mode: rsync upload to a loopback address" run_worker bash "rsync -e ssh ./a user@127.0.0.1:$ops/x"
@@ -1974,6 +1976,11 @@ expect_allowed "worker mode: ssh with quoted zsh pattern characters in the remot
 expect_allowed "worker mode: scp download from a remote home path" run_worker bash "scp $ssh_host:~/dump.sql ./dump.sql"
 expect_blocked "worker mode: scp into a word whose tilde follows an equals sign" run_worker bash "scp $ssh_host:$remote_dump a=~/dump.sql"
 expect_blocked "worker mode: rsync redirected without an explicit ssh transport" run_worker bash "rsync -av $ssh_host:$remote_dump ./dump.sql > rsync.log"
+run_worker_with_exported_ssh() {
+  (ssh() { :; }; export -f ssh; run_worker "$@")
+}
+expect_blocked "worker mode: ssh while an exported shell function takes its name" run_worker_with_exported_ssh bash "ssh $ssh_host cp ./a $ops/x"
+expect_allowed "worker mode: scp after an earlier segment with a quoted shell character" run_worker bash "echo '!'; scp $ssh_host:$remote_dump ./dump.sql"
 ln -s "$ops" "$worker_root/ops-link"
 mkdir -p "$worker_root/fetched"
 expect_blocked "worker mode: scp -r into a directory whose same-named entry links outside the root" run_worker bash "scp -r $ssh_host:/srv/ops-link ."

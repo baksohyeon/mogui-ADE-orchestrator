@@ -2148,7 +2148,7 @@ def download_name(remote_path):
     return name
 def remote_shell_writes(words, name):
     try:
-        if words[0] != name:
+        if words[0] != name or {"BASH_FUNC_" + name + "%%", "BASH_FUNC_" + name + "()"} & set(os.environ):
             raise RemoteShellMismatch
         local=[]
         remote_paths=[]

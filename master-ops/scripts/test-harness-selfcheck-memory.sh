@@ -77,4 +77,264 @@ out=$(FAKE_BD_STATE="$state" BD_BIN="$FAKE_BD" "$CURATE" --check --memory-dir "$
 expect_contains "$out" 'WARN I4' 'I4 is graded WARN'
 expect_contains "$out" 'item-15' 'I4 names the dropped item'
 
+if ! python3 - "$CURATE" "$FAKE_BD" "$WORK" <<'PY'
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import time
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+
+curate_path, fake_bd_path, work_root = map(Path, sys.argv[1:])
+loader = SourceFileLoader("memory_curate_gap_tests", str(curate_path))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+module = importlib.util.module_from_spec(spec)
+sys.modules[loader.name] = module
+spec.loader.exec_module(module)
+
+failed = 0
+
+
+def case(name, callback):
+    global failed
+    try:
+        callback()
+    except Exception as exc:
+        failed += 1
+        print(f"  FAIL: {name}: {exc}")
+    else:
+        print(f"  ok:   {name}")
+
+
+def write_body(memory_dir: Path, name: str = "rule"):
+    memory_dir.mkdir(parents=True, exist_ok=True)
+    (memory_dir / f"{name}.md").write_text(
+        "---\n"
+        f"name: {name}\n"
+        f"description: {name}\n"
+        "type: reference\n"
+        "tier: L1\n"
+        "status: active\n"
+        "superseded_by: \n"
+        "superseded_on: \n"
+        "updated: 2026-12-01\n"
+        "source: test\n"
+        "---\n"
+        "A stable test rule.\n",
+        encoding="utf-8",
+    )
+
+
+def state_file(path: Path, memories=None, kv=None):
+    path.write_text(
+        json.dumps({"memories": memories or {}, "kv": kv or {}, "audit": {}}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+
+def command_env(state: Path, **extra):
+    env = os.environ.copy()
+    env.update({"FAKE_BD_STATE": str(state), "BD_BIN": str(fake_bd_path)})
+    env.update({key: str(value) for key, value in extra.items()})
+    return env
+
+
+def run_cli(args, env, cwd=None):
+    return subprocess.run(
+        [sys.executable, str(curate_path), *map(str, args)],
+        cwd=cwd,
+        env=env,
+        text=True,
+        encoding="utf-8",
+        capture_output=True,
+        check=False,
+    )
+
+
+def gap1_windows_ready_file_handshake():
+    root = work_root / "gap1"
+    memory = root / "memory"
+    host = root / "host"
+    state = root / "state.json"
+    marker = root / "test-hooks.marker"
+    ready = root / "first.ready"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("memory-curate test hooks\n", encoding="utf-8")
+    write_body(memory)
+    state_file(state)
+    first_env = command_env(
+        state,
+        MEMORY_CURATE_TESTING="1",
+        MEMORY_CURATE_TEST_MARKER=marker,
+        MEMORY_CURATE_HOLD="2",
+        MEMORY_CURATE_READY_FILE=ready,
+    )
+    args = ["--apply", "--memory-dir", memory, "--host-dir", host]
+    first = subprocess.Popen(
+        [sys.executable, str(curate_path), *map(str, args)],
+        env=first_env,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    try:
+        for _ in range(100):
+            if ready.is_file():
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("first process did not publish the ready file")
+        second = run_cli(
+            args,
+            command_env(
+                state,
+                MEMORY_CURATE_TESTING="1",
+                MEMORY_CURATE_TEST_MARKER=marker,
+            ),
+        )
+        first_output, _ = first.communicate(timeout=10)
+    finally:
+        if first.poll() is None:
+            first.kill()
+            first.communicate()
+    assert first.returncode == 0, first_output
+    assert second.returncode == 2, second.stdout + second.stderr
+    assert "curation lock is held" in second.stdout + second.stderr
+    assert (host / "MEMORY.md").is_file(), "the host directory must be passed to both runs"
+
+
+def gap2_fault_hooks_require_marker():
+    root = work_root / "gap2"
+    memory = root / "memory"
+    state = root / "state.json"
+    write_body(memory)
+    state_file(state)
+    result = run_cli(
+        ["--apply", "--memory-dir", memory],
+        command_env(state, MEMORY_CURATE_TESTING="1", MEMORY_CURATE_FAIL_AFTER_CLAIM="1"),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (memory / "MEMORY.md").is_file()
+
+
+def gap3_migration_reconciles_ownership_on_rerun():
+    root = work_root / "gap3"
+    memory = root / "memory"
+    host = root / "host"
+    host.mkdir(parents=True)
+    (host / "from-host.md").write_text("migrated text\n", encoding="utf-8")
+
+    class FlakyBd:
+        def __init__(self):
+            self.values = {}
+            self.fail_once = True
+
+        def memories(self):
+            return {}
+
+        def kv_get(self, key):
+            return self.values.get(key)
+
+        def kv_set(self, key, value):
+            if self.fail_once:
+                self.fail_once = False
+                raise RuntimeError("simulated interruption after body writes")
+            self.values[key] = value
+
+    bd = FlakyBd()
+    try:
+        module.migrate(memory, host, bd)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("the first migration must simulate an interruption")
+    assert (memory / "from-host.md").is_file()
+    module.migrate(memory, host, bd)
+    owned = json.loads(bd.values[module.OWNERSHIP_KEY])
+    assert "from-host" in owned, owned
+
+
+def gap4_fallback_accepts_only_bd_key_shape():
+    root = work_root / "gap4"
+    fake = root / "flat_bd.py"
+    root.mkdir(parents=True)
+    fake.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys\n"
+        "if sys.argv[1:3] == ['memories', '--json']:\n"
+        "    print('status: memory service ready')\n"
+        "    print('valid_key')\n"
+        "    print('also-valid-key')\n"
+        "    print('free text from bd')\n"
+        "elif sys.argv[1:2] == ['recall']:\n"
+        "    print('value for ' + sys.argv[2])\n"
+        "else:\n"
+        "    raise SystemExit(2)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    bd = module.BdClient(str(fake))
+    assert bd.memories() == {
+        "also-valid-key": "value for also-valid-key\n",
+        "valid_key": "value for valid_key\n",
+    }
+
+
+def gap5_migrate_requires_explicit_memory_dir():
+    root = work_root / "gap5"
+    root.mkdir(parents=True)
+    host = root / "host"
+    host.mkdir()
+    (host / "note.md").write_text("note\n", encoding="utf-8")
+    state = root / "state.json"
+    state_file(state)
+    result = run_cli(
+        ["--migrate", "--from-host", host],
+        command_env(state),
+        cwd=root,
+    )
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert not (root / "memory" / ".curate").exists()
+
+    outside = root / "outside" / "memory"
+    result = run_cli(
+        ["--migrate", "--memory-dir", outside, "--from-host", host],
+        command_env(state),
+        cwd=root,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (outside / "note.md").is_file()
+    assert (outside / ".curate").is_dir()
+
+
+def gap6_curate_ignore_hint():
+    root = work_root / "gap6"
+    memory = root / "memory"
+    state = root / "state.json"
+    memory.mkdir(parents=True)
+    state_file(state)
+    result = run_cli(["--check", "--memory-dir", memory], command_env(state))
+    output = result.stdout + result.stderr
+    assert "Hint: add .curate/ to memory/.gitignore" in output, output
+    assert not (memory / ".gitignore").exists()
+
+
+case("gap1_windows_ready_file_handshake", gap1_windows_ready_file_handshake)
+case("gap2_fault_hooks_require_marker", gap2_fault_hooks_require_marker)
+case("gap3_migration_reconciles_ownership_on_rerun", gap3_migration_reconciles_ownership_on_rerun)
+case("gap4_fallback_accepts_only_bd_key_shape", gap4_fallback_accepts_only_bd_key_shape)
+case("gap5_migrate_requires_explicit_memory_dir", gap5_migrate_requires_explicit_memory_dir)
+case("gap6_curate_ignore_hint", gap6_curate_ignore_hint)
+
+if failed:
+    print(f"memory-curate gap cases: FAILED ({failed} case(s))")
+    raise SystemExit(1)
+print("memory-curate gap cases: OK")
+PY
+then
+  FAILED=1
+fi
+
 [ "$FAILED" -eq 0 ] && echo 'test-harness-selfcheck-memory: OK' || { echo 'test-harness-selfcheck-memory: FAILED'; exit 1; }

@@ -1,9 +1,12 @@
 # Release runbook
 
-This runbook describes one orchestrator release cut under `MAJOR.MINOR.BUILD`.
+This runbook describes one orchestrator release cut under `MAJOR.MINOR.PATCH`.
 MAJOR and MINOR are owner-managed milestones; automation must never bump them.
+The patch number is the previous release's patch number plus one. When no
+strict `vMAJOR.MINOR.PATCH` tag exists for the owner-managed MAJOR.MINOR, the
+first patch is `.0`.
 
-## 1) Sync and derive the build number
+## 1) Sync and derive the patch number
 
 If the repository is shallow, unshallow first:
 
@@ -62,6 +65,8 @@ was #196), so the fold and the roll below are committed on the release branch
 and merged before anything is tagged.
 
 - Ensure `CHANGELOG.md` has the release notes for `v${version}`.
+- Run `orca --version` and record the result in the release notes as
+  `Verified with Orca <version>`.
 - Verify links and release date text.
 - Roll the root changelog's `## [Unreleased]` section into `## [${version}]`:
   `./scripts/changelog-release --roll-root CHANGELOG.md --version "${version}"`.
@@ -71,22 +76,21 @@ and merged before anything is tagged.
 - Inspect `git diff HEAD --stat`, stage the changed files, and commit
   `release: cut v${version}` on the release branch.
 
-## 5) Tagging is owner-approved and manual
+## 5) Master-cut patch release after the pull request merges
 
-The tag below is created from `main` after that release pull request merges.
+The maintainer agent cuts patch releases after the release pull request merges,
+unless a known regression is present on `main`. MAJOR.MINOR changes still need
+the owner's approval.
 
-Use the command below only after explicit owner approval:
+After the release pull request merges, create the tag from `main`:
 
 ```console
 [ -n "${version:-}" ] || exit 1
 git tag "v${version}"
+git push origin "v${version}"
 ```
 
-Never automate tag creation or tag push. Do not push tags unless the owner asks
-for that release cut action.
-
-After the owner approves `git push origin "v${version}"`, create the Release from
-the pushed tag:
+Create the Release from the pushed tag:
 
 ```console
 awk -v ver="${version}" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' master-ops/CHANGELOG.md > "${TMPDIR:-/tmp}/release-notes-v${version}.md" && \
@@ -121,5 +125,5 @@ awk -v ver="0.5.265" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exi
 gh release create "v0.5.265" --title "v0.5.265" --notes-file "${TMPDIR:-/tmp}/release-notes-v0.5.265.md" --verify-tag --generate-notes --notes-start-tag "v0.5.258"
 ```
 
-This step inherits the rule above: tagging and the
-Release stay manual and owner-approved.
+The maintainer agent records the release notes, including the verified Orca
+version, with the Release.

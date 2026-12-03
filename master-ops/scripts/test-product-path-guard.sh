@@ -1957,6 +1957,7 @@ expect_blocked "worker mode: ssh to localhost runs its command here" run_worker 
 expect_blocked "worker mode: ssh to a short loopback address" run_worker bash "ssh 127.1 cp ./a $ops/x"
 expect_blocked "worker mode: ssh to this machine's host name" run_worker bash "ssh $(hostname) cp ./a $ops/x"
 expect_blocked "worker mode: scp upload to localhost" run_worker bash "scp ./a localhost:$ops/x"
+expect_blocked "worker mode: scp upload to a localhost URI" run_worker bash "scp ./a scp://localhost/$ops/x"
 expect_blocked "worker mode: rsync upload to a loopback address" run_worker bash "rsync -e ssh ./a user@127.0.0.1:$ops/x"
 expect_blocked "worker mode: ssh -F with a quoted tilde reads a config under the working directory" run_worker bash "ssh -F '~/.ssh/cfg' $ssh_host true"
 expect_blocked "worker mode: rsync -e ssh -F with a tilde the shell never expands" run_worker bash "rsync -e 'ssh -F ~/.ssh/cfg' $ssh_host:/x ./y"

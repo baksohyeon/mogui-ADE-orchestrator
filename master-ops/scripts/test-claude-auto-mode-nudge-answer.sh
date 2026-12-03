@@ -18,6 +18,10 @@ shell_line() { printf '%s\n' '~/work main' '❯ cd ~/work && claude'; }
 question() {
   case "$SCN" in
     nbsp) printf '\xc2\xa0\xc2\xa0%s\n' 'Make auto mode your default permission mode?';;
+    hint) printf '%s\n' '  Make auto mode your default permission mode?' '  Auto mode lets Claude handle permission prompts automatically.' \
+      '  ❯ Yes, set auto mode as my default permission mode' '    No, keep bypass permissions' '' '  Enter to confirm · Esc to cancel'; return;;
+    hint-exit) printf '%s\n' '  Make auto mode your default permission mode?' '  ❯ Yes, set auto mode as my default permission mode' \
+      '    No, keep bypass permissions' '' '  Press Ctrl-C again to exit'; return;;
     wrapped) printf '%s\n' '  Make auto mode your default' '  permission mode?';;
     narrow) printf '%s\n' ' Make auto mode your default' ' permission mode?' ' Auto mode lets Claude handle' ' permission prompts' ' automatically.' \
       ' ❯ Yes, set auto mode as my' '   default permission mode' '   No, keep bypass' '   permissions'; return;;
@@ -122,7 +126,7 @@ for scn in plan-exit effort-quoted options-only quoted-above-effort quoted-above
   [ $rc -eq 1 ] && no_key && ok "$scn: another dialog at the bottom of the screen, whatever is quoted above it: exit 1, no key sent" || fail "$scn: exit $rc, $(sends) sends: $(head -3 "$T/out")"
 done
 
-for scn in normal partial-first nbsp wrapped narrow; do
+for scn in normal partial-first nbsp wrapped narrow hint hint-exit; do
   run $scn; rc=$?
   [ $rc -eq 0 ] && declined && [ "$(sends)" -eq 1 ] && esc_only && ok "$scn: declined with one Esc and no other key" || fail "$scn: exit $rc, $(sends) sends: $(cat "$T/out")"
 done

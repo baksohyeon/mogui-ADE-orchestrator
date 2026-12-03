@@ -19,6 +19,11 @@ from typing import Any
 
 
 DECISION_STATES = {"APPROVED", "CHANGES_REQUESTED", "DISMISSED", "PENDING"}
+REVIEW_DECISION_STATES = {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}
+
+
+class ReviewInputError(ValueError):
+    """A review response cannot be measured safely."""
 
 
 def load_json(path: str) -> Any:
@@ -201,41 +206,76 @@ def rate_limit_notice(form: tuple[str, str] | None, body: Any) -> bool:
 
 
 def review_state(reviews_path: str, comments_path: str, bots_path: str, head_sha: str, head_time: str) -> dict[str, Any]:
-    reviews = load_json(reviews_path)
+    try:
+        reviews = load_json(reviews_path)
+    except ValueError as exc:
+        raise ReviewInputError(str(exc)) from exc
     comments = load_json(comments_path)
     if not isinstance(reviews, list):
-        raise ValueError("graphql response reviews are not a list")
+        raise ReviewInputError("graphql response reviews are not a list")
     if not isinstance(comments, list):
         raise ValueError("PR comments response is not a list")
     forms = parse_bots(bots_path)
     head_reviewers: set[str] = set()
-    decision_reviews: dict[str, list[tuple[str, int, str]]] = {}
+    head_bot_decisions: dict[str, list[tuple[str, int, str]]] = {}
+    reviewer_decisions: dict[str, tuple[datetime, int, str, str]] = {}
     for index, review in enumerate(reviews):
         if not isinstance(review, dict):
-            raise ValueError("graphql response has a malformed review node")
-        author = review.get("author") or {}
-        if author.get("__typename") != "Bot":
-            continue
-        login = strip_bot_suffix(author.get("login"))
-        if (review.get("commit") or {}).get("oid") != head_sha:
-            continue
-        if not review_is_standalone(review):
-            continue
+            raise ReviewInputError("graphql response has a malformed review node")
         state = review.get("state")
         if not isinstance(state, str) or state.upper() not in DECISION_STATES | {"COMMENTED"}:
-            raise ValueError("graphql response has malformed review state")
+            raise ReviewInputError("graphql response has malformed review state")
         state = state.upper()
+
+        author = review.get("author") or {}
+        login = strip_bot_suffix(author.get("login")) if isinstance(author, dict) else ""
+        if state in REVIEW_DECISION_STATES:
+            if not login:
+                raise ReviewInputError(f"reviews node {index + 1} has no reviewer login")
+            commit = review.get("commit")
+            if not isinstance(commit, dict) or not isinstance(commit.get("oid"), str) or not commit["oid"]:
+                raise ReviewInputError(f"reviews node {index + 1} has no commit oid")
+            try:
+                submitted_at = parse_timestamp(review.get("submittedAt"))
+            except ValueError as exc:
+                raise ReviewInputError(f"reviews node {index + 1} has malformed submittedAt: {exc}") from exc
+            candidate = (submitted_at, index, state, commit["oid"])
+            previous = reviewer_decisions.get(login)
+            if previous is None or candidate[:2] > previous[:2]:
+                reviewer_decisions[login] = candidate
+
+        if not isinstance(author, dict) or author.get("__typename") != "Bot":
+            continue
+        commit = review.get("commit")
+        commit_oid = commit.get("oid") if isinstance(commit, dict) else None
+        if commit_oid != head_sha:
+            continue
+        try:
+            standalone = review_is_standalone(review)
+        except ValueError as exc:
+            raise ReviewInputError(str(exc)) from exc
+        if not standalone:
+            continue
         if login and state != "DISMISSED":
             head_reviewers.add(login)
         if state in DECISION_STATES:
-            decision_reviews.setdefault(login or "unknown", []).append(
+            head_bot_decisions.setdefault(login or "unknown", []).append(
                 (review.get("submittedAt") or "", index, state)
             )
 
     latest = {
         login: max(entries, key=lambda item: (item[0], item[1]))[2]
-        for login, entries in decision_reviews.items()
+        for login, entries in head_bot_decisions.items()
     }
+    latest_reviewer_decisions = {
+        login: {"state": decision[2], "commit": decision[3]}
+        for login, decision in sorted(reviewer_decisions.items())
+    }
+    outstanding_change_requests = [
+        {"login": login, "commit": decision[3]}
+        for login, decision in sorted(reviewer_decisions.items())
+        if decision[2] == "CHANGES_REQUESTED"
+    ]
     candidate_bots: set[str] = set()
     recent_rate_limited: set[str] = set()
     head_time_value = parse_timestamp(head_time) if head_time else None
@@ -262,6 +302,8 @@ def review_state(reviews_path: str, comments_path: str, bots_path: str, head_sha
         "candidate_bots": sorted(candidate_bots),
         "recent_rate_limited_bots": sorted(recent_rate_limited),
         "latest_bot_state": latest,
+        "latest_reviewer_decisions": latest_reviewer_decisions,
+        "outstanding_change_requests": outstanding_change_requests,
     }
 
 
@@ -327,6 +369,9 @@ def main() -> int:
             return 0
         print(json.dumps(connection_page(args.page, args.aggregate, args.connection, args.page_number, args.page_cap)))
         return 0
+    except ReviewInputError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     except Exception as exc:
         print(str(exc), file=sys.stderr)
         return 1

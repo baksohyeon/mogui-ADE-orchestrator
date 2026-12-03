@@ -7,6 +7,7 @@ import shlex
 import subprocess
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from typing import Sequence, Tuple
 from unittest.mock import patch
@@ -1082,9 +1083,13 @@ def test_retire_pane_surviving_close_is_refused() -> None:
     assert "target still present after close" in report.reason
 
 
-def test_spawn_successor_creates_and_verifies_worktree() -> None:
+def test_spawn_successor_creates_and_verifies_worktree(tmp_path: Path) -> None:
     calls = []
     create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+    kickoff_path = tmp_path / "kickoff.md"
+    kickoff_path.write_text(
+        "start here docs/runbooks/succession-boot-card.md\n", encoding="utf-8"
+    )
     runner = _recording_runner(
         {
             _GLOBAL_SNAPSHOT_FIXTURE: (0, _orca_json_from_terminals(), ""),
@@ -1097,18 +1102,29 @@ def test_spawn_successor_creates_and_verifies_worktree() -> None:
         calls,
     )
 
-    report = spawn_successor(
-        workspace_selector="folder:unit-a",
-        kickoff_text="start here docs/runbooks/succession-boot-card.md",
-        root="/repo/example",
-        title="successor",
-        orca_runner=runner,
-    )
+    measured = "2026-12-04T20:10:01+09:00"
+    with patch(
+        "master_runtime.core.succession._measured_spawn_time",
+        return_value=measured,
+    ):
+        report = spawn_successor(
+            workspace_selector="folder:unit-a",
+            kickoff_text="start here docs/runbooks/succession-boot-card.md",
+            root="/repo/example",
+            title="successor",
+            orca_runner=runner,
+            kickoff_path=kickoff_path,
+        )
 
     assert report.status == "CREATED"
     assert report.handle == "term-new"
     assert report.worktree_id == "folder:unit-a"
     assert report.verified is True
+    assert report.spawned_at == measured
+    assert report.to_dict()["spawned_at"] == measured
+    assert datetime.fromisoformat(report.spawned_at).utcoffset() is not None
+    kickoff = kickoff_path.read_text(encoding="utf-8")
+    assert kickoff.count("Spawned at " + measured + " by master-succeed.\n") == 1
     assert create_command in calls
     assert "expected_placement" not in report.verification
 
@@ -1775,8 +1791,11 @@ def test_spawn_successor_rejects_invalid_create_json() -> None:
     assert raised.exception.exit_code == 21
 
 
-def test_spawn_successor_dry_run_only_builds_plan() -> None:
+def test_spawn_successor_dry_run_only_builds_plan(tmp_path: Path) -> None:
     calls = []
+    kickoff_path = tmp_path / "kickoff.md"
+    initial_kickoff = "start here docs/runbooks/succession-boot-card.md\n"
+    kickoff_path.write_text(initial_kickoff, encoding="utf-8")
 
     report = spawn_successor(
         workspace_selector="folder:unit-a",
@@ -1785,11 +1804,15 @@ def test_spawn_successor_dry_run_only_builds_plan() -> None:
         title="successor",
         orca_runner=lambda command: calls.append(tuple(command)) or (1, "", "unexpected call"),
         dry_run=True,
+        kickoff_path=kickoff_path,
     )
 
     assert report.status == "DRY_RUN"
     assert report.handle is None
     assert report.verified is False
+    assert report.spawned_at is None
+    assert "spawned_at" not in report.to_dict()
+    assert kickoff_path.read_text(encoding="utf-8") == initial_kickoff
     assert report.command == _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
     assert "expected_placement" not in report.verification
     assert calls == []

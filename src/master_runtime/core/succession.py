@@ -7,6 +7,7 @@ import os
 import re
 import shlex
 import subprocess
+from datetime import datetime
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Sequence, Tuple, Union
@@ -126,10 +127,13 @@ class SpawnReport:
     startup_command: str
     verification: Mapping[str, object]
     handle_reissued: bool = False
+    spawned_at: Optional[str] = None
 
     def to_dict(self) -> dict:
         payload = asdict(self)
         payload["command"] = list(self.command)
+        if payload["spawned_at"] is None:
+            payload.pop("spawned_at")
         return payload
 
 
@@ -667,6 +671,24 @@ def _paths_match(actual: str, expected: str) -> bool:
         return actual.rstrip("/") == expected.rstrip("/")
 
 
+def _measured_spawn_time() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _append_spawned_at(
+    kickoff_path: Optional[Union[str, os.PathLike[str]]],
+    kickoff_text: str,
+    spawned_at: str,
+) -> None:
+    if kickoff_path is None:
+        return
+    separator = "" if kickoff_text.endswith(("\n", "\r")) else "\n"
+    with Path(kickoff_path).open("a", encoding="utf-8", newline="") as kickoff:
+        kickoff.write(
+            separator + "Spawned at " + spawned_at + " by master-succeed.\n"
+        )
+
+
 def spawn_successor(
     workspace_selector: Optional[str],
     kickoff_text: str,
@@ -677,6 +699,7 @@ def spawn_successor(
     expected_placement: Optional[str] = None,
     orca_runner: Optional[OrcaRunner] = None,
     dry_run: bool = False,
+    kickoff_path: Optional[Union[str, os.PathLike[str]]] = None,
 ) -> SpawnReport:
     """Create a successor terminal and fail closed on worktree or handle-liveness mismatch."""
 
@@ -747,6 +770,7 @@ def spawn_successor(
     except SuccessionError:
         pass
 
+    spawned_at = _measured_spawn_time()
     code, stdout, stderr = runner(create_command)
     if code != 0:
         raise SuccessionError(
@@ -845,6 +869,7 @@ def spawn_successor(
         None,
     )
     if matched_live_session is not None:
+        _append_spawned_at(kickoff_path, kickoff, spawned_at)
         return SpawnReport(
             "CREATED",
             handle,
@@ -861,6 +886,7 @@ def spawn_successor(
                 "result": "MATCH",
                 **({"expected_placement": expected} if expected is not None else {}),
             },
+            spawned_at=spawned_at,
         )
 
     candidates, narrowed = _reissued_terminal_candidates(
@@ -906,6 +932,7 @@ def spawn_successor(
             global_snapshot_handles=global_snapshot_handles,
         )
 
+    _append_spawned_at(kickoff_path, kickoff, spawned_at)
     return SpawnReport(
         "CREATED",
         reissued.handle,
@@ -924,6 +951,7 @@ def spawn_successor(
             **({"expected_placement": expected} if expected is not None else {}),
         },
         handle_reissued=True,
+        spawned_at=spawned_at,
     )
 
 

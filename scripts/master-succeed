@@ -105,6 +105,7 @@ def _dispatch(args, runner):
             expected_placement=args.expected_placement,
             orca_runner=runner,
             dry_run=args.dry_run,
+            kickoff_path=args.kickoff_file,
         )
         return report.to_dict()
     raise SuccessionError("unknown command: " + str(args.command))

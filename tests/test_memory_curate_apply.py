@@ -233,6 +233,40 @@ def test_unowned_bd_key_with_same_name_not_overwritten(tmp_path: Path):
     assert "unowned" in result.stdout
 
 
+def test_apply_rejects_reserved_metadata_body_without_writing(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    body(memory, "schema_version", tier="L0", text="owner metadata")
+    set_state = {
+        "memories": {"schema_version": "metadata value"},
+        "kv": {},
+        "audit": {},
+    }
+    (tmp_path / "bd-state.json").write_text(json.dumps(set_state), encoding="utf-8")
+
+    result = run_curate(tmp_path, "--apply", "--memory-dir", str(memory))
+
+    assert result.returncode == 1
+    assert "schema_version" in result.stdout + result.stderr
+    assert "reserved Beads metadata key" in result.stdout + result.stderr
+    assert read_state(tmp_path)["memories"]["schema_version"] == "metadata value"
+    assert "memory-curator.keys" not in read_state(tmp_path)["kv"]
+    assert not (memory / "MEMORY.md").exists()
+
+
+def test_apply_escapes_invalid_body_path_and_parse_error(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    (memory / "broken.md").write_text("---\nbad\x1b[31mline\n---\n", encoding="utf-8")
+
+    result = run_curate(tmp_path, "--apply", "--memory-dir", str(memory))
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 1
+    assert "\\x1b[31mline" in output
+    assert "\x1b[31mline" not in output
+
+
 def test_korean_body_round_trips_byte_identical(tmp_path: Path):
     memory = tmp_path / "memory"
     memory.mkdir()

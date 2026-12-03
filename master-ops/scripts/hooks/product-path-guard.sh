@@ -1923,6 +1923,21 @@ def nested_command_targets_root(text, base, unknown_variables):
                     path_values.append(value)
                     git_dir=resolve(git_target, value)
                 index += 1
+            # A function-body command must resolve GIT_* prefixes the same way
+            # as the top-level classifier, including GIT_DIR, GIT_WORK_TREE,
+            # and path-bearing index/object/config variables.
+            for variable_name, variable_value in leading_assignments.items():
+                if not variable_name.startswith("GIT_"):
+                    continue
+                resolved_value=resolve(git_target, expand_home_var(variable_value))
+                if variable_name == "GIT_DIR":
+                    if git_dir is None:
+                        git_dir=resolved_value
+                elif variable_name == "GIT_WORK_TREE":
+                    if work_tree is None:
+                        work_tree=resolved_value
+                elif path_like(variable_value) or under(resolved_value):
+                    path_values.append(resolved_value)
             if work_tree is not None:
                 path_values.append(work_tree)
             if git_dir is not None:

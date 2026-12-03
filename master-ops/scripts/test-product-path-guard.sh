@@ -660,6 +660,26 @@ expect_round2_blocked env-split-string-verbose "env -vS 'rm -rf $product/env-spl
 expect_round2_blocked env-chdir-rm "env -C $product rm -rf env-chdir.txt"
 expect_round2_blocked env-chdir-equals-rm "env --chdir=$product rm -rf env-chdir-equals.txt"
 expect_round2_blocked time-output "time -o $product/time-output.txt true"
+
+# xargs remains write-capable when it is hidden behind wrappers that consume
+# options or positional arguments before the nested command. An unparseable
+# wrapper shape must keep the same conservative verdict.
+expect_round2_blocked timeout-xargs-touch "ls $product | timeout 5 xargs touch"
+expect_round2_blocked stdbuf-xargs-touch "ls $product | stdbuf -oL xargs touch"
+expect_round2_blocked nohup-xargs-touch "ls $product | nohup xargs touch"
+expect_round2_blocked time-xargs-touch "ls $product | time xargs touch"
+expect_round2_blocked ionice-xargs-touch "ls $product | ionice -c 3 xargs touch"
+expect_round2_blocked chrt-xargs-touch "ls $product | chrt 0 xargs touch"
+expect_round2_blocked taskset-xargs-touch "ls $product | taskset 1 xargs touch"
+expect_round2_blocked sudo-xargs-touch "ls $product | sudo -n xargs touch"
+expect_round2_blocked doas-xargs-touch "ls $product | doas -n xargs touch"
+expect_round2_blocked xargs-options-touch "ls $product | xargs -0 touch"
+expect_round2_blocked timeout-xargs-unknown-option "ls $product | timeout --unknown xargs touch"
+expect_round2_blocked sudo-xargs-unknown-option "ls $product | sudo --unknown xargs touch"
+expect_round2_blocked xargs-unknown-option "ls $product | xargs --unknown touch"
+expect_allowed timeout-xargs-read run_bash "ls $product | timeout 5 xargs ls" "$ops"
+expect_allowed sed-xargs-operand-read run_bash "cat $product/list | sed -n 1p xargs" "$ops"
+
 expect_round2_blocked git-ssh-command-assignment "GIT_SSH_COMMAND='rm -rf $product/ssh-command.txt' git -C $product fetch"
 expect_round2_blocked pager-assignment "PAGER='rm -rf $product/pager.txt' git -C $product log"
 expect_round2_blocked git-config-assignment "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0='rm -rf $product/config-value.txt' git -C $product status"

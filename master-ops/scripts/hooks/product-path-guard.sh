@@ -259,7 +259,10 @@ INTERPRETER_NAMES = {"bash", "sh", "dash", "ksh", "zsh", "python", "python3", "p
 SHELL_INTERPRETER_NAMES = {"bash", "sh", "dash", "ksh", "zsh"}
 PLAIN_PATH_TARGET_EXEMPT = {"cp", "install", "ln"} | (INTERPRETER_NAMES if LEGACY_MODE else set())
 ASSIGNMENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=")
-WRAPPER_NAMES = {"env", "nice", "nohup", "time", "command", "builtin", "exec", "xargs"}
+WRAPPER_NAMES = {
+    "env", "nice", "nohup", "time", "command", "builtin", "exec", "xargs",
+    "timeout", "stdbuf", "ionice", "chrt", "taskset", "sudo", "doas",
+}
 SHELL_REDIRECTION_OPERATORS = {"<", "<<", ">", ">>", "2>", "2>>", "&>", ">&", ">|"}
 SHELL_OPERATOR_TOKENS = {";", "&&", "||", "|", "&"} | SHELL_REDIRECTION_OPERATORS
 SAFE_ASSIGNMENT_NAMES = {"LANG", "TZ", "GIT_DIR", "GIT_WORK_TREE", "REDACTION_REQUIRE_EXTRA"}
@@ -580,6 +583,47 @@ def unwrap_command_prefix(parts):
                 continue
             break
         return True
+    def take_required_value():
+        nonlocal index
+        if index >= len(parts) or parts[index] in SHELL_OPERATOR_TOKENS:
+            return False
+        wrapper_operands.append(parts[index])
+        index += 1
+        return True
+    def take_strict_options(value_options=(), flag_options=(), attached_prefixes=()):
+        nonlocal index, prefix_allowed
+        while index < len(parts):
+            option=parts[index]
+            if option in SHELL_OPERATOR_TOKENS:
+                return True
+            if option == "--":
+                wrapper_operands.append(option)
+                index += 1
+                return True
+            if option in value_options:
+                wrapper_operands.append(option)
+                index += 1
+                if not take_required_value():
+                    prefix_allowed=False
+                    return False
+                continue
+            if any(option.startswith(value_option + "=") for value_option in value_options if value_option.startswith("--")):
+                wrapper_operands.append(option)
+                index += 1
+                continue
+            if any(option.startswith(prefix) and option != prefix for prefix in attached_prefixes):
+                wrapper_operands.append(option)
+                index += 1
+                continue
+            if option in flag_options:
+                wrapper_operands.append(option)
+                index += 1
+                continue
+            if option.startswith("-") and option != "-":
+                prefix_allowed=False
+                return False
+            break
+        return True
     while True:
         if not wrapped and not assignments and index < len(parts) and parts[index] == "export":
             index += 1
@@ -603,6 +647,7 @@ def unwrap_command_prefix(parts):
         wrapped=True
         index += 1
         token=wrapper_name
+        requires_command=False
         if token == "env":
             while index < len(parts):
                 if assignment(parts[index]) is not None:
@@ -803,6 +848,82 @@ def unwrap_command_prefix(parts):
                     index += 1
                     continue
                 break
+        elif token == "timeout":
+            requires_command=True
+            if not take_strict_options(
+                value_options=("-k", "--kill-after", "-s", "--signal"),
+                flag_options=("--foreground", "--preserve-status", "--verbose"),
+                attached_prefixes=("-k", "-s"),
+            ):
+                return original, assignments, prefix_allowed
+            if not take_required_value():
+                prefix_allowed=False
+                return original, assignments, prefix_allowed
+        elif token == "stdbuf":
+            requires_command=True
+            if not take_strict_options(
+                value_options=("-i", "-o", "-e", "--input", "--output", "--error"),
+                attached_prefixes=("-i", "-o", "-e"),
+            ):
+                return original, assignments, prefix_allowed
+        elif token == "ionice":
+            requires_command=True
+            if not take_strict_options(
+                value_options=("-c", "--class", "-n", "--classdata", "-p", "--pid"),
+                flag_options=("-t", "--ignore", "--help", "--version"),
+                attached_prefixes=("-c", "-n", "-p"),
+            ):
+                return original, assignments, prefix_allowed
+        elif token == "chrt":
+            requires_command=True
+            if not take_strict_options(
+                value_options=("-T", "--sched-runtime", "-P", "--sched-period", "-D", "--sched-deadline"),
+                flag_options=(
+                    "-a", "--all-tasks", "-f", "--fifo", "-m", "--max", "-o", "--other",
+                    "-p", "--pid", "-r", "--rr", "-b", "--batch", "-d", "--deadline", "-i", "--idle",
+                ),
+                attached_prefixes=("-T", "-P", "-D"),
+            ):
+                return original, assignments, prefix_allowed
+            if not take_required_value():
+                prefix_allowed=False
+                return original, assignments, prefix_allowed
+        elif token == "taskset":
+            requires_command=True
+            if not take_strict_options(
+                value_options=("-c", "--cpu-list"),
+                flag_options=("-p", "--pid"),
+                attached_prefixes=("-c",),
+            ):
+                return original, assignments, prefix_allowed
+            if not take_required_value():
+                prefix_allowed=False
+                return original, assignments, prefix_allowed
+        elif token == "sudo":
+            requires_command=True
+            if not take_strict_options(
+                value_options=(
+                    "-C", "-D", "-g", "-h", "-p", "-r", "-R", "-T", "-t", "-U", "-u",
+                    "--close-from", "--chdir", "--group", "--host", "--prompt", "--role",
+                    "--chroot", "--timeout", "--type", "--user", "--other-user", "--command",
+                ),
+                flag_options=(
+                    "-A", "-b", "-E", "-e", "-H", "-i", "-K", "-k", "-l", "-n", "-P", "-S", "-s",
+                    "-V", "-v", "--askpass", "--background", "--edit", "--help", "--login",
+                    "--non-interactive", "--preserve-env", "--remove-timestamp", "--reset-timestamp",
+                    "--set-home", "--shell", "--validate", "--list", "--version",
+                ),
+                attached_prefixes=("-C", "-D", "-g", "-h", "-p", "-r", "-R", "-T", "-t", "-U", "-u"),
+            ):
+                return original, assignments, prefix_allowed
+        elif token == "doas":
+            requires_command=True
+            if not take_strict_options(
+                value_options=("-C", "-u", "--config", "--user"),
+                flag_options=("-a", "-n", "-s", "--help", "--version"),
+                attached_prefixes=("-C", "-u"),
+            ):
+                return original, assignments, prefix_allowed
         elif token == "command":
             take_options(flag_options=("-p",))
         elif token == "builtin":
@@ -812,13 +933,26 @@ def unwrap_command_prefix(parts):
         elif token == "exec":
             take_options(value_options=("-a", "--argv0"), flag_options=("-c", "-l", "-e"))
         elif token == "xargs":
-            take_options(
-                value_options=("-E", "-I", "-J", "-L", "-n", "-P", "-s", "--delimiter", "--eof", "--max-args", "--max-chars", "--max-lines", "--max-procs", "--replace"),
-                flag_options=("-0", "-d", "-r", "-t", "--null", "--no-run-if-empty", "--verbose"),
-            )
+            if not take_strict_options(
+                value_options=(
+                    "-E", "-I", "-J", "-L", "-n", "-P", "-s", "-a", "-d",
+                    "--delimiter", "--eof", "--max-args", "--max-chars", "--max-lines",
+                    "--max-procs", "--replace", "--arg-file",
+                ),
+                flag_options=(
+                    "-0", "-r", "-t", "--null", "--no-run-if-empty", "--verbose",
+                    "--show-limits", "--version", "--help",
+                ),
+                attached_prefixes=("-E", "-I", "-J", "-L", "-n", "-P", "-s", "-a", "-d"),
+            ):
+                return original, assignments, prefix_allowed
         if index >= len(parts):
+            if requires_command:
+                prefix_allowed=False
             return original, assignments, prefix_allowed
         if parts[index] in SHELL_OPERATOR_TOKENS:
+            if requires_command:
+                prefix_allowed=False
             return original, assignments, prefix_allowed
 def invokes_xargs(raw_parts, command_parts):
     if command_parts and os.path.basename(command_parts[0]) == "xargs":
@@ -833,8 +967,25 @@ def invokes_xargs(raw_parts, command_parts):
         if name not in WRAPPER_NAMES:
             return False
         index += 1
-        while index < len(raw_parts) and raw_parts[index].startswith("-"):
-            index += 1
+        # A wrapper may consume a duration, priority, cpu mask, or an option
+        # value before the nested command. The main unwrapping pass parses
+        # those shapes when it can; this conservative fallback keeps a
+        # product-touching pipeline write-capable when a wrapper shape cannot
+        # be parsed safely.
+        if index < len(raw_parts) and any(os.path.basename(token) == "xargs" for token in raw_parts[index:]):
+            return True
+        if index < len(raw_parts) and name in {"timeout", "chrt", "taskset"}:
+            skipped_positional=False
+            while index < len(raw_parts) and raw_parts[index].startswith("-"):
+                index += 1
+            if index < len(raw_parts) and name == "timeout":
+                index += 1
+                skipped_positional=True
+            elif index < len(raw_parts) and name in {"chrt", "taskset"}:
+                index += 1
+                skipped_positional=True
+            if skipped_positional and index < len(raw_parts) and raw_parts[index] == "xargs":
+                return True
     return False
 PATH_TOKEN_SPLIT_RE=re.compile(r"[\s()`;&|<>\"=]+|" + SQ)
 HOME_VAR_RE=re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")

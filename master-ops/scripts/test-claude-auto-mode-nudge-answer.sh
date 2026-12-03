@@ -2,7 +2,8 @@
 # The auto-mode question handler must send no key but Esc, send it only after two reads in a
 # row show the whole question, report "not shown" only after two reads in a row show claude's
 # input prompt, fail when the question survives Esc, and judge only from a rendered screen it
-# could read. A fake orca on PATH replays screens measured on 2026-12-03 (claude 2.1.335).
+# could read. A fake orca on PATH replays screens measured on 2026-12-03 (claude 2.1.335); the
+# key-hint rows of the hint and hint-exit cases are strings read from that binary, not captures.
 set -u
 S="$(cd "$(dirname "$0")" && pwd)/claude-auto-mode-nudge-answer"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; FAILED=0

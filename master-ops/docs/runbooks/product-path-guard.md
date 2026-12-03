@@ -174,6 +174,47 @@ What it leaves out, by design or as a known gap:
   outside the root and denied. A worker keeps its temporary files inside its
   worktree, untracked.
 
+### Remote shells: `ssh`, `scp`, `rsync`
+
+A worker may reach a server over `ssh` and copy from it into its root. In
+worker mode only, a segment whose command is `ssh`, `scp`, or `rsync` is read
+as whole shell words when every word fits a narrow grammar. A segment that
+does not fit gets the same token-level check as before these rules.
+
+The grammar:
+
+- Characters: outside the `ssh` remote command, a word holds only letters,
+  digits, and `_ . @ : = / -`, with an optional leading `~/`. No word in the
+  segment holds `$`, a backtick, or a command substitution. Braces, globs,
+  `~+`, quotes inside a word, and spaces inside a word do not fit.
+- Options: `ssh` takes the flags `46AaCfgKkNnqsTtvXxYy` and the values `-i`,
+  `-F`, `-p`, `-l`, `-J`. `scp` takes `346ABCOpqRrTv` and `-i`, `-F`, `-P`,
+  `-l`, `-J`, and no option after its first operand. `-o` takes only
+  `Key=Value` for `BatchMode`, `Compression`, `ConnectTimeout`,
+  `ConnectionAttempts`, `IdentitiesOnly`, `LogLevel`, `Port`, `RequestTTY`,
+  `ServerAliveCountMax`, `ServerAliveInterval`, `StrictHostKeyChecking`,
+  `TCPKeepAlive`, and `User`. `rsync` takes its single-letter flags without a
+  value, a short list of long options, `--exclude`, `--include`, `--chmod`,
+  and `-e` or `--rsh` only when the value is `ssh` with options that fit.
+  The `-i` and `-F` values are files under `~/.ssh/`.
+  A command that names `RSYNC_RSH` or `RSYNC_CONNECT_PROG` does not fit.
+- Operands: `[user@]host:path`, with no `/` in the host part, is remote. Any
+  other operand is a local path and holds no `:`.
+- `ssh`: the destination holds no `/` or `:`. Options after it are still
+  options, as OpenSSH parses them. The first word after them starts the
+  remote command, whose words are not checked.
+- Redirections: after the first redirection, the rest is redirections whose
+  targets are local paths.
+
+In a segment that fits, the local operands and the redirection targets are
+the write targets, each resolved as one path against the working directory;
+`/dev/null` and the other writable devices stay exempt. The `-i` and `-F`
+files are read, not written, so a key under `~/.ssh` is admitted. Known
+limits: a config file under `~/.ssh` can set `ProxyCommand` or
+`LocalCommand`, and a remote host that resolves to this machine (`ssh
+localhost ...`) writes here; both run local commands the guard does not see,
+as `ssh -F ./cfg` already could before these rules. Master mode is unchanged.
+
 ### How a worker gets it
 
 `scripts/dispatch` writes one settings file per claude dispatch at
@@ -209,7 +250,8 @@ observation on 2026-11-12 recorded 7 `~/.mogui` writes denied with none escalate
 plus dedicated cases for `git blame`, `git worktree list`, `git fetch`,
 `git branch --show-current`, and `git branch <name>` staying denied, and a
 worker-mode block: a file-tool write and a Bash redirection inside the root
-pass, the same two outside the root deny and name the root and the path.
+pass, the same two outside the root deny and name the root and the path, and
+the remote-shell cases above pass or deny the same way.
 
 ## Further Reading
 

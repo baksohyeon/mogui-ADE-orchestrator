@@ -1899,6 +1899,50 @@ expect_blocked "worker mode: mutating git against the master checkout" run_worke
 GIT_INDEX_FILE="$ops/inherited-index" expect_allowed "worker mode: reassigned inherited index inside the write root" run_worker bash "GIT_INDEX_FILE=$worker_root/new-index; git add --all"
 expect_verdict pass "worker mode: reassigned inherited index inside the write root"
 expect_allowed "worker mode: interpreter reading a path inside the root" run_worker bash "python3 -c \"print(open('$worker_root/notes.md').read())\""
+ssh_key_opts="-i ~/.ssh/prod-key -o IdentitiesOnly=yes ec2-user@203.0.113.10"
+expect_allowed "worker mode: ssh reading an identity file under ~/.ssh" run_worker bash "ssh $ssh_key_opts true"
+expect_allowed "worker mode: ssh with an absolute path in the remote command" run_worker bash "ssh $ssh_key_opts ls /home/ec2-user"
+expect_allowed "worker mode: ssh piped into a file inside the root" run_worker bash "ssh $ssh_key_opts true | gzip > dump.sql.gz"
+expect_allowed "worker mode: ssh redirected into a file inside the root" run_worker bash "ssh $ssh_key_opts true > dump.sql 2>/dev/null"
+expect_allowed "worker mode: ssh -F reading a config file under ~/.ssh" run_worker bash "ssh -F ~/.ssh/config ec2-user@203.0.113.10 true"
+expect_blocked "worker mode: ssh redirected outside the root" run_worker bash "ssh $ssh_key_opts true > $ops/dump.sql"
+grep -q "/dump.sql is outside" "$TMP/stderr" \
+  || { echo "FAIL: an ssh redirection denial must name the outside path" >&2; cat "$TMP/stderr" >&2; exit 1; }
+expect_blocked "worker mode: ssh piped into a file outside the root" run_worker bash "ssh $ssh_key_opts true | gzip > $ops/dump.sql.gz"
+grep -q "/dump.sql.gz is outside" "$TMP/stderr" \
+  || { echo "FAIL: an ssh pipe-redirection denial must name the outside path" >&2; cat "$TMP/stderr" >&2; exit 1; }
+expect_blocked "worker mode: ssh -E log outside the root" run_worker bash "ssh -E $ops/ssh.log $ssh_key_opts true"
+grep -q "/ssh.log is outside" "$TMP/stderr" \
+  || { echo "FAIL: an ssh -E denial must name the log path" >&2; cat "$TMP/stderr" >&2; exit 1; }
+expect_blocked "worker mode: ssh -E after the destination outside the root" run_worker bash "ssh -i ~/.ssh/prod-key ec2-user@203.0.113.10 -E $ops/ssh.log true"
+expect_allowed "worker mode: ssh -i after the destination" run_worker bash "ssh ec2-user@203.0.113.10 -i ~/.ssh/prod-key ls /home/ec2-user"
+expect_allowed "worker mode: scp download into the root" run_worker bash "scp $ssh_key_opts:/tmp/dump.sql ./dump.sql"
+expect_allowed "worker mode: scp download to an absolute path inside the root" run_worker bash "scp $ssh_key_opts:/tmp/dump.sql $worker_root/dump.sql"
+expect_blocked "worker mode: scp download outside the root" run_worker bash "scp $ssh_key_opts:/tmp/dump.sql $ops/dump.sql"
+grep -q "/dump.sql is outside" "$TMP/stderr" \
+  || { echo "FAIL: an scp denial must name the outside destination" >&2; cat "$TMP/stderr" >&2; exit 1; }
+expect_blocked "worker mode: scp host colon then a separate outside path" run_worker bash "scp -i ~/.ssh/prod-key ec2-user@203.0.113.10: $ops/home-copy"
+expect_allowed "worker mode: rsync download into the root" run_worker bash "rsync -av -e 'ssh -i ~/.ssh/prod-key' ec2-user@203.0.113.10:/tmp/dump ./dump"
+expect_blocked "worker mode: rsync download outside the root" run_worker bash "rsync -av -e 'ssh -i ~/.ssh/prod-key' ec2-user@203.0.113.10:/tmp/dump $ops/dump"
+expect_blocked "worker mode: copying an ssh key outside the root" run_worker bash "cp ~/.ssh/prod-key $ops/prod-key"
+expect_blocked "worker mode: scp option after the first operand is a file name" run_worker bash "scp ./a -i $ops/dir"
+expect_blocked "worker mode: scp operand with a slash before the colon is local" run_worker bash "scp ./a ./d:$ops/x"
+expect_blocked "worker mode: scp operand with a leading colon is local" run_worker bash "scp ./a :$ops/x"
+expect_blocked "worker mode: rsync operand split at a comma" run_worker bash "rsync ./a ./x,d:$ops/x"
+expect_blocked "worker mode: rsync local copy outside the root" run_worker bash "rsync ./a $ops/x"
+expect_blocked "worker mode: ssh -E value split at a comma" run_worker bash "ssh -E d,$ops/ssh.log ec2-user@203.0.113.10 true"
+expect_blocked "worker mode: ssh -o ControlPath split at a comma" run_worker bash "ssh -o ControlPath=d,$ops/cp ec2-user@203.0.113.10 true"
+expect_blocked "worker mode: ssh -L local socket in brackets" run_worker bash "ssh -L [$ops/sock]:127.0.0.1:9 ec2-user@203.0.113.10 true"
+expect_blocked "worker mode: ssh &>> redirection split at a colon" run_worker bash "ssh ec2-user@203.0.113.10 true &>>d:$ops/x"
+expect_blocked "worker mode: ssh redirection into a brace expansion" run_worker bash "ssh ec2-user@203.0.113.10 true > {$ops/r,$ops/r}"
+expect_blocked "worker mode: ssh redirection outside the root before 2>&1" run_worker bash "ssh ec2-user@203.0.113.10 true > $ops/x 2>&1"
+expect_blocked "worker mode: scp brace operand" run_worker bash "scp ./a {,$ops/x}"
+expect_blocked "worker mode: rsync -e program that is not ssh" run_worker bash "rsync -e env ./a A=B:$ops/z"
+expect_blocked "worker mode: rsync transport from RSYNC_RSH" run_worker bash "export RSYNC_RSH=env; rsync ./a A=B:$ops/z"
+expect_blocked "worker mode: scp -S program that is not ssh" run_worker bash "scp -S env ./a A=B:$ops/z"
+expect_allowed "worker mode: ssh braces in the remote command" run_worker bash "ssh ec2-user@203.0.113.10 'ls /srv/{a,b}'"
+expect_allowed "worker mode: scp upload from the root" run_worker bash "scp ./f ec2-user@203.0.113.10:/tmp/"
+expect_allowed "worker mode: rsync download with excludes" run_worker bash "rsync -av --progress --exclude '/node_modules' ec2-user@203.0.113.10:/srv/app/ ./app/"
 run_worker_relative_root() {
   printf '{"tool_input":{"file_path":"%s"}}' "$worker_root/notes.md" | HOME="$TMP/home" MOGUI_WORKER_WRITE_ROOT=relative/path MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$HOOK" >/dev/null 2>"$TMP/stderr"
 }

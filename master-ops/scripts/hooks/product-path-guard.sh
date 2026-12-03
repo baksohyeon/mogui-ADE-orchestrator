@@ -1889,6 +1889,182 @@ def nested_command_targets_root(text, base, unknown_variables):
             return True
         previous_nested_segment_touches=under(nested_cwd) or root_reference
     return False
+class RemoteShellMismatch(Exception):
+    pass
+REMOTE_SHELL_PLAIN_WORD_RE=re.compile(r"(?:~/)?[A-Za-z0-9_.@:=/-]+\Z")
+REMOTE_SHELL_PATTERN_VALUE_RE=re.compile(r"\S*\Z")
+REMOTE_SHELL_EXPANSION_RE=re.compile(r"[$`]|MOGUISUBSTITUTION")
+REMOTE_SHELL_BOOLEAN_FLAGS={"ssh": "46AaCfgKkNnqsTtvXxYy", "scp": "346ABCOpqRrTv", "rsync": "0468aAbcCdDEgHhIikKlLmnoOpPqrRStuvWxXyz"}
+REMOTE_SHELL_VALUE_FLAGS={"ssh": "iFplJo", "scp": "iFPlJo", "rsync": "e"}
+SSH_PLAIN_OPTION_KEYS={"batchmode", "compression", "connecttimeout", "connectionattempts", "identitiesonly", "loglevel", "port", "requesttty", "serveralivecountmax", "serveraliveinterval", "stricthostkeychecking", "tcpkeepalive", "user"}
+RSYNC_FLAG_LONG_OPTIONS={"--archive", "--checksum", "--compress", "--delete", "--dry-run", "--human-readable", "--ignore-existing", "--itemize-changes", "--links", "--mkpath", "--no-group", "--no-owner", "--no-perms", "--omit-dir-times", "--partial", "--perms", "--progress", "--quiet", "--recursive", "--size-only", "--stats", "--times", "--update", "--verbose"}
+RSYNC_PATTERN_LONG_OPTIONS={"--chmod", "--exclude", "--include"}
+RSYNC_PLAIN_LONG_OPTIONS={"--bwlimit", "--timeout"}
+RSYNC_TRANSPORT_ENVIRONMENT=("RSYNC_RSH", "RSYNC_CONNECT_PROG")
+SEGMENT_SEPARATORS={";", "&&", "||", "|", "&"}
+def is_redirection_word(word):
+    return bool(word) and set(word) <= set("<>&|") and bool(set(word) & set("<>"))
+def whole_words_by_segment(text, token_segments):
+    try:
+        lexer=shlex.shlex(text, posix=True, punctuation_chars=";&|><")
+        lexer.whitespace_split=True
+        lexer.commenters=""
+        words=list(lexer)
+    except ValueError:
+        return {}
+    word_segments=[]
+    current=[]
+    for word in words:
+        if word in SEGMENT_SEPARATORS:
+            if current:
+                word_segments.append(current)
+            current=[]
+            continue
+        current.append(word)
+    if current:
+        word_segments.append(current)
+    if len(word_segments) != len(token_segments):
+        return {}
+    return {
+        segment[4]: segment_words
+        for segment_index, (segment, segment_words) in enumerate(zip(token_segments, word_segments))
+        if "".join(segment[0]) == "".join(segment_words)
+    }
+def plain_word(word, colon=True):
+    if not REMOTE_SHELL_PLAIN_WORD_RE.match(word) or (not colon and ":" in word):
+        raise RemoteShellMismatch
+    return word
+def check_option_value(name, flag, value):
+    if name == "rsync":
+        ssh_words=value.split()
+        if not ssh_words or ssh_words[0] != "ssh":
+            raise RemoteShellMismatch
+        index=1
+        while index < len(ssh_words):
+            if not ssh_words[index].startswith("-"):
+                raise RemoteShellMismatch
+            index=take_option(ssh_words, index, "ssh")
+        return
+    plain_word(value)
+    if flag == "o" and value.partition("=")[0].lower() not in SSH_PLAIN_OPTION_KEYS:
+        raise RemoteShellMismatch
+    if flag in "iF" and (not value.startswith("~/.ssh/") or "/../" in value):
+        raise RemoteShellMismatch
+def take_option(words, index, name):
+    flags=plain_word(words[index])[1:]
+    if not flags:
+        raise RemoteShellMismatch
+    for position, flag in enumerate(flags, 1):
+        if flag in REMOTE_SHELL_BOOLEAN_FLAGS[name]:
+            continue
+        if flag not in REMOTE_SHELL_VALUE_FLAGS[name]:
+            raise RemoteShellMismatch
+        value=flags[position:]
+        if not value:
+            index += 1
+            if index >= len(words):
+                raise RemoteShellMismatch
+            value=words[index]
+        check_option_value(name, flag, value)
+        break
+    return index + 1
+def take_rsync_long_option(words, index):
+    option, has_value, value=words[index].partition("=")
+    if option in RSYNC_FLAG_LONG_OPTIONS and not has_value:
+        return index + 1
+    if option not in RSYNC_PATTERN_LONG_OPTIONS | RSYNC_PLAIN_LONG_OPTIONS | {"--rsh"}:
+        raise RemoteShellMismatch
+    if not has_value:
+        index += 1
+        if index >= len(words):
+            raise RemoteShellMismatch
+        value=words[index]
+    if option == "--rsh":
+        check_option_value("rsync", "e", value)
+    elif option in RSYNC_PATTERN_LONG_OPTIONS:
+        if not value or not REMOTE_SHELL_PATTERN_VALUE_RE.match(value):
+            raise RemoteShellMismatch
+    else:
+        plain_word(value)
+    return index + 1
+REDIRECTION_FD_RE=re.compile(r"(?:MOGUICDFDSENTINEL)?\d+(?:ENDSENTINEL)?\Z")
+def starts_redirection(words, index):
+    if is_redirection_word(words[index]):
+        return True
+    return bool(REDIRECTION_FD_RE.match(words[index])) and index + 1 < len(words) and is_redirection_word(words[index + 1])
+def take_redirections(words, index):
+    targets=[]
+    while index < len(words):
+        if not starts_redirection(words, index):
+            raise RemoteShellMismatch
+        if not is_redirection_word(words[index]):
+            index += 1
+        operator=words[index]
+        if index + 1 >= len(words):
+            raise RemoteShellMismatch
+        target=words[index + 1]
+        if operator in (">&", "<&") and (target.isdigit() or target == "-"):
+            pass
+        elif os.path.realpath(plain_word(target, colon=False)) not in WRITABLE_DEVICES:
+            targets.append(target)
+        index += 2
+    return targets
+def remote_operand(word):
+    host, colon, remote_path=word.partition(":")
+    if not colon:
+        plain_word(word)
+        return False
+    if "/" in plain_word(host) or not REMOTE_SHELL_PATTERN_VALUE_RE.match(remote_path):
+        raise RemoteShellMismatch
+    return True
+def remote_shell_local_targets(words, name, command_text):
+    try:
+        if os.path.basename(words[0]) != name or any(REMOTE_SHELL_EXPANSION_RE.search(word) for word in words):
+            raise RemoteShellMismatch
+        if name == "rsync" and any(variable in command_text for variable in RSYNC_TRANSPORT_ENVIRONMENT):
+            raise RemoteShellMismatch
+        local=[]
+        index=1
+        options_done=False
+        operand_seen=False
+        while index < len(words):
+            word=words[index]
+            if starts_redirection(words, index):
+                return local + take_redirections(words, index)
+            if name == "ssh" and operand_seen:
+                if not options_done and word == "--":
+                    options_done=True
+                elif not options_done and word.startswith("-"):
+                    index=take_option(words, index, name)
+                    continue
+                else:
+                    options_done=True
+                index += 1
+                continue
+            if not options_done and word == "--":
+                options_done=True
+            elif not options_done and name == "rsync" and word.startswith("--"):
+                index=take_rsync_long_option(words, index)
+                continue
+            elif not options_done and word.startswith("-"):
+                if name == "scp" and operand_seen:
+                    raise RemoteShellMismatch
+                index=take_option(words, index, name)
+                continue
+            elif name == "ssh":
+                if "/" in plain_word(word) or ":" in word:
+                    raise RemoteShellMismatch
+                operand_seen=True
+            else:
+                operand_seen=True
+                if not remote_operand(word):
+                    local.append(word)
+            index += 1
+        if not operand_seen:
+            raise RemoteShellMismatch
+        return local
+    except RemoteShellMismatch:
+        return None
 heredoc_stripped_command, heredoc_forced_deny_name=strip_heredocs(command)
 if heredoc_stripped_command is None:
     print("DENY\tunparseable\t" + (heredoc_forced_deny_name or "unparseable command"))
@@ -1966,6 +2142,7 @@ for token_index, token in enumerate(tokens):
     elif token in (")", "}") and nesting_depth:
         nesting_depth -= 1
 if current: segments.append((current, segment_boundary, segment_depth, None, current_start))
+whole_words=whole_words_by_segment(lexing_command, segments) if WORKER_MODE else {}
 current_cwd=cwd
 # False once a segment could have moved the shell by a path the cd branch
 # does not model: pushd, popd, a subshell, builtin, eval, exec, source, env.
@@ -2311,6 +2488,8 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
                 print("DENY\torca\topaque pane input may contain an unparsed write")
                 raise SystemExit
     last_command_class=command_class
+    remote_shell_words=whole_words.get(segment_start) if name in REMOTE_SHELL_VALUE_FLAGS and parts == raw_parts else None
+    remote_shell_targets=remote_shell_local_targets(remote_shell_words, name, lexing_command) if remote_shell_words else None
     target_hits=[]
     redirect_hits=[]
     write_hits=[]
@@ -2339,13 +2518,15 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
             unknown_path_reference |= has_unknown_variable(value, unknown_variables)
             target_hits.append(resolve(current_cwd, value))
             write_hits.append(target_hits[-1])
-        elif i not in data_indices and "=" in token and not token.startswith("-") and path_like(token.split("=", 1)[1]) and name not in PLAIN_PATH_TARGET_EXEMPT:
+        elif remote_shell_targets is None and i not in data_indices and "=" in token and not token.startswith("-") and path_like(token.split("=", 1)[1]) and name not in PLAIN_PATH_TARGET_EXEMPT:
             value=token.split("=", 1)[1]
             unknown_path_reference |= has_unknown_variable(value, unknown_variables)
             target_hits.append(resolve(current_cwd, value))
-        elif i not in data_indices and path_like(token) and name not in PLAIN_PATH_TARGET_EXEMPT:
+        elif remote_shell_targets is None and i not in data_indices and path_like(token) and name not in PLAIN_PATH_TARGET_EXEMPT:
             unknown_path_reference |= has_unknown_variable(token, unknown_variables)
             target_hits.append(resolve(current_cwd, token))
+    for word in remote_shell_targets or []:
+        target_hits.append(resolve(current_cwd, word))
     git_dir_touches=bool(git_dir and under(git_dir))
     touches=under(target) or git_dir_touches or any(under(x) for x in target_hits)
     if "-exec" in parts and mentions_root(" ".join(parts)):

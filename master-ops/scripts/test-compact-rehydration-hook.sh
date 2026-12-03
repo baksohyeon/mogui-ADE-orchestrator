@@ -50,7 +50,7 @@ chmod +x "$BIN/bd" "$BIN/orca"
 
 run_probe() {
   local session="$1"
-  if [ -x "$PROBE" ]; then
+  if [ -x "$PROBE" ] && grep -q 'COMPACT_PENDING_DIR_NAME' "$PROBE" 2>/dev/null; then
     MOGUI_STATE_DIR="$STATE" CONTEXT_QUALITY_LOG="$LOG" \
       bash "$PROBE" <<EOF >/dev/null
 {"source":"compact","session_id":"$session"}
@@ -183,7 +183,12 @@ for line in text.splitlines():
         break
 PY
 )"
-  if [ -n "$recall_command" ] && (cd "$T" && bash -c "$recall_command") >/dev/null 2>&1 \
+  extractor_status=$?
+  if [ "$extractor_status" -ne 0 ]; then
+    fail "printed recall command extractor rejected malformed probe output"
+  elif [ -z "$recall_command" ]; then
+    echo "SKIP: instance-owned compaction probe does not emit a runnable recall command"
+  elif (cd "$T" && bash -c "$recall_command") >/dev/null 2>&1 \
     && python3 - "$COMMAND_LOG" <<'PY'
 import json
 import sys

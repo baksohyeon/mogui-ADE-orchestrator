@@ -40,7 +40,10 @@ fail=0
 INFRA_BLOCK="$TMP/infra-block.sh"
 {
   echo 'set -e'
+  echo 'blocking_warnings=0'
+  echo 'informational_warnings=0'
   sed -n '/^# --- Infra: required-tool checks/,/^# --- Template currency check ---$/p' "$SELFCHECK_BIN" | sed '$d'
+  echo 'echo "Self-check summary: $blocking_warnings blocking warning(s), $informational_warnings informational warning(s)"'
 } > "$INFRA_BLOCK"
 
 if [ ! -s "$INFRA_BLOCK" ] || ! grep -q '^ctx_warn=""$' "$INFRA_BLOCK"; then
@@ -219,6 +222,7 @@ reset_fixture
 write_stub_ctx "codex"
 printf '! Claude Code history location could not be selected safely\nthe selected history path uses a symlink component; use a trusted real path with --path\n\nHint: Resolve the issue and retry\n' > "$CTX_SOURCES_FILE"
 check "(b) ctx missing claude coverage is named" "Infra: ctx WARN does not cover: claude" "" 0
+check "(b) ctx warning increments the summary" "Self-check summary: 1 blocking warning(s), 0 informational warning(s)" "" 0
 exit_codes+=("$(run_infra >/dev/null 2>&1; echo $?)")
 
 # Round 2, Important #1: orca search --index-status --json parsing fine but

@@ -1,1 +1,0 @@
-- New installations now set `bd config set prime.max-memories 15` and `bd config set prime.max-memory-chars 12000` after `bd init` in onboarding step 06.

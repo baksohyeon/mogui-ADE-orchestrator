@@ -23,6 +23,8 @@ you build on it.
 
 ## [Unreleased]
 
+## [0.5.354] - 2026-12-03
+
 ### Changed
 
 - README now explains what the harness does differently.
@@ -527,7 +529,8 @@ tests pass, 1 skipped.
 There is no CI at this tag. Tests and the redaction scanners run locally before
 a push, so a passing count in a pull request is the author's word.
 
-[Unreleased]: https://github.com/baksohyeon/mogui-ADE-orchestrator/compare/v0.5.353...HEAD
+[Unreleased]: https://github.com/baksohyeon/mogui-ADE-orchestrator/compare/v0.5.354...HEAD
+[0.5.354]: https://github.com/baksohyeon/mogui-ADE-orchestrator/compare/v0.5.353...v0.5.354
 [0.5.353]: https://github.com/baksohyeon/mogui-ADE-orchestrator/compare/v0.5.345...v0.5.353
 [0.5.345]: https://github.com/baksohyeon/mogui-ADE-orchestrator/compare/v0.5.338...v0.5.345
 [0.5.338]: https://github.com/baksohyeon/mogui-ADE-orchestrator/compare/v0.5.326...v0.5.338

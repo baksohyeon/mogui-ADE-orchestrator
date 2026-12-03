@@ -20,7 +20,12 @@ case "$SCN" in reversed) first=$no; second=$yes;; *) first=$yes; second=$no;; es
 banner() { printf '%s\n' ' ▐▛███▛█   Claude Code v2.1.335' '▝▜██████▀  Opus · API Usage Billing' ' ▝▝   ▝▝   ~/work' '────────'; }
 prompt() { printf '%s\n' '❯' '────────' '  ⏵⏵ bypass permissions on (shift+tab to cycle)'; }
 question() {
-  printf '%s\n' '  Make auto mode your default permission mode?' \
+  case "$SCN" in
+    nbsp) printf '\xc2\xa0\xc2\xa0%s\n' 'Make auto mode your default permission mode?';;
+    wrapped) printf '%s\n' '  Make auto mode your default' '  permission mode?';;
+    *) printf '%s\n' '  Make auto mode your default permission mode?';;
+  esac
+  printf '%s\n' \
     '  Auto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky actions and prompt injection before executing.'
   if [ "$cur" = 0 ]; then printf '  ❯ %s\n    %s\n' "$first" "$second"; else printf '    %s\n  ❯ %s\n' "$first" "$second"; fi
 }
@@ -46,6 +51,7 @@ case "$1 $2" in
       partial) { banner; printf '%s\n' '  Make auto mode your default permission mode?'; } | emit screen;;
       partial-first) if [ "$reads" = 1 ]; then { banner; printf '%s\n' '  Make auto mode your default permission mode?'; } | emit screen; else screen | emit screen; fi;;
       post-enter-blank) if [ "$dlg" = open ]; then screen | emit screen; else printf '\n\n' | emit screen; fi;;
+      post-enter-options) if [ "$dlg" = open ]; then screen | emit screen; else question | tail -n 2 | emit screen; fi;;
       *) screen | emit screen;;
     esac;;
   "terminal send")
@@ -110,6 +116,14 @@ run sticky; rc=$?
 
 run post-enter-blank; rc=$?
 [ $rc -eq 1 ] && [ "$(enters)" -eq 1 ] && grep -q 'showed the question closed' "$T/out" && ok "blank screens after Enter: exit 1, not counted as answered" || fail "post-enter-blank: exit $rc: $(head -3 "$T/out")"
+
+for scn in nbsp wrapped; do
+  run $scn; rc=$?
+  [ $rc -eq 0 ] && grep -q "chose 'No, keep'" "$T/out" && [ "$(sends)" -eq 2 ] && ok "$scn title line: still read as the question, answered 'No, keep'" || fail "$scn: exit $rc, $(sends) sends: $(cat "$T/out")"
+done
+
+run post-enter-options; rc=$?
+[ $rc -eq 1 ] && [ "$(enters)" -eq 1 ] && ok "options still drawn without the title after Enter: exit 1, not counted as answered" || fail "post-enter-options: exit $rc: $(head -3 "$T/out")"
 
 run unreachable; rc=$?
 [ $rc -eq 1 ] && no_key && grep -q 'no rendered screen' "$T/out" && ok "orca returns nothing: exit 1, no key sent" || fail "unreachable: exit $rc: $(cat "$T/out")"

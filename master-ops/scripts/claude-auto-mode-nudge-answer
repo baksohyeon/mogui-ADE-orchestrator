@@ -29,7 +29,6 @@ H="${1:-}"
 ORCA="${ORCA_BIN:-orca}"
 PAUSE="${NUDGE_PAUSE_SECONDS:-2}"
 POLL="${NUDGE_POLL_SECONDS:-0.5}"
-TITLE='Make auto mode your default permission mode?'
 
 jget() { python3 -I -c "import json,sys
 try: d=json.load(sys.stdin)
@@ -43,8 +42,9 @@ print(o if not isinstance(o,(dict,list)) else '')" "$1"; }
 screen_state() {
   python3 -I -c '
 import json, sys
-title = sys.argv[1]
-footers = ("(shift+tab to cycle)", "? for shortcuts")
+title = "Make auto mode your default"
+accept, decline_text = "Yes, set auto mode as my default", "No, keep "
+footers = ("(shift+tab to cycle)", "? for shortcuts", "⏵⏵ ")
 try:
     terminal = json.load(sys.stdin)["result"]["terminal"]
     lines = [str(l) for l in terminal["tail"]]
@@ -52,13 +52,14 @@ except Exception:
     print("unknown"); sys.exit()
 if terminal.get("source") != "screen" or not any(l.strip() for l in lines):
     print("unknown"); sys.exit()
-lines = [l.strip(" \t│┃|") for l in lines]
+lines = [l.replace(" ", " ").strip(" \t│┃|") for l in lines]
 prompt = [i for i, l in enumerate(lines) if any(f in l for f in footers)]
-starts = [i for i, l in enumerate(lines) if l == title]
-if not starts or (prompt and prompt[-1] > starts[-1]):
+marks = [i for i, l in enumerate(lines) if title in l or accept in l or decline_text in l]
+if not marks or (prompt and prompt[-1] > marks[-1]):
     print("ready" if prompt else "absent"); sys.exit()
-options = [l for l in lines[starts[-1] + 1:] if "Yes, set auto mode as my default" in l or "No, keep " in l]
-decline = [i for i, l in enumerate(options) if "No, keep " in l]
+titles = [i for i in marks if title in lines[i]]
+options = [l for l in lines[titles[-1] + 1 if titles else 0:] if accept in l or decline_text in l]
+decline = [i for i, l in enumerate(options) if decline_text in l]
 focus = [i for i, l in enumerate(options) if l.startswith("❯")]
 if len(decline) != 1 or len(focus) != 1:
     print("unknown")
@@ -66,7 +67,7 @@ elif focus[0] == decline[0]:
     print("on-decline")
 else:
     print("move-down" if decline[0] > focus[0] else "move-up")
-' "$TITLE"
+'
 }
 
 observe() {

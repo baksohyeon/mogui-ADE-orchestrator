@@ -3,8 +3,8 @@
   local write targets, `host:path` operands are remote, and local operands and
   redirections outside the root stay denied. The grammar needs the bare command
   name with nothing earlier in the command that could rebind it (such as a `PATH`
-  assignment or `hash`), a host that is not `localhost`, a loopback address, or
-  this machine's name, and a `-F` file whose `~` the shell expands. Commands
+  assignment, `hash`, or an expansion like `$((PATH=1))`), a host that is not
+  `localhost`, a loopback address, or this machine's name, and a `-F` file whose `~` the shell expands. Commands
   outside the grammar get the earlier check unchanged.
   Known limits: an `~/.ssh` config can set `ProxyCommand` or `LocalCommand`, and a
   host name that resolves to this machine only through DNS, `~/.ssh/config`, or

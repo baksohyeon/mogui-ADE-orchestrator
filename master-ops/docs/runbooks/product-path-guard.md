@@ -181,9 +181,11 @@ worker mode only, a segment whose command word is exactly `ssh`, `scp`, or
 `rsync` (not a path such as `./ssh`) is read as whole shell words when every
 word fits a narrow grammar. The grammar trusts that name to run the installed
 program, so it applies only while every earlier segment of the command is
-`cat`, `cd`, `echo`, `ls`, `mkdir`, `pwd`, `true`, or another `ssh`, `scp`,
-or `rsync` segment that fits the grammar itself: anything else before it, such as a `PATH` assignment, `hash`,
-`alias`, or `source`, could change what the name runs. A segment that does
+`cat`, `cd`, `echo`, `ls`, `mkdir`, `pwd`, or `true` with plain words (no
+`$`, backquote, or shell operator, so no expansion such as `$((PATH=1))`), or
+another `ssh`, `scp`, or `rsync` segment that fits the grammar itself: anything
+else before it, such as a `PATH` assignment, `hash`, `alias`, or `source`,
+could change what the name runs. A segment that does
 not fit gets the same token-level check as before these rules.
 
 The grammar:

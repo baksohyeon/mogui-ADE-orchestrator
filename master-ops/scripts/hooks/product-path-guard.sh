@@ -1991,9 +1991,11 @@ def remote_shell_segment_words(text, token_segments):
         words=words_by_start.get(segment[4])
         if words and words[0] in REMOTE_SHELL_VALUE_FLAGS and remote_shell_local_targets(words, words[0]) is not None:
             admitted[segment[4]]=words
-        elif not words or words[0] not in REMOTE_SHELL_PRECEDING_COMMANDS:
+        elif not words or words[0] not in REMOTE_SHELL_PRECEDING_COMMANDS or not all(is_inert_word(word) for word in words):
             break
     return admitted
+def is_inert_word(word):
+    return not REMOTE_SHELL_EXPANSION_RE.search(word) and not set(word) & set(";&|<>()!")
 def is_this_machine(host):
     name=host.rpartition("@")[2].lower().rstrip(".")
     return name in THIS_MACHINE_NAMES or name.endswith(".localhost") or is_loopback_address(name)
@@ -3021,7 +3023,7 @@ fi
 outside_path=""
 case "$result" in
   *$'\n'OUTSIDE$'\t'*$'\n'*) blocked "$PARSE_FAILURE" "" unresolved_target ;;
-  *$'\n'OUTSIDE$'\t'*) outside_path=${result#*$'\n'OUTSIDE$'\t'}; result=${result%%$'\n'OUTSIDE$'\t'*};;
+  *$'\n'OUTSIDE$'\t'?*) outside_path=${result#*$'\n'OUTSIDE$'\t'}; result=${result%%$'\n'OUTSIDE$'\t'*};;
 esac
 case "$result" in
   *$'\n'*|*$'\t'$'\t'*|*$'\t') blocked "$PARSE_FAILURE" "" unresolved_target ;;

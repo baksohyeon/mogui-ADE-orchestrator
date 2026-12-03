@@ -1953,6 +1953,8 @@ expect_blocked "worker mode: ssh after PATH is reassigned" run_worker bash "PATH
 expect_blocked "worker mode: ssh after PATH is exported under a quoted name" run_worker bash "export PA\"\"TH=./bin; ssh $ssh_host cp ./a $ops/x"
 expect_blocked "worker mode: ssh after a function with a subshell body takes its name" run_worker bash "ssh () ( \"\${@:2}\" ); ssh $ssh_host cp ./a $ops/x"
 expect_blocked "worker mode: ssh after hash binds the name to a path" run_worker bash "hash -p ./bin/x ssh; ssh $ssh_host cp ./a $ops/x"
+expect_blocked "worker mode: ssh after an arithmetic expansion reassigns PATH" run_worker bash "echo \$((PATH=1)); ssh $ssh_host cp ./a $ops/x"
+expect_blocked "worker mode: scp after a command substitution in an earlier segment" run_worker bash "ls \`true\`; scp ./f $ssh_host:$ops/x"
 expect_blocked "worker mode: ssh to localhost runs its command here" run_worker bash "ssh localhost cp ./a $ops/x"
 expect_blocked "worker mode: ssh to a short loopback address" run_worker bash "ssh 127.1 cp ./a $ops/x"
 expect_blocked "worker mode: ssh to this machine's host name" run_worker bash "ssh $(hostname) cp ./a $ops/x"

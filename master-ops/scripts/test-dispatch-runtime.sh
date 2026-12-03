@@ -1244,43 +1244,45 @@ claude_hook_trust_marker_test() (
 claude_hook_trust_marker_test "$dispatch" || exit 1
 
 # 2026-12-02: claude's "Make auto mode your default permission mode?" question
-# opened on fresh worker panes and swallowed the spec. A late copy that appears
-# after inject must classify as hook-trust in the last eight lines, whichever
-# option holds the cursor.
+# opened on fresh worker panes and swallowed the spec. A copy still open after
+# inject must classify as hook-trust in the last eight lines of the accumulated
+# output. Measured 2026-12-03 (claude 2.1.335): that output lacks the title and
+# the "No, keep" line, and keeps the "❯ Yes" line and sometimes the description.
 claude_auto_mode_marker_test() (
   set +e
   set -u
-  local dispatch="$1" markers classify_fn work out mutant_markers focus pane title_only decline_only marker
+  local dispatch="$1" markers classify_fn work out mutant_markers pane name marker desc
   markers=$(grep -E '^(LIMIT_MARKERS|HOOK_TRUST_MARKERS|PREPARED_PROMPT_MARKERS|PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS)=' "$dispatch")
   classify_fn=$(awk '$0=="pane_classify_text() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   markers="$markers"$'\n'"SCRIPTS_DIR=$(printf '%q' "$(dirname "$dispatch")")"
-  work="${TMPDIR:-/tmp}/mogui-dispatch-claude-auto-mode-test.$$"
-  mkdir -p "$work"
+  work=$(mktemp -d)
   trap 'rm -rf "${work:?}"' EXIT
   classify() {
     { echo 'set -u'; printf '%s\n' "$1"; printf '%s\n' "$classify_fn"; printf 'pane_classify_text %s\n' "$(printf '%q' "$2")"; } > "$work/run.sh"
     bash "$work/run.sh" 2>&1
   }
-  for focus in yes no; do
-    if [ "$focus" = yes ]; then
-      pane=$' Make auto mode your default permission mode?\n\n Auto mode lets Claude handle permission prompts automatically. Claude checks each\n tool call for risky actions and prompt injection before executing, runs the ones it\n assesses as lower-risk, and blocks the rest.\n\n ❯ Yes, set auto mode as my default permission mode\n   No, keep bypass permissions'
-    else
-      pane=$' Make auto mode your default permission mode?\n\n Auto mode lets Claude handle permission prompts automatically. Claude checks each\n tool call for risky actions and prompt injection before executing, runs the ones it\n assesses as lower-risk, and blocks the rest.\n\n   Yes, set auto mode as my default permission mode\n ❯\xc2\xa0No, keep bypass permissions\n\n ↑/↓ to choose · Esc to cancel'
-    fi
+  desc=' Auto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky actions and prompt injection before executing, runs the ones it assesses as lower-risk, and blocks the rest.'
+  for name in screen-cursor-yes screen-cursor-no stream-measured-with-description; do
+    case "$name" in
+      screen-cursor-yes) pane=$' Make auto mode your default permission mode?\n\n'"$desc"$'\n\n ❯ Yes, set auto mode as my default permission mode\n   No, keep bypass permissions';;
+      screen-cursor-no) pane=$' Make auto mode your default permission mode?\n\n'"$desc"$'\n\n   Yes, set auto mode as my default permission mode\n ❯\xc2\xa0No, keep bypass permissions\n\n ↑/↓ to choose · Esc to cancel';;
+      stream-measured-with-description) pane=$'~/work main\n❯ cd ~/work && claude\n ▐▛███▛█   Claude Code v2.1.335\n '"$desc"$'\n  ❯ Yes, set auto mode as my default permission mode\n';;
+    esac
     out=$(classify "$markers" "$pane")
-    [ "$out" = hook-trust ] || { echo "FAIL: auto-mode question with the cursor on '$focus' should classify as hook-trust, got '$out'" >&2; return 1; }
-    echo "ok   : auto-mode question with the cursor on '$focus' classifies as hook-trust"
+    [ "$out" = hook-trust ] || { echo "FAIL: auto-mode question ($name) should classify as hook-trust, got '$out'" >&2; return 1; }
+    echo "ok   : auto-mode question ($name) classifies as hook-trust"
   done
-  title_only=$'\n\n\n\n\n\n Make auto mode your default permission mode?\n\n Auto mode lets Claude handle permission prompts automatically.'
-  decline_only=$' Make auto mode your default permission mode?\n\n Auto mode lets Claude handle permission prompts automatically. Claude checks each\n tool call for risky actions and prompt injection before executing, runs the ones it\n assesses as lower-risk, and blocks the rest.\n\n\n\n\n ❯ Yes, set auto mode as my default permission mode\n   No, keep bypass permissions'
-  for marker in title decline; do
-    if [ "$marker" = title ]; then
-      pane=$title_only
-      mutant_markers=${markers/'|Make auto mode your default permission mode.*'/}
-    else
-      pane=$decline_only
-      mutant_markers=${markers/'|(❯[^[:alnum:]]*)?No, keep bypass permissions.*'/}
-    fi
+  for marker in title description yes decline; do
+    case "$marker" in
+      title) pane=$'\n\n\n Make auto mode your default\n permission mode?'
+        mutant_markers=${markers/'|Make auto mode your default.*'/};;
+      description) pane=$'\n\n\n'"$desc"
+        mutant_markers=${markers/'|Auto mode lets Claude handle.*'/};;
+      yes) pane=$'❯ cd ~/work && claude\n ▐▛███▛█   Claude Code v2.1.335\n  promptoinjectionlbeforeaexecuting,sruns themonesaitoassessesyasClower-risk,sandcblocks thelrest.ri\n\n  ❯ Yes, set auto mode as my default permission mode\n'
+        mutant_markers=${markers/'|(❯[^[:alnum:]]*)?Yes, set auto mode as my.*'/};;
+      decline) pane=$'\n\n\n ❯ No, keep bypass\n   permissions'
+        mutant_markers=${markers/'|(❯[^[:alnum:]]*)?No, keep bypass.*'/};;
+    esac
     out=$(classify "$markers" "$pane")
     [ "$out" = hook-trust ] || { echo "FAIL: auto-mode question showing only its $marker line should classify as hook-trust, got '$out'" >&2; return 1; }
     echo "ok   : auto-mode question showing only its $marker line classifies as hook-trust"

@@ -1569,7 +1569,7 @@ choose_default_runtime() {
 #   '  ⏵⏵ auto mode on (shift+tab to cycle) · PR #190'
 # so the unicode marker below matches that placeholder shape too, with either
 # a no-break space or regular spaces between the arrow and `Try "..."`.
-HOOK_TRUST_MARKERS='^[[:space:]]*(Resume session.*|New worktree.*|Coming from Claude Code.*|Changelog.*|Select a model.*|Welcome to Claude.*|Do you trust the files.*|Sign in.*|press enter to continue.*|/login.*|Antigravity CLI requires permission.*|I trust this folder.*|trust this workspace.*|workspace trust.*|permission to access.*|Quick safety check.*|pre-approves .* tool permissions.*|Hooks need review.*|Make auto mode your default permission mode.*|(❯[^[:alnum:]]*)?No, keep bypass permissions.*)[[:space:][:punct:]]*$'
+HOOK_TRUST_MARKERS='^[[:space:]]*(Resume session.*|New worktree.*|Coming from Claude Code.*|Changelog.*|Select a model.*|Welcome to Claude.*|Do you trust the files.*|Sign in.*|press enter to continue.*|/login.*|Antigravity CLI requires permission.*|I trust this folder.*|trust this workspace.*|workspace trust.*|permission to access.*|Quick safety check.*|pre-approves .* tool permissions.*|Hooks need review.*|Make auto mode your default.*|Auto mode lets Claude handle.*|(❯[^[:alnum:]]*)?Yes, set auto mode as my.*|(❯[^[:alnum:]]*)?No, keep bypass.*)[[:space:][:punct:]]*$'
 LIMIT_MARKERS='^[[:space:]]*(rate limit|rate-limit|too many requests|quota exceeded|out of credits|credits are exhausted|usage limit reached|you.?ve hit your limit|you have reached your limit|try again after)[[:space:][:punct:]]*.*$'
 WORKING_MARKERS='(\([^()]*esc to interrupt\)|^esc:cancel)'
 PREPARED_PROMPT_MARKERS='^[[:space:]]*(claude|codex|grok|gemini)[[:space:]]*>[[:space:]]*$'
@@ -3280,17 +3280,19 @@ fi
 
 # 3c. claude start screen, on a created pane and a reused one alike: the
 # "Make auto mode your default permission mode?" question reads as idle and
-# swallows an injected spec (measured 2026-12-02). Owner 2026-12-03: answer it
-# "No, keep bypass permissions", never "Yes".
+# swallows an injected spec (measured 2026-12-02). Owner 2026-12-03: keep
+# bypass permissions, never "Yes"; Esc declines it without changing the mode.
 if [ "$RUNTIME" = claude ]; then
+  if [ ! -f "$NUDGE_ANSWER_BIN" ] || [ ! -x "$NUDGE_ANSWER_BIN" ]; then
+    fail_after_tracker_claim "claude start screen · auto-mode answer tool missing or not executable at $NUDGE_ANSWER_BIN · spec NOT injected" 3
+  fi
   NUDGE_ANSWER_OUT=$("$NUDGE_ANSWER_BIN" "$TERMINAL" 2>&1)
   NUDGE_ANSWER_RC=$?
-  printf '%s\n' "$NUDGE_ANSWER_OUT" | head -1
   if [ "$NUDGE_ANSWER_RC" != 0 ]; then
-    echo "✗ claude start screen · auto-mode question not answered 'No, keep' · spec NOT injected" >&2
     printf '%s\n' "$NUDGE_ANSWER_OUT" >&2
-    fail_after_tracker_claim "claude start screen · auto-mode question not answered 'No, keep' · spec NOT injected" 3
+    fail_after_tracker_claim "claude start screen · input prompt not confirmed or auto-mode question not declined with Esc · spec NOT injected" 3
   fi
+  printf '%s\n' "$NUDGE_ANSWER_OUT" | head -1
 fi
 
 # 4. dispatch --inject
@@ -3739,7 +3741,7 @@ case "$DELIVERY_CLASS" in
   hook-trust)
     if [ "$RUNTIME" = claude ]; then
       echo "✗ delivery FAILED · a claude start-screen dialog (folder trust or the auto-mode question) is still present; the spec was NOT consumed"
-      echo "  scripts/claude-worker-pretrust clears folder trust and scripts/claude-auto-mode-nudge-answer the auto-mode question before launch; check their lines above."
+      echo "  scripts/claude-worker-pretrust clears folder trust and scripts/claude-auto-mode-nudge-answer declines the auto-mode question with Esc before inject; check their lines above."
     else
       echo "✗ delivery FAILED · hook/trust gate is still present; the spec was NOT consumed"
       echo "  Dismiss or pre-trust the gate before dispatching another task."

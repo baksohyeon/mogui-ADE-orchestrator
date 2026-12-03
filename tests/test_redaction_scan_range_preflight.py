@@ -276,6 +276,79 @@ def test_gitlink_entries_are_skipped_by_range_preflight(tmp_path: Path) -> None:
     assert "could not resolve blob size" not in output, output
 
 
+def test_gitlink_to_regular_file_counts_the_new_blob(tmp_path: Path) -> None:
+    repo = _repo_with_commits(tmp_path, ["seed"])
+    submodule = tmp_path / "submodule"
+    submodule.mkdir()
+    _git(submodule, "init", "-q")
+    (submodule / "module.txt").write_text("module content\n", encoding="utf-8")
+    _git(submodule, "add", "module.txt")
+    _git(submodule, "commit", "-q", "-m", "module seed")
+    _git(
+        repo,
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        str(submodule),
+        "nested",
+    )
+    _git(repo, "add", ".gitmodules", "nested")
+    _git(repo, "commit", "-q", "-m", "add module")
+    base = _head(repo)
+    _git(repo, "rm", "-q", "nested")
+    (repo / "nested").write_bytes(b"x" * 32)
+    _git(repo, "add", "nested")
+    _git(repo, "commit", "-q", "-m", "replace module with file")
+    bin_dir, engine_log = _fake_engine_bin(tmp_path)
+
+    result = _scan(
+        repo,
+        "--range",
+        f"{base}..HEAD",
+        env_extra={
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_ENGINE_LOG": str(engine_log),
+            "REDACTION_MAX_RANGE_BYTES": "8",
+        },
+    )
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 3, output
+    assert "files=2" in output, output
+    assert "bytes=32" in output, output
+    assert not engine_log.exists(), output
+
+
+def test_add_then_delete_blob_counts_once_across_range(tmp_path: Path) -> None:
+    repo = _repo_with_commits(tmp_path, ["seed"])
+    base = _head(repo)
+    (repo / "transient.bin").write_bytes(b"x" * 32)
+    _git(repo, "add", "transient.bin")
+    _git(repo, "commit", "-q", "-m", "add transient blob")
+    _git(repo, "rm", "-q", "transient.bin")
+    _git(repo, "commit", "-q", "-m", "delete transient blob")
+    bin_dir, engine_log = _fake_engine_bin(tmp_path)
+
+    result = _scan(
+        repo,
+        "--range",
+        f"{base}..HEAD",
+        env_extra={
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_ENGINE_LOG": str(engine_log),
+            "REDACTION_MAX_RANGE_BYTES": "8",
+        },
+    )
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 3, output
+    assert "files=1" in output, output
+    assert "bytes=32" in output, output
+    assert not engine_log.exists(), output
+
+
 def test_python_blocks_run_in_isolated_mode(tmp_path: Path) -> None:
     repo, base = _range_repo(tmp_path)
     (repo / "subprocess.py").write_text(
@@ -309,7 +382,7 @@ def test_range_diff_failure_is_exit_two_before_engine(tmp_path: Path) -> None:
     _write_executable(
         bin_dir / "git",
         "#!/bin/sh\n"
-        "if [ \"$1\" = diff ] && [ \"$2\" = --raw ]; then\n"
+        "if [ \"$1\" = log ] && [ \"$2\" = --raw ]; then\n"
         "  printf 'synthetic diff failure\\n' >&2\n"
         "  exit 1\n"
         "fi\n"
@@ -353,7 +426,7 @@ def test_invalid_range_size_limit_is_exit_two(tmp_path: Path) -> None:
     assert not engine_log.exists(), output
 
 
-def test_engine_exit_one_is_preserved(tmp_path: Path) -> None:
+def test_engine_exit_one_is_exit_two(tmp_path: Path) -> None:
     repo, base = _range_repo(tmp_path)
     bin_dir, engine_log = _fake_engine_bin(tmp_path, exit_code=1)
     priority_log = _fake_priority_bin(tmp_path, bin_dir)
@@ -371,5 +444,5 @@ def test_engine_exit_one_is_preserved(tmp_path: Path) -> None:
     )
     output = result.stdout + result.stderr
 
-    assert result.returncode == 1, output
+    assert result.returncode == 2, output
     assert "engine error, not a finding" in output, output

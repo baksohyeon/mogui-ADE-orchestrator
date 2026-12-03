@@ -60,11 +60,11 @@ The range must resolve before either gitleaks scan starts. A missing commit or a
 
 ### Range size preflight and engine priority
 
-Every `--range` run reports the number of touched files, the number classified as binary by Git's numstat output, and the total blob bytes represented by the range. The default limit is `1073741824` bytes (1 GiB), chosen below the reported 3,366 MB range that saturated the host. A range above the limit exits 3 before gitleaks starts and names the counts together with `--allow-large`; passing that flag records the same preflight and continues the scan.
+Every `--range` run reports the number of touched regular files, the number classified as binary by Git's numstat output, and the total size of distinct blobs added by the range's commits. The default limit is `1073741824` bytes (1 GiB), chosen below the reported 3,366 MB range that saturated the host. A range above the limit exits 3 before gitleaks starts and names the counts together with `--allow-large`; passing that flag bypasses the size check and continues the scan.
 
-The limit is controlled by `REDACTION_MAX_RANGE_BYTES`, which accepts a non-negative integer. For example, `REDACTION_MAX_RANGE_BYTES=536870912` sets a 512 MiB limit. The preflight counts the final blob for a changed path and the base blob for a deleted path, so binary files contribute their stored size even though Git reports their line counts as `-`. Gitlink entries use mode `160000` and are skipped because the engine does not scan their contents from the containing repository.
+The limit is controlled by `REDACTION_MAX_RANGE_BYTES`, which accepts a non-negative integer. For example, `REDACTION_MAX_RANGE_BYTES=536870912` sets a 512 MiB limit. The preflight reads every commit's raw changes, counts each blob once, and uses the blob size from Git's object database. Gitlink entries use mode `160000` and are skipped; a gitlink-to-file change counts the regular-file blob that the scan reads. Binary files contribute their stored size even though Git reports their line counts as `-`.
 
-Exit 3 blocks the push or CI step. A person reviews the range and chooses `--allow-large` when the larger scan is intentional; the flag records that decision and keeps the priority wrapper active.
+Exit 3 blocks the push or CI step. A person reviews the range and chooses `--allow-large` when the larger scan is intentional; the flag bypasses only the size check and keeps the priority wrapper active.
 
 The gitleaks engine runs at background priority for the scan process. macOS uses `taskpolicy -b`; Linux uses `nice -n 19` and `ionice -c3` when available. If the platform wrapper is unavailable, the scanner reports the fallback on stderr and runs normally. Set `REDACTION_DISABLE_PRIORITY=1` when a caller explicitly needs normal priority; the scanner reports that choice on stderr. Only gitleaks subprocesses are wrapped.
 

@@ -298,43 +298,47 @@ if [[ "${MODE}" == "range" ]]; then
     exit 2
   fi
 
-  RANGE_STATS="$("${PYTHON}" -I - "${RANGE}" "${RANGE_BASE}" "${RANGE_RIGHT_COMMIT}" "${MAX_RANGE_BYTES}" <<'PY'
+  RANGE_STATS="$("${PYTHON}" -I - "${RANGE}" "${MAX_RANGE_BYTES}" <<'PY'
 import subprocess
 import sys
 
-range_spec, base_revision, right_revision, limit = sys.argv[1:]
-raw_diff = subprocess.run(
-    ["git", "diff", "--raw", "--no-renames", "--diff-filter=ACMRDT", "-z", range_spec],
+range_spec, limit = sys.argv[1:]
+raw_log = subprocess.run(
+    ["git", "log", "--raw", "--no-renames", "--abbrev=40", "-z", "--format=", range_spec],
     capture_output=True,
     check=False,
 )
-if raw_diff.returncode != 0:
-    detail = raw_diff.stderr.decode("utf-8", errors="replace").strip()
+if raw_log.returncode != 0:
+    detail = raw_log.stderr.decode("utf-8", errors="replace").strip()
     print(f"could not enumerate range{(': ' + detail) if detail else ''}", file=sys.stderr)
     raise SystemExit(1)
 
-raw_parts = raw_diff.stdout.split(b"\0")
+raw_parts = raw_log.stdout.split(b"\0")
 if raw_parts and raw_parts[-1] == b"":
     raw_parts.pop()
 if len(raw_parts) % 2:
     print("could not parse range raw diff output", file=sys.stderr)
     raise SystemExit(1)
-gitlink_paths = set()
-raw_paths = []
+regular_paths = set()
+blob_oids = set()
 for index in range(0, len(raw_parts), 2):
     try:
-        fields = raw_parts[index].decode("utf-8").split()
+        fields = raw_parts[index].strip().decode("utf-8").split()
         path = raw_parts[index + 1].decode("utf-8")
         old_mode, new_mode = fields[0].lstrip(":"), fields[1]
+        old_oid, new_oid = fields[2], fields[3]
     except (UnicodeDecodeError, IndexError, ValueError):
         print("could not parse range raw diff output", file=sys.stderr)
         raise SystemExit(1)
-    raw_paths.append(path)
-    if old_mode == "160000" or new_mode == "160000":
-        gitlink_paths.add(path)
+    if new_mode != "160000" and new_mode != "000000" and new_oid != "0" * 40:
+        regular_paths.add(path)
+        blob_oids.add(new_oid)
+    elif old_mode != "160000" and old_mode != "000000" and old_oid != "0" * 40:
+        regular_paths.add(path)
+        blob_oids.add(old_oid)
 
 numstat = subprocess.run(
-    ["git", "diff", "--numstat", "--no-renames", "--diff-filter=ACMRDT", "-z", range_spec],
+    ["git", "log", "--numstat", "--no-renames", "--abbrev=40", "-z", "--format=", range_spec],
     capture_output=True,
     check=False,
 )
@@ -343,48 +347,47 @@ if numstat.returncode != 0:
     print(f"could not enumerate range{(': ' + detail) if detail else ''}", file=sys.stderr)
     raise SystemExit(1)
 
-numstat_by_path = {}
+binary_paths = set()
 for record in numstat.stdout.split(b"\0"):
     if not record:
         continue
     try:
         additions, deletions, path_bytes = record.split(b"\t", 2)
-        numstat_by_path[path_bytes.decode("utf-8")] = (additions, deletions)
+        if additions == b"-" or deletions == b"-":
+            binary_paths.add(path_bytes.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         print("could not parse range numstat output", file=sys.stderr)
         raise SystemExit(1)
 
-file_count = 0
-binary_count = 0
-total_bytes = 0
-seen = set()
-for path in raw_paths:
-    if path in seen or path in gitlink_paths:
-        continue
-    seen.add(path)
-    file_count += 1
-    additions, deletions = numstat_by_path.get(path, (b"0", b"0"))
-    if additions == b"-" or deletions == b"-":
-        binary_count += 1
-
-    size = None
-    for revision in (right_revision, base_revision):
-        blob = subprocess.run(
-            ["git", "cat-file", "-s", f"{revision}:{path}"],
-            capture_output=True,
-            check=False,
-        )
-        if blob.returncode == 0:
-            try:
-                size = int(blob.stdout.strip())
-            except ValueError:
-                print(f"could not parse blob size for {path}", file=sys.stderr)
-                raise SystemExit(1)
-            break
-    if size is None:
-        print(f"could not resolve blob size for {path}", file=sys.stderr)
+blob_sizes = {}
+if blob_oids:
+    cat_file = subprocess.run(
+        ["git", "cat-file", "--batch-check"],
+        input=b"".join(f"{oid}\n".encode("ascii") for oid in sorted(blob_oids)),
+        capture_output=True,
+        check=False,
+    )
+    if cat_file.returncode != 0:
+        detail = cat_file.stderr.decode("utf-8", errors="replace").strip()
+        print(f"could not inspect range blobs{(': ' + detail) if detail else ''}", file=sys.stderr)
         raise SystemExit(1)
-    total_bytes += size
+    for record in cat_file.stdout.splitlines():
+        fields = record.split()
+        if len(fields) != 3 or fields[1] != b"blob":
+            print("could not resolve blob size for range content", file=sys.stderr)
+            raise SystemExit(1)
+        try:
+            blob_sizes[fields[0].decode("ascii")] = int(fields[2])
+        except (UnicodeDecodeError, ValueError):
+            print("could not parse range blob size", file=sys.stderr)
+            raise SystemExit(1)
+    if set(blob_sizes) != blob_oids:
+        print("could not resolve every range blob size", file=sys.stderr)
+        raise SystemExit(1)
+
+file_count = len(regular_paths)
+binary_count = len(binary_paths & regular_paths)
+total_bytes = sum(blob_sizes.values())
 
 is_large = int(total_bytes > int(limit))
 print(file_count, binary_count, total_bytes, is_large)
@@ -454,10 +457,6 @@ run_engine() {
 }
 
 engine_exit_code() {
-  local engine_rc="$1"
-  if [[ "${engine_rc}" -eq 1 ]]; then
-    exit 1
-  fi
   exit 2
 }
 

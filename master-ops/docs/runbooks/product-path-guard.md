@@ -177,9 +177,14 @@ What it leaves out, by design or as a known gap:
 ### Remote shells: `ssh`, `scp`, `rsync`
 
 A worker may reach a server over `ssh` and copy from it into its root. In
-worker mode only, a segment whose command is `ssh`, `scp`, or `rsync` is read
-as whole shell words when every word fits a narrow grammar. A segment that
-does not fit gets the same token-level check as before these rules.
+worker mode only, a segment whose command word is exactly `ssh`, `scp`, or
+`rsync` (not a path such as `./ssh`) is read as whole shell words when every
+word fits a narrow grammar. The grammar trusts that name to run the installed
+program, so it applies only while every earlier segment of the command is
+`cat`, `cd`, `echo`, `ls`, `mkdir`, `pwd`, `true`, or another `ssh`, `scp`,
+or `rsync`: anything else before it, such as a `PATH` assignment, `hash`,
+`alias`, or `source`, could change what the name runs. A segment that does
+not fit gets the same token-level check as before these rules.
 
 The grammar:
 
@@ -197,7 +202,11 @@ The grammar:
   `TCPKeepAlive`, and `User`. `rsync` takes its single-letter flags without a
   value, a short list of long options, `--exclude`, `--include`, `--chmod`,
   and `-e` or `--rsh` only when the value is `ssh` with options that fit.
-  The `-i` and `-F` values are files under `~/.ssh/`. Forwarding flags
+  The `-i` and `-F` values are files under `~/.ssh/`. OpenSSH expands a
+  leading `~` in `-i` itself but not in `-F`, so a `-F` value fits only as
+  its own unquoted word starting with `~/.ssh/`, which the shell expands; a
+  quoted, escaped, or attached `~`, or one inside an `-e` value, would name a
+  `~` directory under the working directory. Forwarding flags
   (`-A`, `-X`, `-Y`, `-g`, `-L`, `-R`, `-D`) do not fit.
 - Operands: `[user@]host:path`, with no `/` in the host part, is remote; its
   path may hold any characters but space and is the server's to expand. An
@@ -205,6 +214,11 @@ The grammar:
   operand is a local path and holds no `:`. An `rsync` with a remote operand
   fits only with an explicit `-e ssh` or `--rsh=ssh`, which overrides
   `RSYNC_RSH`.
+- Hosts: a destination or remote operand host that names this machine
+  does not fit: `localhost`, a name ending in `.localhost`, this machine's
+  host name, `0.0.0.0`, or any `127.0.0.0/8` address, including short and
+  numeric forms such as `127.1` or `2130706433`. IPv6 addresses such as
+  `::1` hold a `:` and do not fit either.
 - `ssh`: the destination holds no `/` or `:`. Options after it are still
   options, as OpenSSH parses them. The first word after them starts the
   remote command, whose words are not checked.
@@ -216,18 +230,20 @@ the write targets, each resolved as one path against the working directory;
 `/dev/null` and the other writable devices stay exempt. The `-i` and `-F`
 files are read, not written, so a key under `~/.ssh` is admitted. Known
 limits: a config file under `~/.ssh` can set `ProxyCommand` or
-`LocalCommand`, and a remote host that resolves to this machine (`ssh
-localhost ...`) writes here; both run local commands the guard does not see,
-as `ssh -F ./cfg` already could before these rules. OpenSSH also records new
+`LocalCommand`, and a host name that only resolves to this machine through
+DNS, `/etc/hosts`, a `HostName` line in `~/.ssh/config`, or one of this
+machine's network addresses writes here; both run local commands the guard
+does not see, as `ssh -F ./cfg` already could before these rules. OpenSSH also records new
 host keys in `~/.ssh/known_hosts`. The grammar applies in worker mode only.
 
-In every mode the parser body reaches Python on file descriptor 3 rather than
-as a `-c` argument, which Linux caps at 128 KiB. A short `-c` stub reads it
-there and first drops every import path entry that resolves to the working
-directory (including one set through `PYTHONPATH`), so a module file in the
-working directory is not imported by the parser. A parser result
-that is not a whole `ALLOW` or `DENY` record (decision, class, reason) is
-denied.
+In every mode the parser body reaches Python as a script on a process
+substitution (`/dev/fd/N`) rather than as a `-c` argument, which Linux caps
+at 128 KiB. Every Python the hook starts runs with `-I`, so neither the
+working directory nor `PYTHONPATH` nor the user site directory is on its
+import path, and a `json.py` in the working directory is not imported. A
+parser result that is not exactly one `ALLOW` or `DENY` line with three
+non-empty tab-separated fields (decision, class, reason), after the optional
+`OUTSIDE` line, is denied.
 
 ### How a worker gets it
 

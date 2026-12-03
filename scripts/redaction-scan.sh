@@ -374,45 +374,40 @@ CONFIG="${BASE_CONFIG}"
 # Keep priority changes on the engine process. The wrapper is a file so the
 # Python probes below use the same platform behavior as the shell calls.
 ENGINE_WRAPPER="${WORK_DIR}/redaction-engine"
+PRIORITY_MODE="normal"
+PLATFORM="$(uname -s)"
+if [[ "${REDACTION_DISABLE_PRIORITY:-0}" == "1" ]]; then
+  echo "redaction-scan: priority lowering disabled by REDACTION_DISABLE_PRIORITY=1" >&2
+elif [[ "${PLATFORM}" == "Darwin" ]]; then
+  if command -v taskpolicy >/dev/null 2>&1 && taskpolicy -b true >/dev/null 2>&1; then
+    PRIORITY_MODE="taskpolicy"
+  else
+    echo "redaction-scan: taskpolicy is unavailable; running the scan engine at normal priority" >&2
+  fi
+elif [[ "${PLATFORM}" == "Linux" ]]; then
+  if command -v nice >/dev/null 2>&1 && command -v ionice >/dev/null 2>&1 \
+    && nice -n 19 ionice -c3 true >/dev/null 2>&1; then
+    PRIORITY_MODE="nice-ionice"
+  elif command -v nice >/dev/null 2>&1 && nice -n 19 true >/dev/null 2>&1; then
+    PRIORITY_MODE="nice"
+  else
+    echo "redaction-scan: nice cannot lower priority; running the scan engine at normal priority" >&2
+  fi
+else
+  echo "redaction-scan: priority lowering is unavailable; running the scan engine at normal priority" >&2
+fi
+export REDACTION_PRIORITY_MODE="${PRIORITY_MODE}"
 cat > "${ENGINE_WRAPPER}" <<'WRAPPER'
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ "${REDACTION_DISABLE_PRIORITY:-0}" == "1" ]]; then
-  echo "redaction-scan: priority lowering disabled by REDACTION_DISABLE_PRIORITY=1" >&2
-  exec "$@"
-fi
-
-case "$(uname -s)" in
-  Darwin)
-    if command -v taskpolicy >/dev/null 2>&1; then
-      if taskpolicy -b true >/dev/null 2>&1; then
-        exec taskpolicy -b "$@"
-      fi
-    fi
-    echo "redaction-scan: taskpolicy is unavailable; running the scan engine at normal priority" >&2
-    exec "$@"
-    ;;
-  Linux)
-    if command -v nice >/dev/null 2>&1; then
-      if command -v ionice >/dev/null 2>&1; then
-        if nice -n 19 ionice -c3 true >/dev/null 2>&1; then
-          exec nice -n 19 ionice -c3 "$@"
-        fi
-        echo "redaction-scan: nice or ionice cannot lower priority; running the scan engine at normal priority" >&2
-        exec "$@"
-      fi
-      if nice -n 19 true >/dev/null 2>&1; then
-        exec nice -n 19 "$@"
-      fi
-      echo "redaction-scan: nice cannot lower priority; running the scan engine at normal priority" >&2
-      exec "$@"
-    fi
-    echo "redaction-scan: nice is unavailable; running the scan engine at normal priority" >&2
-    exec "$@"
-    ;;
+case "${REDACTION_PRIORITY_MODE:-normal}" in
+  taskpolicy) exec taskpolicy -b "$@" ;;
+  nice-ionice) exec nice -n 19 ionice -c3 "$@" ;;
+  nice) exec nice -n 19 "$@" ;;
+  normal) exec "$@" ;;
   *)
-    echo "redaction-scan: priority lowering is unavailable on $(uname -s); running the scan engine at normal priority" >&2
+    echo "redaction-scan: unknown priority mode; running the scan engine at normal priority" >&2
     exec "$@"
     ;;
 esac

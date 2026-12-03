@@ -1942,7 +1942,10 @@ expect_blocked "worker mode: rsync transport from RSYNC_RSH" run_worker bash "ex
 expect_blocked "worker mode: scp -S program that is not ssh" run_worker bash "scp -S env ./a A=B:$ops/z"
 expect_allowed "worker mode: ssh braces in the remote command" run_worker bash "ssh ec2-user@203.0.113.10 'ls /srv/{a,b}'"
 expect_allowed "worker mode: scp upload from the root" run_worker bash "scp ./f ec2-user@203.0.113.10:/tmp/"
-expect_allowed "worker mode: rsync download with excludes" run_worker bash "rsync -av --progress --exclude '/node_modules' ec2-user@203.0.113.10:/srv/app/ ./app/"
+expect_allowed "worker mode: rsync download with excludes" run_worker bash "rsync -av --progress -e ssh --exclude '/node_modules' ec2-user@203.0.113.10:/srv/app/ ./app/"
+expect_blocked "worker mode: rsync transport from a quoted RSYNC_RSH name" run_worker bash "export RSYNC_R\"\"SH=env; rsync ./a A=B:$ops/z"
+expect_blocked "worker mode: rsync transport from an assembled RSYNC_RSH name" run_worker bash "a=RSYNC_R; export \${a}SH=env; rsync ./a A=B:$ops/z"
+expect_blocked "worker mode: ssh |& pipe into a file outside the root" run_worker bash "ssh ec2-user@203.0.113.10 true |& tee $ops/x"
 run_worker_relative_root() {
   printf '{"tool_input":{"file_path":"%s"}}' "$worker_root/notes.md" | HOME="$TMP/home" MOGUI_WORKER_WRITE_ROOT=relative/path MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$HOOK" >/dev/null 2>"$TMP/stderr"
 }

@@ -1894,13 +1894,12 @@ class RemoteShellMismatch(Exception):
 REMOTE_SHELL_PLAIN_WORD_RE=re.compile(r"(?:~/)?[A-Za-z0-9_.@:=/-]+\Z")
 REMOTE_SHELL_PATTERN_VALUE_RE=re.compile(r"\S*\Z")
 REMOTE_SHELL_EXPANSION_RE=re.compile(r"[$`]|MOGUISUBSTITUTION")
-REMOTE_SHELL_BOOLEAN_FLAGS={"ssh": "46AaCfgKkNnqsTtvXxYy", "scp": "346ABCOpqRrTv", "rsync": "0468aAbcCdDEgHhIikKlLmnoOpPqrRStuvWxXyz"}
+REMOTE_SHELL_BOOLEAN_FLAGS={"ssh": "46aCfKkNnqsTtvxy", "scp": "346BCOpqRrTv", "rsync": "0468aAbcCdDEgHhIikKlLmnoOpPqrRStuvWxXyz"}
 REMOTE_SHELL_VALUE_FLAGS={"ssh": "iFplJo", "scp": "iFPlJo", "rsync": "e"}
 SSH_PLAIN_OPTION_KEYS={"batchmode", "compression", "connecttimeout", "connectionattempts", "identitiesonly", "loglevel", "port", "requesttty", "serveralivecountmax", "serveraliveinterval", "stricthostkeychecking", "tcpkeepalive", "user"}
 RSYNC_FLAG_LONG_OPTIONS={"--archive", "--checksum", "--compress", "--delete", "--dry-run", "--human-readable", "--ignore-existing", "--itemize-changes", "--links", "--mkpath", "--no-group", "--no-owner", "--no-perms", "--omit-dir-times", "--partial", "--perms", "--progress", "--quiet", "--recursive", "--size-only", "--stats", "--times", "--update", "--verbose"}
 RSYNC_PATTERN_LONG_OPTIONS={"--chmod", "--exclude", "--include"}
 RSYNC_PLAIN_LONG_OPTIONS={"--bwlimit", "--timeout"}
-RSYNC_TRANSPORT_ENVIRONMENT=("RSYNC_RSH", "RSYNC_CONNECT_PROG")
 SEGMENT_SEPARATORS={";", "&&", "||", "|", "&"}
 def is_redirection_word(word):
     return bool(word) and set(word) <= set("<>&|") and bool(set(word) & set("<>"))
@@ -2014,19 +2013,21 @@ def remote_operand(word):
     if not colon:
         plain_word(word)
         return False
-    if "/" in plain_word(host) or not REMOTE_SHELL_PATTERN_VALUE_RE.match(remote_path):
+    if "/" in plain_word(host) or remote_path.startswith((":", "//")) or not REMOTE_SHELL_PATTERN_VALUE_RE.match(remote_path):
         raise RemoteShellMismatch
     return True
-def remote_shell_local_targets(words, name, command_text):
+def remote_shell_local_targets(words, name):
     try:
         if os.path.basename(words[0]) != name or any(REMOTE_SHELL_EXPANSION_RE.search(word) for word in words):
             raise RemoteShellMismatch
-        if name == "rsync" and any(variable in command_text for variable in RSYNC_TRANSPORT_ENVIRONMENT):
+        if any(set(word) <= set(";&|<>()!") and not is_redirection_word(word) for word in words):
             raise RemoteShellMismatch
         local=[]
         index=1
         options_done=False
         operand_seen=False
+        remote_seen=False
+        transport_given=False
         while index < len(words):
             word=words[index]
             if starts_redirection(words, index):
@@ -2044,11 +2045,13 @@ def remote_shell_local_targets(words, name, command_text):
             if not options_done and word == "--":
                 options_done=True
             elif not options_done and name == "rsync" and word.startswith("--"):
+                transport_given |= word.partition("=")[0] == "--rsh"
                 index=take_rsync_long_option(words, index)
                 continue
             elif not options_done and word.startswith("-"):
                 if name == "scp" and operand_seen:
                     raise RemoteShellMismatch
+                transport_given |= name == "rsync" and "e" in word[1:]
                 index=take_option(words, index, name)
                 continue
             elif name == "ssh":
@@ -2057,10 +2060,12 @@ def remote_shell_local_targets(words, name, command_text):
                 operand_seen=True
             else:
                 operand_seen=True
-                if not remote_operand(word):
+                if remote_operand(word):
+                    remote_seen=True
+                else:
                     local.append(word)
             index += 1
-        if not operand_seen:
+        if not operand_seen or (name == "rsync" and remote_seen and not transport_given):
             raise RemoteShellMismatch
         return local
     except RemoteShellMismatch:
@@ -2489,7 +2494,7 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
                 raise SystemExit
     last_command_class=command_class
     remote_shell_words=whole_words.get(segment_start) if name in REMOTE_SHELL_VALUE_FLAGS and parts == raw_parts else None
-    remote_shell_targets=remote_shell_local_targets(remote_shell_words, name, lexing_command) if remote_shell_words else None
+    remote_shell_targets=remote_shell_local_targets(remote_shell_words, name) if remote_shell_words else None
     target_hits=[]
     redirect_hits=[]
     write_hits=[]

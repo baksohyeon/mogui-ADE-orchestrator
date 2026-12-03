@@ -3,3 +3,5 @@
   local write targets, `host:path` operands are remote, and local operands and
   redirections outside the root stay denied. Commands outside the grammar get the
   earlier check unchanged.
+  Known limits: an `~/.ssh` config can set `ProxyCommand` or `LocalCommand`, and a
+  host that resolves to this machine runs its remote command here.

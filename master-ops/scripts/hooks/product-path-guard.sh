@@ -231,7 +231,7 @@ fi
 command=$(printf '%s' "$input" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["tool_input"].get("command", ""))' 2>/dev/null) || blocked "invalid hook input" ""
 [ -n "$command" ] || { mg_emit info product_path_guard pass empty_command; exit 0; }
 
-result=$(PRODUCT_ROOTS="$repos" WORKER_MODE="${WORKER_ROOT:+1}" ALLOWLIST="$ALLOWLIST" FAIL_CLOSED="$FAIL_CLOSED" DISPATCH_WRAPPER="$HOOK_DIR/../dispatch" "$PY" -c '
+IFS= read -r -d '' GUARD_PARSER_SOURCE <<'GUARD_PARSER' || true
 import atexit, json, os, re, shlex, sys
 payload=json.load(sys.stdin)
 tool=payload.get("tool_input", {})
@@ -2013,7 +2013,7 @@ def remote_operand(word):
     if not colon:
         plain_word(word)
         return False
-    if "/" in plain_word(host) or remote_path.startswith((":", "//")) or not REMOTE_SHELL_PATTERN_VALUE_RE.match(remote_path):
+    if "/" in plain_word(host) or remote_path.startswith(":") or word.startswith("rsync://") or not REMOTE_SHELL_PATTERN_VALUE_RE.match(remote_path):
         raise RemoteShellMismatch
     return True
 def remote_shell_local_targets(words, name):
@@ -2935,7 +2935,8 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
             print("DENY\t"+command_class+"\tcommand is not in legacy read-only policy")
             raise SystemExit
 print("ALLOW\t" + (last_command_class or "empty") + "\tread-only allowlist")
-' <<<"$input")
+GUARD_PARSER
+result=$(PRODUCT_ROOTS="$repos" WORKER_MODE="${WORKER_ROOT:+1}" ALLOWLIST="$ALLOWLIST" FAIL_CLOSED="$FAIL_CLOSED" DISPATCH_WRAPPER="$HOOK_DIR/../dispatch" "$PY" /dev/fd/3 3<<<"$GUARD_PARSER_SOURCE" <<<"$input")
 parser_status=$?
 if [ "$parser_status" -ne 0 ]; then
   blocked "cannot safely parse Bash command" "" unresolved_target

@@ -200,8 +200,8 @@ The grammar:
   The `-i` and `-F` values are files under `~/.ssh/`. Forwarding flags
   (`-A`, `-X`, `-Y`, `-g`, `-L`, `-R`, `-D`) do not fit.
 - Operands: `[user@]host:path`, with no `/` in the host part, is remote; its
-  path may hold any characters but space and is the server's to expand. A
-  path starting with `:` or `//` (an rsync daemon) does not fit. Any other
+  path may hold any characters but space and is the server's to expand. An
+  rsync daemon operand (`host::module` or `rsync://`) does not fit. Any other
   operand is a local path and holds no `:`. An `rsync` with a remote operand
   fits only with an explicit `-e ssh` or `--rsh=ssh`, which overrides
   `RSYNC_RSH`.

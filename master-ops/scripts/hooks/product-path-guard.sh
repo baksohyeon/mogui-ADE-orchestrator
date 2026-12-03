@@ -2084,7 +2084,7 @@ def remote_operand(word):
         plain_word(word)
         return False
     if remote_path.startswith("//"):
-        authority=remote_path[2:].partition("/")[0].rpartition("@")[2]
+        authority=plain_word(remote_path[2:].partition("/")[0]).rpartition("@")[2]
         if authority.startswith("[") or is_this_machine(authority.partition(":")[0]):
             raise RemoteShellMismatch
     if "/" in plain_word(host) or is_this_machine(host) or remote_path.startswith(":") or word.lower().startswith("rsync://") or not REMOTE_SHELL_PATTERN_VALUE_RE.match(remote_path):

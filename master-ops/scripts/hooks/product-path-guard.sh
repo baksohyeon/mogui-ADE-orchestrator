@@ -2952,9 +2952,10 @@ decision=${result%%$'\t'*}
 command_class=${result#*$'\t'}
 command_class=${command_class%%$'\t'*}
 reason=${result#*$'\t'*$'\t'}
-if [ "$decision" != ALLOW ] && [ "$decision" != DENY ]; then
-  blocked "cannot safely parse Bash command" "" unresolved_target
-fi
+case "$result" in
+  ALLOW$'\t'*$'\t'*|DENY$'\t'*$'\t'*) ;;
+  *) blocked "cannot safely parse Bash command" "" unresolved_target ;;
+esac
 if [ "$decision" = DENY ]; then
   if [ "$reason" = "unparseable command" ] || [ "$reason" = "cd target cannot be resolved" ] || [ "$reason" = "heredoc body expansion" ] || [ "$reason" = "ansi-c quote" ]; then
     blocked "$reason" "$command_class" unresolved_target

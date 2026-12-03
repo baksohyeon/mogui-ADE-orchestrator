@@ -225,7 +225,8 @@ In every mode the parser body reaches Python on file descriptor 3 rather than
 as a `-c` argument, which Linux caps at 128 KiB. A short `-c` stub reads it
 there and drops the working directory from the import path first, so a module
 file in the working directory is not imported by the parser. A parser result
-that is neither `ALLOW` nor `DENY` is denied.
+that is not a whole `ALLOW` or `DENY` record (decision, class, reason) is
+denied.
 
 ### How a worker gets it
 

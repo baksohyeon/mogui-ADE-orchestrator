@@ -8,5 +8,5 @@
   records new host keys in `~/.ssh/known_hosts`, outside the root.
 - In every mode the guard's parser body is read from file descriptor 3 instead of
   a `-c` argument, which Linux caps at 128 KiB, without importing modules from the
-  working directory, and an empty or malformed parser result is denied instead of
-  allowed.
+  working directory, and an empty, truncated, or malformed parser result is denied
+  instead of allowed.

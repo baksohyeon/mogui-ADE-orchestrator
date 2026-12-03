@@ -94,17 +94,21 @@ reusing a stale value:
 
 ```console
 set -e
+set -o pipefail
 git fetch origin main --tags
 version="$(./scripts/next-version)"
 printf '%s\n' "${version}"
-if ! grep -Fqx "## v${version}" master-ops/CHANGELOG.md ||
-   ! grep -Fq "## [${version}] - " CHANGELOG.md ||
-   ! awk -v ver="${version}" '
+if ! git show "origin/main:master-ops/CHANGELOG.md" |
+     grep -Fx "## v${version}" >/dev/null ||
+   ! git show "origin/main:CHANGELOG.md" |
+     grep -F "## [${version}] - " >/dev/null ||
+   ! git show "origin/main:master-ops/CHANGELOG.md" |
+     awk -v ver="${version}" '
        $0 == "## v" ver { in_release=1; next }
        in_release && /^## / { past_release=1 }
        in_release && !past_release && /^Verified with Orca / { verified=1 }
        END { exit !(in_release && verified) }
-     ' master-ops/CHANGELOG.md; then
+     '; then
   printf '%s\n' 'release metadata does not match derived version; stop for review' >&2
   exit 1
 fi
@@ -112,12 +116,34 @@ git push origin "origin/main:refs/tags/v${version}"
 git fetch origin "refs/tags/v${version}:refs/tags/v${version}"
 ```
 
-For a checkout that must not be written, create the same remote tag through the
-API with the SHA of `origin/main` instead of the `git push` line, then fetch the
-tag:
+For a checkout that must not be written, use this complete API flow. It keeps
+the sync, derivation, guard, and tag fetch steps, and creates the remote ref
+through the API:
 
 ```console
-gh api repos/<owner>/<repo>/git/refs -f ref=refs/tags/v${version} -f sha="$(git rev-parse origin/main)"
+set -e
+set -o pipefail
+git fetch origin main --tags
+version="$(./scripts/next-version)"
+printf '%s\n' "${version}"
+if ! git show "origin/main:master-ops/CHANGELOG.md" |
+     grep -Fx "## v${version}" >/dev/null ||
+   ! git show "origin/main:CHANGELOG.md" |
+     grep -F "## [${version}] - " >/dev/null ||
+   ! git show "origin/main:master-ops/CHANGELOG.md" |
+     awk -v ver="${version}" '
+       $0 == "## v" ver { in_release=1; next }
+       in_release && /^## / { past_release=1 }
+       in_release && !past_release && /^Verified with Orca / { verified=1 }
+       END { exit !(in_release && verified) }
+     '; then
+  printf '%s\n' 'release metadata does not match derived version; stop for review' >&2
+  exit 1
+fi
+repo="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
+gh api "repos/${repo}/git/refs" \
+  -f "ref=refs/tags/v${version}" \
+  -f "sha=$(git rev-parse origin/main)"
 git fetch origin "refs/tags/v${version}:refs/tags/v${version}"
 ```
 
@@ -134,7 +160,7 @@ ancestor check, then continue with the Release notes block below:
 
 ```console
 set -e
-tag="v0.5.354" # replace with the exact pushed tag
+tag="${tag:?set tag to the pushed release tag}"
 version="${tag#v}"
 git fetch origin "refs/tags/${tag}:refs/tags/${tag}"
 git merge-base --is-ancestor "${tag}" origin/main
@@ -153,21 +179,22 @@ git merge-base --is-ancestor "v${version}" origin/main
 Create the Release from the pushed tag:
 
 ```console
+set -e
 notes_path="${TMPDIR:-/tmp}/release-notes-v${version}.md"
-awk -v ver="${version}" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' master-ops/CHANGELOG.md > "${notes_path}" && \
-awk -v ver="${version}" 'BEGIN{p=0} $0 ~ "^## \\[" ver "\\] - "{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' CHANGELOG.md >> "${notes_path}" && \
+git show "v${version}:master-ops/CHANGELOG.md" | awk -v ver="${version}" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' > "${notes_path}" && \
+git show "v${version}:CHANGELOG.md" | awk -v ver="${version}" 'BEGIN{p=0} $0 ~ "^## \\[" ver "\\] - "{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' >> "${notes_path}" && \
 gh release create "v${version}" --title "v${version}" --notes-file "${notes_path}" --verify-tag --generate-notes
 ```
 
 A missing `## v${version}` or `## [${version}] - ` section makes its awk line
 exit non-zero, and the `&&` stops the step before any Release exists.
 
-The awk line writes `master-ops/CHANGELOG.md`'s `## v${version}` section, where
-`scripts/changelog-release` folds each cut's notes, to `${notes_path}` for
-`--notes-file`. `--verify-tag` refuses the command when the tag is not already
-on the remote, so a mistyped or unpushed tag cannot become a Release cut from
-the default branch. `--generate-notes` appends the pull request list, grouped
-by `.github/release.yml`, under the handwritten notes.
+The `git show` lines read the release sections from the pushed tag, where
+`scripts/changelog-release` folds each cut's notes, and write them to
+`${notes_path}` for `--notes-file`. `--verify-tag` refuses the command when the
+tag is not already on the remote, so a mistyped or unpushed tag cannot become a
+Release cut from the default branch. `--generate-notes` appends the pull
+request list, grouped by `.github/release.yml`, under the handwritten notes.
 
 The four tags without a Release (`v0.5.249`, `v0.5.254`, `v0.5.258`,
 `v0.5.265`) are back-filled once, oldest first, by the owner, with the
@@ -176,13 +203,14 @@ directly before it. A normal cut names no `--notes-start-tag` because its
 previous Release is already the latest one.
 
 ```console
-awk -v ver="0.5.249" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' master-ops/CHANGELOG.md > "${TMPDIR:-/tmp}/release-notes-v0.5.249.md" && \
+set -e
+git show "v0.5.249:master-ops/CHANGELOG.md" | awk -v ver="0.5.249" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' > "${TMPDIR:-/tmp}/release-notes-v0.5.249.md" && \
 gh release create "v0.5.249" --title "v0.5.249" --notes-file "${TMPDIR:-/tmp}/release-notes-v0.5.249.md" --verify-tag --generate-notes --notes-start-tag "v0.5.239"
-awk -v ver="0.5.254" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' master-ops/CHANGELOG.md > "${TMPDIR:-/tmp}/release-notes-v0.5.254.md" && \
+git show "v0.5.254:master-ops/CHANGELOG.md" | awk -v ver="0.5.254" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' > "${TMPDIR:-/tmp}/release-notes-v0.5.254.md" && \
 gh release create "v0.5.254" --title "v0.5.254" --notes-file "${TMPDIR:-/tmp}/release-notes-v0.5.254.md" --verify-tag --generate-notes --notes-start-tag "v0.5.249"
-awk -v ver="0.5.258" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' master-ops/CHANGELOG.md > "${TMPDIR:-/tmp}/release-notes-v0.5.258.md" && \
+git show "v0.5.258:master-ops/CHANGELOG.md" | awk -v ver="0.5.258" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' > "${TMPDIR:-/tmp}/release-notes-v0.5.258.md" && \
 gh release create "v0.5.258" --title "v0.5.258" --notes-file "${TMPDIR:-/tmp}/release-notes-v0.5.258.md" --verify-tag --generate-notes --notes-start-tag "v0.5.254"
-awk -v ver="0.5.265" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' master-ops/CHANGELOG.md > "${TMPDIR:-/tmp}/release-notes-v0.5.265.md" && \
+git show "v0.5.265:master-ops/CHANGELOG.md" | awk -v ver="0.5.265" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' > "${TMPDIR:-/tmp}/release-notes-v0.5.265.md" && \
 gh release create "v0.5.265" --title "v0.5.265" --notes-file "${TMPDIR:-/tmp}/release-notes-v0.5.265.md" --verify-tag --generate-notes --notes-start-tag "v0.5.258"
 ```
 

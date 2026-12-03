@@ -28,6 +28,7 @@ product_space="$TMP/workspace/product repo"
 product_s="$TMP/Support/product"
 ops="$TMP/workspace/ops"
 workspace="$TMP/workspace"
+outside_source="$TMP/source"
 link="$TMP/workspace/product-link"
 mkdir -p "$product" "$product2" "$product_digit" "$product_legacy" "$product_space" "$product_s" "$ops" "$TMP/home" "$TMP/logs"
 ln -s "$product" "$link"
@@ -79,6 +80,15 @@ run_bash_fail_closed() {
   local command="$1"
   local working_directory="${2:-.}"
   python3 - "$command" "$working_directory" <<'PY' | HOME="$TMP/home" MOGUI_INLINE_EDIT_OVERRIDE=0 MOGUI_PRODUCT_GUARD_FAIL_CLOSED=1 MOGUI_PRODUCT_GUARD_ALLOWLIST=/dev/null MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_INSTANCE_RUNTIME_CONFIG="$TMP/runtime.json" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$HOOK" >/dev/null 2>"$TMP/stderr"
+import json, sys
+print(json.dumps({"tool_input": {"command": sys.argv[1], "working_directory": sys.argv[2] if len(sys.argv) > 2 else "."}}))
+PY
+}
+
+run_bash_fail_closed_allowlisted() {
+  local command="$1"
+  local working_directory="${2:-.}"
+  python3 - "$command" "$working_directory" <<'PY' | HOME="$TMP/home" MOGUI_INLINE_EDIT_OVERRIDE=0 MOGUI_PRODUCT_GUARD_FAIL_CLOSED=1 MOGUI_PRODUCT_GUARD_ALLOWLIST="$TMP/allowlist.txt" MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_INSTANCE_RUNTIME_CONFIG="$TMP/runtime.json" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$HOOK" >/dev/null 2>"$TMP/stderr"
 import json, sys
 print(json.dumps({"tool_input": {"command": sys.argv[1], "working_directory": sys.argv[2] if len(sys.argv) > 2 else "."}}))
 PY
@@ -206,7 +216,7 @@ expect_round2_allowed() {
   local label="$1" command="$2"
   expect_allowed "$label-fail-open" run_bash "$command" "$ops"
   expect_verdict pass "$label-fail-open"
-  expect_allowed "$label-fail-closed" run_bash_fail_closed "$command" "$ops"
+  expect_allowed "$label-fail-closed" run_bash_fail_closed_allowlisted "$command" "$ops"
   expect_verdict pass "$label-fail-closed"
 }
 
@@ -365,7 +375,7 @@ expect_allowed legacy-python3-c-redirection-outside-root run_bash "python3 -c 'p
 expect_verdict pass legacy-python3-c-redirection-outside-root
 expect_allowed legacy-read-only run_bash "ls" "$product"
 expect_verdict pass legacy-read-only
-printf 'ls\nrg\n' >"$TMP/allowlist.txt"
+printf 'ls\nrg\ntimeout\n' >"$TMP/allowlist.txt"
 expect_allowed measured-read-only run_bash_strict "ls" "$product"
 expect_verdict pass measured-read-only
 expect_blocked strict-unmeasured-read-only run_bash_strict "cat" "$product"
@@ -446,6 +456,8 @@ expect_round2_allowed function-body-git-dir-log "f(){ GIT_DIR=$product/.git git 
 expect_round2_blocked function-body-git-dir-push "f(){ GIT_DIR=$product/.git git push origin HEAD; }; f"
 expect_round2_blocked function-body-git-dir-stash "f(){ GIT_DIR=$product/.git git stash; }; f"
 expect_round2_blocked function-body-git-dir-branch-delete "f(){ GIT_DIR=$product/.git git branch -D x; }; f"
+expect_round2_blocked function-body-git-dir-unexpanded-variable "repo=$product; f(){ GIT_DIR=\$repo/.git git commit --allow-empty -m x; }; f"
+expect_round2_blocked function-body-git-dir-unexpanded-braced-variable "repo=$product; f(){ GIT_DIR=\${repo}/.git git commit --allow-empty -m x; }; f"
 expect_round2_blocked function-body-git-index-file-add "f(){ GIT_INDEX_FILE=$product/index git add x; }; f"
 expect_round2_blocked function-shadowing-plain-path "ls() { rm \"\$@\"; }; ls $product/x"
 expect_round2_blocked function-shadowing "ls() { rm \"\$@\"; }; ls <$product/x"
@@ -693,8 +705,28 @@ expect_round2_blocked xargs-options-touch "ls $product | xargs -0 touch"
 expect_round2_blocked timeout-xargs-unknown-option "ls $product | timeout --unknown xargs touch"
 expect_round2_blocked sudo-xargs-unknown-option "ls $product | sudo --unknown xargs touch"
 expect_round2_blocked xargs-unknown-option "ls $product | xargs --unknown touch"
-expect_allowed timeout-xargs-read run_bash "ls $product | timeout 5 xargs ls" "$ops"
-expect_allowed sed-xargs-operand-read run_bash "cat $product/list | sed -n 1p xargs" "$ops"
+expect_round2_allowed timeout-xargs-read "ls $product | timeout 5 xargs ls"
+expect_round2_allowed sed-xargs-operand-read "cat $product/list | sed -n 1p xargs"
+
+# Wrapper values are metadata for the outer command. They must not become
+# positional operands of cp, install, or touch, and sudo edit forms write
+# their file operands directly.
+expect_round2_blocked timeout-cp "timeout 5 cp $outside_source $product/timeout-cp.txt"
+expect_round2_blocked timeout-install "timeout 5 install $outside_source $product/timeout-install.txt"
+expect_round2_blocked timeout-mv "timeout 5 mv $outside_source $product/timeout-mv.txt"
+expect_round2_blocked timeout-ln "timeout 5 ln -s $outside_source $product/timeout-ln.txt"
+expect_round2_blocked stdbuf-cp "stdbuf -oL cp $outside_source $product/stdbuf-cp.txt"
+expect_round2_blocked chrt-cp "chrt 1 cp $outside_source $product/chrt-cp.txt"
+expect_round2_blocked sudo-user-cp "sudo -u x cp $outside_source $product/sudo-user-cp.txt"
+expect_round2_blocked taskset-c-touch "taskset -c 0 touch $product/taskset-c-touch.txt"
+expect_round2_blocked sudo-edit-short "sudo -e $product/sudo-edit-short.txt"
+expect_round2_blocked sudo-edit-long "sudo --edit $product/sudo-edit-long.txt"
+expect_round2_blocked sudoedit-file "sudoedit $product/sudoedit-file.txt"
+expect_round2_blocked nice-cp "nice -n 5 cp $outside_source $product/nice-cp.txt"
+expect_allowed timeout-echo-xargs-read run_bash "ls $product | timeout 5 echo xargs" "$ops"
+expect_verdict pass timeout-echo-xargs-read
+expect_blocked timeout-echo-xargs-read-fail-closed run_bash_fail_closed "ls $product | timeout 5 echo xargs" "$ops"
+expect_verdict block timeout-echo-xargs-read-fail-closed
 
 expect_round2_blocked git-ssh-command-assignment "GIT_SSH_COMMAND='rm -rf $product/ssh-command.txt' git -C $product fetch"
 expect_round2_blocked pager-assignment "PAGER='rm -rf $product/pager.txt' git -C $product log"

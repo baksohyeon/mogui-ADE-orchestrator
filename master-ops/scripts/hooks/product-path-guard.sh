@@ -271,7 +271,7 @@ WRITE_REDIRECTION_OPERATORS={">",">>","2>","2>>","&>",">&",">|"}
 WRITE_ARGUMENT_FLAGS={"-exec","-execdir","xargs","--in-place"}
 FIND_WRITE_ACTIONS={"-delete","-exec","-execdir","-fls","-ok","-okdir"}
 FIND_VALUE_OPTIONS={"-amin","-atime","-cmin","-ctime","-gid","-group","-iname","-inum","-ipath","-iregex","-iwholename","-links","-mmin","-mtime","-name","-newer","-newermt","-path","-perm","-printf","-regex","-samefile","-size","-type","-uid","-user","-wholename"}
-WRITE_COMMANDS={"cp","mv","rm","rmdir","mkdir","install","ln","touch","truncate","tee","dd"}
+WRITE_COMMANDS={"cp","mv","rm","rmdir","mkdir","install","ln","touch","truncate","tee","dd","sudoedit"}
 GIT_WRITE_COMMANDS={"add","checkout","cherry-pick","commit","merge","mv","rebase","reset","restore","revert","rm"}
 LEGACY_READONLY_COMMANDS={
     "pwd","ls","ll","cat","head","tail","grep","rg","find","stat","file","whoami","env","true","false","test","printf",
@@ -508,16 +508,18 @@ def redirection_is_writing(parts, index):
     return parts[index] in WRITE_REDIRECTION_OPERATORS and not redirection_target_is_nonwriting(parts, index)
 def unwrap_command_prefix(parts):
     # Remove shell assignments and execution wrappers before command policy
-    # classification. Wrapper options are retained as trailing guard operands
-    # so paths used by options such as env -C and time -o still reach target
-    # checks. A wrapper with no command remains intact and follows its own
-    # policy, including a plain env invocation that prints the environment.
+    # classification. Wrapper options are returned separately from the nested
+    # command so values such as timeout durations and sudo users never become
+    # operands of that command. A wrapper with no command remains intact and
+    # follows its own policy, including a plain env invocation that prints the
+    # environment.
     original=list(parts)
     index=0
     assignments={}
     wrapper_operands=[]
     wrapped=False
     prefix_allowed=True
+    sudo_edit=False
     def assignment(token):
         match=ASSIGNMENT_RE.match(token)
         return match and token[match.end():]
@@ -630,20 +632,24 @@ def unwrap_command_prefix(parts):
             while index < len(parts) and assignment(parts[index]) is not None:
                 take_assignment()
             if index >= len(parts):
-                return ([], assignments, prefix_allowed) if assignments else (original, {}, prefix_allowed)
-            return original, assignments, prefix_allowed
+                return ([], assignments, prefix_allowed, wrapper_operands) if assignments else (original, {}, prefix_allowed, wrapper_operands)
+            return original, assignments, prefix_allowed, wrapper_operands
         while index < len(parts) and assignment(parts[index]) is not None:
             take_assignment()
         if index >= len(parts):
             if assignments and not wrapped:
-                return [], assignments, prefix_allowed
-            return original, assignments, prefix_allowed
+                return [], assignments, prefix_allowed, wrapper_operands
+            return original, assignments, prefix_allowed, wrapper_operands
         token=parts[index]
         wrapper_name=os.path.basename(token)
+        if wrapper_name == "xargs" and wrapped:
+            return parts[index:], assignments, prefix_allowed, wrapper_operands
         if wrapper_name not in WRAPPER_NAMES:
             if not wrapped and not assignments:
-                return original, {}, prefix_allowed
-            return parts[index:] + wrapper_operands, assignments, prefix_allowed
+                return original, {}, prefix_allowed, wrapper_operands
+            if sudo_edit:
+                return ["sudoedit"] + parts[index:], assignments, prefix_allowed, wrapper_operands
+            return parts[index:], assignments, prefix_allowed, wrapper_operands
         wrapped=True
         index += 1
         token=wrapper_name
@@ -654,7 +660,7 @@ def unwrap_command_prefix(parts):
                     take_assignment()
                     continue
                 if parts[index] in SHELL_OPERATOR_TOKENS:
-                    return original, assignments, prefix_allowed
+                    return original, assignments, prefix_allowed, wrapper_operands
                 if parts[index] == "--":
                     wrapper_operands.append(parts[index])
                     index += 1
@@ -855,17 +861,17 @@ def unwrap_command_prefix(parts):
                 flag_options=("--foreground", "--preserve-status", "--verbose"),
                 attached_prefixes=("-k", "-s"),
             ):
-                return original, assignments, prefix_allowed
+                return original, assignments, prefix_allowed, wrapper_operands
             if not take_required_value():
                 prefix_allowed=False
-                return original, assignments, prefix_allowed
+                return original, assignments, prefix_allowed, wrapper_operands
         elif token == "stdbuf":
             requires_command=True
             if not take_strict_options(
                 value_options=("-i", "-o", "-e", "--input", "--output", "--error"),
                 attached_prefixes=("-i", "-o", "-e"),
             ):
-                return original, assignments, prefix_allowed
+                return original, assignments, prefix_allowed, wrapper_operands
         elif token == "ionice":
             requires_command=True
             if not take_strict_options(
@@ -873,7 +879,7 @@ def unwrap_command_prefix(parts):
                 flag_options=("-t", "--ignore", "--help", "--version"),
                 attached_prefixes=("-c", "-n", "-p"),
             ):
-                return original, assignments, prefix_allowed
+                return original, assignments, prefix_allowed, wrapper_operands
         elif token == "chrt":
             requires_command=True
             if not take_strict_options(
@@ -884,23 +890,32 @@ def unwrap_command_prefix(parts):
                 ),
                 attached_prefixes=("-T", "-P", "-D"),
             ):
-                return original, assignments, prefix_allowed
+                return original, assignments, prefix_allowed, wrapper_operands
             if not take_required_value():
                 prefix_allowed=False
-                return original, assignments, prefix_allowed
+                return original, assignments, prefix_allowed, wrapper_operands
         elif token == "taskset":
             requires_command=True
+            option_start=index
             if not take_strict_options(
                 value_options=("-c", "--cpu-list"),
                 flag_options=("-p", "--pid"),
                 attached_prefixes=("-c",),
             ):
-                return original, assignments, prefix_allowed
-            if not take_required_value():
+                return original, assignments, prefix_allowed, wrapper_operands
+            taskset_options=parts[option_start:index]
+            has_cpu_list=any(
+                option in {"-c", "--cpu-list"}
+                or option.startswith("-c")
+                or option.startswith("--cpu-list=")
+                for option in taskset_options
+            )
+            if not has_cpu_list and not take_required_value():
                 prefix_allowed=False
-                return original, assignments, prefix_allowed
+                return original, assignments, prefix_allowed, wrapper_operands
         elif token == "sudo":
             requires_command=True
+            option_start=index
             if not take_strict_options(
                 value_options=(
                     "-C", "-D", "-g", "-h", "-p", "-r", "-R", "-T", "-t", "-U", "-u",
@@ -915,7 +930,8 @@ def unwrap_command_prefix(parts):
                 ),
                 attached_prefixes=("-C", "-D", "-g", "-h", "-p", "-r", "-R", "-T", "-t", "-U", "-u"),
             ):
-                return original, assignments, prefix_allowed
+                return original, assignments, prefix_allowed, wrapper_operands
+            sudo_edit=any(option in {"-e", "--edit"} for option in parts[option_start:index])
         elif token == "doas":
             requires_command=True
             if not take_strict_options(
@@ -923,7 +939,7 @@ def unwrap_command_prefix(parts):
                 flag_options=("-a", "-n", "-s", "--help", "--version"),
                 attached_prefixes=("-C", "-u"),
             ):
-                return original, assignments, prefix_allowed
+                return original, assignments, prefix_allowed, wrapper_operands
         elif token == "command":
             take_options(flag_options=("-p",))
         elif token == "builtin":
@@ -945,15 +961,15 @@ def unwrap_command_prefix(parts):
                 ),
                 attached_prefixes=("-E", "-I", "-J", "-L", "-n", "-P", "-s", "-a", "-d"),
             ):
-                return original, assignments, prefix_allowed
+                return original, assignments, prefix_allowed, wrapper_operands
         if index >= len(parts):
             if requires_command:
                 prefix_allowed=False
-            return original, assignments, prefix_allowed
+            return original, assignments, prefix_allowed, wrapper_operands
         if parts[index] in SHELL_OPERATOR_TOKENS:
             if requires_command:
                 prefix_allowed=False
-            return original, assignments, prefix_allowed
+            return original, assignments, prefix_allowed, wrapper_operands
 def invokes_xargs(raw_parts, command_parts):
     if command_parts and os.path.basename(command_parts[0]) == "xargs":
         return True
@@ -965,27 +981,61 @@ def invokes_xargs(raw_parts, command_parts):
         if name == "xargs":
             return True
         if name not in WRAPPER_NAMES:
+            if raw_parts[index].startswith("-"):
+                return any(os.path.basename(token) == "xargs" for token in raw_parts[index:])
             return False
         index += 1
         # A wrapper may consume a duration, priority, cpu mask, or an option
-        # value before the nested command. The main unwrapping pass parses
-        # those shapes when it can; this conservative fallback keeps a
-        # product-touching pipeline write-capable when a wrapper shape cannot
-        # be parsed safely.
-        if index < len(raw_parts) and any(os.path.basename(token) == "xargs" for token in raw_parts[index:]):
-            return True
-        if index < len(raw_parts) and name in {"timeout", "chrt", "taskset"}:
-            skipped_positional=False
+        # value before the nested command. Follow those arities before looking
+        # for xargs so a word such as `echo xargs` remains an ordinary argument.
+        if name == "timeout":
+            known_options={"-k", "--kill-after", "-s", "--signal", "--foreground", "--preserve-status", "--verbose"}
             while index < len(raw_parts) and raw_parts[index].startswith("-"):
+                option=raw_parts[index]
+                if option in {"-k", "--kill-after", "-s", "--signal"}:
+                    index += 2
+                elif option.startswith(("-k", "-s")) and len(option) > 2:
+                    index += 1
+                elif option in known_options:
+                    index += 1
+                else:
+                    return any(os.path.basename(token) == "xargs" for token in raw_parts[index:])
+            if index < len(raw_parts):
                 index += 1
-            if index < len(raw_parts) and name == "timeout":
+        elif name == "chrt":
+            while index < len(raw_parts) and raw_parts[index].startswith("-"):
+                option=raw_parts[index]
+                if option in {"-T", "--sched-runtime", "-P", "--sched-period", "-D", "--sched-deadline"}:
+                    index += 2
+                elif option.startswith(("-T", "-P", "-D")) and len(option) > 2:
+                    index += 1
+                elif option in {"-a", "--all-tasks", "-f", "--fifo", "-m", "--max", "-o", "--other", "-p", "--pid", "-r", "--rr", "-b", "--batch", "-d", "--deadline", "-i", "--idle"}:
+                    index += 1
+                else:
+                    return any(os.path.basename(token) == "xargs" for token in raw_parts[index:])
+            if index < len(raw_parts):
                 index += 1
-                skipped_positional=True
-            elif index < len(raw_parts) and name in {"chrt", "taskset"}:
+        elif name == "taskset":
+            has_cpu_list=False
+            while index < len(raw_parts) and raw_parts[index].startswith("-"):
+                option=raw_parts[index]
+                if option in {"-c", "--cpu-list"}:
+                    has_cpu_list=True
+                    index += 2
+                elif option.startswith("-c") and len(option) > 2:
+                    has_cpu_list=True
+                    index += 1
+                elif option.startswith("--cpu-list="):
+                    has_cpu_list=True
+                    index += 1
+                elif option in {"-p", "--pid"}:
+                    index += 1
+                else:
+                    return any(os.path.basename(token) == "xargs" for token in raw_parts[index:])
+            if not has_cpu_list and index < len(raw_parts):
                 index += 1
-                skipped_positional=True
-            if skipped_positional and index < len(raw_parts) and raw_parts[index] == "xargs":
-                return True
+        if index < len(raw_parts) and os.path.basename(raw_parts[index]) == "xargs":
+            return True
     return False
 PATH_TOKEN_SPLIT_RE=re.compile(r"[\s()`;&|<>\"=]+|" + SQ)
 HOME_VAR_RE=re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")
@@ -1198,6 +1248,43 @@ def command_is_known_readonly(parts):
     if sub == "branch":
         return [token for token in parts[1:] if token != "--"] == ["--show-current"]
     return "git " + sub in LEGACY_GIT_READONLY_COMMANDS
+def xargs_command_is_known_readonly(parts):
+    if not parts or os.path.basename(parts[0]) != "xargs":
+        return command_is_known_readonly(parts)
+    value_options={
+        "-E", "-I", "-J", "-L", "-n", "-P", "-s", "-a", "-d",
+        "--delimiter", "--eof", "--max-args", "--max-chars", "--max-lines",
+        "--max-procs", "--replace", "--arg-file",
+    }
+    flag_options={
+        "-0", "-r", "-t", "--null", "--no-run-if-empty", "--verbose",
+        "--show-limits", "--version", "--help",
+    }
+    attached_prefixes=("-E", "-I", "-J", "-L", "-n", "-P", "-s", "-a", "-d")
+    index=1
+    while index < len(parts):
+        token=parts[index]
+        if token == "--":
+            index += 1
+            break
+        if token in value_options:
+            index += 2
+            continue
+        if any(token.startswith(option + "=") for option in value_options if option.startswith("--")):
+            index += 1
+            continue
+        if any(token.startswith(prefix) and token != prefix for prefix in attached_prefixes):
+            index += 1
+            continue
+        if token in flag_options:
+            index += 1
+            continue
+        if token.startswith("-"):
+            return False
+        break
+    if index >= len(parts):
+        return True
+    return command_is_known_readonly(parts[index:])
 def function_body_is_readonly(body_tokens):
     current=[]
     commands=[]
@@ -1215,12 +1302,12 @@ def function_body_is_readonly(body_tokens):
     for raw_parts in commands:
         if any(token in {"(", ")", "{", "}"} for token in raw_parts):
             return False
-        parts, _, prefix_allowed=unwrap_command_prefix(expand_variable_tokens(raw_parts, {}))
+        parts, _, prefix_allowed, wrapper_operands=unwrap_command_prefix(expand_variable_tokens(raw_parts, {}))
         if not parts or not prefix_allowed:
             return False
         if any(redirection_is_writing(parts, index) for index in range(1, len(parts))):
             return False
-        if not command_is_known_readonly(parts):
+        if not xargs_command_is_known_readonly(parts):
             return False
     return True
 def parse_function_definitions(tokens):
@@ -1296,10 +1383,18 @@ def function_body_touches_root(records, base, substitution_records=()):
         owned_markers={marker for marker, _ in substitution_records if marker in body_text}
         owned_bodies=[body for marker, body in substitution_records if marker in owned_markers]
         direct=any(nested_command_targets_root(body, base, set()) for body in owned_bodies)
+        for raw_parts in function_body_commands(body_tokens):
+            _, leading_assignments, _, _=unwrap_command_prefix(expand_variable_tokens(raw_parts, {}))
+            if any(
+                variable_name.startswith("GIT_")
+                and VARIABLE_REF_RE.search(expand_home_var(variable_value))
+                for variable_name, variable_value in leading_assignments.items()
+            ):
+                direct=True
         direct = direct or nested_command_targets_root(shell_join_tokens(body_tokens), base, set())
         calls=set()
         for raw_parts in function_body_commands(body_tokens):
-            parts, _, _=unwrap_command_prefix(expand_variable_tokens(raw_parts, {}))
+            parts, _, _, _=unwrap_command_prefix(expand_variable_tokens(raw_parts, {}))
             if parts and parts[0] in names:
                 calls.add(parts[0])
         details.append((name, start, direct, calls))
@@ -1839,7 +1934,7 @@ def nested_command_targets_root(text, base, unknown_variables):
     previous_nested_segment_touches=False
     for raw_parts, segment_boundary, segment_start in nested_segments:
         expanded_raw_parts=expand_variable_tokens(raw_parts, {})
-        parts, leading_assignments, prefix_allowed=unwrap_command_prefix(expanded_raw_parts)
+        parts, leading_assignments, prefix_allowed, wrapper_operands=unwrap_command_prefix(expanded_raw_parts)
         if not parts:
             continue
         name=os.path.basename(parts[0])
@@ -1851,7 +1946,7 @@ def nested_command_targets_root(text, base, unknown_variables):
         function_write_call = function_body_readonly is False
         xargs_invocation = invokes_xargs(raw_parts, parts)
         xargs_pipeline_input = segment_boundary == "|" and previous_nested_segment_touches and xargs_invocation
-        xargs_command_readonly = command_is_known_readonly(parts)
+        xargs_command_readonly = xargs_command_is_known_readonly(parts)
         if interpreter_body_targets_root(parts, nested_cwd, unknown_variables, inspect_nested=False):
             return True
         if name == "cd":
@@ -1879,6 +1974,13 @@ def nested_command_targets_root(text, base, unknown_variables):
                     return True
         data_indices=data_argument_indices(name, parts)
         path_values=[]
+        for wrapper_index, wrapper_token in enumerate(wrapper_operands):
+            if wrapper_token == "--output" and wrapper_index + 1 < len(wrapper_operands):
+                path_values.append(wrapper_operands[wrapper_index + 1])
+            elif wrapper_token.startswith("--output="):
+                path_values.append(wrapper_token.split("=", 1)[1])
+            elif not wrapper_token.startswith("-") and path_like(wrapper_token):
+                path_values.append(wrapper_token)
         for index, token in enumerate(parts[1:], 1):
             if index > 0 and parts[index - 1] in WRITE_REDIRECTION_OPERATORS and not redirection_is_writing(parts, index - 1):
                 continue
@@ -1929,7 +2031,10 @@ def nested_command_targets_root(text, base, unknown_variables):
             for variable_name, variable_value in leading_assignments.items():
                 if not variable_name.startswith("GIT_"):
                     continue
-                resolved_value=resolve(git_target, expand_home_var(variable_value))
+                expanded_value=expand_home_var(variable_value)
+                if VARIABLE_REF_RE.search(expanded_value) or has_unknown_variable(expanded_value, unknown_variables):
+                    return True
+                resolved_value=resolve(git_target, expanded_value)
                 if variable_name == "GIT_DIR":
                     if git_dir is None:
                         git_dir=resolved_value
@@ -2168,16 +2273,16 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
             print("DENY\tcommand substitution\tcommand substitution reaches a product path")
             raise SystemExit
     expanded_raw_parts=expand_variable_tokens(raw_parts, shell_variables)
-    parts, leading_assignments, prefix_allowed = unwrap_command_prefix(expanded_raw_parts)
-    # unwrap_command_prefix keeps wrapper options after the nested command so
-    # the command-specific checks can inspect them. An env -C form therefore
-    # needs one explicit safety check before the generic command policy runs:
+    parts, leading_assignments, prefix_allowed, wrapper_operands = unwrap_command_prefix(expanded_raw_parts)
+    # Wrapper options stay separate from the nested command so their values
+    # cannot shift command operands. An env -C form still needs one explicit
+    # safety check before the generic command policy runs:
     # a write-capable nested command executes relative to that wrapper cwd.
     if expanded_raw_parts and os.path.basename(expanded_raw_parts[0]) == "env" and parts:
         env_chdir_targets=[]
-        for option_index, option in enumerate(parts[1:], 1):
-            if option == "--chdir" and option_index + 1 < len(parts):
-                env_chdir_targets.append(parts[option_index + 1])
+        for option_index, option in enumerate(wrapper_operands):
+            if option == "--chdir" and option_index + 1 < len(wrapper_operands):
+                env_chdir_targets.append(wrapper_operands[option_index + 1])
         if any(under(resolve(current_cwd, target)) for target in env_chdir_targets):
             if os.path.basename(parts[0]) in {"cp", "mv", "rm", "rmdir", "mkdir", "install", "ln", "touch", "truncate", "tee", "dd"}:
                 print("DENY\tenv\twrite-capable command runs inside a product root")
@@ -2255,7 +2360,7 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
     function_write_call = function_body_readonly is False
     xargs_invocation = invokes_xargs(raw_parts, parts)
     xargs_pipeline_input = segment_boundary == "|" and previous_segment_touches and xargs_invocation
-    xargs_command_readonly = command_is_known_readonly(parts)
+    xargs_command_readonly = xargs_command_is_known_readonly(parts)
     segment_cwd_trusted=cwd_trusted
     measured_wrapper=False
     if not WORKER_MODE and name == "measure" and len(parts) >= 2:
@@ -2268,7 +2373,8 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
         if measure_path_ok:
             parts=parts[1:]
             measured_wrapper=True
-            parts, measured_assignments, measured_prefix_allowed = unwrap_command_prefix(parts)
+            parts, measured_assignments, measured_prefix_allowed, measured_wrapper_operands = unwrap_command_prefix(parts)
+            wrapper_operands.extend(measured_wrapper_operands)
             leading_assignments.update(measured_assignments)
             prefix_allowed = prefix_allowed and measured_prefix_allowed
             if not parts:
@@ -2482,6 +2588,20 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
     write_hits=[]
     data_indices=data_argument_indices(name, parts)
     target_hits.extend(git_environment_targets)
+    for wrapper_index, wrapper_token in enumerate(wrapper_operands):
+        if wrapper_token == "--output" and wrapper_index + 1 < len(wrapper_operands):
+            value=wrapper_operands[wrapper_index + 1]
+            unknown_path_reference |= has_unknown_variable(value, unknown_variables)
+            target_hits.append(resolve(current_cwd, value))
+            write_hits.append(target_hits[-1])
+        elif wrapper_token.startswith("--output="):
+            value=wrapper_token.split("=", 1)[1]
+            unknown_path_reference |= has_unknown_variable(value, unknown_variables)
+            target_hits.append(resolve(current_cwd, value))
+            write_hits.append(target_hits[-1])
+        elif not wrapper_token.startswith("-") and path_like(wrapper_token):
+            unknown_path_reference |= has_unknown_variable(wrapper_token, unknown_variables)
+            target_hits.append(resolve(current_cwd, wrapper_token))
     for i,token in enumerate(parts[1:],1):
         if i in substitution_indices:
             continue

@@ -1,5 +1,9 @@
-- Product-path guard coverage now classifies xargs writes hidden behind common
-  execution wrappers, including option-consuming and unknown-option forms,
-  while retaining read-only wrapper cases.
-- Product-path guard function-body analysis now classifies prefixed `GIT_*`
-  writes, including `GIT_DIR`, `GIT_WORK_TREE`, and `GIT_INDEX_FILE` targets.
+- Product-path guard now closes the legacy-mode bypass where xargs writes hidden
+  behind command-position wrappers were admitted, including `ls P | timeout 5
+  xargs touch`; wrapper parsing fails closed for unparseable forms while
+  read-only wrapper cases remain admitted.
+- Wrapper operands stay out of nested command arguments, `taskset -c` keeps its
+  CPU-list mode, and `sudo -e` or `sudo --edit` file operands are classified as
+  writes.
+- Function-body analysis resolves known shell-variable bindings in `GIT_*`
+  assignments, including `GIT_DIR`, `GIT_WORK_TREE`, and `GIT_INDEX_FILE`.

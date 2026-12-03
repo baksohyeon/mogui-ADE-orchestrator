@@ -1162,6 +1162,9 @@ def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = Fals
         if migrated_from in existing_sources:
             print(f"migration skip: {migrated_from} already imported")
             continue
+        if path.stem in BD_METADATA_KEYS:
+            print(f"migration skip: {migrated_from} uses reserved Beads metadata name {path.stem}")
+            continue
         name = _unique_name(_safe_name(path.stem), "-host", used)
         used.add(name)
         source_text = raw.removeprefix(MARKER).strip()
@@ -1193,6 +1196,9 @@ def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = Fals
         migrated_from = f"bd:{key}"
         if key in existing_owned or migrated_from in existing_sources:
             print(f"migration skip: {migrated_from} already imported")
+            continue
+        if key in BD_METADATA_KEYS:
+            print(f"migration skip: {migrated_from} uses reserved Beads metadata name {key}")
             continue
         name = _unique_name(_safe_name(key), "-bd", used)
         base_name = _safe_name(key)

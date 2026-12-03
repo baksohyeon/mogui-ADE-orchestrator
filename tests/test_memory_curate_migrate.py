@@ -35,6 +35,27 @@ def test_dry_run_writes_nothing(tmp_path: Path):
     assert "memory-curator.keys" not in json.loads((tmp_path / "bd-state.json").read_text(encoding="utf-8"))["kv"]
 
 
+def test_migrate_skips_reserved_host_name_and_applies_other_body(tmp_path: Path):
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / "schema_version.md").write_text("Metadata body\n", encoding="utf-8")
+    (host / "ok.md").write_text("Okay body\n", encoding="utf-8")
+    set_state(tmp_path, {})
+    memory = tmp_path / "memory"
+
+    migrated = run_curate(tmp_path, "--migrate", "--from-host", str(host), "--memory-dir", str(memory))
+
+    assert migrated.returncode == 0, migrated.stdout + migrated.stderr
+    assert "migration skip: host:schema_version.md uses reserved Beads metadata name schema_version" in migrated.stdout
+    assert not (memory / "schema_version.md").exists()
+    assert (memory / "ok.md").is_file()
+    state = json.loads((tmp_path / "bd-state.json").read_text(encoding="utf-8"))
+    assert state["memories"]["ok"] == "[L1] Okay body (memory/ok.md)"
+
+    checked = run_curate(tmp_path, "--check", "--memory-dir", str(memory))
+    assert checked.returncode == 0, checked.stdout + checked.stderr
+
+
 def test_migrate_imports_host_and_bd_only_items(tmp_path: Path):
     host = tmp_path / "host"
     host.mkdir()

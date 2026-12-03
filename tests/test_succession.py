@@ -3,6 +3,7 @@ from __future__ import annotations
 from windows_exec_surface import skip_windows_exec_surface
 import json
 import os
+import runpy
 import shlex
 import subprocess
 import tempfile
@@ -24,6 +25,7 @@ from master_runtime.core.succession import (
     SuccessionError,
     _default_process_probe,
     _default_tty_probe,
+    _measured_spawn_time,
     _reissued_terminal_candidates,
     _spawn_startup_command,
     _worktrees_match,
@@ -1122,11 +1124,146 @@ def test_spawn_successor_creates_and_verifies_worktree(tmp_path: Path) -> None:
     assert report.verified is True
     assert report.spawned_at == measured
     assert report.to_dict()["spawned_at"] == measured
+    assert "kickoff_append_error" not in report.to_dict()
     assert datetime.fromisoformat(report.spawned_at).utcoffset() is not None
     kickoff = kickoff_path.read_text(encoding="utf-8")
     assert kickoff.count("Spawned at " + measured + " by master-succeed.\n") == 1
     assert create_command in calls
     assert "expected_placement" not in report.verification
+
+
+def test_measured_spawn_time_has_local_offset() -> None:
+    measured = _measured_spawn_time()
+    assert datetime.fromisoformat(measured).utcoffset() is not None
+
+
+def _spawn_append_error_report(kickoff_path: Path):
+    create_command = _spawn_create_command(
+        "folder:unit-a",
+        "start here docs/runbooks/succession-boot-card.md",
+        "/repo/example",
+        "successor",
+    )
+    runner = _recording_runner(
+        {
+            _GLOBAL_SNAPSHOT_FIXTURE: (0, _orca_json_from_terminals(), ""),
+            _LIST_COMMAND: [
+                (0, _orca_json_from_terminals(), ""),
+                (
+                    0,
+                    _orca_json_from_terminals(
+                        _list_terminal("term-new", "folder:unit-a", "successor")
+                    ),
+                    "",
+                ),
+            ],
+            create_command: (0, _orca_create_json("term-new", "folder:unit-a"), ""),
+        },
+        [],
+    )
+    with patch(
+        "master_runtime.core.succession._measured_spawn_time",
+        return_value="2026-12-04T20:10:01+09:00",
+    ):
+        return spawn_successor(
+            workspace_selector="folder:unit-a",
+            kickoff_text="start here docs/runbooks/succession-boot-card.md",
+            root="/repo/example",
+            title="successor",
+            orca_runner=runner,
+            kickoff_path=kickoff_path,
+        )
+
+
+def _assert_cli_spawn_kickoff_append_error(kickoff_path: Path, capsys) -> None:
+    kickoff_text = kickoff_path.read_text(encoding="utf-8")
+    create_command = _spawn_create_command(
+        "folder:unit-a", kickoff_text, "/repo/example", "successor"
+    )
+    runner = _recording_runner(
+        {
+            _GLOBAL_SNAPSHOT_FIXTURE: (0, _orca_json_from_terminals(), ""),
+            _LIST_COMMAND: [
+                (0, _orca_json_from_terminals(), ""),
+                (
+                    0,
+                    _orca_json_from_terminals(
+                        _list_terminal("term-new", "folder:unit-a", "successor")
+                    ),
+                    "",
+                ),
+            ],
+            create_command: (0, _orca_create_json("term-new", "folder:unit-a"), ""),
+        },
+        [],
+    )
+    script = runpy.run_path(
+        str(Path(__file__).resolve().parent.parent / "scripts" / "master-succeed"),
+        run_name="master_succeed_test",
+    )
+    script["main"].__globals__["_fixture_runner"] = lambda _fixture_json: runner
+    measured = "2026-12-04T20:10:01+09:00"
+    with patch(
+        "master_runtime.core.succession._measured_spawn_time",
+        return_value=measured,
+    ):
+        exit_code = script["main"](
+            [
+                "spawn",
+                "--workspace-selector",
+                "folder:unit-a",
+                "--kickoff-file",
+                str(kickoff_path),
+                "--root",
+                "/repo/example",
+                "--title",
+                "successor",
+                "--json",
+                "--fixture-json",
+                "{}",
+            ]
+        )
+
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert exit_code == 0
+    assert payload["status"] == "CREATED"
+    assert payload["spawned_at"] == measured
+    assert payload["kickoff_append_error"]
+    assert "warning: could not append spawned_at to kickoff:" in captured.err
+
+
+@skip_windows_exec_surface
+def test_cli_spawn_read_only_kickoff_reports_append_error(tmp_path: Path, capsys) -> None:
+    kickoff_path = tmp_path / "kickoff.md"
+    kickoff_path.write_text(
+        "start here docs/runbooks/succession-boot-card.md\n", encoding="utf-8"
+    )
+    kickoff_path.chmod(0o444)
+    try:
+        report = _spawn_append_error_report(kickoff_path)
+        assert report.status == "CREATED"
+        assert report.kickoff_append_error
+        _assert_cli_spawn_kickoff_append_error(kickoff_path, capsys)
+    finally:
+        kickoff_path.chmod(0o644)
+
+
+def test_spawn_missing_kickoff_directory_reports_append_error(tmp_path: Path) -> None:
+    kickoff_path = tmp_path / "missing" / "kickoff.md"
+    report = _spawn_append_error_report(kickoff_path)
+    assert report.status == "CREATED"
+    assert report.kickoff_append_error
+
+
+def test_spawn_dangling_kickoff_symlink_reports_append_error(tmp_path: Path) -> None:
+    kickoff_path = tmp_path / "kickoff-link.md"
+    kickoff_path.symlink_to(tmp_path / "missing-target.md")
+    report = _spawn_append_error_report(kickoff_path)
+    assert report.status == "CREATED"
+    assert report.kickoff_append_error
+    assert kickoff_path.is_symlink()
+    assert not (tmp_path / "missing-target.md").exists()
 
 
 def test_spawn_successor_refuses_kickoff_without_boot_card_path() -> None:
@@ -1818,8 +1955,12 @@ def test_spawn_successor_dry_run_only_builds_plan(tmp_path: Path) -> None:
     assert calls == []
 
 
-def test_spawn_successor_reissued_handle_resolves_via_list() -> None:
+def test_spawn_successor_reissued_handle_resolves_via_list(tmp_path: Path) -> None:
     create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+    kickoff_path = tmp_path / "kickoff.md"
+    kickoff_path.write_text(
+        "start here docs/runbooks/succession-boot-card.md\n", encoding="utf-8"
+    )
     runner = _runner(
         {
             _GLOBAL_SNAPSHOT_FIXTURE: (
@@ -1842,13 +1983,19 @@ def test_spawn_successor_reissued_handle_resolves_via_list() -> None:
         }
     )
 
-    report = spawn_successor(
-        workspace_selector="folder:unit-a",
-        kickoff_text="start here docs/runbooks/succession-boot-card.md",
-        root="/repo/example",
-        title="successor",
-        orca_runner=runner,
-    )
+    measured = "2026-12-04T20:10:01+09:00"
+    with patch(
+        "master_runtime.core.succession._measured_spawn_time",
+        return_value=measured,
+    ):
+        report = spawn_successor(
+            workspace_selector="folder:unit-a",
+            kickoff_text="start here docs/runbooks/succession-boot-card.md",
+            root="/repo/example",
+            title="successor",
+            orca_runner=runner,
+            kickoff_path=kickoff_path,
+        )
 
     assert report.status == "CREATED"
     assert report.handle == "term-reissued"
@@ -1858,6 +2005,10 @@ def test_spawn_successor_reissued_handle_resolves_via_list() -> None:
     assert report.verification["reported_handle"] == "term-old"
     assert report.verification["liveness_check"] == "reissued handle is live+new+connected in requested worktree"
     assert report.verification["title_matched"] is True
+    assert report.spawned_at == measured
+    assert kickoff_path.read_text(encoding="utf-8").count(
+        "Spawned at " + measured + " by master-succeed.\n"
+    ) == 1
 
 
 def test_spawn_successor_reissued_expected_placement_passes() -> None:

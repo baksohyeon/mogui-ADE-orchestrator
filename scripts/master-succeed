@@ -56,6 +56,12 @@ def main(argv=None) -> int:
         print(json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
     else:
         print(json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2))
+    append_error = payload.get("kickoff_append_error") if isinstance(payload, dict) else None
+    if append_error:
+        print(
+            "warning: could not append spawned_at to kickoff: " + str(append_error),
+            file=sys.stderr,
+        )
     return 0
 
 

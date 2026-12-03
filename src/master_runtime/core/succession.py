@@ -127,11 +127,15 @@ class SpawnReport:
     startup_command: str
     verification: Mapping[str, object]
     handle_reissued: bool = False
+    # The measured start of the spawn, immediately before the create call.
     spawned_at: Optional[str] = None
+    kickoff_append_error: Optional[str] = None
 
     def to_dict(self) -> dict:
         payload = asdict(self)
         payload["command"] = list(self.command)
+        if payload["kickoff_append_error"] is None:
+            payload.pop("kickoff_append_error")
         if payload["spawned_at"] is None:
             payload.pop("spawned_at")
         return payload
@@ -679,14 +683,21 @@ def _append_spawned_at(
     kickoff_path: Optional[Union[str, os.PathLike[str]]],
     kickoff_text: str,
     spawned_at: str,
-) -> None:
+) -> Optional[str]:
     if kickoff_path is None:
-        return
-    separator = "" if kickoff_text.endswith(("\n", "\r")) else "\n"
-    with Path(kickoff_path).open("a", encoding="utf-8", newline="") as kickoff:
-        kickoff.write(
-            separator + "Spawned at " + spawned_at + " by master-succeed.\n"
-        )
+        return "kickoff path is not provided"
+    try:
+        resolved_path = Path(kickoff_path).expanduser().resolve(strict=False)
+        if not resolved_path.is_file():
+            return "kickoff path is not a regular file: " + str(resolved_path)
+        separator = "" if kickoff_text.endswith(("\n", "\r")) else "\n"
+        with resolved_path.open("a", encoding="utf-8", newline="") as kickoff:
+            kickoff.write(
+                separator + "Spawned at " + spawned_at + " by master-succeed.\n"
+            )
+    except OSError as exc:
+        return str(exc)
+    return None
 
 
 def spawn_successor(
@@ -701,7 +712,7 @@ def spawn_successor(
     dry_run: bool = False,
     kickoff_path: Optional[Union[str, os.PathLike[str]]] = None,
 ) -> SpawnReport:
-    """Create a successor terminal and fail closed on worktree or handle-liveness mismatch."""
+    """Create a successor terminal and report the measured start of the spawn."""
 
     kickoff = _require_substr(kickoff_text, "kickoff_text")
     _require_boot_card_reference(kickoff)
@@ -869,7 +880,7 @@ def spawn_successor(
         None,
     )
     if matched_live_session is not None:
-        _append_spawned_at(kickoff_path, kickoff, spawned_at)
+        kickoff_append_error = _append_spawned_at(kickoff_path, kickoff, spawned_at)
         return SpawnReport(
             "CREATED",
             handle,
@@ -886,6 +897,7 @@ def spawn_successor(
                 "result": "MATCH",
                 **({"expected_placement": expected} if expected is not None else {}),
             },
+            kickoff_append_error=kickoff_append_error,
             spawned_at=spawned_at,
         )
 
@@ -932,7 +944,7 @@ def spawn_successor(
             global_snapshot_handles=global_snapshot_handles,
         )
 
-    _append_spawned_at(kickoff_path, kickoff, spawned_at)
+    kickoff_append_error = _append_spawned_at(kickoff_path, kickoff, spawned_at)
     return SpawnReport(
         "CREATED",
         reissued.handle,
@@ -951,6 +963,7 @@ def spawn_successor(
             **({"expected_placement": expected} if expected is not None else {}),
         },
         handle_reissued=True,
+        kickoff_append_error=kickoff_append_error,
         spawned_at=spawned_at,
     )
 

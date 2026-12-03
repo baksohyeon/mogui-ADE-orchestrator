@@ -75,7 +75,11 @@ and merged before anything is tagged.
   The first roll after this change gathers everything recorded since
   `0.4.1` under one version heading, which is the honest record of what
   shipped between those two tags.
-- Inspect `git diff HEAD --stat`, stage the changed files, and commit
+- Set both template version stamps to `v${version}`:
+  `printf '%s\n' "v${version}" > master-ops/TEMPLATE-VERSION` and
+  `./scripts/generate-manifest` to regenerate `master-ops/MANIFEST.json`.
+- Inspect `git diff HEAD --stat`, stage the changed files including
+  `master-ops/TEMPLATE-VERSION` and `master-ops/MANIFEST.json`, and commit
   `release: cut v${version}` on the release branch.
 
 ## 5) Master-cut patch release after the pull request merges

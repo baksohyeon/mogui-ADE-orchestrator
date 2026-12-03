@@ -1,1 +1,0 @@
-- Fixed the memory curator's Windows ready-file handshake, migration ownership reconciliation, safe Beads-body recovery, strict Beads key parsing, explicit `--memory-dir` resolution from the current directory, required `--memory-dir` for `--migrate`, inert fault hooks without a temporary marker, and the `.curate/` ignore hint.

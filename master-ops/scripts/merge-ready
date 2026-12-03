@@ -666,11 +666,15 @@ try:
             not isinstance(item, dict)
             or not isinstance(item.get("login"), str)
             or not item["login"]
+            or not isinstance(item.get("__typename"), str)
+            or not item["__typename"]
             or not isinstance(item.get("commit"), str)
             or not item["commit"]
         ):
             fail("review state response has malformed outstanding change request")
-        outstanding_details.append(f"{item['login']} requested changes on {item['commit']}")
+        outstanding_details.append(
+            f"{item['login']} ({item['__typename']}) requested changes on {item['commit']}"
+        )
     if outstanding_details:
         problems_not_ready.append("review decisions: " + "; ".join(outstanding_details))
 

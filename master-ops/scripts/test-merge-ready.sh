@@ -222,6 +222,9 @@ REVIEW_DISMISSED="${REVIEW_REQUESTED%]*}, {\"state\":\"DISMISSED\",\"submittedAt
 REVIEW_HUMAN="[{\"state\":\"CHANGES_REQUESTED\",\"submittedAt\":\"2026-11-01T10:00:00Z\",\"body\":\"Human review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"2222222222222222222222222222222222222222\"},\"author\":{\"login\":\"owner\",\"__typename\":\"User\"}},{\"state\":\"COMMENTED\",\"submittedAt\":\"2026-11-02T10:00:00Z\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"submittedAt\":\"2026-11-02T10:00:00Z\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}}]"
 REVIEW_BOT_SUFFIX="[{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai[bot]\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}}]"
 REVIEW_TIE_BREAK="[{\"state\":\"APPROVED\",\"submittedAt\":\"2026-11-01T10:00:00Z\",\"body\":\"Older decision\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"4444444444444444444444444444444444444444\"},\"author\":{\"login\":\"tie-reviewer\",\"__typename\":\"User\"}},{\"state\":\"CHANGES_REQUESTED\",\"submittedAt\":\"2026-11-01T10:00:00Z\",\"body\":\"Later decision\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"4444444444444444444444444444444444444444\"},\"author\":{\"login\":\"tie-reviewer\",\"__typename\":\"User\"}},{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}}]"
+REVIEW_PENDING="[{\"state\":\"CHANGES_REQUESTED\",\"submittedAt\":\"2026-11-01T10:00:00Z\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"1111111111111111111111111111111111111111\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}},{\"state\":\"PENDING\",\"submittedAt\":\"2026-11-02T10:00:00Z\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}}]"
+MALFORMED_PENDING_REVIEW="[{\"state\":\"PENDING\",\"submittedAt\":\"not-a-timestamp\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}}]"
+REVIEW_SHARED_LOGIN="[{\"state\":\"CHANGES_REQUESTED\",\"submittedAt\":\"2026-11-01T10:00:00Z\",\"body\":\"Human review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"2222222222222222222222222222222222222222\"},\"author\":{\"login\":\"shared-reviewer\",\"__typename\":\"User\"}},{\"state\":\"APPROVED\",\"submittedAt\":\"2026-11-02T10:00:00Z\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"shared-reviewer\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}}]"
 EMPTY_REVIEWS='[]'
 
 NON_HEAD_REVIEW='[{"state":"COMMENTED","commit":{"oid":"1111111111111111111111111111111111111111"},"author":{"login":"coderabbitai","__typename":"Bot"}}]'
@@ -360,7 +363,7 @@ fi
 paginated_blocking_review_dir="${WORK_DIR}/paginated-blocking-review"
 write_fixture "${paginated_blocking_review_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${PAGINATED_BLOCKING_REVIEW}"
 out=$(run_case "${paginated_blocking_review_dir}"); rc=$?
-if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'review decisions: coderabbitai requested changes on 0123456789abcdef0123456789abcdef01234567'; then
+if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'review decisions: coderabbitai (Bot) requested changes on 0123456789abcdef0123456789abcdef01234567'; then
   ok "a current blocking review with a top-level first-page comment remains blocking when more comments exist"
 else
   fail "paginated blocking review: got ${rc}: ${out}"
@@ -501,6 +504,15 @@ else
   fail "unknown review state: got ${rc}: ${out}"
 fi
 
+malformed_pending_dir="${WORK_DIR}/malformed-pending"
+write_fixture "${malformed_pending_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${MALFORMED_PENDING_REVIEW}"
+out=$(run_case "${malformed_pending_dir}"); rc=$?
+if [ "${rc}" -eq 2 ] && printf '%s' "${out}" | grep -q 'could not measure review decisions'; then
+  ok "a malformed non-null PENDING submittedAt exits 2"
+else
+  fail "malformed PENDING submittedAt: got ${rc}: ${out}"
+fi
+
 missing_replyto_dir="${WORK_DIR}/missing-replyto"
 write_fixture "${missing_replyto_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${MISSING_REPLYTO_REVIEW}"
 out=$(run_case "${missing_replyto_dir}"); rc=$?
@@ -513,7 +525,7 @@ fi
 review_requested_dir="${WORK_DIR}/review-requested"
 write_fixture "${review_requested_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${REVIEW_REQUESTED}"
 out=$(run_case "${review_requested_dir}"); rc=$?
-if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'review decisions: coderabbitai requested changes on 1111111111111111111111111111111111111111'; then
+if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'review decisions: coderabbitai (Bot) requested changes on 1111111111111111111111111111111111111111'; then
   ok "an older bot change request remains blocking after a head comment"
 else
   fail "older bot change request: got ${rc}: ${out}"
@@ -540,10 +552,21 @@ fi
 review_human_dir="${WORK_DIR}/review-human"
 write_fixture "${review_human_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${REVIEW_HUMAN}"
 out=$(run_case "${review_human_dir}"); rc=$?
-if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'review decisions: owner requested changes on 2222222222222222222222222222222222222222'; then
+if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'review decisions: owner (User) requested changes on 2222222222222222222222222222222222222222'; then
   ok "a human change request is blocking"
 else
   fail "human change request: got ${rc}: ${out}"
+fi
+
+review_pending_dir="${WORK_DIR}/review-pending"
+write_fixture "${review_pending_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${REVIEW_PENDING}"
+out=$(run_case "${review_pending_dir}"); rc=$?
+if [ "${rc}" -eq 1 ] \
+  && printf '%s' "${out}" | grep -q 'review bots: cubic-dev-ai=pending' \
+  && printf '%s' "${out}" | grep -q 'review decisions: cubic-dev-ai (Bot) requested changes on 1111111111111111111111111111111111111111'; then
+  ok "a later PENDING review leaves an older bot change request outstanding"
+else
+  fail "later PENDING review: got ${rc}: ${out}"
 fi
 
 review_bot_suffix_dir="${WORK_DIR}/review-bot-suffix"
@@ -554,10 +577,19 @@ assert_rc "a bot suffix is merged for review roster matching" 0 "${out}" "${rc}"
 review_tie_break_dir="${WORK_DIR}/review-tie-break"
 write_fixture "${review_tie_break_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${REVIEW_TIE_BREAK}"
 out=$(run_case "${review_tie_break_dir}"); rc=$?
-if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'review decisions: tie-reviewer requested changes on 4444444444444444444444444444444444444444'; then
+if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'review decisions: tie-reviewer (User) requested changes on 4444444444444444444444444444444444444444'; then
   ok "equal review timestamps use the later list position as the tie-break"
 else
   fail "equal review timestamp tie-break: got ${rc}: ${out}"
+fi
+
+review_shared_login_dir="${WORK_DIR}/review-shared-login"
+write_fixture "${review_shared_login_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${REVIEW_SHARED_LOGIN}"
+out=$(run_case "${review_shared_login_dir}"); rc=$?
+if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'review decisions: shared-reviewer (User) requested changes on 2222222222222222222222222222222222222222'; then
+  ok "human and bot reviewers sharing a login keep separate decisions"
+else
+  fail "shared human and bot login: got ${rc}: ${out}"
 fi
 
 empty_reviews_dir="${WORK_DIR}/empty-reviews"
@@ -773,6 +805,33 @@ if [ "${rc}" -eq 0 ] && printf '%s' "${out}" | grep -q 'merge-ready: merge'; the
   ok "clean reviews and review threads remain merge-ready after multi-page pagination"
 else
   fail "clean GraphQL reviews and threads pagination: got ${rc}: ${out}"
+fi
+
+python3 - "${graphql_pagination_dir}" "${HEAD_SHA}" <<'PY'
+import json
+import sys
+
+root, head_sha = sys.argv[1:]
+path = f"{root}/review-page-2.json"
+data = json.load(open(path, encoding="utf-8"))
+data["data"]["repository"]["pullRequest"]["reviews"]["nodes"].append(
+    {
+        "state": "CHANGES_REQUESTED",
+        "submittedAt": "2026-11-01T10:00:00Z",
+        "body": "Human review",
+        "comments": {"nodes": [], "pageInfo": {"hasNextPage": False}},
+        "commit": {"oid": "3333333333333333333333333333333333333333"},
+        "author": {"login": "reviewer-page-2", "__typename": "User"},
+    }
+)
+json.dump(data, open(path, "w", encoding="utf-8"))
+PY
+rm -f "${graphql_pagination_dir}/review-page-count" "${graphql_pagination_dir}/thread-page-count"
+out=$(run_case "${graphql_pagination_dir}" graphql-paginated); rc=$?
+if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'review decisions: reviewer-page-2 (User) requested changes on 3333333333333333333333333333333333333333'; then
+  ok "a page-two change request remains blocking after pagination"
+else
+  fail "blocking GraphQL reviews and threads pagination: got ${rc}: ${out}"
 fi
 
 graphql_malformed_dir="${WORK_DIR}/graphql-malformed-second"

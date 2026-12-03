@@ -222,7 +222,7 @@ def review_state(reviews_path: str, comments_path: str, bots_path: str, head_sha
     forms = parse_bots(bots_path)
     head_reviewers: set[str] = set()
     head_bot_decisions: dict[str, list[tuple[str, int, str]]] = {}
-    reviewer_decisions: dict[str, tuple[datetime, int, str, str]] = {}
+    reviewer_decisions: dict[tuple[str, str], tuple[datetime, int, str, str, str, str]] = {}
     for index, review in enumerate(reviews):
         if not isinstance(review, dict):
             raise ReviewInputError("graphql response has a malformed review node")
@@ -232,10 +232,22 @@ def review_state(reviews_path: str, comments_path: str, bots_path: str, head_sha
         state = state.upper()
 
         author = review.get("author") or {}
-        login = strip_bot_suffix(author.get("login")) if isinstance(author, dict) else ""
+        raw_login = author.get("login") if isinstance(author, dict) else ""
+        login = raw_login if isinstance(raw_login, str) else ""
+        roster_login = strip_bot_suffix(login)
+        actor_type = author.get("__typename") if isinstance(author, dict) else ""
+        if not isinstance(actor_type, str):
+            actor_type = ""
+        if state == "PENDING" and review.get("submittedAt") is not None:
+            try:
+                parse_timestamp(review.get("submittedAt"))
+            except ValueError as exc:
+                raise ReviewInputError(f"reviews node {index + 1} has malformed submittedAt: {exc}") from exc
         if state in REVIEW_DECISION_STATES:
             if not login:
                 raise ReviewInputError(f"reviews node {index + 1} has no reviewer login")
+            if not actor_type:
+                raise ReviewInputError(f"reviews node {index + 1} has no reviewer type")
             commit = review.get("commit")
             if not isinstance(commit, dict) or not isinstance(commit.get("oid"), str) or not commit["oid"]:
                 raise ReviewInputError(f"reviews node {index + 1} has no commit oid")
@@ -243,10 +255,11 @@ def review_state(reviews_path: str, comments_path: str, bots_path: str, head_sha
                 submitted_at = parse_timestamp(review.get("submittedAt"))
             except ValueError as exc:
                 raise ReviewInputError(f"reviews node {index + 1} has malformed submittedAt: {exc}") from exc
-            candidate = (submitted_at, index, state, commit["oid"])
-            previous = reviewer_decisions.get(login)
+            identity = (actor_type, login)
+            candidate = (submitted_at, index, state, commit["oid"], login, actor_type)
+            previous = reviewer_decisions.get(identity)
             if previous is None or candidate[:2] > previous[:2]:
-                reviewer_decisions[login] = candidate
+                reviewer_decisions[identity] = candidate
 
         if not isinstance(author, dict) or author.get("__typename") != "Bot":
             continue
@@ -260,10 +273,10 @@ def review_state(reviews_path: str, comments_path: str, bots_path: str, head_sha
             raise ReviewExemptionError(str(exc)) from exc
         if not standalone:
             continue
-        if login and state != "DISMISSED":
-            head_reviewers.add(login)
+        if roster_login and state != "DISMISSED":
+            head_reviewers.add(roster_login)
         if state in DECISION_STATES:
-            head_bot_decisions.setdefault(login or "unknown", []).append(
+            head_bot_decisions.setdefault(roster_login or "unknown", []).append(
                 (review.get("submittedAt") or "", index, state)
             )
 
@@ -271,13 +284,13 @@ def review_state(reviews_path: str, comments_path: str, bots_path: str, head_sha
         login: max(entries, key=lambda item: (item[0], item[1]))[2]
         for login, entries in head_bot_decisions.items()
     }
-    latest_reviewer_decisions = {
-        login: {"state": decision[2], "commit": decision[3]}
-        for login, decision in sorted(reviewer_decisions.items())
-    }
+    latest_reviewer_decisions = [
+        {"login": decision[4], "__typename": decision[5], "state": decision[2], "commit": decision[3]}
+        for _, decision in sorted(reviewer_decisions.items(), key=lambda item: (item[1][4], item[1][5]))
+    ]
     outstanding_change_requests = [
-        {"login": login, "commit": decision[3]}
-        for login, decision in sorted(reviewer_decisions.items())
+        {"login": decision[4], "__typename": decision[5], "commit": decision[3]}
+        for _, decision in sorted(reviewer_decisions.items(), key=lambda item: (item[1][4], item[1][5]))
         if decision[2] == "CHANGES_REQUESTED"
     ]
     candidate_bots: set[str] = set()

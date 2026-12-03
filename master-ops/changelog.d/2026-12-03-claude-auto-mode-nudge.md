@@ -10,6 +10,6 @@
   reports the question absent only after two reads in a row show claude's input box at the bottom. A screen showing neither, such as a claude that has not drawn yet, is
   re-read for about 23 s and then stops dispatch instead of letting the spec land on a late
   question. With claude's prompt on screen the step takes about 1.1 s.
-- The question's title, description, "Yes" and "No, keep" lines now classify as `hook-trust`, so a
-  copy still open after inject is reported as an unconsumed spec. Measured, the accumulated output
-  of a pane with the question open keeps only the "Yes" line and sometimes the description.
+- The question's title and "No, keep bypass" lines classify as `hook-trust` also when a narrow pane
+  wraps them. The "Yes" line is not a marker: left in the accumulated output after Esc, it would
+  report a delivered spec as not consumed.

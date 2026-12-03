@@ -437,7 +437,8 @@ if [ "$1" = terminal ] && [ "$2" = list ]; then
   exit 0
 fi
 if [ "$1 $2" = "terminal send" ]; then
-  printf 'send\n' >> "$ORCA_SENT"
+  text=""; prev=""; for a in "$@"; do [ "$prev" = --text ] && text=$a; prev=$a; done
+  printf '%s' "$text" | od -An -tx1 | tr -d ' \n' >> "$ORCA_SENT"; echo >> "$ORCA_SENT"
   printf '{"ok":true}\n'
   exit 0
 fi
@@ -508,8 +509,9 @@ EOF
   case "$mode" in
     auto-mode-question)
       if [ ! -e "$work/injected" ] && [ "$(grep -c . "$work/sent")" -eq 3 ] \
+          && [ "$(grep -vcx 1b "$work/sent")" -eq 0 ] \
           && printf '%s\n' "$out" | grep -q "auto-mode question not declined with Esc · spec NOT injected"; then
-        ok "auto-mode question still open after three Esc: spec not injected"
+        ok "auto-mode question still open after three Esc and no other key: spec not injected"
       else
         fail "auto-mode question case injected, sent $(grep -c . "$work/sent") keys, or did not say why: out=$out"
       fi;;

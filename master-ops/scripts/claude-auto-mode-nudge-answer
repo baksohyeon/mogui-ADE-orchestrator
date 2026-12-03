@@ -46,8 +46,8 @@ print(o if not isinstance(o,(dict,list)) else '')" "$1"; }
 
 # ready | question | other. question: from a row that starts with the title to the bottom of the
 # screen, nothing but the title, its description, "Yes, set auto mode ..." and "No, keep ...".
-# ready: claude's input box (a rule, the ❯ row, a rule, then the mode footer) is the bottom of the
-# screen, so a shell line or another dialog below an old frame is not ready.
+# ready: the last row starting with ❯ is claude's input row, between two rules and above the mode
+# footer, so a ❯ shell line or a dialog's ❯ option below an old frame is not ready.
 screen_state() {
   python3 -I -c '
 import json, re, sys

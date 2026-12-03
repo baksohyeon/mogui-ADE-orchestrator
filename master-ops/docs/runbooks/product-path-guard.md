@@ -174,6 +174,80 @@ What it leaves out, by design or as a known gap:
   outside the root and denied. A worker keeps its temporary files inside its
   worktree, untracked.
 
+### Remote shells: `ssh`, `scp`, `rsync`
+
+A worker may reach a server over `ssh` and copy from it into its root. In
+worker mode only, a segment whose command word is exactly `ssh`, `scp`, or
+`rsync` (not a path such as `./ssh`) is read as whole shell words when every
+word fits a narrow grammar. The grammar trusts that name to run the installed
+program, so it applies only while every earlier segment of the command is
+`cat`, `cd`, `echo`, `ls`, `mkdir`, `pwd`, or `true` with plain words (no
+`$`, backquote, or shell operator, so no expansion such as `$((PATH=1))`), or
+another `ssh`, `scp`, or `rsync` segment that fits the grammar itself: anything
+else before it, such as a `PATH` assignment, `hash`, `alias`, or `source`,
+could change what the name runs. A segment that does
+not fit gets the same token-level check as before these rules.
+
+The grammar:
+
+- Characters: outside the `ssh` remote command, a word holds only letters,
+  digits, and `_ . @ : = / -`, with an optional leading `~/`. No word in the
+  segment holds `$`, a backtick, or a command substitution, and no word is
+  punctuation alone (`|&`) unless it is a redirection. Braces, globs, `~+`,
+  quotes inside a word, and spaces inside a word do not fit.
+- Options: `ssh` takes the flags `46aCfKkNnqsTtvxy` and the values `-i`,
+  `-F`, `-p`, `-l`, `-J`. `scp` takes `346BCOpqRrTv` and `-i`, `-F`, `-P`,
+  `-l`, `-J`, and no option after its first operand. `-o` takes only
+  `Key=Value` for `BatchMode`, `Compression`, `ConnectTimeout`,
+  `ConnectionAttempts`, `IdentitiesOnly`, `LogLevel`, `Port`, `RequestTTY`,
+  `ServerAliveCountMax`, `ServerAliveInterval`, `StrictHostKeyChecking`,
+  `TCPKeepAlive`, and `User`. `rsync` takes its single-letter flags without a
+  value, a short list of long options, `--exclude`, `--include`, `--chmod`,
+  and `-e` or `--rsh` only when the value is `ssh` with options that fit.
+  The `-i` and `-F` values are files under `~/.ssh/`. OpenSSH expands a
+  leading `~` in `-i` itself but not in `-F`, so a `-F` value fits only as
+  its own unquoted word starting with `~/.ssh/`, which the shell expands; a
+  quoted, escaped, or attached `~`, or one inside an `-e` value, would name a
+  `~` directory under the working directory. Forwarding flags
+  (`-A`, `-X`, `-Y`, `-g`, `-L`, `-R`, `-D`) do not fit.
+- Operands: `[user@]host:path`, with no `/` in the host part, is remote; its
+  path may hold any characters but space and is the server's to expand. An
+  rsync daemon operand (`host::module` or `rsync://`) does not fit. Any other
+  operand is a local path and holds no `:`. An `rsync` with a remote operand
+  fits only with an explicit `-e ssh` or `--rsh=ssh`, which overrides
+  `RSYNC_RSH`.
+- Hosts: a destination or remote operand host that names this machine
+  does not fit: `localhost`, a name ending in `.localhost`, this machine's
+  host name (also as `<short name>.local`), a name `/etc/hosts` maps to a
+  loopback address, `0.0.0.0`, or any `127.0.0.0/8` address, including short
+  and numeric forms such as `127.1` or `2130706433`. IPv6 addresses such as
+  `::1` hold a `:` and do not fit either. No name is looked up in DNS.
+- `ssh`: the destination holds no `/` or `:`. Options after it are still
+  options, as OpenSSH parses them. The first word after them starts the
+  remote command, whose words are not checked.
+- Redirections: after the first redirection, the rest is redirections whose
+  targets are local paths, except fd duplications such as `2>&1` and `>&-`.
+
+In a segment that fits, the local operands and the redirection targets are
+the write targets, each resolved as one path against the working directory;
+`/dev/null` and the other writable devices stay exempt. The `-i` and `-F`
+files are read, not written, so a key under `~/.ssh` is admitted. Known
+limits: a config file under `~/.ssh` can set `ProxyCommand` or
+`LocalCommand`, and a host name that only resolves to this machine through
+DNS (for example a wildcard DNS name for `127.0.0.1`), a `HostName` line in
+`~/.ssh/config`, or one of this machine's network addresses writes here; both run local commands the guard
+does not see, as `ssh -F ./cfg` already could before these rules. OpenSSH also records new
+host keys in `~/.ssh/known_hosts`. The grammar applies in worker mode only.
+
+In every mode the parser body reaches Python as a script on a process
+substitution (`/dev/fd/N`) rather than as a `-c` argument, which Linux caps
+at 128 KiB. Every Python the hook starts runs with `-I`, so neither the
+working directory nor `PYTHONPATH` nor the user site directory is on its
+import path, and a `json.py` in the working directory is not imported. A
+parser result that is not exactly one `ALLOW` or `DENY` line with three
+non-empty tab-separated fields (decision, class, reason), after the optional
+`OUTSIDE` line, is denied.
+
 ### How a worker gets it
 
 `scripts/dispatch` writes one settings file per claude dispatch at
@@ -209,7 +283,8 @@ observation on 2026-11-12 recorded 7 `~/.mogui` writes denied with none escalate
 plus dedicated cases for `git blame`, `git worktree list`, `git fetch`,
 `git branch --show-current`, and `git branch <name>` staying denied, and a
 worker-mode block: a file-tool write and a Bash redirection inside the root
-pass, the same two outside the root deny and name the root and the path.
+pass, the same two outside the root deny and name the root and the path, and
+the remote-shell cases above pass or deny the same way.
 
 ## Further Reading
 

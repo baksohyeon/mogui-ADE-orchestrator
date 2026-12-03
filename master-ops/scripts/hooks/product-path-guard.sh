@@ -256,6 +256,7 @@ if WORKER_MODE:
 def mentions_root(text):
     return not WORKER_MODE and any(root in text for root in roots)
 INTERPRETER_NAMES = {"bash", "sh", "dash", "ksh", "zsh", "python", "python3", "perl", "ruby", "node"}
+SHELL_INTERPRETER_NAMES = {"bash", "sh", "dash", "ksh", "zsh"}
 PLAIN_PATH_TARGET_EXEMPT = {"cp", "install", "ln"} | (INTERPRETER_NAMES if LEGACY_MODE else set())
 ASSIGNMENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=")
 WRAPPER_NAMES = {"env", "nice", "nohup", "time", "command", "builtin", "exec", "xargs"}
@@ -265,7 +266,8 @@ SAFE_ASSIGNMENT_NAMES = {"LANG", "TZ", "GIT_DIR", "GIT_WORK_TREE", "REDACTION_RE
 SQ=chr(39)
 WRITE_REDIRECTION_OPERATORS={">",">>","2>","2>>","&>",">&",">|"}
 WRITE_ARGUMENT_FLAGS={"-exec","-execdir","xargs","--in-place"}
-FIND_WRITE_ACTIONS={"-delete","-exec","-execdir","-ok","-okdir"}
+FIND_WRITE_ACTIONS={"-delete","-exec","-execdir","-fls","-ok","-okdir"}
+FIND_VALUE_OPTIONS={"-amin","-atime","-cmin","-ctime","-gid","-group","-iname","-inum","-ipath","-iregex","-iwholename","-links","-mmin","-mtime","-name","-newer","-newermt","-path","-perm","-printf","-regex","-samefile","-size","-type","-uid","-user","-wholename"}
 WRITE_COMMANDS={"cp","mv","rm","rmdir","mkdir","install","ln","touch","truncate","tee","dd"}
 GIT_WRITE_COMMANDS={"add","checkout","cherry-pick","commit","merge","mv","rebase","reset","restore","revert","rm"}
 LEGACY_READONLY_COMMANDS={
@@ -818,6 +820,22 @@ def unwrap_command_prefix(parts):
             return original, assignments, prefix_allowed
         if parts[index] in SHELL_OPERATOR_TOKENS:
             return original, assignments, prefix_allowed
+def invokes_xargs(raw_parts, command_parts):
+    if command_parts and os.path.basename(command_parts[0]) == "xargs":
+        return True
+    index=0
+    while index < len(raw_parts) and ASSIGNMENT_RE.match(raw_parts[index]):
+        index += 1
+    while index < len(raw_parts):
+        name=os.path.basename(raw_parts[index])
+        if name == "xargs":
+            return True
+        if name not in WRAPPER_NAMES:
+            return False
+        index += 1
+        while index < len(raw_parts) and raw_parts[index].startswith("-"):
+            index += 1
+    return False
 PATH_TOKEN_SPLIT_RE=re.compile(r"[\s()`;&|<>\"=]+|" + SQ)
 HOME_VAR_RE=re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")
 def expand_home_var(value):
@@ -991,9 +1009,15 @@ def data_argument_indices(name, parts):
         indices.add(positional[0])
     return indices
 def find_has_write_action(parts):
-    for token in parts[1:]:
+    index=1
+    while index < len(parts):
+        token=parts[index]
         if token in FIND_WRITE_ACTIONS or token.startswith("-fprint"):
             return True
+        if token in FIND_VALUE_OPTIONS:
+            index += 2
+            continue
+        index += 1
     return False
 def git_subcommand(parts):
     index=1
@@ -1113,11 +1137,15 @@ def function_body_commands(body_tokens):
     if current:
         commands.append(current)
     return commands
-def function_body_touches_root(records, base):
+def function_body_touches_root(records, base, substitution_records=()):
     names={name for name, _, _, _, _ in records}
     details=[]
     for name, start, _, _, body_tokens in records:
-        direct=nested_command_targets_root(shell_join_tokens(body_tokens), base, set())
+        body_text=" ".join(body_tokens)
+        owned_markers={marker for marker, _ in substitution_records if marker in body_text}
+        owned_bodies=[body for marker, body in substitution_records if marker in owned_markers]
+        direct=any(nested_command_targets_root(body, base, set()) for body in owned_bodies)
+        direct = direct or nested_command_targets_root(shell_join_tokens(body_tokens), base, set())
         calls=set()
         for raw_parts in function_body_commands(body_tokens):
             parts, _, _=unwrap_command_prefix(expand_variable_tokens(raw_parts, {}))
@@ -1588,7 +1616,7 @@ def interpreter_body_targets_root(parts, base, unknown_variables, inspect_nested
         contains_cd_token(body)
         or body_targets_root(body, base)
         or redirects_into_root(body, base)
-        or (inspect_nested and nested_command_targets_root(body, base, unknown_variables))
+        or (inspect_nested and name in SHELL_INTERPRETER_NAMES and nested_command_targets_root(body, base, unknown_variables))
     )
 def mask_command_substitutions(text):
     # Replace each outermost executable expansion with a unique marker before
@@ -1670,7 +1698,7 @@ def nested_command_targets_root(text, base, unknown_variables):
                 function_body_readonly=body_readonly
                 break
         function_write_call = function_body_readonly is False
-        xargs_invocation = any(os.path.basename(token) == "xargs" for token in raw_parts)
+        xargs_invocation = invokes_xargs(raw_parts, parts)
         xargs_pipeline_input = segment_boundary == "|" and previous_nested_segment_touches and xargs_invocation
         xargs_command_readonly = command_is_known_readonly(parts)
         if interpreter_body_targets_root(parts, nested_cwd, unknown_variables, inspect_nested=False):
@@ -1910,7 +1938,7 @@ except Exception:
 function_definitions, function_spans, function_records=parse_function_definitions(tokens)
 if function_spans:
     definition_indices={index for start, end in function_spans for index in range(start, end)}
-    function_body_root_statuses=function_body_touches_root(function_records, cwd)
+    function_body_root_statuses=function_body_touches_root(function_records, cwd, substitution_records)
     if any(function_body_root_statuses.values()):
         print("DENY\tfunction\tfunction body writes to a guarded path")
         raise SystemExit
@@ -1950,8 +1978,13 @@ try:
 except OSError:
     pass
 shell_variables={}
-exported_variables=set()
-exported_assignments={}
+inherited_git_assignments={
+    variable_name: variable_value
+    for variable_name, variable_value in os.environ.items()
+    if variable_name.startswith("GIT_")
+}
+exported_variables=set(inherited_git_assignments)
+exported_assignments=dict(inherited_git_assignments)
 unknown_variables=set()
 previous_segment_touches=False
 for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in segments:
@@ -2054,7 +2087,7 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
             function_body_readonly=body_readonly
             break
     function_write_call = function_body_readonly is False
-    xargs_invocation = any(os.path.basename(token) == "xargs" for token in raw_parts)
+    xargs_invocation = invokes_xargs(raw_parts, parts)
     xargs_pipeline_input = segment_boundary == "|" and previous_segment_touches and xargs_invocation
     xargs_command_readonly = command_is_known_readonly(parts)
     segment_cwd_trusted=cwd_trusted
@@ -2141,19 +2174,10 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
     git_target=current_cwd
     work_tree=None
     git_dir=None
-    effective_assignments={
+    effective_assignments=dict(exported_assignments)
+    effective_assignments.update({
         variable_name: variable_value
         for variable_name, variable_value in shell_variables.items()
-        if variable_name.startswith("GIT_")
-    }
-    effective_assignments.update({
-        variable_name: variable_value
-        for variable_name, variable_value in os.environ.items()
-        if variable_name.startswith("GIT_")
-    })
-    effective_assignments.update({
-        variable_name: variable_value
-        for variable_name, variable_value in exported_assignments.items()
         if variable_name.startswith("GIT_")
     })
     effective_assignments.update(leading_assignments)

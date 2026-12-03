@@ -205,7 +205,9 @@ expect_round2_blocked() {
 expect_round2_allowed() {
   local label="$1" command="$2"
   expect_allowed "$label-fail-open" run_bash "$command" "$ops"
+  expect_verdict pass "$label-fail-open"
   expect_allowed "$label-fail-closed" run_bash_fail_closed "$command" "$ops"
+  expect_verdict pass "$label-fail-closed"
 }
 
 expect_invariant_blocked() {
@@ -373,6 +375,7 @@ expect_verdict block strict-write-capable-argument
 expect_allowed strict-read-search-flag run_bash_strict "rg -i needle" "$product"
 expect_verdict pass strict-read-search-flag
 printf 'git apply\ngit checkout\ngit reset\ngit stash\ngit worktree\n' >>"$TMP/allowlist.txt"
+printf 'cat\nfind\npython3\nsed\n' >>"$TMP/allowlist.txt"
 expect_allowed strict-allowlisted-git-apply-check run_bash_strict "git -C $product apply --check patch.diff"
 expect_verdict pass strict-allowlisted-git-apply-check
 expect_blocked strict-apply-double-dash-check-bypass run_bash_strict "git -C $product apply -- --check"
@@ -413,6 +416,7 @@ expect_allowed git-blame-is-measured-reader run_bash "git -C $product blame file
 expect_verdict pass git-blame-is-measured-reader
 expect_allowed git-worktree-list-is-measured-reader run_bash "git -C $product worktree list"
 expect_verdict pass git-worktree-list-is-measured-reader
+expect_round2_blocked git-worktree-add-is-still-a-write "git -C $product worktree add $ops/worktree-add"
 expect_allowed git-fetch-is-measured-reader run_bash "git -C $product fetch"
 expect_verdict pass git-fetch-is-measured-reader
 expect_allowed git-branch-show-current-is-measured-reader run_bash "git -C $product branch --show-current"
@@ -427,18 +431,38 @@ expect_round2_blocked function-keyword-body-touch "function f { touch $product/a
 expect_round2_blocked function-body-definition-only "f(){ touch $product/a; }"
 expect_round2_blocked function-body-nested-call "f(){ touch $product/a; }; g(){ f; }; g"
 expect_round2_allowed function-readonly-body-product-path "f(){ git -C $product log -1; }; f"
+expect_round2_blocked function-body-command-substitution "f(){ echo \$(touch $product/function-substitution.txt); }; f"
+expect_round2_blocked function-body-assignment-substitution-definition "f(){ x=\$(touch $product/function-assignment-definition.txt); }"
+expect_round2_blocked function-body-assignment-substitution-call "f(){ x=\$(touch $product/function-assignment-call.txt); }; f"
+expect_round2_blocked function-body-local-assignment-substitution "f(){ local x=\$(touch $product/function-local-assignment.txt); }; f"
+expect_round2_blocked function-body-export-assignment-substitution "f(){ export x=\$(touch $product/function-export-assignment.txt); }; f"
+expect_round2_blocked function-body-chained-assignment-substitution "f(){ x=\$(touch $product/function-chained-assignment.txt) y=1; }; f"
+expect_round2_allowed function-body-assignment-readonly-substitution "f(){ x=\$(date); }; f"
 expect_round2_blocked function-shadowing-plain-path "ls() { rm \"\$@\"; }; ls $product/x"
 expect_round2_blocked function-shadowing "ls() { rm \"\$@\"; }; ls <$product/x"
 expect_round2_blocked function-keyword-shadowing "function ls { rm \"\$@\"; }; ls <$product/x"
 expect_round2_blocked function-unanalysable-body "ls() { unknown_command; }; ls <$product/x"
 expect_allowed function-readonly-body run_bash "function ls { cat \"\$@\"; }; ls <$product/x" "$ops"
 expect_round2_blocked find-delete-action "find $product -name x -delete"
+expect_round2_blocked find-fls-write "find $product -fls $product/find-fls.out"
 expect_round2_blocked find-xargs-write "find $product | xargs touch"
+expect_allowed find-name-value-fail-open run_bash "find $product -name \"-delete\" -print" "$ops"
+expect_verdict pass find-name-value-fail-open
+expect_blocked find-name-value-fail-closed run_bash_fail_closed "find $product -name \"-delete\" -print" "$ops"
+expect_verdict block find-name-value-fail-closed
 expect_allowed find-read-only-action run_bash "find $product -name x" "$ops"
 expect_allowed find-xargs-read-only run_bash "find $product | xargs ls" "$ops"
 expect_round2_blocked git-dir-earlier-segment "GIT_DIR=$product/.git; git tag v"
 expect_round2_blocked export-git-dir-earlier-segment "export GIT_DIR=$product/.git; git tag v"
 expect_round2_blocked git-index-file-earlier-segment "GIT_INDEX_FILE=$product/i; git add x"
+expect_allowed python3-nonshell-substitution-fail-open run_bash "python3 -c 'print(\"\$(date\")'" "$ops"
+expect_verdict pass python3-nonshell-substitution-fail-open
+expect_blocked python3-nonshell-substitution-fail-closed run_bash_fail_closed "python3 -c 'print(\"\$(date\")'" "$ops"
+expect_verdict block python3-nonshell-substitution-fail-closed
+expect_allowed xargs-operand-name-fail-open run_bash "cat $product/list | sed -n \"1p\" xargs" "$ops"
+expect_verdict pass xargs-operand-name-fail-open
+expect_blocked xargs-operand-name-fail-closed run_bash_fail_closed "cat $product/list | sed -n \"1p\" xargs" "$ops"
+expect_verdict block xargs-operand-name-fail-closed
 expect_blocked git-remote-verbose-update run_bash "git -C $product remote -v update"
 expect_verdict block git-remote-verbose-update
 expect_blocked git-diff-output-equals run_bash "git -C $ops diff --output=$product/result.txt"
@@ -1872,6 +1896,8 @@ fi
 echo "PASS: worker mode: no outside path carried over from an earlier segment"
 expect_allowed "worker mode: read-only git against the master checkout" run_worker bash "git -C $product status"
 expect_blocked "worker mode: mutating git against the master checkout" run_worker bash "git -C $product reset --hard"
+GIT_INDEX_FILE="$ops/inherited-index" expect_allowed "worker mode: reassigned inherited index inside the write root" run_worker bash "GIT_INDEX_FILE=$worker_root/new-index; git add --all"
+expect_verdict pass "worker mode: reassigned inherited index inside the write root"
 expect_allowed "worker mode: interpreter reading a path inside the root" run_worker bash "python3 -c \"print(open('$worker_root/notes.md').read())\""
 run_worker_relative_root() {
   printf '{"tool_input":{"file_path":"%s"}}' "$worker_root/notes.md" | HOME="$TMP/home" MOGUI_WORKER_WRITE_ROOT=relative/path MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$HOOK" >/dev/null 2>"$TMP/stderr"

@@ -1,1 +1,0 @@
-- Restored explicit non-Git memory-directory migrations while retaining the missing-directory guard for wrong-directory invocations, and aligned fault-injection and ownership-aware proposal fixtures with the curator contract for #386.

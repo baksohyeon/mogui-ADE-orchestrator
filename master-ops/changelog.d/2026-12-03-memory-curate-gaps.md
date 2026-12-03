@@ -1,1 +1,1 @@
-- Fixed the six memory curator gaps from #386: lock-test readiness, inert fault hooks without a temporary marker, migration ownership reconciliation, strict Beads key parsing, explicit Git-backed migration directories, and the `.curate/` ignore hint.
+- Fixed the memory curator's migration ownership reconciliation, safe Beads-body recovery, strict Beads key parsing, explicit `--memory-dir` resolution from the ops repository, required `--memory-dir` for `--migrate`, inert fault hooks without a temporary marker, and the `.curate/` ignore hint.

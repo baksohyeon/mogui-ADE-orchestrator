@@ -1238,9 +1238,18 @@ def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = Fals
                 body.migrated_from
                 and body.migrated_from.startswith("host:")
                 and body.migrated_from not in planned_sources
+                and (body.name not in memories or body.name in current_owned)
                 and not body.parse_error
             ):
                 current_owned.add(body.name)
+            elif (
+                body.migrated_from
+                and body.migrated_from.startswith("bd:")
+                and body.name == _safe_name(body.migrated_from.removeprefix("bd:"))
+                and body.name in memories
+                and body.name not in current_owned
+            ):
+                current_owned.add(body.migrated_from.removeprefix("bd:"))
             elif body.migrated_from and body.name in memories and body.name not in current_owned:
                 print(f"migration preserve: body {body.path.name} remains unclaimed; existing Beads key {body.name} is preserved")
         bd.kv_set(OWNERSHIP_KEY, json.dumps(sorted(current_owned), separators=(",", ":")))

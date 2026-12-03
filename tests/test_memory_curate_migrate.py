@@ -4,7 +4,7 @@ import contextlib
 import json
 from pathlib import Path
 
-from test_memory_curate_check import body, import_module, run_curate
+from test_memory_curate_check import FAKE_BD, body, import_module, run_curate
 
 
 def set_state(tmp_path: Path, memories: dict[str, str]) -> None:
@@ -104,6 +104,62 @@ def test_name_collision_host_vs_bd_keeps_both_with_suffix_and_reports(tmp_path: 
     assert (memory / "same-bd.md").is_file()
     assert "Host version" in (memory / "same.md").read_text(encoding="utf-8")
     assert "Beads version" in (memory / "same-bd.md").read_text(encoding="utf-8")
+
+
+def test_migrate_rerun_preserves_unowned_collision_through_apply(tmp_path: Path, monkeypatch):
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / "same.md").write_text("Host version\n", encoding="utf-8")
+    set_state(tmp_path, {"same": "[L1] Manual Beads version"})
+    memory = tmp_path / "memory"
+    module = import_module()
+    monkeypatch.setenv("FAKE_BD_STATE", str(tmp_path / "bd-state.json"))
+    monkeypatch.setenv("BD_BIN", str(FAKE_BD))
+    bd = module.BdClient(str(FAKE_BD))
+
+    module.migrate(memory, host, bd, dry_run=False)
+    module.migrate(memory, host, bd, dry_run=False)
+
+    state = json.loads((tmp_path / "bd-state.json").read_text(encoding="utf-8"))
+    assert "same" not in json.loads(state["kv"]["memory-curator.keys"])
+    applied = run_curate(tmp_path, "--apply", "--memory-dir", str(memory))
+    assert applied.returncode == 1, applied.stdout + applied.stderr
+    assert "same-name unowned Beads memory preserved" in applied.stdout
+    state = json.loads((tmp_path / "bd-state.json").read_text(encoding="utf-8"))
+    assert state["memories"]["same"] == "[L1] Manual Beads version"
+
+
+def test_migrate_reclaims_safe_bd_body_after_interrupted_ownership_write(tmp_path: Path, monkeypatch):
+    host = tmp_path / "host"
+    host.mkdir()
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    (memory / "recoverable.md").write_text(
+        "---\n"
+        "name: recoverable\n"
+        "description: recovered body\n"
+        "type: reference\n"
+        "tier: L1\n"
+        "status: active\n"
+        "superseded_by: \n"
+        "superseded_on: \n"
+        "updated: 2026-11-30\n"
+        "source: migrated\n"
+        "migrated_from: \"bd:recoverable\"\n"
+        "---\n"
+        "Recovered body\n",
+        encoding="utf-8",
+    )
+    set_state(tmp_path, {"recoverable": "[L1] Manual Beads value"})
+    module = import_module()
+    monkeypatch.setenv("FAKE_BD_STATE", str(tmp_path / "bd-state.json"))
+    monkeypatch.setenv("BD_BIN", str(FAKE_BD))
+    bd = module.BdClient(str(FAKE_BD))
+
+    module.migrate(memory, host, bd, dry_run=False)
+
+    state = json.loads((tmp_path / "bd-state.json").read_text(encoding="utf-8"))
+    assert json.loads(state["kv"]["memory-curator.keys"]) == ["recoverable"]
 
 
 def test_name_collision_loops_for_three_non_ascii_host_stems(tmp_path: Path):

@@ -58,6 +58,23 @@ def test_report_demote_proposals_when_over_budget(tmp_path: Path):
     assert "tier" in (memory / ".curate/proposals/demote-item-15.patch").read_text(encoding="utf-8")
 
 
+def test_report_does_not_demote_unowned_memory_when_over_budget(tmp_path: Path):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    for index in range(16):
+        name = f"item-{index:02d}"
+        body(memory, name, tier="L0" if index % 2 else "L1")
+    state_with(
+        tmp_path,
+        {f"item-{index:02d}": "[L0] value" for index in range(16)},
+        owned=[],
+    )
+    report = tmp_path / "report.md"
+    result = run_curate(tmp_path, "--report", str(report), "--memory-dir", str(memory))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not list((memory / ".curate/proposals").glob("demote-*.patch"))
+
+
 def test_retire_proposal_for_stale_state(tmp_path: Path):
     memory = tmp_path / "memory"
     memory.mkdir()

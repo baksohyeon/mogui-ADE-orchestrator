@@ -318,7 +318,7 @@ def gap6_curate_ignore_hint():
     result = run_cli(["--check", "--memory-dir", memory], command_env(state))
     output = result.stdout + result.stderr
     assert "Hint: add .curate/ to memory/.gitignore" in output, output
-    assert not (curate_path.parent.parent / "memory" / ".gitignore").exists()
+    assert not (memory / ".gitignore").exists()
 
 
 case("gap1_windows_ready_file_handshake", gap1_windows_ready_file_handshake)

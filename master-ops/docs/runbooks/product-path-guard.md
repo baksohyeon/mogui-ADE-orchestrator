@@ -223,8 +223,9 @@ host keys in `~/.ssh/known_hosts`. The grammar applies in worker mode only.
 
 In every mode the parser body reaches Python on file descriptor 3 rather than
 as a `-c` argument, which Linux caps at 128 KiB. A short `-c` stub reads it
-there and drops the working directory from the import path first, so a module
-file in the working directory is not imported by the parser. A parser result
+there and first drops every import path entry that resolves to the working
+directory (including one set through `PYTHONPATH`), so a module file in the
+working directory is not imported by the parser. A parser result
 that is not a whole `ALLOW` or `DENY` record (decision, class, reason) is
 denied.
 

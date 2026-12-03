@@ -7,4 +7,5 @@
   config dirs: with the setting the worker comes up on its input prompt with bypass permissions on
   and the guard hooks loaded, and the question does not open within 30 s. The mode is the one
   `--dangerously-skip-permissions` already gives the worker, and no claude config or state file is
-  written.
+  written. A pane reused with `--terminal` keeps the settings it was started with, so a claude
+  started by hand there can still have the question open; dispatch to a new pane in that case.

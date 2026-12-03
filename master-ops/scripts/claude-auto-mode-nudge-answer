@@ -106,7 +106,9 @@ for _ in 1 2 3 4 5 6; do
   sleep "$POLL"
 done
 case "$STATE" in
-  ready|absent) echo "auto-mode-nudge: not shown"; exit 0;;
+  ready) [ "$READY" -ge 2 ] || give_up "input prompt seen on the last read only; not confirmed"
+    echo "auto-mode-nudge: not shown"; exit 0;;
+  absent) echo "auto-mode-nudge: not shown"; exit 0;;
   unknown) give_up "no rendered screen showed whether the question is open; not answering";;
 esac
 

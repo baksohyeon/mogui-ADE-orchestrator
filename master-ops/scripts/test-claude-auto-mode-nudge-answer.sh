@@ -48,6 +48,7 @@ case "$1 $2" in
       mentioned) { banner; printf '%s\n' '⏺ The question "Make auto mode your default permission mode?" no longer appears.'; prompt; } | emit screen;;
       unavailable) printf '' | emit screen-unavailable;;
       blank) printf '\n\n\n' | emit screen;;
+      late-ready) if [ "$reads" -le 5 ]; then printf '' | emit screen-unavailable; else { banner; prompt; } | emit screen; fi;;
       partial) { banner; printf '%s\n' '  Make auto mode your default permission mode?'; } | emit screen;;
       partial-first) if [ "$reads" = 1 ]; then { banner; printf '%s\n' '  Make auto mode your default permission mode?'; } | emit screen; else screen | emit screen; fi;;
       post-enter-blank) if [ "$dlg" = open ]; then screen | emit screen; else printf '\n\n' | emit screen; fi;;
@@ -93,6 +94,9 @@ run unavailable; rc=$?
 
 run blank; rc=$?
 [ $rc -eq 1 ] && no_key && grep -q 'no rendered screen' "$T/out" && ok "blank screen: exit 1, no key sent" || fail "blank: exit $rc: $(cat "$T/out")"
+
+run late-ready; rc=$?
+[ $rc -eq 1 ] && no_key && [ "$(reads)" -eq 6 ] && grep -q 'not confirmed' "$T/out" && ok "five unreadable screens, then one prompt read: exit 1, not confirmed" || fail "late-ready: exit $rc, $(reads) reads: $(head -2 "$T/out")"
 
 run partial; rc=$?
 [ $rc -eq 1 ] && no_key && ok "title drawn, options never found: exit 1, no key sent" || fail "partial: exit $rc, $(sends) sends: $(cat "$T/out")"

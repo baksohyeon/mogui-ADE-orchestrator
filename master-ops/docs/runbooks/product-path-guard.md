@@ -182,8 +182,11 @@ seam is set), never inside the worktree and never committed, and launches the
 worker with `claude ... --settings <that file>`. The file carries two
 `PreToolUse` matchers, `Edit|Write|NotebookEdit` and `Bash`, each running
 this hook as `MOGUI_WORKER_WRITE_ROOT=<worktree> MOGUI_RUNTIME_HINT=claude
-<scripts>/hooks/product-path-guard.sh`. It holds the worktree path and the
-hook path only: no pane handle, no token, no secret.
+<scripts>/hooks/product-path-guard.sh`, and `permissions.defaultMode`
+`bypassPermissions`, the mode `--dangerously-skip-permissions` already gives
+the worker, which keeps claude's "Make auto mode your default permission
+mode?" question off its first screen. It holds the worktree path, the hook
+path and that mode only: no pane handle, no token, no secret.
 
 A reused pane (`--terminal`) is not covered: its claude is already running,
 so `--settings` cannot reach it, and rewriting the file it launched with

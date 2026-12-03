@@ -1243,6 +1243,35 @@ claude_hook_trust_marker_test() (
 )
 claude_hook_trust_marker_test "$dispatch" || exit 1
 
+# 2026-12-02: claude's auto-mode default question opened on a fresh worker
+# pane and swallowed the spec. The worker settings now keep it off new panes;
+# if it opens anyway, its title names the pane as hook-trust. The pane below
+# is the question's last rows as read from claude 2.1.335 on 2026-12-04.
+claude_auto_mode_marker_test() (
+  set +e
+  set -u
+  local dispatch="$1" markers classify_fn work pane out mutant_markers
+  markers=$(grep -E '^(LIMIT_MARKERS|HOOK_TRUST_MARKERS|PREPARED_PROMPT_MARKERS|PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS)=' "$dispatch")
+  classify_fn=$(awk '$0=="pane_classify_text() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  markers="$markers"$'\n'"SCRIPTS_DIR=$(printf '%q' "$(dirname "$dispatch")")"
+  work=$(mktemp -d) || return 1
+  trap 'rm -rf "${work:?}"' EXIT
+  pane=$'  Make auto mode your default permission mode?\n  Auto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky actions and prompt injection before executing, runs the ones it assesses as lower-risk, and blocks the rest.\n  ❯ Yes, set auto mode as my default permission mode\n    No, keep bypass permissions'
+  classify() {
+    { echo 'set -u'; printf '%s\n' "$1"; printf '%s\n' "$classify_fn"; printf 'pane_classify_text %q\n' "$pane"; } > "$work/run.sh"
+    bash "$work/run.sh" 2>&1
+  }
+  out=$(classify "$markers")
+  [ "$out" = hook-trust ] || { echo "FAIL: claude's auto-mode question should classify as hook-trust, got '$out'" >&2; return 1; }
+  echo "ok   : claude's auto-mode question classifies as hook-trust"
+  mutant_markers=${markers/'|Make auto mode your default.*'/}
+  [ "$mutant_markers" != "$markers" ] || { echo "FAIL: auto-mode title marker mutant did not change the source" >&2; return 1; }
+  out=$(classify "$mutant_markers")
+  [ "$out" != hook-trust ] || { echo "FAIL: failability: dropping the auto-mode title marker should misclassify the pane" >&2; return 1; }
+  echo "ok   : failability: dropping the auto-mode title marker misclassifies the question (got '$out')"
+)
+claude_auto_mode_marker_test "$dispatch" || exit 1
+
 # --- Feature: fresh claude TUI prompt classifies as prepared-prompt --------
 #
 # 2026-10-23: a fresh `claude` pane's arrow line carries placeholder text
@@ -1660,7 +1689,9 @@ codex_launch_flags_test "$dispatch" || exit 1
 # so product-path-guard never ran in it. Extracts write_worker_settings,
 # shell_quote, and runtime_command; checks the settings file lands under the
 # state directory (never the worktree), carries the two PreToolUse matchers
-# running the guard in worker mode with the worktree as root, and that the
+# running the guard in worker mode with the worktree as root and the
+# bypassPermissions default mode that keeps claude's auto-mode question off the
+# worker's first screen, and that the
 # claude launch line passes it through --settings. A relative worktree fails.
 worker_settings_test() (
   set +e
@@ -1698,7 +1729,9 @@ worker_settings_test() (
   if ! python3 - "$file" "$work/worktree" "$(dirname "$dispatch")/hooks/product-path-guard.sh" <<'PY'
 import json, shlex, sys
 path, root, hook = sys.argv[1:]
-entries = json.load(open(path, encoding="utf-8"))["hooks"]["PreToolUse"]
+settings = json.load(open(path, encoding="utf-8"))
+assert settings["permissions"] == {"defaultMode": "bypassPermissions"}, settings
+entries = settings["hooks"]["PreToolUse"]
 assert [e["matcher"] for e in entries] == ["Edit|Write|NotebookEdit", "Bash"], entries
 for entry in entries:
     words = shlex.split(entry["hooks"][0]["command"])
@@ -1706,7 +1739,7 @@ for entry in entries:
     assert words[-1] == hook, words
 PY
   then
-    echo "FAIL: worker settings must carry both matchers running the guard with the worktree as root" >&2
+    echo "FAIL: worker settings must carry both matchers running the guard with the worktree as root, and defaultMode bypassPermissions" >&2
     cat "$file" >&2
     return 1
   fi
@@ -1715,7 +1748,7 @@ PY
     "claude --model claude-opus-5-5 --dangerously-skip-permissions --mcp-config $mcp_config --settings $file") ;;
     *) echo "FAIL: claude launch line should pass the worker settings through --settings and the required-infra servers through --mcp-config, got '$launch'" >&2; return 1;;
   esac
-  echo "ok   : worker settings · file under the state dir, two guard matchers rooted at the worktree, claude launch passes --mcp-config before --settings"
+  echo "ok   : worker settings · file under the state dir, two guard matchers rooted at the worktree, defaultMode bypassPermissions, claude launch passes --mcp-config before --settings"
 
   # Round 2 (#326): a missing MCP_SERVERS_CONFIG must not block the launch --
   # --mcp-config with an unreadable path refuses the whole claude command,
@@ -3502,4 +3535,4 @@ RULES
 )
 mail_before_done_always_test "$dispatch" || exit 1
 
-echo "dispatch multi-vendor / vendor-mismatch / model-brief / check-only / state-dir-seam / contract-delivery / cursor-pretrust / claude-pretrust / claude-pretrust-call-site / claude-hook-trust-marker / fresh-claude-prompt-marker / delivery-result / codex-launch / worker-settings / approval-markers / codex-start-screen / codex-start-screen-wiring / codex-hooks-vet / codex-hooks-vet-wiring / standing-rules-missing-file / standing-rules-append / mail-before-done-always regression tests passed"
+echo "dispatch multi-vendor / vendor-mismatch / model-brief / check-only / state-dir-seam / contract-delivery / cursor-pretrust / claude-pretrust / claude-pretrust-call-site / claude-hook-trust-marker / claude-auto-mode-marker / fresh-claude-prompt-marker / delivery-result / codex-launch / worker-settings / approval-markers / codex-start-screen / codex-start-screen-wiring / codex-hooks-vet / codex-hooks-vet-wiring / standing-rules-missing-file / standing-rules-append / mail-before-done-always regression tests passed"

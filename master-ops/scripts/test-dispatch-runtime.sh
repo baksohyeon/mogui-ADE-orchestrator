@@ -320,6 +320,20 @@ checkonly_ledger_test() (
   printf '# fake contract\n' > "$contract"
   cat > "$gate" <<'BIN'
 #!/bin/bash
+ledger=''
+previous=''
+for arg in "$@"; do
+  if [ "$previous" = --ledger ]; then
+    ledger="$arg"
+  fi
+  previous="$arg"
+done
+for arg in "$@"; do
+  if [ "$arg" = lock-path ]; then
+    printf '%s\n' "${ledger}.lock"
+    exit 0
+  fi
+done
 if [ "${1:-}" = budget ]; then
   if [ "${BUDGET_MODE:-}" = refusal ]; then
     printf 'budget.tokens must be a nonnegative integer\n' >&2
@@ -2768,8 +2782,9 @@ BIN
   # Account-seat home: $HOME's own hooks.json passes, but codex_accounts_dir
   # enumerates a seat whose hooks.json fails. "every codex home" means every
   # home, not just $HOME.
-  mkdir -p "$work/accounts/seat1/home"
-  cat > "$work/accounts/seat1/home/hooks.json" <<'EOF'
+  seat_home="$work/accounts/seat1/home"
+  mkdir -p "$seat_home"
+  cat > "$seat_home/hooks.json" <<'EOF'
 {"hooks": {"PreToolUse": [{"matcher": "", "hooks": [{"type": "command", "command": "/no/such/binary"}]}]}}
 EOF
   rm -f "$work/injected" "$work/answered" "$work/read-count"

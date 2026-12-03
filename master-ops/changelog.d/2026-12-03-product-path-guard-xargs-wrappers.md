@@ -10,3 +10,6 @@
 - Braced shell-variable destinations such as `${r}/f` are resolved across
   bare and wrapped `cp` and `install` commands before write targets are
   classified.
+- The Bash guard now runs its isolated parser from a shipped Python module,
+  rejects incomplete or ambiguous parser verdicts, resolves symlinked hooks,
+  and closes wrapped `time` output and piped `find` to `rg` to `xargs` writes.

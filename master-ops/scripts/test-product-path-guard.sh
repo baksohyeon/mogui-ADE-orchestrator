@@ -4,6 +4,7 @@ set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 HOOK="$ROOT/scripts/hooks/product-path-guard.sh"
+PARSER="$ROOT/scripts/hooks/product_path_guard.py"
 # Keep hook subprocesses on the interpreter selected by the caller. Resolving
 # the executable before the fixture changes HOME avoids version-manager shims
 # trying to install a runtime for each temporary test home.
@@ -11,6 +12,23 @@ if [ -z "${MOGUI_PYTHON:-}" ]; then
   MOGUI_PYTHON=$(python3 -c 'import sys; print(sys.executable)')
   export MOGUI_PYTHON
 fi
+
+python3 - "$HOOK" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+source = Path(sys.argv[1]).read_text(encoding="utf-8")
+sizes = []
+for match in re.finditer(r'\$PY"\s+(?:-I\s+)?-c\s+([\'\"])(.*?)\1', source, re.DOTALL):
+    sizes.append(len(match.group(2).encode("utf-8")))
+maximum = max(sizes, default=0)
+if maximum > 100_000:
+    raise SystemExit(f"FAIL: hook -c program is {maximum} bytes, over 100000")
+if re.search(r'\$PY"\s+(?!-I(?:\s|$))', source):
+    raise SystemExit("FAIL: every embedded Python step must use isolated mode -I")
+print(f"PASS: hook -c program size maximum {maximum} bytes")
+PY
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
@@ -76,7 +94,37 @@ run_bash_mode() {
   local allowlist="$3"
   local command="$4"
   local working_directory="${5:-.}"
-  python3 - "$command" "$working_directory" <<'PY' | HOME="$TMP/home" MOGUI_INLINE_EDIT_OVERRIDE=0 MOGUI_PRODUCT_GUARD_FAIL_CLOSED="$fail_closed" MOGUI_PRODUCT_GUARD_ALLOWLIST="$allowlist" MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_INSTANCE_RUNTIME_CONFIG="$TMP/runtime.json" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$hook" >/dev/null 2>"$TMP/stderr"
+  local case_root case_hook hook_dir command_for_case script
+  hook_dir=$(dirname "$hook")
+  if [ "$hook" = "$HOOK" ] || [ -f "$hook.parser" ] || [ -f "$hook_dir/product_path_guard.py" ]; then
+    case_root=$(mktemp -d "$TMP/hook-case.XXXXXX") || return 1
+    mkdir -p "$case_root/scripts/hooks" || return 1
+    case_hook="$case_root/scripts/hooks/product-path-guard.sh"
+    cp "$hook" "$case_hook" || return 1
+    if [ -f "$hook.parser" ]; then
+      cp "$hook.parser" "$case_root/scripts/hooks/product_path_guard.py" || return 1
+    elif [ -f "$hook_dir/product_path_guard.py" ]; then
+      cp "$hook_dir/product_path_guard.py" "$case_root/scripts/hooks/product_path_guard.py" || return 1
+    fi
+    for script in dispatch core-dev-sync measure redaction-scan.sh; do
+      [ -f "$ROOT/scripts/$script" ] && cp "$ROOT/scripts/$script" "$case_root/scripts/$script" || true
+    done
+    command_for_case=${command//"$ROOT"/"$case_root"}
+  else
+    case_hook="$hook"
+    command_for_case="$command"
+  fi
+  python3 - "$command_for_case" "$working_directory" <<'PY' | HOME="$TMP/home" MOGUI_INLINE_EDIT_OVERRIDE=0 MOGUI_PRODUCT_GUARD_FAIL_CLOSED="$fail_closed" MOGUI_PRODUCT_GUARD_ALLOWLIST="$allowlist" MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_INSTANCE_RUNTIME_CONFIG="$TMP/runtime.json" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$case_hook" >/dev/null 2>"$TMP/stderr"
+import json, sys
+print(json.dumps({"tool_input": {"command": sys.argv[1], "working_directory": sys.argv[2] if len(sys.argv) > 2 else "."}}))
+PY
+}
+
+run_bash_direct_hook() {
+  local hook="$1"
+  local command="$2"
+  local working_directory="${3:-.}"
+  python3 - "$command" "$working_directory" <<'PY' | HOME="$TMP/home" MOGUI_INLINE_EDIT_OVERRIDE=0 MOGUI_PRODUCT_GUARD_FAIL_CLOSED=0 MOGUI_PRODUCT_GUARD_ALLOWLIST=/dev/null MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_INSTANCE_RUNTIME_CONFIG="$TMP/runtime.json" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$hook" >/dev/null 2>"$TMP/stderr"
 import json, sys
 print(json.dumps({"tool_input": {"command": sys.argv[1], "working_directory": sys.argv[2] if len(sys.argv) > 2 else "."}}))
 PY
@@ -312,17 +360,112 @@ printf '%s' "$missing_python_stderr" | grep -q 'MOGUI_PYTHON could not start' ||
 }
 echo "PASS: missing-python-startup is distinct from invalid hook input"
 
+MISSING_PARSER_HOOK="$TMP/product-path-guard-missing-parser.sh"
+cp "$HOOK" "$MISSING_PARSER_HOOK"
+chmod +x "$MISSING_PARSER_HOOK"
+missing_parser_stderr=$(printf '%s' '{"tool_input":{"command":"ls"}}' | MOGUI_INSTANCE_RUNTIME_CONFIG="$TMP/runtime.json" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$MISSING_PARSER_HOOK" 2>&1 >/dev/null || true)
+printf '%s' "$missing_parser_stderr" | grep -q 'parser file missing or unreadable' || {
+  echo "FAIL: missing-parser-startup did not refuse a missing parser" >&2
+  exit 1
+}
+echo "PASS: missing-parser-startup fails closed"
+
+parser_verdict_mutant() {
+  local label="$1" hook_dir="$TMP/parser-mutant-$1" hook command
+  hook="$hook_dir/product-path-guard.sh"
+  mkdir -p "$hook_dir"
+  cp "$HOOK" "$hook"
+  chmod +x "$hook"
+  case "$label" in
+    empty)
+      : >"$hook.parser"
+      ;;
+    truncated)
+      python3 - "$PARSER" "$hook.parser" <<'PY'
+import pathlib, sys
+pathlib.Path(sys.argv[2]).write_bytes(pathlib.Path(sys.argv[1]).read_bytes()[:1000])
+PY
+      ;;
+    system-exit-zero)
+      printf '%s\n' 'raise SystemExit(0)' >"$hook.parser"
+      ;;
+    junk-output)
+      printf '%s\n' 'print("junk")' >"$hook.parser"
+      ;;
+    two-verdicts)
+      printf '%s\n' 'print("ALLOW\tmutant\tone")' 'print("ALLOW\tmutant\ttwo")' >"$hook.parser"
+      ;;
+    *)
+      echo "FAIL: unknown parser verdict mutant $label" >&2
+      exit 1
+      ;;
+  esac
+  command="touch $product/parser-$label"
+  expect_blocked "parser-$label-fail-open" run_bash_hook "$hook" "$command" "$ops"
+  expect_verdict block "parser-$label-fail-open"
+  expect_blocked "parser-$label-fail-closed" run_bash_hook_strict "$hook" "$command" "$ops"
+  expect_verdict block "parser-$label-fail-closed"
+}
+
+parser_verdict_mutant empty
+parser_verdict_mutant truncated
+parser_verdict_mutant system-exit-zero
+parser_verdict_mutant junk-output
+parser_verdict_mutant two-verdicts
+
+SYMLINK_HOOK_DIR="$TMP/symlink-hook"
+SYMLINK_HOOK="$SYMLINK_HOOK_DIR/product-path-guard.sh"
+mkdir -p "$SYMLINK_HOOK_DIR"
+ln -s "$HOOK" "$SYMLINK_HOOK"
+expect_blocked symlinked-hook-resolves-target run_bash_direct_hook "$SYMLINK_HOOK" "touch $product/symlinked-hook" "$ops"
+expect_verdict block symlinked-hook-resolves-target
+
+# A sidecar parser must never remain visible to a later hook case. The first
+# invocation uses a parser next to its hook, while the second has no parser at
+# all and must still report parser_startup.
+STALE_PARSER_HOOK_DIR="$TMP/stale-parser-hook"
+STALE_PARSER_HOOK="$STALE_PARSER_HOOK_DIR/product-path-guard.sh"
+MISSING_AFTER_STALE_HOOK_DIR="$TMP/missing-after-stale-hook"
+MISSING_AFTER_STALE_HOOK="$MISSING_AFTER_STALE_HOOK_DIR/product-path-guard.sh"
+mkdir -p "$STALE_PARSER_HOOK_DIR" "$MISSING_AFTER_STALE_HOOK_DIR"
+cp "$HOOK" "$STALE_PARSER_HOOK"
+printf '%s\n' 'print("DENY\tstale-parser\tstale parser")' >"$STALE_PARSER_HOOK.parser"
+cp "$HOOK" "$MISSING_AFTER_STALE_HOOK"
+expect_blocked stale-parser-sidecar run_bash_hook "$STALE_PARSER_HOOK" "touch $product/stale-parser" "$ops"
+expect_verdict block stale-parser-sidecar
+expect_blocked missing-parser-after-sidecar run_bash_hook "$MISSING_AFTER_STALE_HOOK" "touch $product/missing-after-stale" "$ops"
+expect_verdict block missing-parser-after-sidecar
+grep -q 'parser file missing or unreadable' "$TMP/stderr" || {
+  echo "FAIL: missing-parser-after-sidecar did not report parser_startup" >&2
+  exit 1
+}
+
+printf '%s\n' 'def load(stream):' '    return {"tool_input": {"command": ""}}' >"$ops/json.py"
+printf '%s\n' 'raise RuntimeError("cwd re.py must not be imported")' >"$ops/re.py"
+planted_module_payload=$(printf '{"tool_input":{"command":"touch %s/planted-module","working_directory":"%s"}}' "$product" "$ops")
+saved_pythonpath="${PYTHONPATH-}"
+export PYTHONPATH="$ops"
+expect_blocked planted-json-and-re-fail-open run_raw_payload "$planted_module_payload" 0
+expect_blocked planted-json-and-re-fail-closed run_raw_payload "$planted_module_payload" 1
+if [ -n "$saved_pythonpath" ]; then
+  export PYTHONPATH="$saved_pythonpath"
+else
+  unset PYTHONPATH
+fi
+expect_verdict block planted-json-and-re-fail-open
+expect_verdict block planted-json-and-re-fail-closed
+
 MUTANT_HOOK="$TMP/product-path-guard-mutant.sh"
 python3 - "$HOOK" "$MUTANT_HOOK" <<'PY'
 import pathlib, sys
 source = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
 needle = (
-    "validation_output=$(printf '%s' \"$input\" | \"$PY\" -c 'import json,sys; "
+    "validation_output=$(printf '%s' \"$input\" | \"$PY\" -I -c 'import json,sys; "
     "payload=json.load(sys.stdin); tool=payload.get(\"tool_input\") if isinstance(payload, dict) else None; "
     "raise SystemExit(0 if isinstance(payload, dict) and isinstance(tool, dict) else 1)' 2>&1)"
 )
 replacement = (
-    "validation_output=$(printf '%s' \"$input\" | \"$PY\" -c 'import json,sys; json.load(sys.stdin); "
+    "validation_output=$(printf '%s' \"$input\" | \"$PY\" -I -c 'import json,sys; json.load(sys.stdin); "
     "raise SystemExit(0)' 2>&1)"
 )
 if needle not in source:
@@ -679,6 +822,12 @@ expect_round2_blocked env-split-string-verbose "env -vS 'rm -rf $product/env-spl
 expect_round2_blocked env-chdir-rm "env -C $product rm -rf env-chdir.txt"
 expect_round2_blocked env-chdir-equals-rm "env --chdir=$product rm -rf env-chdir-equals.txt"
 expect_round2_blocked time-output "time -o $product/time-output.txt true"
+for guard_409c_runner in run_bash run_bash_strict; do
+  expect_blocked "guard-409c-function-time-output-$guard_409c_runner" "$guard_409c_runner" "f(){ time -o $product/time-function.txt ls; }; f" "$ops"
+  expect_blocked "guard-409c-nice-env-chdir-$guard_409c_runner" "$guard_409c_runner" "nice env --chdir=$product touch x" "$ops"
+  expect_blocked "guard-409c-timeout-env-chdir-$guard_409c_runner" "$guard_409c_runner" "timeout 5 env -C $product touch x" "$ops"
+  expect_blocked "guard-409c-pipeline-taint-$guard_409c_runner" "$guard_409c_runner" "find $product -type f | rg . | xargs rm" "$ops"
+done
 
 # xargs remains write-capable when it is hidden behind wrappers that consume
 # options or positional arguments before the nested command. An unparseable
@@ -1184,8 +1333,8 @@ expect_allowed cd-redirection-no-advance-still-allowed run_bash "cd $ops 2>/dev/
 expect_verdict pass cd-redirection-no-advance-still-allowed
 
 CD_NO_ADVANCE_MUTANT_HOOK="$TMP/product-path-guard-cd-no-advance-mutant.sh"
-python3 - "$HOOK" "$CD_NO_ADVANCE_MUTANT_HOOK" <<'PY'
-import pathlib, sys
+python3 - "$PARSER" "$HOOK" "$CD_NO_ADVANCE_MUTANT_HOOK" <<'PY'
+import pathlib, shutil, sys
 source = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
 needle = (
     "        if not had_redirection:\n"
@@ -1196,9 +1345,11 @@ replacement = (
 )
 if needle not in source:
     raise SystemExit("cd no-advance mutant patch anchor not found")
-pathlib.Path(sys.argv[2]).write_text(source.replace(needle, replacement, 1), encoding="utf-8")
+mutant_hook = pathlib.Path(sys.argv[3])
+shutil.copyfile(sys.argv[2], mutant_hook)
+pathlib.Path(str(mutant_hook) + ".parser").write_text(source.replace(needle, replacement, 1), encoding="utf-8")
 PY
-if [ ! -f "$CD_NO_ADVANCE_MUTANT_HOOK" ] || cmp -s "$HOOK" "$CD_NO_ADVANCE_MUTANT_HOOK"; then
+if [ ! -f "$CD_NO_ADVANCE_MUTANT_HOOK" ] || cmp -s "$PARSER" "$CD_NO_ADVANCE_MUTANT_HOOK.parser"; then
   echo "FAIL: cd no-advance mutant not generated" >&2
   exit 1
 fi
@@ -1218,8 +1369,8 @@ echo "PASS: cd no-advance failability mutant exit code $no_advance_mutant_exit"
 echo "PASS: cd no-advance failability restored exit code $no_advance_restored_exit"
 
 CD_MUTANT_HOOK="$TMP/product-path-guard-cd-mutant.sh"
-python3 - "$HOOK" "$CD_MUTANT_HOOK" <<'PY'
-import pathlib, sys
+python3 - "$PARSER" "$HOOK" "$CD_MUTANT_HOOK" <<'PY'
+import pathlib, shutil, sys
 source = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
 needle = (
     "    if name == \"cd\":\n"
@@ -1259,9 +1410,11 @@ replacement = (
 )
 if needle not in source:
     raise SystemExit("cd mutant patch anchor not found")
-pathlib.Path(sys.argv[2]).write_text(source.replace(needle, replacement, 1), encoding="utf-8")
+mutant_hook = pathlib.Path(sys.argv[3])
+shutil.copyfile(sys.argv[2], mutant_hook)
+pathlib.Path(str(mutant_hook) + ".parser").write_text(source.replace(needle, replacement, 1), encoding="utf-8")
 PY
-if [ ! -f "$CD_MUTANT_HOOK" ] || cmp -s "$HOOK" "$CD_MUTANT_HOOK"; then
+if [ ! -f "$CD_MUTANT_HOOK" ] || cmp -s "$PARSER" "$CD_MUTANT_HOOK.parser"; then
   echo "FAIL: cd mutant not generated" >&2
   exit 1
 fi
@@ -1284,8 +1437,8 @@ echo "PASS: cd failability restored exit code $cd_restored_exit"
 # digit regex reproduces the fd-adjacency bug on its own, independent of the
 # rest of the cd-redirection feature the mutant above already covers.
 DIGIT_MUTANT_HOOK="$TMP/product-path-guard-digit-mutant.sh"
-python3 - "$HOOK" "$DIGIT_MUTANT_HOOK" <<'PY'
-import pathlib, sys
+python3 - "$PARSER" "$HOOK" "$DIGIT_MUTANT_HOOK" <<'PY'
+import pathlib, shutil, sys
 source = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
 needle = (
     "        if FD_SENTINEL_RE.match(token) and index + 1 < len(parts) and (\n"
@@ -1305,9 +1458,11 @@ replacement = (
 )
 if needle not in source:
     raise SystemExit("digit mutant patch anchor not found")
-pathlib.Path(sys.argv[2]).write_text(source.replace(needle, replacement, 1), encoding="utf-8")
+mutant_hook = pathlib.Path(sys.argv[3])
+shutil.copyfile(sys.argv[2], mutant_hook)
+pathlib.Path(str(mutant_hook) + ".parser").write_text(source.replace(needle, replacement, 1), encoding="utf-8")
 PY
-if [ ! -f "$DIGIT_MUTANT_HOOK" ] || cmp -s "$HOOK" "$DIGIT_MUTANT_HOOK"; then
+if [ ! -f "$DIGIT_MUTANT_HOOK" ] || cmp -s "$PARSER" "$DIGIT_MUTANT_HOOK.parser"; then
   echo "FAIL: digit mutant not generated" >&2
   exit 1
 fi
@@ -1348,8 +1503,8 @@ expect_blocked legacy-cd-redirection-into-root-blocked run_bash "cd $product >/d
 expect_verdict block legacy-cd-redirection-into-root-blocked
 
 CD_REDIRECTION_ROOT_MUTANT_HOOK="$TMP/product-path-guard-cd-redirection-root-mutant.sh"
-python3 - "$HOOK" "$CD_REDIRECTION_ROOT_MUTANT_HOOK" <<'PY'
-import pathlib, sys
+python3 - "$PARSER" "$HOOK" "$CD_REDIRECTION_ROOT_MUTANT_HOOK" <<'PY'
+import pathlib, shutil, sys
 source = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
 needle = (
     "        target_cwd=resolve(current_cwd, operands[1])\n"
@@ -1364,9 +1519,11 @@ replacement = (
 )
 if needle not in source:
     raise SystemExit("cd redirection root mutant patch anchor not found")
-pathlib.Path(sys.argv[2]).write_text(source.replace(needle, replacement, 1), encoding="utf-8")
+mutant_hook = pathlib.Path(sys.argv[3])
+shutil.copyfile(sys.argv[2], mutant_hook)
+pathlib.Path(str(mutant_hook) + ".parser").write_text(source.replace(needle, replacement, 1), encoding="utf-8")
 PY
-if [ ! -f "$CD_REDIRECTION_ROOT_MUTANT_HOOK" ] || cmp -s "$HOOK" "$CD_REDIRECTION_ROOT_MUTANT_HOOK"; then
+if [ ! -f "$CD_REDIRECTION_ROOT_MUTANT_HOOK" ] || cmp -s "$PARSER" "$CD_REDIRECTION_ROOT_MUTANT_HOOK.parser"; then
   echo "FAIL: cd redirection root mutant not generated" >&2
   exit 1
 fi
@@ -1394,15 +1551,17 @@ NL=$'\n'
 make_newline_mutant() {
   local out="$1"
   shift
-  python3 - "$HOOK" "$out" "$@" <<'PY'
-import pathlib, sys
+  python3 - "$PARSER" "$HOOK" "$out" "$@" <<'PY'
+import pathlib, shutil, sys
 source = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-pairs = sys.argv[3:]
+pairs = sys.argv[4:]
 for needle, replacement in zip(pairs[0::2], pairs[1::2]):
     if source.count(needle) != 1:
         raise SystemExit("newline mutant anchor not found exactly once: " + needle)
     source = source.replace(needle, replacement, 1)
-pathlib.Path(sys.argv[2]).write_text(source, encoding="utf-8")
+mutant_hook = pathlib.Path(sys.argv[3])
+shutil.copyfile(sys.argv[2], mutant_hook)
+pathlib.Path(str(mutant_hook) + ".parser").write_text(source, encoding="utf-8")
 PY
   chmod +x "$out"
 }
@@ -1577,6 +1736,7 @@ if cmp -s "$HOOK" "$stamped_hook"; then
   exit 1
 fi
 chmod +x "$stamped_hook"
+cp "$PARSER" "$(dirname "$stamped_hook")/product_path_guard.py"
 expect_allowed stamped-ops-root-default-config run_bash_default_config "ls" "$ops" "$stamped_hook"
 expect_verdict pass stamped-ops-root-default-config
 
@@ -1655,6 +1815,7 @@ if cmp -s "$mutant_source" "$mutant_installed_hook"; then
   exit 1
 fi
 chmod +x "$mutant_installed_hook"
+cp "$PARSER" "$(dirname "$mutant_installed_hook")/product_path_guard.py"
 (
   expect_allowed failability-substituted-ops-repo-default-config run_bash_default_config "ls" "$ops" "$mutant_installed_hook"
 ) >/dev/null 2>&1
@@ -1678,6 +1839,55 @@ if grep -q "{""{OPS_REPO}}" "$HOOK"; then
 else
   echo "SKIP: unsubstituted-runtime-root-token (OPS_REPO sentinel is substituted in this rendered hook)"
 fi
+
+INSTALL_TEMPLATE="$TMP/template-apply-parser-template"
+INSTALL_OPS="$TMP/template-apply-parser-ops"
+INSTALL_HOME="$TMP/template-apply-home"
+INSTALL_HOOK="$INSTALL_OPS/scripts/hooks/product-path-guard.sh"
+INSTALL_PARSER="$INSTALL_OPS/scripts/hooks/product_path_guard.py"
+INSTALL_RUNTIME="$INSTALL_OPS/config/instance-runtime.json"
+mkdir -p "$INSTALL_TEMPLATE/scripts/hooks" "$INSTALL_OPS/config" "$INSTALL_HOME"
+cp "$HOOK" "$INSTALL_TEMPLATE/scripts/hooks/product-path-guard.sh"
+cp "$PARSER" "$INSTALL_TEMPLATE/scripts/hooks/product_path_guard.py"
+printf '%s\n' '{"template_version":"v0.0.0","files":["scripts/hooks/product-path-guard.sh","scripts/hooks/product_path_guard.py"]}' >"$INSTALL_TEMPLATE/MANIFEST.json"
+template_apply_output="$TMP/template-apply-parser-install.json"
+if ! python3 "$ROOT/scripts/template-apply" \
+  --ops "$INSTALL_OPS" \
+  --template "$INSTALL_TEMPLATE" \
+  --placeholder "OPS_REPO=$INSTALL_OPS" \
+  --write \
+  --confirm-input apply \
+  --json >"$template_apply_output" 2>"$TMP/template-apply-parser-install.stderr"; then
+  echo "FAIL: template-apply parser install failed" >&2
+  cat "$TMP/template-apply-parser-install.stderr" >&2
+  exit 1
+fi
+python3 - "$INSTALL_HOOK" "$INSTALL_PARSER" <<'PY'
+import os
+import stat
+import sys
+for name in sys.argv[1:]:
+    if stat.S_IMODE(os.stat(name).st_mode) != 0o755:
+        raise SystemExit(f"FAIL: installed hook asset mode is not 755: {name}")
+PY
+printf '{"master_host_runtime":"claude","product_repositories":["%s"]}\n' "$product" >"$INSTALL_RUNTIME"
+run_installed_hook() {
+  local command="$1"
+  local working_directory="${2:-$ops}"
+  python3 - "$command" "$working_directory" <<'PY' | HOME="$INSTALL_HOME" MOGUI_INLINE_EDIT_OVERRIDE=0 MOGUI_PRODUCT_GUARD_FAIL_CLOSED=0 MOGUI_PRODUCT_GUARD_ALLOWLIST=/dev/null MOGUI_EVENT_LOG="$INSTALL_HOME/.mogui/event-log.jsonl" MOGUI_INSTANCE_RUNTIME_CONFIG="$INSTALL_RUNTIME" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$INSTALL_HOOK" >/dev/null 2>"$TMP/installed-hook.stderr"
+import json, sys
+print(json.dumps({"tool_input": {"command": sys.argv[1], "working_directory": sys.argv[2]}}))
+PY
+}
+run_installed_hook "touch $product/installed-template-apply-write" "$ops"
+installed_write_rc=$?
+[ "$installed_write_rc" -eq 2 ] || { echo "FAIL: installed hook write rc expected 2 got $installed_write_rc" >&2; cat "$TMP/installed-hook.stderr" >&2; exit 1; }
+echo "PASS: installed hook refused product write (rc=2)"
+run_installed_hook "ls $product" "$ops"
+installed_read_rc=$?
+[ "$installed_read_rc" -eq 0 ] || { echo "FAIL: installed hook read rc expected 0 got $installed_read_rc" >&2; cat "$TMP/installed-hook.stderr" >&2; exit 1; }
+echo "PASS: installed hook admitted product read (rc=0)"
+echo "PASS: template-apply installed parser and hook with mode 755"
 
 # ANSI-C quoting: bash reads $' as an ANSI-C quote opener, where \' is an
 # escaped quote, while the pre-lexers and shlex read plain single quoting, so
@@ -1726,15 +1936,17 @@ ansic_cases "$HOOK"
 # apostrophe), and one that also checks the raw text (heredoc body).
 ansic_mutant() {
   local name="$1" needle="$2" replacement="$3" mutant="$TMP/product-path-guard-ansic-$1-mutant.sh" rc
-  NEEDLE="$needle" REPLACEMENT="$replacement" python3 - "$HOOK" "$mutant" <<'PY'
-import os, pathlib, sys
+  NEEDLE="$needle" REPLACEMENT="$replacement" python3 - "$PARSER" "$HOOK" "$mutant" <<'PY'
+import os, pathlib, shutil, sys
 source = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
 needle = os.environ["NEEDLE"]
 if source.count(needle) != 1:
     raise SystemExit("ansic mutant patch anchor not found")
-pathlib.Path(sys.argv[2]).write_text(source.replace(needle, os.environ["REPLACEMENT"], 1), encoding="utf-8")
+mutant_hook = pathlib.Path(sys.argv[3])
+shutil.copyfile(sys.argv[2], mutant_hook)
+pathlib.Path(str(mutant_hook) + ".parser").write_text(source.replace(needle, os.environ["REPLACEMENT"], 1), encoding="utf-8")
 PY
-  [ -f "$mutant" ] && ! cmp -s "$HOOK" "$mutant" || { echo "FAIL: ansic $name mutant not generated" >&2; exit 1; }
+  [ -f "$mutant" ] && ! cmp -s "$PARSER" "$mutant.parser" || { echo "FAIL: ansic $name mutant not generated" >&2; exit 1; }
   chmod +x "$mutant"
   ( ansic_cases "$mutant" ) >/dev/null 2>&1
   rc=$?
@@ -1892,15 +2104,17 @@ echo "PASS: heredoc-body-expansion-event-log-reason"
 # Each mutant reverts or overshoots one fix and must fail the set above.
 heredoc3_mutant() {
   local name="$1" needle="$2" replacement="$3" mutant="$TMP/product-path-guard-heredoc3-$1-mutant.sh" rc
-  NEEDLE="$needle" REPLACEMENT="$replacement" python3 - "$HOOK" "$mutant" <<'PY'
-import os, pathlib, sys
+  NEEDLE="$needle" REPLACEMENT="$replacement" python3 - "$PARSER" "$HOOK" "$mutant" <<'PY'
+import os, pathlib, shutil, sys
 source = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
 needle = os.environ["NEEDLE"]
 if source.count(needle) != 1:
     raise SystemExit("heredoc3 mutant patch anchor not found")
-pathlib.Path(sys.argv[2]).write_text(source.replace(needle, os.environ["REPLACEMENT"], 1), encoding="utf-8")
+mutant_hook = pathlib.Path(sys.argv[3])
+shutil.copyfile(sys.argv[2], mutant_hook)
+pathlib.Path(str(mutant_hook) + ".parser").write_text(source.replace(needle, os.environ["REPLACEMENT"], 1), encoding="utf-8")
 PY
-  [ -f "$mutant" ] && ! cmp -s "$HOOK" "$mutant" || { echo "FAIL: heredoc3 $name mutant not generated" >&2; exit 1; }
+  [ -f "$mutant" ] && ! cmp -s "$PARSER" "$mutant.parser" || { echo "FAIL: heredoc3 $name mutant not generated" >&2; exit 1; }
   chmod +x "$mutant"
   ( heredoc3_cases "$mutant" ) >/dev/null 2>&1
   rc=$?

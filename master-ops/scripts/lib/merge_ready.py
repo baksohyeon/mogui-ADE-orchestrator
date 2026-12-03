@@ -26,6 +26,10 @@ class ReviewInputError(ValueError):
     """A review response cannot be measured safely."""
 
 
+class ReviewExemptionError(ValueError):
+    """The standalone-review shape cannot establish rate-limit coverage."""
+
+
 def load_json(path: str) -> Any:
     try:
         return json.loads(Path(path).read_text(encoding="utf-8"))
@@ -253,7 +257,7 @@ def review_state(reviews_path: str, comments_path: str, bots_path: str, head_sha
         try:
             standalone = review_is_standalone(review)
         except ValueError as exc:
-            raise ReviewInputError(str(exc)) from exc
+            raise ReviewExemptionError(str(exc)) from exc
         if not standalone:
             continue
         if login and state != "DISMISSED":
@@ -369,6 +373,9 @@ def main() -> int:
             return 0
         print(json.dumps(connection_page(args.page, args.aggregate, args.connection, args.page_number, args.page_cap)))
         return 0
+    except ReviewExemptionError as exc:
+        print(f"rate-limit exemption: {exc}", file=sys.stderr)
+        return 2
     except ReviewInputError as exc:
         print(str(exc), file=sys.stderr)
         return 2

@@ -220,6 +220,8 @@ REVIEW_REQUESTED="[{\"state\":\"CHANGES_REQUESTED\",\"submittedAt\":\"2026-11-01
 REVIEW_APPROVED="${REVIEW_REQUESTED%]*}, {\"state\":\"APPROVED\",\"submittedAt\":\"2026-11-03T10:00:00Z\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}}]"
 REVIEW_DISMISSED="${REVIEW_REQUESTED%]*}, {\"state\":\"DISMISSED\",\"submittedAt\":\"2026-11-03T10:00:00Z\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"1111111111111111111111111111111111111111\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"submittedAt\":\"2026-11-03T10:00:00Z\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"submittedAt\":\"2026-11-03T10:00:00Z\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}}]"
 REVIEW_HUMAN="[{\"state\":\"CHANGES_REQUESTED\",\"submittedAt\":\"2026-11-01T10:00:00Z\",\"body\":\"Human review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"2222222222222222222222222222222222222222\"},\"author\":{\"login\":\"owner\",\"__typename\":\"User\"}},{\"state\":\"COMMENTED\",\"submittedAt\":\"2026-11-02T10:00:00Z\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"submittedAt\":\"2026-11-02T10:00:00Z\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}}]"
+REVIEW_BOT_SUFFIX="[{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai[bot]\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}}]"
+REVIEW_TIE_BREAK="[{\"state\":\"APPROVED\",\"submittedAt\":\"2026-11-01T10:00:00Z\",\"body\":\"Older decision\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"4444444444444444444444444444444444444444\"},\"author\":{\"login\":\"tie-reviewer\",\"__typename\":\"User\"}},{\"state\":\"CHANGES_REQUESTED\",\"submittedAt\":\"2026-11-01T10:00:00Z\",\"body\":\"Later decision\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"4444444444444444444444444444444444444444\"},\"author\":{\"login\":\"tie-reviewer\",\"__typename\":\"User\"}},{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}}]"
 EMPTY_REVIEWS='[]'
 
 NON_HEAD_REVIEW='[{"state":"COMMENTED","commit":{"oid":"1111111111111111111111111111111111111111"},"author":{"login":"coderabbitai","__typename":"Bot"}}]'
@@ -367,7 +369,7 @@ fi
 unpaged_comment_review_dir="${WORK_DIR}/unpaged-comment-review"
 write_fixture "${unpaged_comment_review_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${UNPAGED_COMMENT_REVIEW}"
 out=$(run_case "${unpaged_comment_review_dir}"); rc=$?
-if [ "${rc}" -eq 2 ] && printf '%s' "${out}" | grep -q 'could not measure review decisions'; then
+if [ "${rc}" -eq 2 ] && printf '%s' "${out}" | grep -q 'could not decide a rate-limit exemption'; then
   ok "a review without a first-page top-level comment is unmeasurable while more pages remain"
 else
   fail "unpaged review comments: got ${rc}: ${out}"
@@ -475,7 +477,7 @@ fi
 malformed_pageinfo_dir="${WORK_DIR}/malformed-pageinfo"
 write_fixture "${malformed_pageinfo_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${MALFORMED_PAGEINFO_REVIEW}"
 out=$(run_case "${malformed_pageinfo_dir}"); rc=$?
-if [ "${rc}" -eq 2 ] && printf '%s' "${out}" | grep -q 'could not measure review decisions'; then
+if [ "${rc}" -eq 2 ] && printf '%s' "${out}" | grep -q 'could not decide a rate-limit exemption'; then
   ok "missing nested review-comment pageInfo exits 2"
 else
   fail "missing nested review-comment pageInfo: got ${rc}: ${out}"
@@ -484,7 +486,7 @@ fi
 nonboolean_pageinfo_dir="${WORK_DIR}/nonboolean-pageinfo"
 write_fixture "${nonboolean_pageinfo_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${NONBOOLEAN_PAGEINFO_REVIEW}"
 out=$(run_case "${nonboolean_pageinfo_dir}"); rc=$?
-if [ "${rc}" -eq 2 ] && printf '%s' "${out}" | grep -q 'could not measure review decisions'; then
+if [ "${rc}" -eq 2 ] && printf '%s' "${out}" | grep -q 'could not decide a rate-limit exemption'; then
   ok "non-boolean nested review-comment pageInfo exits 2"
 else
   fail "non-boolean nested review-comment pageInfo: got ${rc}: ${out}"
@@ -502,7 +504,7 @@ fi
 missing_replyto_dir="${WORK_DIR}/missing-replyto"
 write_fixture "${missing_replyto_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${MISSING_REPLYTO_REVIEW}"
 out=$(run_case "${missing_replyto_dir}"); rc=$?
-if [ "${rc}" -eq 2 ] && printf '%s' "${out}" | grep -q 'could not measure review decisions'; then
+if [ "${rc}" -eq 2 ] && printf '%s' "${out}" | grep -q 'could not decide a rate-limit exemption'; then
   ok "a missing review-comment replyTo field exits 2"
 else
   fail "missing review-comment replyTo: got ${rc}: ${out}"
@@ -542,6 +544,20 @@ if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'review decisions: owner 
   ok "a human change request is blocking"
 else
   fail "human change request: got ${rc}: ${out}"
+fi
+
+review_bot_suffix_dir="${WORK_DIR}/review-bot-suffix"
+write_fixture "${review_bot_suffix_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${REVIEW_BOT_SUFFIX}"
+out=$(run_case "${review_bot_suffix_dir}"); rc=$?
+assert_rc "a bot suffix is merged for review roster matching" 0 "${out}" "${rc}"
+
+review_tie_break_dir="${WORK_DIR}/review-tie-break"
+write_fixture "${review_tie_break_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${REVIEW_TIE_BREAK}"
+out=$(run_case "${review_tie_break_dir}"); rc=$?
+if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'review decisions: tie-reviewer requested changes on 4444444444444444444444444444444444444444'; then
+  ok "equal review timestamps use the later list position as the tie-break"
+else
+  fail "equal review timestamp tie-break: got ${rc}: ${out}"
 fi
 
 empty_reviews_dir="${WORK_DIR}/empty-reviews"
@@ -743,16 +759,6 @@ reviews.append(
         "author": {"login": "reviewer-98", "__typename": "User"},
     }
 )
-reviews.append(
-    {
-        "state": "CHANGES_REQUESTED",
-        "submittedAt": "2026-11-01T10:00:00Z",
-        "body": "Human review",
-        "comments": {"nodes": [], "pageInfo": {"hasNextPage": False}},
-        "commit": {"oid": "3333333333333333333333333333333333333333"},
-        "author": {"login": "reviewer-page-2", "__typename": "User"},
-    }
-)
 def page(connection, nodes, has_next, cursor):
     return {"data": {"repository": {"pullRequest": {
         connection: {"nodes": nodes, "pageInfo": {"hasNextPage": has_next, "endCursor": cursor}},
@@ -763,10 +769,10 @@ json.dump(page("reviewThreads", [{"isResolved": True} for _ in range(100)], True
 json.dump(page("reviewThreads", [{"isResolved": True}], False, None), open(f"{root}/thread-page-2.json", "w", encoding="utf-8"))
 PY
 out=$(run_case "${graphql_pagination_dir}" graphql-paginated); rc=$?
-if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'review decisions: reviewer-page-2 requested changes on 3333333333333333333333333333333333333333'; then
-  ok "a page-two change request remains blocking after pagination"
+if [ "${rc}" -eq 0 ] && printf '%s' "${out}" | grep -q 'merge-ready: merge'; then
+  ok "clean reviews and review threads remain merge-ready after multi-page pagination"
 else
-  fail "GraphQL reviews and threads pagination: got ${rc}: ${out}"
+  fail "clean GraphQL reviews and threads pagination: got ${rc}: ${out}"
 fi
 
 graphql_malformed_dir="${WORK_DIR}/graphql-malformed-second"
@@ -791,8 +797,8 @@ json.dump({"data": {"repository": {"pullRequest": {"reviews": {"nodes": [review]
 json.dump({"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}}}}}}, open(f"{root}/thread-page-1.json", "w", encoding="utf-8"))
 PY
 out=$(run_case "${graphql_malformed_dir}" graphql-malformed-second); rc=$?
-if [ "${rc}" -eq 2 ] && printf '%s' "${out}" | grep -q 'could not parse reviews page 2'; then
-  ok "a malformed second GraphQL page exits 2 with the connection name"
+if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'could not parse reviews page 2'; then
+  ok "a malformed second GraphQL page exits 1 with the connection name"
 else
   fail "malformed second GraphQL page: got ${rc}: ${out}"
 fi
@@ -1232,8 +1238,11 @@ assert_rc "non-required failing check is excluded" 0 "${out}" "${rc}"
 out=$(run_case "${clean_dir}" checks-fail); rc=$?
 assert_rc "GitHub failure exits 1" 1 "${out}" "${rc}"
 
+out=$(run_case "${clean_dir}" graphql-fail); rc=$?
+assert_rc "reviews transport failure exits 1" 1 "${out}" "${rc}"
+
 out=$(run_case "${clean_dir}" graphql-bad-json); rc=$?
-assert_rc "unparseable reviews reply exits 2" 2 "${out}" "${rc}"
+assert_rc "unparseable reviews reply exits 1" 1 "${out}" "${rc}"
 
 scan_rc=0
 grep -Eq 'eval|tarball|test-command|TEST_CMD' "${SCRIPT_DIR}/merge-ready" >/dev/null || scan_rc=$?

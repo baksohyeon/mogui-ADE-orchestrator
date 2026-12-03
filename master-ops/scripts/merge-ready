@@ -130,9 +130,6 @@ ask() {
 
 connection_failure() {
   local connection="$1" message="$2"
-  if [ "${connection}" = "reviews" ]; then
-    ask "${message}"
-  fi
   not_ready "${message}"
 }
 
@@ -477,16 +474,34 @@ paginate_graphql_connection "reviewThreads" "${THREADS_FILE}" "${THREADS_QUERY}"
 fetch_paginated_array "repos/${REPO}/issues/${PR}/comments" "${COMMENTS_RAW}" "${COMMENTS_FILE}" "${COMMENTS_ERR}" "PR comments"
 require_json "${COMMENTS_FILE}"
 
-python3 -I "${LIB_FILE}" review-state --reviews "${REVIEWS_FILE}" \
-    --comments "${COMMENTS_FILE}" --bots "${BOTS_FILE}" --head "${HEAD_SHA}" \
-    >"${REVIEW_STATE_FILE}" 2>"${GQL_ERR}"
-REVIEW_STATE_RC=$?
-if [ "${REVIEW_STATE_RC}" -ne 0 ]; then
-  if [ "${REVIEW_STATE_RC}" -eq 2 ]; then
+run_review_state() {
+  local head_time="${1:-}" review_state_rc
+  if [ -n "${head_time}" ]; then
+    python3 -I "${LIB_FILE}" review-state --reviews "${REVIEWS_FILE}" \
+      --comments "${COMMENTS_FILE}" --bots "${BOTS_FILE}" --head "${HEAD_SHA}" \
+      --head-time "${head_time}" >"${REVIEW_STATE_FILE}" 2>"${GQL_ERR}"
+  else
+    python3 -I "${LIB_FILE}" review-state --reviews "${REVIEWS_FILE}" \
+      --comments "${COMMENTS_FILE}" --bots "${BOTS_FILE}" --head "${HEAD_SHA}" \
+      >"${REVIEW_STATE_FILE}" 2>"${GQL_ERR}"
+  fi
+  review_state_rc=$?
+  if [ "${review_state_rc}" -eq 0 ]; then
+    return 0
+  fi
+  if [ "${review_state_rc}" -eq 2 ]; then
+    if grep -q '^rate-limit exemption:' "${GQL_ERR}"; then
+      ask "could not decide a rate-limit exemption ($(tr '\n' ' ' <"${GQL_ERR}"))"
+    fi
     ask "could not measure review decisions ($(tr '\n' ' ' <"${GQL_ERR}"))"
   fi
+  if [ -n "${head_time}" ]; then
+    not_ready "could not validate rate-limit comments ($(tr '\n' ' ' <"${GQL_ERR}"))"
+  fi
   not_ready "could not determine whether a rate-limit exemption needs a timestamp ($(tr '\n' ' ' <"${GQL_ERR}"))"
-fi
+}
+
+run_review_state
 EXEMPTION_NEEDED="$(python3 -I -c 'import json,sys; print("yes" if json.load(open(sys.argv[1],encoding="utf-8"))["candidate_bots"] else "no")' "${REVIEW_STATE_FILE}")"
 
 HEAD_TIME=""
@@ -526,16 +541,7 @@ PY
 fi
 
 if [ -n "${HEAD_TIME}" ]; then
-  python3 -I "${LIB_FILE}" review-state --reviews "${REVIEWS_FILE}" \
-      --comments "${COMMENTS_FILE}" --bots "${BOTS_FILE}" --head "${HEAD_SHA}" \
-      --head-time "${HEAD_TIME}" >"${REVIEW_STATE_FILE}" 2>"${GQL_ERR}"
-  REVIEW_STATE_RC=$?
-  if [ "${REVIEW_STATE_RC}" -ne 0 ]; then
-    if [ "${REVIEW_STATE_RC}" -eq 2 ]; then
-      ask "could not measure review decisions ($(tr '\n' ' ' <"${GQL_ERR}"))"
-    fi
-    not_ready "could not validate rate-limit comments ($(tr '\n' ' ' <"${GQL_ERR}"))"
-  fi
+  run_review_state "${HEAD_TIME}"
 fi
 
 if ! gh pr checks "${PR}" --repo "${REPO}" --required --json name,bucket,state \

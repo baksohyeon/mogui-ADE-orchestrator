@@ -1250,7 +1250,7 @@ claude_hook_trust_marker_test "$dispatch" || exit 1
 claude_auto_mode_marker_test() (
   set +e
   set -u
-  local dispatch="$1" markers classify_fn work out mutant_markers focus pane
+  local dispatch="$1" markers classify_fn work out mutant_markers focus pane title_only decline_only marker
   markers=$(grep -E '^(LIMIT_MARKERS|HOOK_TRUST_MARKERS|PREPARED_PROMPT_MARKERS|PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS)=' "$dispatch")
   classify_fn=$(awk '$0=="pane_classify_text() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   markers="$markers"$'\n'"SCRIPTS_DIR=$(printf '%q' "$(dirname "$dispatch")")"
@@ -1271,11 +1271,24 @@ claude_auto_mode_marker_test() (
     [ "$out" = hook-trust ] || { echo "FAIL: auto-mode question with the cursor on '$focus' should classify as hook-trust, got '$out'" >&2; return 1; }
     echo "ok   : auto-mode question with the cursor on '$focus' classifies as hook-trust"
   done
-  mutant_markers=${markers/'|Make auto mode your default permission mode.*|(❯[^[:alnum:]]*)?No, keep bypass permissions.*'/}
-  [ "$mutant_markers" != "$markers" ] || { echo "FAIL: auto-mode marker mutant did not change the source" >&2; return 1; }
-  out=$(classify "$mutant_markers" "$pane")
-  [ "$out" != hook-trust ] || { echo "FAIL: failability: dropping the auto-mode markers should misclassify the pane" >&2; return 1; }
-  echo "ok   : failability: dropping the auto-mode markers misclassifies the question pane (got '$out')"
+  title_only=$'\n\n\n\n\n\n Make auto mode your default permission mode?\n\n Auto mode lets Claude handle permission prompts automatically.'
+  decline_only=$' Make auto mode your default permission mode?\n\n Auto mode lets Claude handle permission prompts automatically. Claude checks each\n tool call for risky actions and prompt injection before executing, runs the ones it\n assesses as lower-risk, and blocks the rest.\n\n\n\n\n ❯ Yes, set auto mode as my default permission mode\n   No, keep bypass permissions'
+  for marker in title decline; do
+    if [ "$marker" = title ]; then
+      pane=$title_only
+      mutant_markers=${markers/'|Make auto mode your default permission mode.*'/}
+    else
+      pane=$decline_only
+      mutant_markers=${markers/'|(❯[^[:alnum:]]*)?No, keep bypass permissions.*'/}
+    fi
+    out=$(classify "$markers" "$pane")
+    [ "$out" = hook-trust ] || { echo "FAIL: auto-mode question showing only its $marker line should classify as hook-trust, got '$out'" >&2; return 1; }
+    echo "ok   : auto-mode question showing only its $marker line classifies as hook-trust"
+    [ "$mutant_markers" != "$markers" ] || { echo "FAIL: auto-mode $marker marker mutant did not change the source" >&2; return 1; }
+    out=$(classify "$mutant_markers" "$pane")
+    [ "$out" != hook-trust ] || { echo "FAIL: failability: dropping the auto-mode $marker marker should misclassify the pane" >&2; return 1; }
+    echo "ok   : failability: dropping the auto-mode $marker marker misclassifies that pane (got '$out')"
+  done
 )
 claude_auto_mode_marker_test "$dispatch" || exit 1
 

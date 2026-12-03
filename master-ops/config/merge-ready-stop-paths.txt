@@ -30,6 +30,7 @@ master-ops/scripts/merge-ready
 master-ops/config/merge-ready-stop-paths.txt
 master-ops/scripts/codex-hooks-review-answer
 master-ops/scripts/claude-auto-mode-nudge-answer
+master-ops/scripts/test-claude-auto-mode-nudge-answer.sh
 master-ops/scripts/approval-prompt-markers.txt
 scripts/dispatch-gate
 scripts/codex-worker-pretrust

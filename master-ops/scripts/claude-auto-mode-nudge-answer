@@ -11,21 +11,27 @@
 # keys arriving right after it opens can be refused, so this moves with arrow keys and
 # sends Enter only after a re-read shows the cursor on the "No, keep" line.
 #
+# Measured 2026-12-03 (claude 2.1.335, Orca 1.4.287): the question is the first frame the
+# REPL draws and replaces the input prompt, so a screen showing the prompt footer twice in
+# a row has no question coming. The accumulated output of a pane with the question open
+# lacks the title line, so only the rendered screen (--screen) is read.
+#
 # Owner 2026-12-03: keep bypass permissions; never choose "Yes".
 #
 #   claude-auto-mode-nudge-answer <terminal-handle>
 #
-# Exit 0: question not shown, or answered "No, keep ..." and gone. Exit 1: question shown
-# and not answered or still present; the pane tail is printed to stderr. Exit 2: usage or
-# orca unreachable.
+# Exit 0: a rendered screen showed no question, or it was answered "No, keep ..." and a
+# rendered screen showed it gone. Exit 1: the question was not answered, or no rendered
+# screen could be read; the last screen read is printed to stderr. Exit 2: usage.
 set -u
 H="${1:-}"
 [ -n "$H" ] || { echo "usage: claude-auto-mode-nudge-answer <terminal-handle>" >&2; exit 2; }
 ORCA="${ORCA_BIN:-orca}"
 PAUSE="${NUDGE_PAUSE_SECONDS:-2}"
+POLL="${NUDGE_POLL_SECONDS:-0.5}"
 TITLE='Make auto mode your default permission mode?'
 
-jget() { python3 -c "import json,sys
+jget() { python3 -I -c "import json,sys
 try: d=json.load(sys.stdin)
 except Exception: print(''); sys.exit(0)
 o=d
@@ -33,30 +39,39 @@ for k in sys.argv[1].split('.'):
     o=o.get(k,{}) if isinstance(o,dict) else {}
 print(o if not isinstance(o,(dict,list)) else '')" "$1"; }
 
-read_pane() { "$ORCA" terminal read --terminal "$H" --limit 40 2>/dev/null; }
-
-# absent | on-decline | move-down | move-up | unreadable, from the last copy of the question on screen.
-cursor_state() {
-  printf '%s' "$1" | python3 -c '
-import sys
+# ready | absent | on-decline | move-down | move-up | unknown, from the last copy of the question on screen.
+screen_state() {
+  python3 -I -c '
+import json, sys
 title = sys.argv[1]
-lines = sys.stdin.read().splitlines()
-starts = [i for i, l in enumerate(lines) if title in l]
-if not starts:
-    print("absent"); sys.exit()
-options = [l.strip(" \t │┃|") for l in lines[starts[-1] + 1:]]
-options = [l for l in options if "Yes, set auto mode as my default" in l or "No, keep " in l]
-if not options:
-    print("absent"); sys.exit()
+footers = ("(shift+tab to cycle)", "? for shortcuts")
+try:
+    terminal = json.load(sys.stdin)["result"]["terminal"]
+    lines = [str(l) for l in terminal["tail"]]
+except Exception:
+    print("unknown"); sys.exit()
+if terminal.get("source") != "screen" or not any(l.strip() for l in lines):
+    print("unknown"); sys.exit()
+lines = [l.strip(" \t│┃|") for l in lines]
+prompt = [i for i, l in enumerate(lines) if any(f in l for f in footers)]
+starts = [i for i, l in enumerate(lines) if l == title]
+if not starts or (prompt and prompt[-1] > starts[-1]):
+    print("ready" if prompt else "absent"); sys.exit()
+options = [l for l in lines[starts[-1] + 1:] if "Yes, set auto mode as my default" in l or "No, keep " in l]
 decline = [i for i, l in enumerate(options) if "No, keep " in l]
 focus = [i for i, l in enumerate(options) if l.startswith("❯")]
 if len(decline) != 1 or len(focus) != 1:
-    print("unreadable")
+    print("unknown")
 elif focus[0] == decline[0]:
     print("on-decline")
 else:
     print("move-down" if decline[0] > focus[0] else "move-up")
 ' "$TITLE"
+}
+
+observe() {
+  SCREEN=$("$ORCA" terminal read --terminal "$H" --screen --limit 40 --json 2>/dev/null)
+  STATE=$(printf '%s' "$SCREEN" | screen_state)
 }
 
 send_raw() {
@@ -71,36 +86,48 @@ send_raw() {
 
 give_up() {
   echo "auto-mode-nudge: $1" >&2
-  read_pane | tail -n 12 >&2
+  printf '%s' "$SCREEN" | python3 -I -c 'import json, sys
+try: t = json.load(sys.stdin)["result"]["terminal"]
+except Exception: print("(no screen read)"); sys.exit()
+print("screen source: %s" % t.get("source"))
+print("\n".join(str(l) for l in (t.get("tail") or [])[-12:]))' >&2
   exit 1
 }
 
-PANE=$(read_pane)
-[ -n "$PANE" ] || { echo "auto-mode-nudge: orca unreachable or returned nothing for terminal read" >&2; exit 2; }
-STATE=$(cursor_state "$PANE")
-for _ in 1 2; do
-  [ "$STATE" = absent ] || break
-  sleep "$PAUSE"
-  STATE=$(cursor_state "$(read_pane)")
+READY=0
+for _ in 1 2 3 4 5 6; do
+  observe
+  case "$STATE" in
+    ready) READY=$((READY + 1)); [ "$READY" -ge 2 ] && break;;
+    absent|unknown) READY=0;;
+    *) break;;
+  esac
+  sleep "$POLL"
 done
-if [ "$STATE" = absent ]; then echo "auto-mode-nudge: not shown"; exit 0; fi
+case "$STATE" in
+  ready|absent) echo "auto-mode-nudge: not shown"; exit 0;;
+  unknown) give_up "no rendered screen showed whether the question is open; not answering";;
+esac
 
 for _ in 1 2 3; do
   case "$STATE" in
     on-decline) break;;
     move-down) send_raw $'\x1b[B' || give_up "could not move the cursor; not answering";;
     move-up) send_raw $'\x1b[A' || give_up "could not move the cursor; not answering";;
-    *) give_up "question shown but its options are unreadable; not answering";;
+    unknown) ;;
+    *) give_up "question closed before 'No, keep' was chosen";;
   esac
   sleep "$PAUSE"
-  STATE=$(cursor_state "$(read_pane)")
+  observe
 done
 [ "$STATE" = on-decline ] || give_up "cursor did not reach the 'No, keep' line ($STATE); Enter not sent"
 
 send_raw $'\r' || give_up "could not send Enter on the 'No, keep' line"
 for _ in 1 2 3; do
   sleep "$PAUSE"
-  STATE=$(cursor_state "$(read_pane)")
-  [ "$STATE" = absent ] && { echo "auto-mode-nudge ✓ claude · chose 'No, keep' on the auto-mode question; permission mode unchanged"; exit 0; }
+  observe
+  case "$STATE" in
+    ready|absent) echo "auto-mode-nudge ✓ claude · chose 'No, keep' on the auto-mode question; permission mode unchanged"; exit 0;;
+  esac
 done
-give_up "question still present after choosing 'No, keep'"
+give_up "no rendered screen showed the question closed after choosing 'No, keep' ($STATE)"

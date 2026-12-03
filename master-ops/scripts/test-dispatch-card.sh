@@ -420,6 +420,7 @@ if [ "$1" = orchestration ] && [ "$2" = task-create ]; then
   exit 0
 fi
 if [ "$1" = orchestration ] && [ "$2" = dispatch ]; then
+  : > "$ORCA_INJECTED"
   printf '{"ok":true,"result":{"dispatch":{"id":"disp-test"}}}\n'
   exit 0
 fi
@@ -433,6 +434,15 @@ if [ "$1" = orchestration ] && [ "$2" = dispatch-show ]; then
 fi
 if [ "$1" = terminal ] && [ "$2" = list ]; then
   printf '{"result":{"terminals":[{"handle":"term_test","worktreeId":"repo:test"}]}}\n'
+  exit 0
+fi
+if [ "$1 $2" = "terminal read" ] && case " $* " in *" --screen "*) true;; *) false;; esac; then
+  if [ "$ORCA_MODE" = auto-mode-question ]; then
+    tail='["  Make auto mode your default permission mode?","  ❯ Yes, set auto mode as my default permission mode","    No, keep bypass permissions"]'
+  else
+    tail='["❯","  ⏵⏵ bypass permissions on (shift+tab to cycle)"]'
+  fi
+  printf '{"ok":true,"result":{"terminal":{"source":"screen","tail":%s}}}\n' "$tail"
   exit 0
 fi
 if [ "$1" = terminal ] && [ "$2" = read ]; then
@@ -467,7 +477,7 @@ EOF
   : > "$work/read-count"
   : > "$work/state/dispatch-ledger.jsonl"
   set +e
-  out=$(ORCA_MODE="$mode" GATE_MODE="$mode" ORCA_READ_COUNT="$work/read-count" \
+  out=$(ORCA_MODE="$mode" GATE_MODE="$mode" ORCA_READ_COUNT="$work/read-count" ORCA_INJECTED="$work/injected" \
     MOGUI_STATE_DIR="$work/state" CARD_LOG="$work/bd.log" \
     DISPATCH_STANDING_RULES="$S/../rules/standing-rules.md" \
     PATH="$work:$T/bin:$PATH" bash "$work/harness/dispatch" \
@@ -477,7 +487,7 @@ EOF
       --terminal term_test 2>&1)
   status=$?
   set -u
-  if [ "$mode" = task-failure ]; then
+  if [ "$mode" = task-failure ] || [ "$mode" = auto-mode-question ]; then
     expected=3
   elif [ "$mode" = gate-failure ]; then
     expected=4
@@ -491,10 +501,20 @@ EOF
   else
     fail "$mode release case: rc=$status out=$out calls=$(tr '\n' ';' < "$work/bd.log")"
   fi
+  if [ "$mode" = auto-mode-question ]; then
+    if [ ! -e "$work/injected" ] && printf '%s\n' "$out" | grep -q "auto-mode question not answered 'No, keep' · spec NOT injected"; then
+      ok "auto-mode question left open: spec not injected"
+    else
+      fail "auto-mode question case injected or did not say why: out=$out"
+    fi
+  elif [ "$mode" != task-failure ] && [ ! -e "$work/injected" ]; then
+    fail "$mode never reached inject; the auto-mode step stopped it: out=$out"
+  fi
 }
 
 production_failure_case task-failure
 production_failure_case gate-failure
 production_failure_case delivery-failure
+production_failure_case auto-mode-question
 
 [ "$F" -eq 0 ] && echo "test-dispatch-card: OK" || { echo "test-dispatch-card: FAILED" >&2; exit 1; }

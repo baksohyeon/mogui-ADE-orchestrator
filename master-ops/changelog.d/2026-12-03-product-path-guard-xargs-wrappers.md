@@ -7,3 +7,6 @@
   writes.
 - Function-body analysis resolves known shell-variable bindings in `GIT_*`
   assignments, including `GIT_DIR`, `GIT_WORK_TREE`, and `GIT_INDEX_FILE`.
+- Braced shell-variable destinations such as `${r}/f` are resolved across
+  bare and wrapped `cp` and `install` commands before write targets are
+  classified.

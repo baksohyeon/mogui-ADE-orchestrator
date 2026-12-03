@@ -29,8 +29,11 @@ product_s="$TMP/Support/product"
 ops="$TMP/workspace/ops"
 workspace="$TMP/workspace"
 outside_source="$TMP/source"
+outside_target="$TMP/outside"
 link="$TMP/workspace/product-link"
 mkdir -p "$product" "$product2" "$product_digit" "$product_legacy" "$product_space" "$product_s" "$ops" "$TMP/home" "$TMP/logs"
+FAIL_CLOSED_ALLOWLIST="$TMP/fail-closed-allowlist.txt"
+printf 'ls\n' >"$FAIL_CLOSED_ALLOWLIST"
 ln -s "$product" "$link"
 product_real=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$product")
 product_space_real=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$product_space")
@@ -67,31 +70,24 @@ print(json.dumps({"tool_input": {"file_path": sys.argv[1]}}))
 PY
 }
 
-run_bash() {
-  local command="$1"
-  local working_directory="${2:-.}"
-  python3 - "$command" "$working_directory" <<'PY' | HOME="$TMP/home" MOGUI_INLINE_EDIT_OVERRIDE=0 MOGUI_PRODUCT_GUARD_FAIL_CLOSED=0 MOGUI_PRODUCT_GUARD_ALLOWLIST=/dev/null MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_INSTANCE_RUNTIME_CONFIG="$TMP/runtime.json" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$HOOK" >/dev/null 2>"$TMP/stderr"
+run_bash_mode() {
+  local hook="$1"
+  local fail_closed="$2"
+  local allowlist="$3"
+  local command="$4"
+  local working_directory="${5:-.}"
+  python3 - "$command" "$working_directory" <<'PY' | HOME="$TMP/home" MOGUI_INLINE_EDIT_OVERRIDE=0 MOGUI_PRODUCT_GUARD_FAIL_CLOSED="$fail_closed" MOGUI_PRODUCT_GUARD_ALLOWLIST="$allowlist" MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_INSTANCE_RUNTIME_CONFIG="$TMP/runtime.json" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$hook" >/dev/null 2>"$TMP/stderr"
 import json, sys
 print(json.dumps({"tool_input": {"command": sys.argv[1], "working_directory": sys.argv[2] if len(sys.argv) > 2 else "."}}))
 PY
+}
+
+run_bash() {
+  run_bash_mode "$HOOK" 0 /dev/null "$@"
 }
 
 run_bash_fail_closed() {
-  local command="$1"
-  local working_directory="${2:-.}"
-  python3 - "$command" "$working_directory" <<'PY' | HOME="$TMP/home" MOGUI_INLINE_EDIT_OVERRIDE=0 MOGUI_PRODUCT_GUARD_FAIL_CLOSED=1 MOGUI_PRODUCT_GUARD_ALLOWLIST=/dev/null MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_INSTANCE_RUNTIME_CONFIG="$TMP/runtime.json" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$HOOK" >/dev/null 2>"$TMP/stderr"
-import json, sys
-print(json.dumps({"tool_input": {"command": sys.argv[1], "working_directory": sys.argv[2] if len(sys.argv) > 2 else "."}}))
-PY
-}
-
-run_bash_fail_closed_allowlisted() {
-  local command="$1"
-  local working_directory="${2:-.}"
-  python3 - "$command" "$working_directory" <<'PY' | HOME="$TMP/home" MOGUI_INLINE_EDIT_OVERRIDE=0 MOGUI_PRODUCT_GUARD_FAIL_CLOSED=1 MOGUI_PRODUCT_GUARD_ALLOWLIST="$TMP/allowlist.txt" MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_INSTANCE_RUNTIME_CONFIG="$TMP/runtime.json" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$HOOK" >/dev/null 2>"$TMP/stderr"
-import json, sys
-print(json.dumps({"tool_input": {"command": sys.argv[1], "working_directory": sys.argv[2] if len(sys.argv) > 2 else "."}}))
-PY
+  run_bash_mode "$HOOK" 1 "$FAIL_CLOSED_ALLOWLIST" "$@"
 }
 
 # Same shape as run_bash, but against a caller-chosen hook binary; needed by
@@ -101,10 +97,7 @@ run_bash_hook() {
   local hook="$1"
   local command="$2"
   local working_directory="${3:-.}"
-  python3 - "$command" "$working_directory" <<'PY' | HOME="$TMP/home" MOGUI_INLINE_EDIT_OVERRIDE=0 MOGUI_PRODUCT_GUARD_FAIL_CLOSED=0 MOGUI_PRODUCT_GUARD_ALLOWLIST=/dev/null MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_INSTANCE_RUNTIME_CONFIG="$TMP/runtime.json" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$hook" >/dev/null 2>"$TMP/stderr"
-import json, sys
-print(json.dumps({"tool_input": {"command": sys.argv[1], "working_directory": sys.argv[2] if len(sys.argv) > 2 else "."}}))
-PY
+  run_bash_mode "$hook" 0 /dev/null "$command" "$working_directory"
 }
 
 # Same shape as run_bash_hook, but fail-closed; needed by the cd-redirection-
@@ -114,19 +107,11 @@ run_bash_hook_strict() {
   local hook="$1"
   local command="$2"
   local working_directory="${3:-.}"
-  python3 - "$command" "$working_directory" <<'PY' | HOME="$TMP/home" MOGUI_INLINE_EDIT_OVERRIDE=0 MOGUI_PRODUCT_GUARD_FAIL_CLOSED=1 MOGUI_PRODUCT_GUARD_ALLOWLIST="$TMP/allowlist.txt" MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_INSTANCE_RUNTIME_CONFIG="$TMP/runtime.json" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$hook" >/dev/null 2>"$TMP/stderr"
-import json, sys
-print(json.dumps({"tool_input": {"command": sys.argv[1], "working_directory": sys.argv[2] if len(sys.argv) > 2 else "."}}))
-PY
+  run_bash_mode "$hook" 1 "$TMP/allowlist.txt" "$command" "$working_directory"
 }
 
 run_bash_strict() {
-  local command="$1"
-  local working_directory="${2:-.}"
-  python3 - "$command" "$working_directory" <<'PY' | HOME="$TMP/home" MOGUI_INLINE_EDIT_OVERRIDE=0 MOGUI_PRODUCT_GUARD_FAIL_CLOSED=1 MOGUI_PRODUCT_GUARD_ALLOWLIST="$TMP/allowlist.txt" MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_INSTANCE_RUNTIME_CONFIG="$TMP/runtime.json" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$HOOK" >/dev/null 2>"$TMP/stderr"
-import json, sys
-print(json.dumps({"tool_input": {"command": sys.argv[1], "working_directory": sys.argv[2] if len(sys.argv) > 2 else "."}}))
-PY
+  run_bash_mode "$HOOK" 1 "$TMP/allowlist.txt" "$@"
 }
 
 run_bash_event_failure() {
@@ -216,9 +201,15 @@ expect_round2_allowed() {
   local label="$1" command="$2"
   expect_allowed "$label-fail-open" run_bash "$command" "$ops"
   expect_verdict pass "$label-fail-open"
-  expect_allowed "$label-fail-closed" run_bash_fail_closed_allowlisted "$command" "$ops"
+  expect_allowed "$label-fail-closed" run_bash_fail_closed "$command" "$ops"
   expect_verdict pass "$label-fail-closed"
 }
+
+# The shared fail-closed runner admits one plain product read. Every
+# fail-closed assertion below therefore exercises the parser's verdict instead
+# of passing solely because the allowlist rejects all product-touching commands.
+expect_allowed fail-closed-product-read-proof run_bash_fail_closed "ls $product" "$ops"
+expect_verdict pass fail-closed-product-read-proof
 
 expect_invariant_blocked() {
   local label="$1" variable_command="$2" literal_command="$3"
@@ -375,7 +366,7 @@ expect_allowed legacy-python3-c-redirection-outside-root run_bash "python3 -c 'p
 expect_verdict pass legacy-python3-c-redirection-outside-root
 expect_allowed legacy-read-only run_bash "ls" "$product"
 expect_verdict pass legacy-read-only
-printf 'ls\nrg\ntimeout\n' >"$TMP/allowlist.txt"
+printf 'ls\nrg\n' >"$TMP/allowlist.txt"
 expect_allowed measured-read-only run_bash_strict "ls" "$product"
 expect_verdict pass measured-read-only
 expect_blocked strict-unmeasured-read-only run_bash_strict "cat" "$product"
@@ -705,8 +696,8 @@ expect_round2_blocked xargs-options-touch "ls $product | xargs -0 touch"
 expect_round2_blocked timeout-xargs-unknown-option "ls $product | timeout --unknown xargs touch"
 expect_round2_blocked sudo-xargs-unknown-option "ls $product | sudo --unknown xargs touch"
 expect_round2_blocked xargs-unknown-option "ls $product | xargs --unknown touch"
-expect_round2_allowed timeout-xargs-read "ls $product | timeout 5 xargs ls"
-expect_round2_allowed sed-xargs-operand-read "cat $product/list | sed -n 1p xargs"
+expect_allowed timeout-xargs-read run_bash "ls $product | timeout 5 xargs ls" "$ops"
+expect_allowed sed-xargs-operand-read run_bash "cat $product/list | sed -n 1p xargs" "$ops"
 
 # Wrapper values are metadata for the outer command. They must not become
 # positional operands of cp, install, or touch, and sudo edit forms write
@@ -727,6 +718,41 @@ expect_allowed timeout-echo-xargs-read run_bash "ls $product | timeout 5 echo xa
 expect_verdict pass timeout-echo-xargs-read
 expect_blocked timeout-echo-xargs-read-fail-closed run_bash_fail_closed "ls $product | timeout 5 echo xargs" "$ops"
 expect_verdict block timeout-echo-xargs-read-fail-closed
+
+# A braced variable followed by an unquoted path suffix is split by shlex into
+# separate tokens. Destination resolution must rejoin that suffix before the
+# shared write-target policy classifies cp or install.
+braced_destination_cases=(
+  "cp $outside_source \${r}/f"
+  "cp $outside_source \"\${r}/f\""
+  "cp $outside_source \"\$r/f\""
+  "cp -t \${r} $outside_source"
+  "cp --target-directory=\${r} $outside_source"
+  "install $outside_source \${r}/f"
+  "install $outside_source \"\${r}/f\""
+  "install $outside_source \"\$r/f\""
+  "install -t \${r} $outside_source"
+  "install --target-directory=\${r} $outside_source"
+)
+braced_destination_wrappers=(
+  'bare|'
+  'timeout|timeout 5 '
+  'nice|nice -n 5 '
+  'sudo|sudo -u x '
+  'env|env A=1 '
+  'chrt|chrt 1 '
+  'stdbuf|stdbuf -oL '
+  'xargs|xargs '
+)
+for wrapper_spec in "${braced_destination_wrappers[@]}"; do
+  IFS='|' read -r wrapper_label wrapper_prefix <<<"$wrapper_spec"
+  for case_index in "${!braced_destination_cases[@]}"; do
+    expect_round2_blocked "braced-destination-${wrapper_label}-${case_index}" \
+      "r=$product; ${wrapper_prefix}${braced_destination_cases[$case_index]}"
+  done
+done
+expect_allowed braced-source-read-legacy run_bash "r=$product; cp \${r}/a $outside_target" "$ops"
+expect_verdict pass braced-source-read-legacy
 
 expect_round2_blocked git-ssh-command-assignment "GIT_SSH_COMMAND='rm -rf $product/ssh-command.txt' git -C $product fetch"
 expect_round2_blocked pager-assignment "PAGER='rm -rf $product/pager.txt' git -C $product log"

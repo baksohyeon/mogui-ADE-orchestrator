@@ -1092,6 +1092,9 @@ def expand_variable_tokens(tokens, variables):
                         cursor += 1
                         break
                     cursor += 1
+                if cursor < len(tokens) and tokens[cursor].startswith(("/", ".", "~")):
+                    pieces.append(tokens[cursor])
+                    cursor += 1
             elif cursor < len(tokens):
                 pieces.append(tokens[cursor])
                 cursor += 1
@@ -1108,6 +1111,9 @@ def expand_variable_tokens(tokens, variables):
                     if tokens[cursor] == "}":
                         cursor += 1
                         break
+                    cursor += 1
+                if cursor < len(tokens) and tokens[cursor].startswith(("/", ".", "~")):
+                    pieces.append(tokens[cursor])
                     cursor += 1
             else:
                 pieces.append(tokens[cursor])
@@ -2749,6 +2755,17 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
     if xargs_pipeline_input and not xargs_command_readonly:
         touches=True
         write_capable=True
+    if (
+        os.environ["FAIL_CLOSED"] == "1"
+        and segment_boundary == "|"
+        and previous_segment_touches
+        and command_class not in allow
+    ):
+        # A downstream command can consume product input without spelling the
+        # product path. Require an explicit measured read-only classification
+        # for that segment so fail-closed mode cannot turn the preceding read
+        # into an unmeasured pipeline.
+        touches=True
     if unknown_path_reference:
         # An unresolved variable is conservative only when it can reach a path
         # operand or write target. Text in an argument value, such as a sed
@@ -2802,6 +2819,9 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
         raise SystemExit
     if any(redirection_is_writing(parts, index) for index in range(1, len(parts))):
         print("DENY\t"+command_class+"\tshell redirection is a write")
+        raise SystemExit
+    if os.environ["FAIL_CLOSED"] == "1" and (not prefix_allowed or not bare_name):
+        print("DENY\t"+command_class+"\tcommand prefix is not admitted")
         raise SystemExit
     if os.environ["FAIL_CLOSED"] == "1" and command_class not in allow:
         print("DENY\t"+command_class+"\tcommand is not in measured read-only allowlist")

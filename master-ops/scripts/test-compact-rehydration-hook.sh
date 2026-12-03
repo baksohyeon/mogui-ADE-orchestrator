@@ -183,7 +183,10 @@ for line in text.splitlines():
         break
 PY
 )"
-  if [ -z "$recall_command" ]; then
+  extractor_status=$?
+  if [ "$extractor_status" -ne 0 ]; then
+    fail "printed recall command extractor rejected malformed probe output"
+  elif [ -z "$recall_command" ]; then
     echo "SKIP: instance-owned compaction probe does not emit a runnable recall command"
   elif (cd "$T" && bash -c "$recall_command") >/dev/null 2>&1 \
     && python3 - "$COMMAND_LOG" <<'PY'

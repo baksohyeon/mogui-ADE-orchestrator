@@ -10,9 +10,12 @@ from pathlib import Path
 
 import pytest
 
+from windows_exec_surface import skip_windows_exec_surface
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "next-version"
+pytestmark = skip_windows_exec_surface
 
 
 def _git(*args: str, cwd: Path, check: bool = True) -> subprocess.CompletedProcess[str]:

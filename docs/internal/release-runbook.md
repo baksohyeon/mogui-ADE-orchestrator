@@ -2,9 +2,11 @@
 
 This runbook describes one orchestrator release cut under `MAJOR.MINOR.PATCH`.
 MAJOR and MINOR are owner-managed milestones; automation must never bump them.
-The patch number is the previous release's patch number plus one. When no
-strict `vMAJOR.MINOR.PATCH` tag exists for the owner-managed MAJOR.MINOR, the
-first patch is `.0`.
+The patch number is one greater than the highest strict `vMAJOR.MINOR.PATCH`
+tag for the owner-managed MAJOR.MINOR. The patch must match zero or a non-zero
+digit followed by no more than eight digits; tags for another MAJOR.MINOR or
+tags that do not match that pattern are ignored. With no matching tag, the
+patch starts at 0.
 
 ## 1) Sync and derive the patch number
 

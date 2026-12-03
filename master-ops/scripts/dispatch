@@ -3726,8 +3726,9 @@ esac
 case "$DELIVERY_CLASS" in
   hook-trust)
     if [ "$RUNTIME" = claude ]; then
-      echo "✗ delivery FAILED · claude's folder-trust dialog is still present; the spec was NOT consumed"
-      echo "  scripts/claude-worker-pretrust should have cleared this before launch; check its Summary line."
+      echo "✗ delivery FAILED · claude's folder-trust dialog or auto-mode question is still present; the spec was NOT consumed"
+      echo "  Folder trust: scripts/claude-worker-pretrust should have cleared it before launch; check its Summary line."
+      echo "  Auto-mode question: a pane reused with --terminal keeps the settings its claude started with; dispatch to a new pane."
     else
       echo "✗ delivery FAILED · hook/trust gate is still present; the spec was NOT consumed"
       echo "  Dismiss or pre-trust the gate before dispatching another task."

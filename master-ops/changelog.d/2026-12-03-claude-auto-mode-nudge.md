@@ -9,5 +9,5 @@
   `--dangerously-skip-permissions` already gives the worker, and no claude config or state file is
   written. A pane reused with `--terminal` keeps the settings it was started with, so a claude
   started by hand there can still have the question open; dispatch to a new pane in that case.
-  If the question opens anyway, its title line classifies the pane as hook-trust, so dispatch
-  reports the gate instead of a delivered spec.
+  If the question is still on screen when dispatch reads the pane after the inject, its title
+  line classifies the pane as hook-trust and the failure message names the question.

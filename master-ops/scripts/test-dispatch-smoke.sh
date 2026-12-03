@@ -124,7 +124,7 @@ verdict_test() (
 → task_abc123 → term_def456-0000-0000-0000-000000000000 (신규)
 ⚡ register ✓ ctx_111222 · probe: job=원장대조 model=scoped-to-worktree
 delivery pre=prepared-prompt post=hook-trust class=hook-trust
-✗ delivery FAILED · claude's folder-trust dialog is still present; the spec was NOT consumed
+✗ delivery FAILED · claude's folder-trust dialog or auto-mode question is still present; the spec was NOT consumed
 " "layer=delivery step=hook-trust" || return 1
   echo "ok   : normal_case_verdict · delivery class=hook-trust (exit 5) reports layer=delivery step=hook-trust"
 

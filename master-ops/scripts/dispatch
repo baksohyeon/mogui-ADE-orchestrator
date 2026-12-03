@@ -1568,7 +1568,7 @@ choose_default_runtime() {
 #   '  ⏵⏵ auto mode on (shift+tab to cycle) · PR #190'
 # so the unicode marker below matches that placeholder shape too, with either
 # a no-break space or regular spaces between the arrow and `Try "..."`.
-HOOK_TRUST_MARKERS='^[[:space:]]*(Resume session.*|New worktree.*|Coming from Claude Code.*|Changelog.*|Select a model.*|Welcome to Claude.*|Do you trust the files.*|Sign in.*|press enter to continue.*|/login.*|Antigravity CLI requires permission.*|I trust this folder.*|trust this workspace.*|workspace trust.*|permission to access.*|Quick safety check.*|pre-approves .* tool permissions.*|Hooks need review.*)[[:space:][:punct:]]*$'
+HOOK_TRUST_MARKERS='^[[:space:]]*(Resume session.*|New worktree.*|Coming from Claude Code.*|Changelog.*|Select a model.*|Welcome to Claude.*|Do you trust the files.*|Sign in.*|press enter to continue.*|/login.*|Antigravity CLI requires permission.*|I trust this folder.*|trust this workspace.*|workspace trust.*|permission to access.*|Quick safety check.*|pre-approves .* tool permissions.*|Hooks need review.*|Make auto mode your default.*)[[:space:][:punct:]]*$'
 LIMIT_MARKERS='^[[:space:]]*(rate limit|rate-limit|too many requests|quota exceeded|out of credits|credits are exhausted|usage limit reached|you.?ve hit your limit|you have reached your limit|try again after)[[:space:][:punct:]]*.*$'
 WORKING_MARKERS='(\([^()]*esc to interrupt\)|^esc:cancel)'
 PREPARED_PROMPT_MARKERS='^[[:space:]]*(claude|codex|grok|gemini)[[:space:]]*>[[:space:]]*$'
@@ -2092,10 +2092,8 @@ runtime_command() {
 # the question swallows an injected spec (measured 2026-12-02), when the user
 # settings set a permissions.defaultMode other than auto and no project, local,
 # flag or policy settings source sets one; bypassPermissions is the mode
-# --dangerously-skip-permissions already gives the worker. No cleanup path
-# removes the file today
-# (worker-reap lives in src/, outside this change); it is left in place. A
-# reused pane (--terminal) cannot take it; see step 3.
+# --dangerously-skip-permissions already gives the worker. A reused pane
+# (--terminal) keeps the settings its claude started with; see step 3.
 # $1 task id, $2 absolute worktree path. Prints the file path.
 write_worker_settings() {
   local task="$1" root="$2" dir file hook="$SCRIPTS_DIR/hooks/product-path-guard.sh"

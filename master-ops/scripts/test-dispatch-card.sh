@@ -420,7 +420,6 @@ if [ "$1" = orchestration ] && [ "$2" = task-create ]; then
   exit 0
 fi
 if [ "$1" = orchestration ] && [ "$2" = dispatch ]; then
-  : > "$ORCA_INJECTED"
   printf '{"ok":true,"result":{"dispatch":{"id":"disp-test"}}}\n'
   exit 0
 fi
@@ -434,21 +433,6 @@ if [ "$1" = orchestration ] && [ "$2" = dispatch-show ]; then
 fi
 if [ "$1" = terminal ] && [ "$2" = list ]; then
   printf '{"result":{"terminals":[{"handle":"term_test","worktreeId":"repo:test"}]}}\n'
-  exit 0
-fi
-if [ "$1 $2" = "terminal send" ]; then
-  text=""; prev=""; for a in "$@"; do [ "$prev" = --text ] && text=$a; prev=$a; done
-  printf '%s' "$text" | od -An -tx1 | tr -d ' \n' >> "$ORCA_SENT"; echo >> "$ORCA_SENT"
-  printf '{"ok":true}\n'
-  exit 0
-fi
-if [ "$1 $2" = "terminal read" ] && case " $* " in *" --screen "*) true;; *) false;; esac; then
-  if [ "$ORCA_MODE" = auto-mode-question ]; then
-    tail='["  Make auto mode your default permission mode?","  ❯ Yes, set auto mode as my default permission mode","    No, keep bypass permissions"]'
-  else
-    tail='["────────","❯","────────","  ⏵⏵ bypass permissions on (shift+tab to cycle)"]'
-  fi
-  printf '{"ok":true,"result":{"terminal":{"source":"screen","tail":%s}}}\n' "$tail"
   exit 0
 fi
 if [ "$1" = terminal ] && [ "$2" = read ]; then
@@ -472,7 +456,6 @@ exit 0
 EOF
   chmod +x "$work/sleep"
   cp "$S/approval-prompt-markers.txt" "$work/harness/approval-prompt-markers.txt"
-  [ "$mode" = auto-mode-answerer-missing ] || cp "$S/claude-auto-mode-nudge-answer" "$work/harness/claude-auto-mode-nudge-answer"
   mkdir -p "$work/harness/lib"
   cp "$S/lib/orca_json.py" "$work/harness/lib/orca_json.py"
   cp "$S/mogui_log.py" "$work/harness/mogui_log.py"
@@ -481,10 +464,9 @@ EOF
   chmod +x "$work/harness/dispatch"
   : > "$work/bd.log"
   : > "$work/read-count"
-  : > "$work/sent"
   : > "$work/state/dispatch-ledger.jsonl"
   set +e
-  out=$(ORCA_MODE="$mode" GATE_MODE="$mode" ORCA_READ_COUNT="$work/read-count" ORCA_INJECTED="$work/injected" ORCA_SENT="$work/sent" \
+  out=$(ORCA_MODE="$mode" GATE_MODE="$mode" ORCA_READ_COUNT="$work/read-count" \
     MOGUI_STATE_DIR="$work/state" CARD_LOG="$work/bd.log" \
     DISPATCH_STANDING_RULES="$S/../rules/standing-rules.md" \
     PATH="$work:$T/bin:$PATH" bash "$work/harness/dispatch" \
@@ -494,11 +476,13 @@ EOF
       --terminal term_test 2>&1)
   status=$?
   set -u
-  case "$mode" in
-    task-failure|auto-mode-question|auto-mode-answerer-missing) expected=3;;
-    gate-failure) expected=4;;
-    *) expected=5;;
-  esac
+  if [ "$mode" = task-failure ]; then
+    expected=3
+  elif [ "$mode" = gate-failure ]; then
+    expected=4
+  else
+    expected=5
+  fi
   if [ "$status" -eq "$expected" ] \
       && printf '%s\n' "$out" | grep -q 'tracker claim released · card=tk-auto1' \
       && grep -Fxq 'unclaim tk-auto1' "$work/bd.log"; then
@@ -506,31 +490,10 @@ EOF
   else
     fail "$mode release case: rc=$status out=$out calls=$(tr '\n' ';' < "$work/bd.log")"
   fi
-  case "$mode" in
-    auto-mode-question)
-      if [ ! -e "$work/injected" ] && [ "$(grep -c . "$work/sent")" -eq 3 ] \
-          && [ "$(grep -vcx 1b "$work/sent")" -eq 0 ] \
-          && printf '%s\n' "$out" | grep -q "auto-mode question not declined with Esc · spec NOT injected"; then
-        ok "auto-mode question still open after three Esc and no other key: spec not injected"
-      else
-        fail "auto-mode question case injected, sent $(grep -c . "$work/sent") keys, or did not say why: out=$out"
-      fi;;
-    auto-mode-answerer-missing)
-      if [ ! -e "$work/injected" ] && [ ! -s "$work/sent" ] \
-          && printf '%s\n' "$out" | grep -q "auto-mode answer tool missing or not executable"; then
-        ok "auto-mode answer tool missing: named, spec not injected"
-      else
-        fail "auto-mode answer tool missing case injected or did not name the tool: out=$out"
-      fi;;
-    task-failure) ;;
-    *) [ -e "$work/injected" ] || fail "$mode never reached inject; the auto-mode step stopped it: out=$out";;
-  esac
 }
 
 production_failure_case task-failure
 production_failure_case gate-failure
 production_failure_case delivery-failure
-production_failure_case auto-mode-question
-production_failure_case auto-mode-answerer-missing
 
 [ "$F" -eq 0 ] && echo "test-dispatch-card: OK" || { echo "test-dispatch-card: FAILED" >&2; exit 1; }

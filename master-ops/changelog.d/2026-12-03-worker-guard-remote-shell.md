@@ -7,8 +7,10 @@
   `localhost`, a loopback address, or this machine's name, and a `-F` file whose `~` the shell expands. Every
   word, the `ssh` remote command's too, must be one the shell leaves unchanged
   outside quotes, so zsh `=cmd`, `=(...)`, and glob qualifiers do not fit. An
-  `scp` download into a directory also checks the name each file gets there,
-  `scp -r` into an existing directory is denied, and `rsync -K` does not fit.
+  `scp` copy into a directory also checks the name each source, remote or
+  local, gets there, `scp -r` into an existing directory is denied, and
+  `rsync -K`, `scp -T`, a quoted `>`, a spaced file descriptor number, and a
+  carriage return do not fit.
   Commands outside the grammar get the earlier check unchanged.
   Known limits: an `~/.ssh` config can set `ProxyCommand` or `LocalCommand`, and a
   host name that resolves to this machine only through DNS, a name the system

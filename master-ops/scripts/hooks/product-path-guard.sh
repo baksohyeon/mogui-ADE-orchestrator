@@ -1902,9 +1902,9 @@ REMOTE_SHELL_PLAIN_WORD_RE=re.compile(r"(?:~/)?[A-Za-z0-9_.@:=/-]+\Z")
 REMOTE_SHELL_PATTERN_VALUE_RE=re.compile(r"\S*\Z")
 REMOTE_SHELL_EXPANSION_RE=re.compile(r"[$`]|MOGUISUBSTITUTION")
 REMOTE_SHELL_UNQUOTED_RE=re.compile(r"[A-Za-z0-9_.@:/,+%~=-]*\Z")
-REMOTE_SHELL_DOWNLOAD_NAME_RE=re.compile(r"(?!\.\.?\Z)[A-Za-z0-9_.@:=,+%-]+\Z")
+REMOTE_SHELL_ENTRY_NAME_RE=re.compile(r"(?!\.\.?\Z)[A-Za-z0-9_.@:=,+%-]+\Z")
 QUOTED_CHAR="_"
-REMOTE_SHELL_BOOLEAN_FLAGS={"ssh": "46aCfKkNnqsTtvxy", "scp": "346BCOpqRrTv", "rsync": "0468aAbcCdDEgHhIiklLmnoOpPqrRStuvWxXyz"}
+REMOTE_SHELL_BOOLEAN_FLAGS={"ssh": "46aCfKkNnqsTtvxy", "scp": "346BCOpqRrv", "rsync": "0468aAbcCdDEgHhIiklLmnoOpPqrRStuvWxXyz"}
 REMOTE_SHELL_VALUE_FLAGS={"ssh": "iFplJo", "scp": "iFPlJo", "rsync": "e"}
 SSH_PLAIN_OPTION_KEYS={"batchmode", "compression", "connecttimeout", "connectionattempts", "identitiesonly", "loglevel", "port", "requesttty", "serveralivecountmax", "serveraliveinterval", "stricthostkeychecking", "tcpkeepalive", "user"}
 SSH_CONFIG_DIR="/.ssh/"
@@ -1914,7 +1914,7 @@ RSYNC_PLAIN_LONG_OPTIONS={"--bwlimit", "--timeout"}
 REMOTE_SHELL_PRECEDING_COMMANDS={"cat", "cd", "echo", "ls", "mkdir", "pwd", "true"}
 RESOLVER_LOOPBACK_NAMES={"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"}
 HOME_TILDE="MOGUIHOMETILDE"
-RemoteShellWrites=collections.namedtuple("RemoteShellWrites", "paths destination download_names recursive")
+RemoteShellWrites=collections.namedtuple("RemoteShellWrites", "paths destination entry_names recursive")
 def is_loopback_address(address):
     try:
         packed=socket.inet_aton(address)
@@ -1999,7 +1999,7 @@ def lex_whole_words(text):
     lexer.commenters=""
     return list(lexer)
 def whole_words_by_segment(text, token_segments):
-    if HOME_TILDE in text:
+    if HOME_TILDE in text or "\r" in text:
         return {}
     marked=mark_home_tildes(text)
     try:
@@ -2026,7 +2026,7 @@ def whole_words_by_segment(text, token_segments):
         segment[4]: [word for word, _ in pairs]
         for segment, pairs in zip(token_segments, word_segments)
         if "".join(segment[0]) == "".join(word for word, _ in pairs).replace(HOME_TILDE, "~")
-        and all(shell_leaves_word_alone(word, shape) for word, shape in pairs)
+        and all(shell_leaves_word_alone(word, shape) and is_redirection_word(word) == is_redirection_word(shape) for word, shape in pairs)
     }
 def remote_shell_segment_words(text, token_segments):
     words_by_start=whole_words_by_segment(text, token_segments)
@@ -2108,7 +2108,7 @@ def take_rsync_long_option(words, index):
     else:
         plain_word(value)
     return index + 1
-REDIRECTION_FD_RE=re.compile("(?:" + CD_FD_SENTINEL_OPEN + r")?\d+(?:" + CD_FD_SENTINEL_CLOSE + r")?\Z")
+REDIRECTION_FD_RE=re.compile(CD_FD_SENTINEL_OPEN + r"\d+" + CD_FD_SENTINEL_CLOSE + r"\Z")
 def starts_redirection(words, index):
     if is_redirection_word(words[index]):
         return True
@@ -2141,9 +2141,9 @@ def remote_path_of(word):
     if "/" in plain_word(host) or is_this_machine(host) or remote_path.startswith(":") or word.lower().startswith("rsync://") or not REMOTE_SHELL_PATTERN_VALUE_RE.match(remote_path):
         raise RemoteShellMismatch
     return remote_path
-def download_name(remote_path):
-    name=remote_path.rstrip("/").rpartition("/")[2]
-    if not REMOTE_SHELL_DOWNLOAD_NAME_RE.match(name):
+def entry_name(source_path):
+    name=source_path.rstrip("/").rpartition("/")[2]
+    if not REMOTE_SHELL_ENTRY_NAME_RE.match(name):
         raise RemoteShellMismatch
     return name
 def remote_shell_writes(words, name):
@@ -2153,6 +2153,7 @@ def remote_shell_writes(words, name):
         local=[]
         remote_paths=[]
         operands=[]
+        source_paths=[]
         redirections=[]
         index=1
         options_done=False
@@ -2197,14 +2198,15 @@ def remote_shell_writes(words, name):
                     local.append(word)
                 else:
                     remote_paths.append(remote_path)
+                source_paths.append(word if remote_path is None else remote_path)
             index += 1
         if not operands or (name == "rsync" and remote_paths and not transport_given):
             raise RemoteShellMismatch
         destination=operands[-1]
-        download_names=[]
-        if name == "scp" and remote_paths and local and local[-1] == destination:
-            download_names=[download_name(remote_path) for remote_path in remote_paths]
-        return RemoteShellWrites(local + redirections, destination, download_names, recursive)
+        entry_names=[]
+        if name == "scp" and local and local[-1] == destination:
+            entry_names=[entry_name(source_path) for source_path in source_paths[:-1]]
+        return RemoteShellWrites(local + redirections, destination, entry_names, recursive)
     except RemoteShellMismatch:
         return None
 heredoc_stripped_command, heredoc_forced_deny_name=strip_heredocs(command)
@@ -2670,12 +2672,12 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
     if remote_shell_targets:
         for word in remote_shell_targets.paths:
             target_hits.append(resolve(current_cwd, word.replace(HOME_TILDE, "~")))
-        download_directory=remote_shell_targets.download_names and resolve(current_cwd, remote_shell_targets.destination.replace(HOME_TILDE, "~"))
-        if download_directory and os.path.isdir(download_directory):
-            for download_name in remote_shell_targets.download_names:
-                download_path=os.path.realpath(os.path.join(download_directory, download_name))
-                target_hits.append(download_path)
-                if remote_shell_targets.recursive and os.path.isdir(download_path) and not under(download_path):
+        destination_directory=remote_shell_targets.entry_names and resolve(current_cwd, remote_shell_targets.destination.replace(HOME_TILDE, "~"))
+        if destination_directory and os.path.isdir(destination_directory):
+            for entry_name in remote_shell_targets.entry_names:
+                entry_path=os.path.realpath(os.path.join(destination_directory, entry_name))
+                target_hits.append(entry_path)
+                if remote_shell_targets.recursive and os.path.isdir(entry_path) and not under(entry_path):
                     print("DENY\t" + command_class + "\tscp -r into an existing directory follows the links inside it")
                     raise SystemExit
     git_dir_touches=bool(git_dir and under(git_dir))

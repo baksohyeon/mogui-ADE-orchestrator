@@ -1991,6 +1991,15 @@ expect_blocked "worker mode: scp -r into an existing directory" run_worker bash 
 expect_allowed "worker mode: scp -r into a new directory" run_worker bash "scp -r $ssh_host:/srv/app/ ."
 expect_blocked "worker mode: rsync -K keeps a link to a directory outside the root" run_worker bash "rsync -aK -e ssh $ssh_host:/srv/ ./"
 expect_allowed "worker mode: rsync replaces links on the receiving side" run_worker bash "rsync -a -e ssh $ssh_host:/srv/ ./"
+mkdir -p "$worker_root/into/2"
+ln -s "$ops/a" "$worker_root/into/a"
+ln -s "$ops" "$worker_root/into/2/2"
+expect_blocked "worker mode: scp copies a local source onto a link in the destination" run_worker bash "scp a $ssh_host:/srv/zz into"
+expect_blocked "worker mode: scp with a quoted > the shell passes as an operand" run_worker bash "scp $ssh_host:/srv/a into/2 '>' into"
+expect_blocked "worker mode: scp with an escaped > the shell passes as an operand" run_worker bash "scp $ssh_host:/srv/a into/2 \\> into"
+expect_blocked "worker mode: scp with a spaced digit the shell passes as an operand" run_worker bash "scp $ssh_host:/srv/a ./dump.sql 2 > log" "$worker_root/into/2"
+expect_blocked "worker mode: scp with a carriage return inside a local operand" run_worker bash "scp $ssh_host:$remote_dump into/q"$'\r'"$ssh_host:$ops/y"
+expect_blocked "worker mode: scp -T accepts any name the server sends" run_worker bash "scp -T $ssh_host:/srv/a into"
 for loopback_name in localhost.localdomain ip6-localhost ip6-loopback; do
   expect_blocked "worker mode: ssh to the resolver loopback name $loopback_name" run_worker bash "ssh $loopback_name cp ./a $ops/x"
 done

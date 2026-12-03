@@ -202,12 +202,16 @@ The grammar:
   `!`, and bash's `name=~/x` do not fit, in the `ssh` remote command too;
   quoted, they go to the server as written. No word, quoted or not, holds
   `$`, a backtick, or a command substitution, and no unquoted word is
-  punctuation alone (`|&`) unless it is a redirection.
+  punctuation alone (`|&`) unless it is a redirection. A quoted or escaped
+  `>` or `<` is not a redirection, so it does not fit, and the command holds
+  no carriage return, which Python's word splitting treats as a space and
+  the shell keeps inside a word.
 - Local words: outside the `ssh` remote command, an option value or a local
   operand holds only letters, digits, and `_ . @ : = / -`, with an optional
   leading `~/`; quotes inside a word and spaces inside a word do not fit.
 - Options: `ssh` takes the flags `46aCfKkNnqsTtvxy` and the values `-i`,
-  `-F`, `-p`, `-l`, `-J`. `scp` takes `346BCOpqRrTv` and `-i`, `-F`, `-P`,
+  `-F`, `-p`, `-l`, `-J`. `scp` takes `346BCOpqRrv` (not `-T`, which accepts any name the server
+  sends) and `-i`, `-F`, `-P`,
   `-l`, `-J`, and no option after its first operand. `-o` takes only
   `Key=Value` for `BatchMode`, `Compression`, `ConnectTimeout`,
   `ConnectionAttempts`, `IdentitiesOnly`, `LogLevel`, `Port`, `RequestTTY`,
@@ -242,14 +246,16 @@ The grammar:
   checked.
 - Redirections: after the first redirection, the rest is redirections whose
   targets are local paths, except fd duplications such as `2>&1` and `>&-`.
+  A number is a file descriptor only when it touches the operator (`2>`);
+  `2 >` passes `2` as an operand.
 
 In a segment that fits, the local operands and the redirection targets are
 the write targets, each resolved as one path against the working directory;
 `/dev/null` and the other writable devices stay exempt. When `scp`
-downloads into an existing directory, the name each remote source gets there
-(the last part of its remote path) is a write target too, so a link of that
-name in the root that points outside is denied; a remote path whose last part
-is not a plain name (empty, `.`, `..`, a glob, `~`) does not fit. `scp -r`
+copies into an existing local directory, the name each source gets there
+(the last part of its path, remote or local) is a write target too, so a link
+of that name in the root that points outside is denied; a source whose last
+part is not a plain name (empty, `.`, `..`, a glob, `~`) does not fit. `scp -r`
 into a directory where that name already is a directory is denied, because
 scp writes through the links inside it. `rsync` without `-K` replaces a link
 in the root instead of writing through it. The `-i` and `-F`

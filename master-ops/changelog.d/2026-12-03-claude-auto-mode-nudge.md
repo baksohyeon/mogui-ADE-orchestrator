@@ -6,7 +6,8 @@
 - The answerer judges only from the rendered screen (`orca terminal read --screen`). A blank
   screen, `screen-unavailable`, or a title drawn without readable options is re-read and never
   counted as "question absent"; if no readable screen settles it, dispatch exits 3 without
-  injecting. Two reads in a row showing claude's input prompt end the wait, so the step takes
-  about 1 s on a pane without the question.
+  injecting. Two reads in a row showing claude's input prompt end the wait: measured about 1.1 s
+  on a claude pane showing that prompt, and about 4.6 s on a readable screen showing neither the
+  question nor the prompt, which waits all six reads.
 - The question and its "No, keep" option now classify as `hook-trust`, so a copy that appears
   after inject is reported as an unconsumed spec.

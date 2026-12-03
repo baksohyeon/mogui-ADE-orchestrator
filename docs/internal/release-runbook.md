@@ -65,8 +65,8 @@ was #196), so the fold and the roll below are committed on the release branch
 and merged before anything is tagged.
 
 - Ensure `CHANGELOG.md` has the release notes for `v${version}`.
-- Run `orca --version` and record the result in the release notes as
-  `Verified with Orca <version>`.
+- Run `orca --version` and write `Verified with Orca <version>` into the
+  release notes at this step, before the release pull request merges.
 - Verify links and release date text.
 - Roll the root changelog's `## [Unreleased]` section into `## [${version}]`:
   `./scripts/changelog-release --roll-root CHANGELOG.md --version "${version}"`.
@@ -82,12 +82,28 @@ The maintainer agent cuts patch releases after the release pull request merges,
 unless a known regression is present on `main`. MAJOR.MINOR changes still need
 the owner's approval.
 
-After the release pull request merges, create the tag from `main`:
+After the release pull request merges, sync `main` and derive the version
+again. This prevents a shell restart or another release pull request from
+reusing a stale value:
 
 ```console
-[ -n "${version:-}" ] || exit 1
-git tag "v${version}"
-git push origin "v${version}"
+set -e
+git fetch origin main --tags
+version="$(./scripts/next-version)"
+printf '%s\n' "$version"
+git tag "v${version}" origin/main
+git push origin "refs/tags/v${version}"
+```
+
+If the tag push is rejected because the tag already exists, run the sync block
+again to re-derive the version and stop the cut for review. Never reuse the old
+number.
+
+Confirm that the tag identifies a commit already on `origin/main` before
+creating the Release:
+
+```console
+git merge-base --is-ancestor "v${version}" origin/main
 ```
 
 Create the Release from the pushed tag:
@@ -125,5 +141,5 @@ awk -v ver="0.5.265" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exi
 gh release create "v0.5.265" --title "v0.5.265" --notes-file "${TMPDIR:-/tmp}/release-notes-v0.5.265.md" --verify-tag --generate-notes --notes-start-tag "v0.5.258"
 ```
 
-The maintainer agent records the release notes, including the verified Orca
-version, with the Release.
+The `Verified with Orca <version>` line is written in step 4 before the release
+pull request merges; step 5 re-derives and tags the merged `origin/main` commit.

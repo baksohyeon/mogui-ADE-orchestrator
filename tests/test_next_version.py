@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import shlex
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -25,7 +28,14 @@ def _git(*args: str, cwd: Path, check: bool = True) -> subprocess.CompletedProce
     return result
 
 
-def _repository_with_origin(tmp_path: Path, *, shallow: bool = False) -> Path:
+def _repository_with_origin(
+    tmp_path: Path,
+    *,
+    tags: list[str] | None = None,
+    annotated_tags: list[str] | None = None,
+    non_main_tags: list[str] | None = None,
+    shallow: bool = False,
+) -> Path:
     origin = tmp_path / "origin.git"
     _git("init", "--bare", "--initial-branch=main", str(origin), cwd=tmp_path)
 
@@ -37,36 +47,46 @@ def _repository_with_origin(tmp_path: Path, *, shallow: bool = False) -> Path:
     _git("add", "README", cwd=seed)
     _git("commit", "-m", "seed", cwd=seed)
     _git("remote", "add", "origin", str(origin), cwd=seed)
+
+    for tag in tags or []:
+        _git("tag", tag, cwd=seed)
+    for tag in annotated_tags or []:
+        _git("tag", "--annotate", tag, "--message", f"release {tag}", cwd=seed)
+    if non_main_tags:
+        _git("switch", "--create", "side", cwd=seed)
+        (seed / "side").write_text("side\n", encoding="utf-8")
+        _git("add", "side", cwd=seed)
+        _git("commit", "--message", "side commit", cwd=seed)
+        for tag in non_main_tags:
+            _git("tag", tag, cwd=seed)
+        _git("switch", "main", cwd=seed)
+
     _git("push", "origin", "main", cwd=seed)
+    _git("push", "origin", "--tags", cwd=seed)
 
     clone = tmp_path / "clone"
     clone_source = f"file://{origin}" if shallow else str(origin)
     clone_args = ["clone"]
-    if not shallow:
-        clone_args.append("--no-tags")
-    else:
+    if shallow:
         clone_args.extend(["--depth", "1"])
     clone_args.extend([clone_source, str(clone)])
     _git(*clone_args, cwd=tmp_path)
     return clone
 
 
-def _add_tags(tmp_path: Path, tags: list[str]) -> Path:
-    repo = _repository_with_origin(tmp_path)
-    seed = tmp_path / "seed"
-    for tag in tags:
-        _git("tag", tag, cwd=seed)
-        _git("push", "origin", f"refs/tags/{tag}", cwd=seed)
-    return repo
-
-
-def _run(repo: Path) -> subprocess.CompletedProcess[str]:
+def _run(
+    repo: Path, *, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    run_env = os.environ.copy()
+    if env:
+        run_env.update(env)
     return subprocess.run(
         [str(SCRIPT)],
         cwd=repo,
         capture_output=True,
         text=True,
         check=False,
+        env=run_env,
     )
 
 
@@ -77,29 +97,100 @@ def test_no_matching_tags_starts_at_zero(tmp_path: Path) -> None:
 
 
 def test_one_matching_tag_increments_patch(tmp_path: Path) -> None:
-    result = _run(_add_tags(tmp_path, ["v0.5.353"]))
+    result = _run(_repository_with_origin(tmp_path, tags=["v0.5.353"]))
     assert result.returncode == 0, result.stderr
     assert result.stdout == "0.5.354\n"
 
 
 def test_matching_tags_are_compared_numerically(tmp_path: Path) -> None:
-    result = _run(_add_tags(tmp_path, ["v0.5.99", "v0.5.353"]))
+    result = _run(
+        _repository_with_origin(tmp_path, tags=["v0.5.99", "v0.5.353"])
+    )
     assert result.returncode == 0, result.stderr
     assert result.stdout == "0.5.354\n"
 
 
 def test_other_major_minor_is_ignored(tmp_path: Path) -> None:
-    result = _run(_add_tags(tmp_path, ["v0.4.999", "v1.5.999"]))
+    result = _run(
+        _repository_with_origin(tmp_path, tags=["v0.4.999", "v1.5.999"])
+    )
     assert result.returncode == 0, result.stderr
     assert result.stdout == "0.5.0\n"
 
 
 def test_malformed_tag_is_ignored(tmp_path: Path) -> None:
     result = _run(
-        _add_tags(tmp_path, ["v0.5.900-suffix", "v0.5.invalid", "0.5.999"])
+        _repository_with_origin(
+            tmp_path, tags=["v0.5.900-suffix", "v0.5.invalid", "0.5.999"]
+        )
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout == "0.5.0\n"
+
+
+def test_extra_patch_component_is_ignored(tmp_path: Path) -> None:
+    result = _run(_repository_with_origin(tmp_path, tags=["v0.5.353.1"]))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "0.5.0\n"
+
+
+def test_leading_zero_patch_is_ignored(tmp_path: Path) -> None:
+    result = _run(_repository_with_origin(tmp_path, tags=["v0.5.007"]))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "0.5.0\n"
+
+
+def test_annotated_tag_is_counted(tmp_path: Path) -> None:
+    result = _run(_repository_with_origin(tmp_path, annotated_tags=["v0.5.353"]))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "0.5.354\n"
+
+
+def test_tag_on_non_main_commit_is_counted(tmp_path: Path) -> None:
+    result = _run(_repository_with_origin(tmp_path, non_main_tags=["v0.5.353"]))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "0.5.354\n"
+
+
+def test_overlong_patch_is_ignored(tmp_path: Path) -> None:
+    result = _run(
+        _repository_with_origin(tmp_path, tags=["v0.5.99999999999999999999"])
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "0.5.0\n"
+
+
+def test_unreachable_origin_does_not_trigger_a_fetch(tmp_path: Path) -> None:
+    repo = _repository_with_origin(tmp_path, tags=["v0.5.353"])
+    _git(
+        "remote",
+        "set-url",
+        "origin",
+        "ssh://127.0.0.1:9/unreachable",
+        cwd=repo,
+    )
+
+    marker = tmp_path / "fetch-called"
+    git_wrapper_dir = tmp_path / "bin"
+    git_wrapper_dir.mkdir()
+    real_git = shutil.which("git")
+    assert real_git is not None
+    wrapper = git_wrapper_dir / "git"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        f"if [ \"$1\" = fetch ]; then touch {shlex.quote(str(marker))}; exit 99; fi\n"
+        f"exec {shlex.quote(real_git)} \"$@\"\n",
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+
+    result = _run(
+        repo,
+        env={"PATH": f"{git_wrapper_dir}{os.pathsep}{os.environ['PATH']}"},
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "0.5.354\n"
+    assert not marker.exists()
 
 
 def test_missing_origin_main_keeps_exit_two(tmp_path: Path) -> None:

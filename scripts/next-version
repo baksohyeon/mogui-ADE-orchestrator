@@ -9,10 +9,13 @@ usage() {
 Usage: scripts/next-version [--help]
 
 Prints the release version that would be cut right now.
+Reads local tags only. Fetch current refs and tags before running it with:
+git fetch origin main --tags
 The patch number is one greater than the highest strict vMAJOR.MINOR.PATCH
-tag for the owner-managed MAJOR.MINOR. Tags for another MAJOR.MINOR and tags
-that do not match that pattern are ignored. With no matching tag, the patch
-starts at 0.
+tag for the owner-managed MAJOR.MINOR. The patch must match
+zero or a non-zero digit followed by no more than eight digits; tags for
+another MAJOR.MINOR or tags that do not match that pattern are ignored. With
+no matching tag, the patch starts at 0.
 EOF
 }
 
@@ -26,8 +29,6 @@ if [[ "$#" -ne 0 ]]; then
   exit 2
 fi
 
-git fetch origin main --tags >/dev/null 2>&1 || true
-
 if ! git rev-parse --verify refs/remotes/origin/main >/dev/null 2>&1; then
   echo "next-version: origin/main is unavailable; run: git fetch origin main --tags" >&2
   exit 2
@@ -40,7 +41,7 @@ fi
 
 highest_patch=-1
 while IFS= read -r tag; do
-  if [[ "$tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+  if [[ "$tag" =~ ^v([0-9]+)\.([0-9]+)\.(0|[1-9][0-9]{0,8})$ ]]; then
     tag_major_minor="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
     if [[ "$tag_major_minor" == "$OWNER_MANAGED_MAJOR_MINOR" ]]; then
       patch_number=$((10#${BASH_REMATCH[3]}))

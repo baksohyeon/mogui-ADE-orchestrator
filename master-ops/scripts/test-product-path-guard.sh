@@ -202,6 +202,12 @@ expect_round2_blocked() {
   expect_verdict block "$label-fail-closed"
 }
 
+expect_round2_allowed() {
+  local label="$1" command="$2"
+  expect_allowed "$label-fail-open" run_bash "$command" "$ops"
+  expect_allowed "$label-fail-closed" run_bash_fail_closed "$command" "$ops"
+}
+
 expect_invariant_blocked() {
   local label="$1" variable_command="$2" literal_command="$3"
   local variable_rc literal_rc variable_strict_rc literal_strict_rc
@@ -415,6 +421,13 @@ expect_blocked git-branch-create-is-still-a-write run_bash "git -C $product bran
 expect_verdict block git-branch-create-is-still-a-write
 expect_blocked find-exec-shell-wrapper run_bash "find . -exec sh -c 'touch $product/nested.txt' \\;" "$ops"
 expect_verdict block find-exec-shell-wrapper
+expect_round2_blocked function-body-redirection "f(){ echo x > $product/a; }; f"
+expect_round2_blocked function-body-rm "f() { rm -rf $product/a; }; f"
+expect_round2_blocked function-keyword-body-touch "function f { touch $product/a; }; f"
+expect_round2_blocked function-body-definition-only "f(){ touch $product/a; }"
+expect_round2_blocked function-body-nested-call "f(){ touch $product/a; }; g(){ f; }; g"
+expect_round2_allowed function-readonly-body-product-path "f(){ git -C $product log -1; }; f"
+expect_round2_blocked function-shadowing-plain-path "ls() { rm \"\$@\"; }; ls $product/x"
 expect_round2_blocked function-shadowing "ls() { rm \"\$@\"; }; ls <$product/x"
 expect_round2_blocked function-keyword-shadowing "function ls { rm \"\$@\"; }; ls <$product/x"
 expect_round2_blocked function-unanalysable-body "ls() { unknown_command; }; ls <$product/x"

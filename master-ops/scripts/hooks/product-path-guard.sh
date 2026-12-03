@@ -1089,14 +1089,56 @@ def parse_function_definitions(tokens):
         if close_index is None:
             definitions[name]=False
             spans.append((index, len(tokens)))
-            records.append((name, index, len(tokens), False))
+            records.append((name, index, len(tokens), False, tokens[open_index + 1:]))
             break
-        body_readonly=function_body_is_readonly(tokens[open_index + 1:close_index])
+        body_tokens=tokens[open_index + 1:close_index]
+        body_readonly=function_body_is_readonly(body_tokens)
         definitions[name]=body_readonly
         spans.append((index, close_index + 1))
-        records.append((name, index, close_index + 1, body_readonly))
+        records.append((name, index, close_index + 1, body_readonly, body_tokens))
         index=close_index + 1
     return definitions, spans, records
+def shell_join_tokens(tokens):
+    return " ".join(token if token in SHELL_OPERATOR_TOKENS else shlex.quote(token) for token in tokens)
+def function_body_commands(body_tokens):
+    current=[]
+    commands=[]
+    for token in body_tokens:
+        if token in {";", "&&", "||", "|", "&"}:
+            if current:
+                commands.append(current)
+            current=[]
+        else:
+            current.append(token)
+    if current:
+        commands.append(current)
+    return commands
+def function_body_touches_root(records, base):
+    names={name for name, _, _, _, _ in records}
+    details=[]
+    for name, start, _, _, body_tokens in records:
+        direct=nested_command_targets_root(shell_join_tokens(body_tokens), base, set())
+        calls=set()
+        for raw_parts in function_body_commands(body_tokens):
+            parts, _, _=unwrap_command_prefix(expand_variable_tokens(raw_parts, {}))
+            if parts and parts[0] in names:
+                calls.add(parts[0])
+        details.append((name, start, direct, calls))
+    statuses={(name, start): direct for name, start, direct, _ in details}
+    changed=True
+    while changed:
+        changed=False
+        for name, start, direct, calls in details:
+            touches=direct or any(
+                statuses.get((candidate_name, candidate_start), False)
+                for called_name in calls
+                for candidate_name, candidate_start, _, _ in details
+                if candidate_name == called_name
+            )
+            if touches and not statuses[(name, start)]:
+                statuses[(name, start)]=True
+                changed=True
+    return statuses
 def body_targets_root(value, base):
     # The configured realpath spelling appearing anywhere in the raw text is
     # checked first: a whitespace-splitting tokenizer below can still cut a
@@ -1586,9 +1628,12 @@ def nested_command_targets_root(text, base, unknown_variables):
     nested_function_definitions, nested_function_spans, nested_function_records=parse_function_definitions(nested_tokens)
     if nested_function_spans:
         nested_definition_indices={index for start, end in nested_function_spans for index in range(start, end)}
+        nested_function_touches_root=function_body_touches_root(nested_function_records, base)
+        if any(nested_function_touches_root.values()):
+            return True
         nested_function_positions=[
             (name, sum(index not in nested_definition_indices for index in range(start)), body_readonly)
-            for name, start, _, body_readonly in nested_function_records
+            for name, start, _, body_readonly, _ in nested_function_records
         ]
         nested_tokens=[token for index, token in enumerate(nested_tokens) if index not in nested_definition_indices]
     else:
@@ -1865,9 +1910,13 @@ except Exception:
 function_definitions, function_spans, function_records=parse_function_definitions(tokens)
 if function_spans:
     definition_indices={index for start, end in function_spans for index in range(start, end)}
+    function_body_root_statuses=function_body_touches_root(function_records, cwd)
+    if any(function_body_root_statuses.values()):
+        print("DENY\tfunction\tfunction body writes to a guarded path")
+        raise SystemExit
     function_definition_positions=[
         (name, sum(index not in definition_indices for index in range(start)), body_readonly)
-        for name, start, _, body_readonly in function_records
+        for name, start, _, body_readonly, _ in function_records
     ]
     tokens=[token for index, token in enumerate(tokens) if index not in definition_indices]
 else:
@@ -2001,7 +2050,7 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
     bare_name = parts[0] == name
     function_body_readonly=None
     for function_name, definition_position, body_readonly in reversed(function_definition_positions):
-        if function_name == name and definition_position < segment_start:
+        if function_name == name and definition_position <= segment_start:
             function_body_readonly=body_readonly
             break
     function_write_call = function_body_readonly is False

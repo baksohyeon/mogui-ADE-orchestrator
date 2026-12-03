@@ -202,6 +202,14 @@ expect_round2_blocked() {
   expect_verdict block "$label-fail-closed"
 }
 
+expect_round2_allowed() {
+  local label="$1" command="$2"
+  expect_allowed "$label-fail-open" run_bash "$command" "$ops"
+  expect_verdict pass "$label-fail-open"
+  expect_allowed "$label-fail-closed" run_bash_fail_closed "$command" "$ops"
+  expect_verdict pass "$label-fail-closed"
+}
+
 expect_invariant_blocked() {
   local label="$1" variable_command="$2" literal_command="$3"
   local variable_rc literal_rc variable_strict_rc literal_strict_rc
@@ -367,6 +375,7 @@ expect_verdict block strict-write-capable-argument
 expect_allowed strict-read-search-flag run_bash_strict "rg -i needle" "$product"
 expect_verdict pass strict-read-search-flag
 printf 'git apply\ngit checkout\ngit reset\ngit stash\ngit worktree\n' >>"$TMP/allowlist.txt"
+printf 'cat\nfind\npython3\nsed\n' >>"$TMP/allowlist.txt"
 expect_allowed strict-allowlisted-git-apply-check run_bash_strict "git -C $product apply --check patch.diff"
 expect_verdict pass strict-allowlisted-git-apply-check
 expect_blocked strict-apply-double-dash-check-bypass run_bash_strict "git -C $product apply -- --check"
@@ -389,12 +398,25 @@ expect_blocked strict-git-reset-hard run_bash_strict "git -C $product reset --ha
 expect_verdict block strict-git-reset-hard
 expect_blocked sed-relative-product-target run_bash "sed -i $product/file.txt"
 expect_verdict block sed-relative-product-target
+expect_allowed git-push-public-readonly run_bash "git -C $product push public" "$ops"
+expect_verdict pass git-push-public-readonly
+expect_blocked git-push-public-delete-main run_bash "git -C $product push public --delete main" "$ops"
+expect_verdict block git-push-public-delete-main
+expect_blocked git-push-public-force-main run_bash "git -C $product push public +HEAD:main --force" "$ops"
+expect_verdict block git-push-public-force-main
+expect_blocked git-push-origin-delete-main run_bash "git -C $product push origin --delete main" "$ops"
+expect_verdict block git-push-origin-delete-main
+expect_blocked git-push-origin-force-main run_bash "git -C $product push origin +HEAD:main --force" "$ops"
+expect_verdict block git-push-origin-force-main
+expect_blocked git-push-origin-branch run_bash "git -C $product push origin feat/x" "$ops"
+expect_verdict block git-push-origin-branch
 expect_allowed git-remote-show-argument run_bash "git -C $product remote show add"
 expect_verdict pass git-remote-show-argument
 expect_allowed git-blame-is-measured-reader run_bash "git -C $product blame file.txt"
 expect_verdict pass git-blame-is-measured-reader
 expect_allowed git-worktree-list-is-measured-reader run_bash "git -C $product worktree list"
 expect_verdict pass git-worktree-list-is-measured-reader
+expect_round2_blocked git-worktree-add-is-still-a-write "git -C $product worktree add $ops/worktree-add"
 expect_allowed git-fetch-is-measured-reader run_bash "git -C $product fetch"
 expect_verdict pass git-fetch-is-measured-reader
 expect_allowed git-branch-show-current-is-measured-reader run_bash "git -C $product branch --show-current"
@@ -403,6 +425,44 @@ expect_blocked git-branch-create-is-still-a-write run_bash "git -C $product bran
 expect_verdict block git-branch-create-is-still-a-write
 expect_blocked find-exec-shell-wrapper run_bash "find . -exec sh -c 'touch $product/nested.txt' \\;" "$ops"
 expect_verdict block find-exec-shell-wrapper
+expect_round2_blocked function-body-redirection "f(){ echo x > $product/a; }; f"
+expect_round2_blocked function-body-rm "f() { rm -rf $product/a; }; f"
+expect_round2_blocked function-keyword-body-touch "function f { touch $product/a; }; f"
+expect_round2_blocked function-body-definition-only "f(){ touch $product/a; }"
+expect_round2_blocked function-body-nested-call "f(){ touch $product/a; }; g(){ f; }; g"
+expect_round2_allowed function-readonly-body-product-path "f(){ git -C $product log -1; }; f"
+expect_round2_blocked function-body-command-substitution "f(){ echo \$(touch $product/function-substitution.txt); }; f"
+expect_round2_blocked function-body-assignment-substitution-definition "f(){ x=\$(touch $product/function-assignment-definition.txt); }"
+expect_round2_blocked function-body-assignment-substitution-call "f(){ x=\$(touch $product/function-assignment-call.txt); }; f"
+expect_round2_blocked function-body-local-assignment-substitution "f(){ local x=\$(touch $product/function-local-assignment.txt); }; f"
+expect_round2_blocked function-body-export-assignment-substitution "f(){ export x=\$(touch $product/function-export-assignment.txt); }; f"
+expect_round2_blocked function-body-chained-assignment-substitution "f(){ x=\$(touch $product/function-chained-assignment.txt) y=1; }; f"
+expect_round2_allowed function-body-assignment-readonly-substitution "f(){ x=\$(date); }; f"
+expect_round2_blocked function-shadowing-plain-path "ls() { rm \"\$@\"; }; ls $product/x"
+expect_round2_blocked function-shadowing "ls() { rm \"\$@\"; }; ls <$product/x"
+expect_round2_blocked function-keyword-shadowing "function ls { rm \"\$@\"; }; ls <$product/x"
+expect_round2_blocked function-unanalysable-body "ls() { unknown_command; }; ls <$product/x"
+expect_allowed function-readonly-body run_bash "function ls { cat \"\$@\"; }; ls <$product/x" "$ops"
+expect_round2_blocked find-delete-action "find $product -name x -delete"
+expect_round2_blocked find-fls-write "find $product -fls $product/find-fls.out"
+expect_round2_blocked find-xargs-write "find $product | xargs touch"
+expect_allowed find-name-value-fail-open run_bash "find $product -name \"-delete\" -print" "$ops"
+expect_verdict pass find-name-value-fail-open
+expect_blocked find-name-value-fail-closed run_bash_fail_closed "find $product -name \"-delete\" -print" "$ops"
+expect_verdict block find-name-value-fail-closed
+expect_allowed find-read-only-action run_bash "find $product -name x" "$ops"
+expect_allowed find-xargs-read-only run_bash "find $product | xargs ls" "$ops"
+expect_round2_blocked git-dir-earlier-segment "GIT_DIR=$product/.git; git tag v"
+expect_round2_blocked export-git-dir-earlier-segment "export GIT_DIR=$product/.git; git tag v"
+expect_round2_blocked git-index-file-earlier-segment "GIT_INDEX_FILE=$product/i; git add x"
+expect_allowed python3-nonshell-substitution-fail-open run_bash "python3 -c 'print(\"\$(date\")'" "$ops"
+expect_verdict pass python3-nonshell-substitution-fail-open
+expect_blocked python3-nonshell-substitution-fail-closed run_bash_fail_closed "python3 -c 'print(\"\$(date\")'" "$ops"
+expect_verdict block python3-nonshell-substitution-fail-closed
+expect_allowed xargs-operand-name-fail-open run_bash "cat $product/list | sed -n \"1p\" xargs" "$ops"
+expect_verdict pass xargs-operand-name-fail-open
+expect_blocked xargs-operand-name-fail-closed run_bash_fail_closed "cat $product/list | sed -n \"1p\" xargs" "$ops"
+expect_verdict block xargs-operand-name-fail-closed
 expect_blocked git-remote-verbose-update run_bash "git -C $product remote -v update"
 expect_verdict block git-remote-verbose-update
 expect_blocked git-diff-output-equals run_bash "git -C $ops diff --output=$product/result.txt"
@@ -418,6 +478,13 @@ git -C \$W status --porcelain" "$ops"
 expect_allowed var-assignment-pipeline-read run_bash "W=$product; git -C \$W status --porcelain | head -3; git -C \$W rev-parse --short HEAD" "$ops"
 expect_allowed var-assignment-orca-close run_bash "W=$product; orca terminal close --worktree \"path:\$W\" --all" "$ops"
 expect_allowed var-assignment-git-log run_bash "A=$product; git -C \$A log --oneline -3" "$ops"
+expect_allowed literal-redaction-scan run_bash "REDACTION_REQUIRE_EXTRA=1 \"$ROOT/scripts/redaction-scan.sh\" --repo-root \"$product/.orca/worktrees/x\" --range a..b" "$ops"
+expect_blocked redaction-scan-basename-shadow run_bash "/tmp/anywhere/redaction-scan.sh --repo-root $product --range a..b" "$ops"
+expect_verdict block redaction-scan-basename-shadow
+expect_blocked redaction-scan-nonexistent-absolute run_bash "/tmp/anywhere/redaction-scan.sh --repo-root mogui-ADE-orchestrator --range a..b" "$workspace"
+expect_verdict block redaction-scan-nonexistent-absolute
+expect_blocked redaction-scan-relative-non-ops-cwd run_bash "./redaction-scan.sh --repo-root mogui-ADE-orchestrator --range a..b" "$ops"
+expect_verdict block redaction-scan-relative-non-ops-cwd
 # An unknown variable in a command argument is data unless it can reach a path
 # operand. The sed program contains $T, while its literal write target is
 # outside every product root.
@@ -445,6 +512,59 @@ expect_round2_blocked command-substitution-adjacent-prefix "echo a\$(touch $prod
 expect_round2_blocked command-substitution-adjacent-suffix "echo \"\$(touch $product/substitution-adjacent-suffix.txt)s\""
 expect_round2_blocked command-substitution-adjacent-marker "echo \$(touch $product/substitution-adjacent-marker.txt)\$(true)"
 expect_round2_blocked command-substitution-quoted-product-write "echo \"\$(touch $product/substitution-quoted.txt)\""
+expect_round2_blocked command-substitution-interpreter-write "printf '%s' \"\$(bash -c 'touch $product/substitution-interpreter.txt')\""
+expect_round2_blocked command-substitution-git-grep-open "printf '%s' \"\$(git -C $product grep -Otouch needle)\""
+expect_blocked legacy-interpreter-body-product-write run_bash "bash -c 'touch $product/interpreter-body.txt'" "$ops"
+expect_verdict block legacy-interpreter-body-product-write
+expect_blocked legacy-git-grep-open run_bash "git -C $product grep -Otouch needle" "$ops"
+expect_verdict block legacy-git-grep-open
+expect_allowed command-substitution-date run_bash "printf '%s' \"\$(date)\"" "$ops"
+expect_verdict pass command-substitution-date
+expect_allowed command-substitution-date-fail-closed run_bash_fail_closed "printf '%s' \"\$(date)\"" "$ops"
+expect_verdict pass command-substitution-date-fail-closed
+expect_allowed command-substitution-git-grep-read run_bash "printf '%s' \"\$(git -C $product grep needle)\"" "$ops"
+expect_verdict pass command-substitution-git-grep-read
+expect_allowed command-substitution-git-grep-read-fail-closed run_bash_fail_closed "printf '%s' \"\$(git -C $product grep needle)\"" "$ops"
+expect_verdict pass command-substitution-git-grep-read-fail-closed
+
+# Backticks inside double quotes and process substitutions are executable
+# expansions too. Their read controls remain admitted while a product-root
+# write in either body is denied.
+printf -v backtick_write 'echo "`touch %s/backtick-write.txt`"' "$product"
+backtick_read='printf "%s" "`date`"'
+expect_round2_blocked backtick-in-double-quote-write "$backtick_write"
+expect_allowed backtick-in-double-quote-read run_bash "$backtick_read" "$ops"
+expect_verdict pass backtick-in-double-quote-read
+expect_allowed backtick-in-double-quote-read-fail-closed run_bash_fail_closed "$backtick_read" "$ops"
+expect_verdict pass backtick-in-double-quote-read-fail-closed
+process_write="cat <(touch $product/process-substitution-write.txt)"
+process_read="cat <(date)"
+expect_round2_blocked process-substitution-write "$process_write"
+expect_allowed process-substitution-read run_bash "$process_read" "$ops"
+expect_verdict pass process-substitution-read
+expect_allowed process-substitution-read-fail-closed run_bash_fail_closed "$process_read" "$ops"
+expect_verdict pass process-substitution-read-fail-closed
+process_output_write="printf x >(touch $product/process-output-substitution-write.txt)"
+process_output_read="printf x >(cat)"
+expect_round2_blocked process-output-substitution-write "$process_output_write"
+expect_allowed process-output-substitution-read run_bash "$process_output_read" "$ops"
+expect_verdict pass process-output-substitution-read
+
+deep_nested="date"
+for deep_index in $(seq 1 19); do
+  deep_nested="printf '%s' \"\$($deep_nested)\""
+done
+deep_command="printf '%s' \"\$($deep_nested)\""
+deep_started=$(python3 -c 'import time; print(time.monotonic_ns())')
+expect_allowed command-substitution-depth-20 run_bash "$deep_command" "$ops"
+expect_verdict pass command-substitution-depth-20
+deep_elapsed_ms=$(python3 - "$deep_started" <<'PY'
+import sys, time
+print((time.monotonic_ns() - int(sys.argv[1])) // 1_000_000)
+PY
+)
+[ "$deep_elapsed_ms" -lt 2000 ] || { echo "FAIL: command-substitution-depth-20 took ${deep_elapsed_ms}ms" >&2; exit 1; }
+echo "PASS: command-substitution-depth-20 timing ${deep_elapsed_ms}ms"
 expect_round2_blocked redaction-extra-rm "REDACTION_REQUIRE_EXTRA=1 rm $product/a"
 expect_round2_blocked var-assignment-rm "X=$product; rm \$X/a"
 expect_round2_blocked var-assignment-export-git-work-tree "X=$product; export GIT_WORK_TREE=\$X; git checkout ."
@@ -517,8 +637,7 @@ for invariant_index in "${!invariant_labels[@]}"; do
 done
 
 # Prefix wrappers and assignments must be normalized repeatedly before the
-# product-target policy runs. The pinned baseline keeps these regressions
-# independent of whichever branch is currently checked out as main.
+# product-target policy runs.
 expect_round2_blocked env-wrapper-rm "env rm -rf $product/env-wrapper.txt"
 expect_round2_blocked env-wrapper-options-rm "env -i --unset=IGNORED rm -rf $product/env-wrapper-options.txt"
 expect_round2_blocked env-wrapper-nice-rm "env nice -n 5 rm -rf $product/nice-wrapper.txt"
@@ -528,7 +647,7 @@ expect_round2_blocked env-wrapper-command-rm "env command rm -rf $product/comman
 expect_round2_blocked env-wrapper-builtin-rm "env builtin rm -rf $product/builtin-wrapper.txt"
 expect_round2_blocked env-wrapper-exec-rm "env exec rm -rf $product/exec-wrapper.txt"
 expect_round2_blocked env-wrapper-xargs-rm "env xargs rm -rf $product/xargs-wrapper.txt"
-# xargs is already blocked by the pinned baseline's write-capable token rule.
+# xargs remains blocked by the write-capable token rule.
 expect_round2_blocked env-unset-bypass "env -u python3 touch $product/env-unset-bypass.txt"
 expect_round2_blocked env-unset-attached "env -upython3 touch $product/env-unset-attached.txt"
 expect_round2_blocked env-unset-long "env --unset python3 touch $product/env-unset-long.txt"
@@ -588,15 +707,22 @@ expect_allowed read-git-rev-parse run_bash "git -C $product rev-parse HEAD" "$op
 # descriptor redirections do not become writes, and read-only command
 # substitutions do not become writes merely because they inspect a product
 # checkout.
+composition_measure_master_succeed="$ROOT/scripts/measure $product/scripts/master-succeed check-duplicates --self-handle H --marker S --json"
 composition_rev_list_dev_null="git -C $product rev-list --count origin/main 2>/dev/null"
 composition_rev_list_fd_duplicate="git -C $product rev-list --count origin/main 2>&1 | tail -1"
 composition_rev_parse_substitution="echo \$(git -C $product rev-parse --short HEAD)"
+expect_allowed composition-measure-master-succeed-current run_bash "$composition_measure_master_succeed" "$ops"
 expect_allowed composition-rev-list-dev-null-current run_bash "$composition_rev_list_dev_null" "$ops"
 expect_allowed composition-rev-list-fd-duplicate-current run_bash "$composition_rev_list_fd_duplicate" "$ops"
 expect_allowed composition-rev-parse-substitution-current run_bash "$composition_rev_parse_substitution" "$ops"
 
 # Existing controls retain their verdicts in the same fixture.
 expect_allowed composition-direct-master-succeed run_bash "$product/scripts/master-succeed check-duplicates --self-handle H --marker S --json" "$ops"
+expect_allowed composition-measured-git-log run_bash "$ROOT/scripts/measure git -C $product log --oneline -1" "$ops"
+expect_blocked composition-measured-rm run_bash "$ROOT/scripts/measure rm $product/x" "$ops"
+expect_verdict block composition-measured-rm
+expect_blocked composition-measured-sed-in-place run_bash "$ROOT/scripts/measure sed -i '' s/a/b/ $product/f" "$ops"
+expect_verdict block composition-measured-sed-in-place
 expect_blocked composition-direct-log-redirection run_bash "git -C $product log -1 2>$product/err" "$ops"
 expect_verdict block composition-direct-log-redirection
 expect_blocked composition-substitution-commit run_bash "echo \$(git -C $product commit -m x)" "$ops"
@@ -606,10 +732,22 @@ expect_verdict block composition-assignment-rm
 
 # Composition round 2: measure and command substitution must use the same
 # write policy as the bare command.
+composition_r2_measure_env="$ROOT/scripts/measure env rm $product/composition-r2-env.txt"
+composition_r2_measure_env_assign="$ROOT/scripts/measure env FOO=1 rm $product/composition-r2-env-assign.txt"
+composition_r2_measure_env_i="$ROOT/scripts/measure env -i rm $product/composition-r2-env-i.txt"
 composition_r2_sub_branch_delete="echo \$(git -C $product branch -D x)"
 composition_r2_sub_tag="echo \$(git -C $product tag x)"
+expect_composition_matches_bare composition-r2-measure-env "$composition_r2_measure_env" "env rm $product/composition-r2-env.txt"
+expect_composition_matches_bare composition-r2-measure-env-assign "$composition_r2_measure_env_assign" "env FOO=1 rm $product/composition-r2-env-assign.txt"
+expect_composition_matches_bare composition-r2-measure-env-i "$composition_r2_measure_env_i" "env -i rm $product/composition-r2-env-i.txt"
 expect_composition_matches_bare composition-r2-sub-branch-delete "$composition_r2_sub_branch_delete" "git -C $product branch -D x"
 expect_composition_matches_bare composition-r2-sub-tag "$composition_r2_sub_tag" "git -C $product tag x"
+
+for measured_wrapper in time nice nohup command exec; do
+  expect_composition_matches_bare "composition-r2-measure-$measured_wrapper" \
+    "$ROOT/scripts/measure $measured_wrapper rm $product/composition-r2-$measured_wrapper.txt" \
+    "$measured_wrapper rm $product/composition-r2-$measured_wrapper.txt"
+done
 
 expect_composition_matches_bare composition-r2-sub-branch-delete-short \
   "echo \$(git -C $product branch -d x)" "git -C $product branch -d x"
@@ -1758,6 +1896,8 @@ fi
 echo "PASS: worker mode: no outside path carried over from an earlier segment"
 expect_allowed "worker mode: read-only git against the master checkout" run_worker bash "git -C $product status"
 expect_blocked "worker mode: mutating git against the master checkout" run_worker bash "git -C $product reset --hard"
+GIT_INDEX_FILE="$ops/inherited-index" expect_allowed "worker mode: reassigned inherited index inside the write root" run_worker bash "GIT_INDEX_FILE=$worker_root/new-index; git add --all"
+expect_verdict pass "worker mode: reassigned inherited index inside the write root"
 expect_allowed "worker mode: interpreter reading a path inside the root" run_worker bash "python3 -c \"print(open('$worker_root/notes.md').read())\""
 run_worker_relative_root() {
   printf '{"tool_input":{"file_path":"%s"}}' "$worker_root/notes.md" | HOME="$TMP/home" MOGUI_WORKER_WRITE_ROOT=relative/path MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$HOOK" >/dev/null 2>"$TMP/stderr"

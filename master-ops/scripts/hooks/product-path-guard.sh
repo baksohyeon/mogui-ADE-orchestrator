@@ -256,6 +256,7 @@ if WORKER_MODE:
 def mentions_root(text):
     return not WORKER_MODE and any(root in text for root in roots)
 INTERPRETER_NAMES = {"bash", "sh", "dash", "ksh", "zsh", "python", "python3", "perl", "ruby", "node"}
+SHELL_INTERPRETER_NAMES = {"bash", "sh", "dash", "ksh", "zsh"}
 PLAIN_PATH_TARGET_EXEMPT = {"cp", "install", "ln"} | (INTERPRETER_NAMES if LEGACY_MODE else set())
 ASSIGNMENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=")
 WRAPPER_NAMES = {"env", "nice", "nohup", "time", "command", "builtin", "exec", "xargs"}
@@ -265,6 +266,8 @@ SAFE_ASSIGNMENT_NAMES = {"LANG", "TZ", "GIT_DIR", "GIT_WORK_TREE", "REDACTION_RE
 SQ=chr(39)
 WRITE_REDIRECTION_OPERATORS={">",">>","2>","2>>","&>",">&",">|"}
 WRITE_ARGUMENT_FLAGS={"-exec","-execdir","xargs","--in-place"}
+FIND_WRITE_ACTIONS={"-delete","-exec","-execdir","-fls","-ok","-okdir"}
+FIND_VALUE_OPTIONS={"-amin","-atime","-cmin","-ctime","-gid","-group","-iname","-inum","-ipath","-iregex","-iwholename","-links","-mmin","-mtime","-name","-newer","-newermt","-path","-perm","-printf","-regex","-samefile","-size","-type","-uid","-user","-wholename"}
 WRITE_COMMANDS={"cp","mv","rm","rmdir","mkdir","install","ln","touch","truncate","tee","dd"}
 GIT_WRITE_COMMANDS={"add","checkout","cherry-pick","commit","merge","mv","rebase","reset","restore","revert","rm"}
 LEGACY_READONLY_COMMANDS={
@@ -817,6 +820,22 @@ def unwrap_command_prefix(parts):
             return original, assignments, prefix_allowed
         if parts[index] in SHELL_OPERATOR_TOKENS:
             return original, assignments, prefix_allowed
+def invokes_xargs(raw_parts, command_parts):
+    if command_parts and os.path.basename(command_parts[0]) == "xargs":
+        return True
+    index=0
+    while index < len(raw_parts) and ASSIGNMENT_RE.match(raw_parts[index]):
+        index += 1
+    while index < len(raw_parts):
+        name=os.path.basename(raw_parts[index])
+        if name == "xargs":
+            return True
+        if name not in WRAPPER_NAMES:
+            return False
+        index += 1
+        while index < len(raw_parts) and raw_parts[index].startswith("-"):
+            index += 1
+    return False
 PATH_TOKEN_SPLIT_RE=re.compile(r"[\s()`;&|<>\"=]+|" + SQ)
 HOME_VAR_RE=re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")
 def expand_home_var(value):
@@ -989,6 +1008,165 @@ def data_argument_indices(name, parts):
     if name in {"sed", "perl", "ruby", "awk", "grep", "rg"} and len(positional) >= 2:
         indices.add(positional[0])
     return indices
+def find_has_write_action(parts):
+    index=1
+    while index < len(parts):
+        token=parts[index]
+        if token in FIND_WRITE_ACTIONS or token.startswith("-fprint"):
+            return True
+        if token in FIND_VALUE_OPTIONS:
+            index += 2
+            continue
+        index += 1
+    return False
+def git_subcommand(parts):
+    index=1
+    while index < len(parts):
+        token=parts[index]
+        if token in {"-C", "--work-tree", "--git-dir"}:
+            index += 2
+            continue
+        if token.startswith(("-C", "--work-tree=", "--git-dir=")) or token.startswith("-"):
+            index += 1
+            continue
+        return token
+    return ""
+def command_is_known_readonly(parts):
+    if not parts:
+        return False
+    name=os.path.basename(parts[0])
+    if name == "find":
+        return not find_has_write_action(parts)
+    if name in LEGACY_READONLY_COMMANDS:
+        return True
+    if name != "git":
+        return False
+    sub=git_subcommand(parts)
+    if sub in LEGACY_GIT_READONLY_SUBCOMMANDS:
+        return True
+    if sub == "branch":
+        return [token for token in parts[1:] if token != "--"] == ["--show-current"]
+    return "git " + sub in LEGACY_GIT_READONLY_COMMANDS
+def function_body_is_readonly(body_tokens):
+    current=[]
+    commands=[]
+    for token in body_tokens:
+        if token in {";", "&&", "||", "|", "&"}:
+            if current:
+                commands.append(current)
+            current=[]
+        else:
+            current.append(token)
+    if current:
+        commands.append(current)
+    if not commands:
+        return False
+    for raw_parts in commands:
+        if any(token in {"(", ")", "{", "}"} for token in raw_parts):
+            return False
+        parts, _, prefix_allowed=unwrap_command_prefix(expand_variable_tokens(raw_parts, {}))
+        if not parts or not prefix_allowed:
+            return False
+        if any(redirection_is_writing(parts, index) for index in range(1, len(parts))):
+            return False
+        if not command_is_known_readonly(parts):
+            return False
+    return True
+def parse_function_definitions(tokens):
+    definitions={}
+    spans=[]
+    records=[]
+    index=0
+    while index < len(tokens):
+        name=None
+        open_index=None
+        if (
+            index + 3 < len(tokens)
+            and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", tokens[index])
+            and tokens[index + 1] == "("
+            and tokens[index + 2] == ")"
+            and tokens[index + 3] == "{"
+        ):
+            name=tokens[index]
+            open_index=index + 3
+        elif (
+            index + 2 < len(tokens)
+            and tokens[index] == "function"
+            and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", tokens[index + 1])
+            and tokens[index + 2] == "{"
+        ):
+            name=tokens[index + 1]
+            open_index=index + 2
+        if name is None:
+            index += 1
+            continue
+        depth=0
+        close_index=None
+        for cursor in range(open_index, len(tokens)):
+            if tokens[cursor] == "{":
+                depth += 1
+            elif tokens[cursor] == "}":
+                depth -= 1
+                if depth == 0:
+                    close_index=cursor
+                    break
+        if close_index is None:
+            definitions[name]=False
+            spans.append((index, len(tokens)))
+            records.append((name, index, len(tokens), False, tokens[open_index + 1:]))
+            break
+        body_tokens=tokens[open_index + 1:close_index]
+        body_readonly=function_body_is_readonly(body_tokens)
+        definitions[name]=body_readonly
+        spans.append((index, close_index + 1))
+        records.append((name, index, close_index + 1, body_readonly, body_tokens))
+        index=close_index + 1
+    return definitions, spans, records
+def shell_join_tokens(tokens):
+    return " ".join(token if token in SHELL_OPERATOR_TOKENS else shlex.quote(token) for token in tokens)
+def function_body_commands(body_tokens):
+    current=[]
+    commands=[]
+    for token in body_tokens:
+        if token in {";", "&&", "||", "|", "&"}:
+            if current:
+                commands.append(current)
+            current=[]
+        else:
+            current.append(token)
+    if current:
+        commands.append(current)
+    return commands
+def function_body_touches_root(records, base, substitution_records=()):
+    names={name for name, _, _, _, _ in records}
+    details=[]
+    for name, start, _, _, body_tokens in records:
+        body_text=" ".join(body_tokens)
+        owned_markers={marker for marker, _ in substitution_records if marker in body_text}
+        owned_bodies=[body for marker, body in substitution_records if marker in owned_markers]
+        direct=any(nested_command_targets_root(body, base, set()) for body in owned_bodies)
+        direct = direct or nested_command_targets_root(shell_join_tokens(body_tokens), base, set())
+        calls=set()
+        for raw_parts in function_body_commands(body_tokens):
+            parts, _, _=unwrap_command_prefix(expand_variable_tokens(raw_parts, {}))
+            if parts and parts[0] in names:
+                calls.add(parts[0])
+        details.append((name, start, direct, calls))
+    statuses={(name, start): direct for name, start, direct, _ in details}
+    changed=True
+    while changed:
+        changed=False
+        for name, start, direct, calls in details:
+            touches=direct or any(
+                statuses.get((candidate_name, candidate_start), False)
+                for called_name in calls
+                for candidate_name, candidate_start, _, _ in details
+                if candidate_name == called_name
+            )
+            if touches and not statuses[(name, start)]:
+                statuses[(name, start)]=True
+                changed=True
+    return statuses
 def body_targets_root(value, base):
     # The configured realpath spelling appearing anywhere in the raw text is
     # checked first: a whitespace-splitting tokenizer below can still cut a
@@ -1329,81 +1507,25 @@ def has_install_directory_mode(option_tokens):
                 pos += 1
         index += 1
     return False
-def command_substitution_bodies(text):
-    # Keep command substitutions executable code while leaving ordinary quoted
-    # argument text opaque. The shell still expands $(...) inside double quotes,
-    # so only single-quoted spans suppress the scan.
-    found=[]
-    def parse(start):
-        index=start + 2
-        body_start=index
-        in_single=False
-        in_double=False
-        while index < len(text):
-            char=text[index]
-            if char == "\\":
-                index += 2
-                continue
-            if in_single:
-                if char == SQ:
-                    in_single=False
-                index += 1
-                continue
-            if char == SQ and not in_double:
-                in_single=True
-                index += 1
-                continue
-            if char == chr(34):
-                in_double=not in_double
-                index += 1
-                continue
-            if char == "$" and index + 1 < len(text) and text[index + 1] == "(" and not in_single:
-                nested_end=parse(index)
-                if nested_end < 0:
-                    return -1
-                index=nested_end + 1
-                continue
-            if char == ")" and not in_single and not in_double:
-                found.append(text[body_start:index])
-                return index
-            index += 1
-        return -1
-    index=0
-    in_single=False
-    in_double=False
-    while index < len(text):
-        char=text[index]
-        if char == "\\":
-            index += 2
-            continue
+def nested_expansion_spans(text):
+    # Return only outermost executable expansion spans. The caller analyses
+    # each returned body recursively, so returning every descendant here would
+    # inspect inner bodies more than once and make deep nesting exponential.
+    # $() and backticks remain active inside double quotes; process
+    # substitutions do not, matching bash expansion rules.
+    def opener_at(index, in_single, in_double):
         if in_single:
-            if char == SQ:
-                in_single=False
-            index += 1
-            continue
-        if char == SQ and not in_double:
-            in_single=True
-            index += 1
-            continue
-        if char == chr(34):
-            in_double=not in_double
-            index += 1
-            continue
-        if char == "$" and index + 1 < len(text) and text[index + 1] == "(" and not in_single:
-            end=parse(index)
-            if end < 0:
-                return None
-            index=end + 1
-            continue
-        index += 1
-    return found
-def mask_command_substitutions(text):
-    # Replace each executable substitution with a unique marker before shell
-    # lexing so its body remains attached to the source segment that contains
-    # it. Comments have already been removed, so this only tracks quoting.
-    bodies=[]
-    def end_of_substitution(start):
-        index=start + 2
+            return None
+        if text.startswith("$(", index):
+            return "$(", 2
+        if text[index] == "`":
+            return "`", 1
+        if not in_double and index + 1 < len(text) and text[index] in "<>" and text[index + 1] == "(":
+            return text[index] + "(", 2
+        return None
+
+    def parse(start, opener, body_start):
+        index=body_start
         in_single=False
         in_double=False
         while index < len(text):
@@ -1424,53 +1546,96 @@ def mask_command_substitutions(text):
                 in_double=not in_double
                 index += 1
                 continue
-            if char == "$" and index + 1 < len(text) and text[index + 1] == "(":
-                nested_end=end_of_substitution(index)
+            if opener == "`" and char == "`":
+                return index
+            nested=opener_at(index, in_single, in_double)
+            if nested is not None:
+                nested_end=parse(index, nested[0], index + nested[1])
                 if nested_end < 0:
                     return -1
                 index=nested_end + 1
                 continue
-            if char == ")" and not in_double:
+            if nested is None and char == "(" and index + 1 < len(text) and text[index + 1] == ")":
+                index += 2
+                continue
+            if opener != "`" and char == ")" and not in_double:
                 return index
             index += 1
         return -1
-    masked=[]
+
+    spans=[]
     index=0
     in_single=False
     in_double=False
     while index < len(text):
         char=text[index]
         if char == "\\" and not in_single:
-            masked.append(text[index:index + 2])
             index += 2
             continue
         if in_single:
-            masked.append(char)
             if char == SQ:
                 in_single=False
             index += 1
             continue
         if char == SQ and not in_double:
             in_single=True
-            masked.append(char)
             index += 1
             continue
         if char == chr(34):
             in_double=not in_double
-            masked.append(char)
             index += 1
             continue
-        if char == "$" and index + 1 < len(text) and text[index + 1] == "(":
-            end=end_of_substitution(index)
+        opener=opener_at(index, in_single, in_double)
+        if opener is not None:
+            end=parse(index, opener[0], index + opener[1])
             if end < 0:
                 return None
-            marker=f"MOGUISUBSTITUTION{len(bodies)}"
-            bodies.append((marker, text[index + 2:end]))
-            masked.append(marker)
+            spans.append((index, end + 1, text[index + opener[1]:end]))
             index=end + 1
             continue
-        masked.append(char)
         index += 1
+    return spans
+def command_substitution_bodies(text):
+    # Keep this compatibility wrapper for the nested analyser. Each body is
+    # top-level within this text; recursion in nested_command_targets_root then
+    # reaches every descendant exactly once.
+    spans=nested_expansion_spans(text)
+    return None if spans is None else [body for _, _, body in spans]
+def interpreter_body_targets_root(parts, base, unknown_variables, inspect_nested=True):
+    # Interpreter -c bodies are opaque to the shell lexer. Reuse the nested
+    # command policy for the body so direct writes, nested expansions, and a
+    # cwd-changing command cannot pass only because the body was an argument.
+    name=os.path.basename(parts[0]) if parts else ""
+    if name not in INTERPRETER_NAMES or "-c" not in parts[1:]:
+        return False
+    body_index=parts.index("-c") + 1
+    if body_index >= len(parts):
+        return False
+    body=parts[body_index]
+    return (
+        contains_cd_token(body)
+        or body_targets_root(body, base)
+        or redirects_into_root(body, base)
+        or (inspect_nested and name in SHELL_INTERPRETER_NAMES and nested_command_targets_root(body, base, unknown_variables))
+    )
+def mask_command_substitutions(text):
+    # Replace each outermost executable expansion with a unique marker before
+    # shell lexing so its body remains attached to the source segment that
+    # contains it. Comments have already been removed, so the common scanner
+    # only has to track shell quoting.
+    spans=nested_expansion_spans(text)
+    if spans is None:
+        return None
+    masked=[]
+    bodies=[]
+    cursor=0
+    for start, end, body in spans:
+        masked.append(text[cursor:start])
+        marker=f"MOGUISUBSTITUTION{len(bodies)}"
+        bodies.append((marker, body))
+        masked.append(marker)
+        cursor=end
+    masked.append(text[cursor:])
     return "".join(masked), bodies
 def nested_command_targets_root(text, base, unknown_variables):
     # Command substitutions are parsed as commands, but option values carrying
@@ -1488,25 +1653,56 @@ def nested_command_targets_root(text, base, unknown_variables):
         nested_tokens=join_home_expansion_tokens(list(lexer))
     except Exception:
         return True
+    nested_function_definitions, nested_function_spans, nested_function_records=parse_function_definitions(nested_tokens)
+    if nested_function_spans:
+        nested_definition_indices={index for start, end in nested_function_spans for index in range(start, end)}
+        nested_function_touches_root=function_body_touches_root(nested_function_records, base)
+        if any(nested_function_touches_root.values()):
+            return True
+        nested_function_positions=[
+            (name, sum(index not in nested_definition_indices for index in range(start)), body_readonly)
+            for name, start, _, body_readonly, _ in nested_function_records
+        ]
+        nested_tokens=[token for index, token in enumerate(nested_tokens) if index not in nested_definition_indices]
+    else:
+        nested_function_positions=[]
     nested_segments=[]
     current=[]
-    for token in nested_tokens:
+    current_start=None
+    segment_boundary=None
+    for token_index, token in enumerate(nested_tokens):
         if token in {";", "&&", "||", "|", "&"}:
             if current:
-                nested_segments.append(current)
+                nested_segments.append((current, segment_boundary, current_start))
             current=[]
+            current_start=None
+            segment_boundary=token
         else:
+            if not current:
+                current_start=token_index
             current.append(token)
     if current:
-        nested_segments.append(current)
+        nested_segments.append((current, segment_boundary, current_start))
     write_args=WRITE_ARGUMENT_FLAGS | {"-i"}
     nested_cwd=base
-    for raw_parts in nested_segments:
+    previous_nested_segment_touches=False
+    for raw_parts, segment_boundary, segment_start in nested_segments:
         expanded_raw_parts=expand_variable_tokens(raw_parts, {})
         parts, leading_assignments, prefix_allowed=unwrap_command_prefix(expanded_raw_parts)
         if not parts:
             continue
         name=os.path.basename(parts[0])
+        function_body_readonly=None
+        for function_name, definition_position, body_readonly in reversed(nested_function_positions):
+            if function_name == name and definition_position < segment_start:
+                function_body_readonly=body_readonly
+                break
+        function_write_call = function_body_readonly is False
+        xargs_invocation = invokes_xargs(raw_parts, parts)
+        xargs_pipeline_input = segment_boundary == "|" and previous_nested_segment_touches and xargs_invocation
+        xargs_command_readonly = command_is_known_readonly(parts)
+        if interpreter_body_targets_root(parts, nested_cwd, unknown_variables, inspect_nested=False):
+            return True
         if name == "cd":
             cd_args=[token for token in parts[1:] if token != "--"]
             if (
@@ -1650,6 +1846,16 @@ def nested_command_targets_root(text, base, unknown_variables):
                         continue
                     git_nested_readonly=False
                     break
+        if name == "git" and git_sub == "grep":
+            # Git grep -O/--open-files-in-pager executes a pager on matched
+            # files, so it is not a read-only nested command even though the
+            # grep subcommand itself normally is.
+            if any(
+                (token.startswith("-") and not token.startswith("--") and "O" in token)
+                or token.startswith("--open-files-in-pager")
+                for token in parts[git_sub_index + 1:]
+            ):
+                git_nested_readonly=False
         nested_is_readonly=name in LEGACY_READONLY_COMMANDS or git_nested_readonly
         git_write = name == "git" and (
             any(token in GIT_WRITE_COMMANDS for token in parts[1:] if not token.startswith("-"))
@@ -1658,10 +1864,14 @@ def nested_command_targets_root(text, base, unknown_variables):
         write_shape = (
             name in WRITE_COMMANDS
             or git_write
+            or (name == "find" and find_has_write_action(parts))
+            or function_write_call
             or any(token in write_args for token in parts[1:])
             or any(redirection_is_writing(parts, index) for index in range(1, len(parts)))
             or any(token == "--output" or token.startswith("--output=") for token in parts)
         )
+        if xargs_pipeline_input and not xargs_command_readonly:
+            write_shape=True
         unresolved_destination=any("MOGUISUBSTITUTION" in value for value in path_values)
         if unresolved_destination and write_shape:
             return True
@@ -1669,12 +1879,15 @@ def nested_command_targets_root(text, base, unknown_variables):
             has_unknown_variable(value, unknown_variables) or under(resolve(nested_cwd, value))
             for value in path_values
         )
+        if xargs_pipeline_input and not xargs_command_readonly:
+            root_reference=True
         if root_reference and (write_shape or not nested_is_readonly):
             return True
         if under(nested_cwd) and (
             write_shape
         ):
             return True
+        previous_nested_segment_touches=under(nested_cwd) or root_reference
     return False
 heredoc_stripped_command, heredoc_forced_deny_name=strip_heredocs(command)
 if heredoc_stripped_command is None:
@@ -1722,22 +1935,37 @@ try:
 except Exception:
     print("DENY\tunparseable\tunparseable command")
     raise SystemExit
-segments=[]; current=[]
+function_definitions, function_spans, function_records=parse_function_definitions(tokens)
+if function_spans:
+    definition_indices={index for start, end in function_spans for index in range(start, end)}
+    function_body_root_statuses=function_body_touches_root(function_records, cwd, substitution_records)
+    if any(function_body_root_statuses.values()):
+        print("DENY\tfunction\tfunction body writes to a guarded path")
+        raise SystemExit
+    function_definition_positions=[
+        (name, sum(index not in definition_indices for index in range(start)), body_readonly)
+        for name, start, _, body_readonly, _ in function_records
+    ]
+    tokens=[token for index, token in enumerate(tokens) if index not in definition_indices]
+else:
+    function_definition_positions=[]
+segments=[]; current=[]; current_start=None
 segment_boundary=None; segment_depth=0; nesting_depth=0
-for token in tokens:
+for token_index, token in enumerate(tokens):
     if token in {";","&&","||","|","&"}:
-        if current: segments.append((current, segment_boundary, segment_depth, token))
-        current=[]
+        if current: segments.append((current, segment_boundary, segment_depth, token, current_start))
+        current=[]; current_start=None
         segment_boundary=token
         continue
     if not current:
         segment_depth=nesting_depth
+        current_start=token_index
     current.append(token)
     if token in ("(", "{"):
         nesting_depth += 1
     elif token in (")", "}") and nesting_depth:
         nesting_depth -= 1
-if current: segments.append((current, segment_boundary, segment_depth, None))
+if current: segments.append((current, segment_boundary, segment_depth, None, current_start))
 current_cwd=cwd
 # False once a segment could have moved the shell by a path the cd branch
 # does not model: pushd, popd, a subshell, builtin, eval, exec, source, env.
@@ -1750,10 +1978,16 @@ try:
 except OSError:
     pass
 shell_variables={}
-exported_variables=set()
-exported_assignments={}
+inherited_git_assignments={
+    variable_name: variable_value
+    for variable_name, variable_value in os.environ.items()
+    if variable_name.startswith("GIT_")
+}
+exported_variables=set(inherited_git_assignments)
+exported_assignments=dict(inherited_git_assignments)
 unknown_variables=set()
-for raw_parts, segment_boundary, segment_depth, segment_after in segments:
+previous_segment_touches=False
+for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in segments:
     # A command substitution is executable code even when it appears in an
     # assignment, while ordinary quoted argument text remains data.
     segment_text=" ".join(raw_parts)
@@ -1847,6 +2081,15 @@ for raw_parts, segment_boundary, segment_depth, segment_after in segments:
         raise SystemExit
     name=os.path.basename(parts[0])
     bare_name = parts[0] == name
+    function_body_readonly=None
+    for function_name, definition_position, body_readonly in reversed(function_definition_positions):
+        if function_name == name and definition_position <= segment_start:
+            function_body_readonly=body_readonly
+            break
+    function_write_call = function_body_readonly is False
+    xargs_invocation = invokes_xargs(raw_parts, parts)
+    xargs_pipeline_input = segment_boundary == "|" and previous_segment_touches and xargs_invocation
+    xargs_command_readonly = command_is_known_readonly(parts)
     segment_cwd_trusted=cwd_trusted
     measured_wrapper=False
     if not WORKER_MODE and name == "measure" and len(parts) >= 2:
@@ -1924,6 +2167,7 @@ for raw_parts, segment_boundary, segment_depth, segment_after in segments:
             current_cwd=target_cwd
         if measured_wrapper:
             current_cwd=measured_origin_cwd
+        previous_segment_touches=under(current_cwd)
         continue
     sub=""
     sub_pos=-1
@@ -1931,7 +2175,13 @@ for raw_parts, segment_boundary, segment_depth, segment_after in segments:
     work_tree=None
     git_dir=None
     effective_assignments=dict(exported_assignments)
+    effective_assignments.update({
+        variable_name: variable_value
+        for variable_name, variable_value in shell_variables.items()
+        if variable_name.startswith("GIT_")
+    })
     effective_assignments.update(leading_assignments)
+    git_environment_targets=[]
     if name == "git":
         i=1
         while i < len(parts):
@@ -1966,6 +2216,13 @@ for raw_parts, segment_boundary, segment_depth, segment_after in segments:
         if work_tree is None and effective_assignments.get("GIT_WORK_TREE"):
             unknown_path_reference |= has_unknown_variable(effective_assignments["GIT_WORK_TREE"], unknown_variables)
             work_tree=resolve(git_target, expand_home_var(effective_assignments["GIT_WORK_TREE"]))
+        for variable_name, variable_value in effective_assignments.items():
+            if not variable_name.startswith("GIT_") or variable_name in {"GIT_DIR", "GIT_WORK_TREE"}:
+                continue
+            unknown_path_reference |= has_unknown_variable(variable_value, unknown_variables)
+            resolved_value=resolve(git_target, expand_home_var(variable_value))
+            if path_like(variable_value) or under(resolved_value):
+                git_environment_targets.append(resolved_value)
         command_class="git" + (" " + sub if sub else "")
         if sub == "branch" and sub_pos >= 0:
             branch_args=[token for token in parts[sub_pos + 1 :] if token != "--"]
@@ -2024,9 +2281,7 @@ for raw_parts, segment_boundary, segment_depth, segment_after in segments:
             legacy_dash_c_body_denied=False
             if bare_dash_c and LEGACY_MODE and not under(current_cwd):
                 legacy_dash_c_body_denied = (
-                    contains_cd_token(dash_c_body)
-                    or mentions_root(dash_c_body)
-                    or redirects_into_root(dash_c_body, current_cwd)
+                    interpreter_body_targets_root(parts, current_cwd, unknown_variables)
                 )
             if root_token_in_args or legacy_dash_c_body_denied or (
                 bare_dash_c and (not LEGACY_MODE or under(current_cwd))
@@ -2060,10 +2315,14 @@ for raw_parts, segment_boundary, segment_depth, segment_after in segments:
     redirect_hits=[]
     write_hits=[]
     data_indices=data_argument_indices(name, parts)
+    target_hits.extend(git_environment_targets)
     for i,token in enumerate(parts[1:],1):
         if i in substitution_indices:
             continue
         if i > 0 and parts[i - 1] in WRITE_REDIRECTION_OPERATORS and not redirection_is_writing(parts, i - 1):
+            if function_write_call:
+                unknown_path_reference |= has_unknown_variable(token, unknown_variables)
+                target_hits.append(resolve(current_cwd, token))
             continue
         if token in WRITE_REDIRECTION_OPERATORS:
             if i+1 >= len(parts): print("DENY\t"+command_class+"\tredirection target is missing"); raise SystemExit
@@ -2134,7 +2393,14 @@ for raw_parts, segment_boundary, segment_depth, segment_after in segments:
         or (sub == "worktree" and git_subsub not in {"list"})
     )
     command_write_capable = name in WRITE_COMMANDS
-    write_capable=any(token in write_args for token in parts[1:]) or git_mutation or command_write_capable
+    find_write_capable = name == "find" and find_has_write_action(parts)
+    write_capable=(
+        any(token in write_args for token in parts[1:])
+        or git_mutation
+        or command_write_capable
+        or find_write_capable
+        or function_write_call
+    )
     if "-exec" in parts and any(token in {"sh", "bash", "dash", "zsh", "ksh"} for token in parts):
         print("DENY\t"+command_class+"\topaque find exec wrapper is not admitted")
         raise SystemExit
@@ -2194,12 +2460,40 @@ for raw_parts, segment_boundary, segment_depth, segment_after in segments:
             target_hits.append(resolve(current_cwd, value))
             write_hits.append(target_hits[-1])
         touches=under(target) or git_dir_touches or any(under(x) for x in target_hits)
+    if xargs_pipeline_input and not xargs_command_readonly:
+        touches=True
+        write_capable=True
     if unknown_path_reference:
         # An unresolved variable is conservative only when it can reach a path
         # operand or write target. Text in an argument value, such as a sed
         # program or a tracker description, is data and must not taint the
         # segment by itself.
         touches=True
+    # The checkout operand is a path even when it is relative. Resolve it
+    # against the simulated cwd before the no-touch fast path, otherwise a
+    # same-named core-dev-sync copy can hide a product-root target behind
+    # `../product`. Worker mode also keeps core-dev-sync master-only, even
+    # when its checkout happens to sit inside the worker write root.
+    if name == "core-dev-sync" and len(parts) >= 2:
+        checkout_target=resolve(current_cwd, parts[1])
+        if under(checkout_target):
+            target_hits.append(checkout_target)
+            touches=True
+    if WORKER_MODE and name == "core-dev-sync":
+        touches=True
+    if WORKER_MODE and name == "measure" and len(parts) >= 2:
+        if os.path.basename(parts[1]) == "core-dev-sync":
+            touches=True
+    redaction_scan_allowed=False
+    if not WORKER_MODE and name == "redaction-scan.sh":
+        scripts_dir=os.path.dirname(os.path.realpath(os.environ["DISPATCH_WRAPPER"]))
+        wrapper=os.path.realpath(os.path.join(scripts_dir, "redaction-scan.sh"))
+        if (os.path.isabs(parts[0]) or segment_cwd_trusted) and os.path.realpath(resolve(current_cwd, parts[0])) == wrapper:
+            redaction_scan_allowed=True
+        else:
+            print("DENY\tredaction-scan.sh\tcommand is not in legacy read-only policy")
+            raise SystemExit
+    previous_segment_touches=touches
     if not touches:
         continue
     if WORKER_MODE:
@@ -2269,7 +2563,7 @@ for raw_parts, segment_boundary, segment_depth, segment_after in segments:
             # The operations promotion path pushes the inspected checkout to
             # its public remote. Other push destinations remain mutating.
             push_args=parts[sub_pos + 1 :]
-            if push_args and push_args[0] == "public":
+            if push_args == ["public"]:
                 is_measured_readonly=True
         if not is_measured_readonly and name == "orca" and parts[0] == "orca":
             # Only the bare command name (a PATH lookup, never a file named orca)
@@ -2395,6 +2689,13 @@ for raw_parts, segment_boundary, segment_depth, segment_after in segments:
             wrapper=os.path.realpath(os.environ["DISPATCH_WRAPPER"])
             if (os.path.isabs(parts[0]) or segment_cwd_trusted) and os.path.realpath(resolve(current_cwd, parts[0])) == wrapper:
                 is_measured_readonly=True
+        if not WORKER_MODE and not is_measured_readonly and name == "core-dev-sync":
+            # The ops core-dev-sync wrapper uses the same resolved-path boundary
+            # as dispatch; a same-named file elsewhere stays denied.
+            scripts_dir=os.path.dirname(os.path.realpath(os.environ["DISPATCH_WRAPPER"]))
+            wrapper=os.path.realpath(os.path.join(scripts_dir, "core-dev-sync"))
+            if (os.path.isabs(parts[0]) or segment_cwd_trusted) and os.path.realpath(resolve(current_cwd, parts[0])) == wrapper:
+                is_measured_readonly=True
         if is_measured_readonly and name in ("diff", "cmp", "sort"):
             output_flag_operand=None
             for index, token in enumerate(parts[1:], 1):
@@ -2442,6 +2743,8 @@ for raw_parts, segment_boundary, segment_depth, segment_after in segments:
                 first_arg=non_flag_args[0]
                 if first_arg == "-" or not under(resolve(current_cwd, first_arg)):
                     is_measured_readonly=True
+        if redaction_scan_allowed:
+            is_measured_readonly=True
         if not is_measured_readonly:
             print("DENY\t"+command_class+"\tcommand is not in legacy read-only policy")
             raise SystemExit

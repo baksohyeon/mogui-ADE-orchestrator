@@ -58,6 +58,10 @@ case "$1 $2" in
         ' Switch your default effort to high?' '   Yes, use high effort by default' ' ❯ No, keep medium'; } | emit screen;;
       quoted-above-dialog) { banner; question; printf '%s\n' ' Exit and discard this session?' ' ❯ Continue' '   Exit'; } | emit screen;;
       relaunch) { banner; prompt; shell_line; } | emit screen;;
+      relaunch-percent) { banner; prompt; printf '%s\n' '' 'Resume this session with:' 'claude --resume abc' 'user@host work % claude'; } | emit screen;;
+      statusline) { banner; printf '%s\n' '────────' '❯' '────────' '  [model] ##--- 19% | session:1h2m' '  cache 1h left' '  ⏵⏵ bypass permissions on · 1 shell'; } | emit screen;;
+      question-then-shell) { banner; question; printf '%s\n' 'user@host work % claude'; } | emit screen;;
+      question-then-hint) { banner; question; printf '%s\n' '  Press Enter to continue'; } | emit screen;;
       options-only) printf '%s\n' '  ❯ Yes, set auto mode as my default permission mode' '    No, keep bypass permissions' | emit screen;;
       post-esc-blank) if [ "$dlg" = open ]; then screen | emit screen; else printf '\n\n' | emit screen; fi;;
       post-esc-options) if [ "$dlg" = open ]; then screen | emit screen; else question | tail -n 2 | emit screen; fi;;
@@ -123,8 +127,13 @@ for scn in normal partial-first nbsp wrapped narrow; do
   [ $rc -eq 0 ] && declined && [ "$(sends)" -eq 1 ] && esc_only && ok "$scn: declined with one Esc and no other key" || fail "$scn: exit $rc, $(sends) sends: $(cat "$T/out")"
 done
 
-run relaunch; rc=$?
-[ $rc -eq 1 ] && no_key && ok "shell line below an old claude frame: not read as claude's prompt, exit 1" || fail "relaunch: exit $rc, $(sends) sends: $(head -2 "$T/out")"
+for scn in relaunch relaunch-percent question-then-shell question-then-hint; do
+  run $scn; rc=$?
+  [ $rc -eq 1 ] && no_key && ok "$scn: a shell line or other text below an old frame is neither the prompt nor the question, exit 1" || fail "$scn: exit $rc, $(sends) sends: $(head -2 "$T/out")"
+done
+
+run statusline; rc=$?
+[ $rc -eq 0 ] && no_key && grep -q 'not shown' "$T/out" && ok "status-line rows between the input box and the footer: exit 0, no key sent" || fail "statusline: exit $rc: $(head -2 "$T/out")"
 
 run refused-send; rc=$?
 [ $rc -eq 0 ] && declined && [ "$(sends)" -eq 2 ] && [ "$(grep -c -- '--retry-request req_1' "$T/log")" -eq 1 ] && esc_only \
@@ -154,13 +163,17 @@ mutant 's/\[ "\$STATE" = "\$prev" \] && return 0/return 0/'
 run stale-after-esc "$T/mutant"
 [ "$(sends)" -ge 2 ] && ok "failability: acting on one read sends a second Esc on a stale frame" || fail "failability: single-read mutant sent $(sends) Esc"
 
+mutant 's/No,keep\[A-Za-z\]{1,30}/No,keep[^❯]{1,80}/'
+run question-then-shell "$T/mutant"
+[ "$(sends)" -ge 1 ] && ok "failability: a loose tail after 'No, keep' takes a shell line for part of the option and sends Esc" || fail "failability: loose-tail mutant sent no key"
+
 mutant 's/question.fullmatch(/question.search(/'
 run quoted-above-dialog "$T/mutant"
 [ "$(sends)" -ge 1 ] && ok "failability: matching the question anywhere instead of to the bottom of the screen sends Esc to the dialog below it" || fail "failability: search mutant sent no key"
 
-mutant 's/print("ready" if box else "other")/print("ready" if any(f in "".join(rows) for f in footers) else "other")/'
-run relaunch "$T/mutant"; rc=$?
-[ $rc -eq 0 ] && ok "failability: taking any footer as the prompt reports 'not shown' on a shell line below an old frame" || fail "failability: footer-anywhere mutant exit $rc"
+mutant 's/max(inputs\[-1\] + 2, len(rows) - 2)/inputs[-1] + 2/'
+run relaunch-percent "$T/mutant"; rc=$?
+[ $rc -eq 0 ] && ok "failability: a footer anywhere below the input row reports 'not shown' on a shell line below an old frame" || fail "failability: footer-anywhere mutant exit $rc"
 
 mutant 's/ --screen / /'
 run stale "$T/mutant"; rc=$?

@@ -1263,7 +1263,7 @@ claude_auto_mode_marker_test() (
   for name in screen-cursor-yes screen-cursor-no; do
     case "$name" in
       screen-cursor-yes) pane=$' Make auto mode your default permission mode?\n\n'"$desc"$'\n\n ❯ Yes, set auto mode as my default permission mode\n   No, keep bypass permissions';;
-      screen-cursor-no) pane=$' Make auto mode your default permission mode?\n\n'"$desc"$'\n\n   Yes, set auto mode as my default permission mode\n ❯\xc2\xa0No, keep bypass permissions\n\n ↑/↓ to choose · Esc to cancel';;
+      screen-cursor-no) pane=$' Make auto mode your default permission mode?\n\n'"$desc"$'\n\n   Yes, set auto mode as my default permission mode\n ❯\xc2\xa0No, keep bypass permissions';;
     esac
     out=$(classify "$markers" "$pane")
     [ "$out" = hook-trust ] || { echo "FAIL: auto-mode question ($name) should classify as hook-trust, got '$out'" >&2; return 1; }

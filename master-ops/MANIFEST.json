@@ -92,6 +92,7 @@
     "scripts/hooks/orch-inbox-warn.sh",
     "scripts/hooks/product-path-guard-readonly-allowlist.txt",
     "scripts/hooks/product-path-guard.sh",
+    "scripts/hooks/product_path_guard.py",
     "scripts/hooks/role-state-inject.sh",
     "scripts/hooks/tracker-check.sh",
     "scripts/hooks/worker-block-warn.sh",

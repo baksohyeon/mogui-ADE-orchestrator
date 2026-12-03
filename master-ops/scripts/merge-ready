@@ -123,6 +123,16 @@ not_ready() {
   exit 1
 }
 
+ask() {
+  echo "merge-ready: ask · $1"
+  exit 2
+}
+
+connection_failure() {
+  local connection="$1" message="$2"
+  not_ready "${message}"
+}
+
 require_json() {
   local file="$1" kind="${2:-}" mode="${3:-}" reason
   reason="$(python3 -I -c '
@@ -422,7 +432,7 @@ paginate_graphql_connection() {
   while :; do
     page=$((page + 1))
     if [ "${page}" -gt "${GRAPHQL_PAGE_CAP}" ]; then
-      not_ready "${connection} pagination exceeded cap of ${GRAPHQL_PAGE_CAP} pages"
+      connection_failure "${connection}" "${connection} pagination exceeded cap of ${GRAPHQL_PAGE_CAP} pages"
     fi
     query="${initial_query}"
     if [ -n "${cursor}" ]; then
@@ -430,26 +440,26 @@ paginate_graphql_connection() {
       if ! gh api graphql -f owner="${OWNER}" -f name="${NAME}" -F number="${PR}" \
           -f cursor="${cursor}" -f query="${query}" \
           >"${GQL_PAGE_FILE}" 2>"${GQL_PAGE_ERR}"; then
-        not_ready "could not read ${connection} page ${page} ($(tr '\n' ' ' <"${GQL_PAGE_ERR}"))"
+        connection_failure "${connection}" "could not read ${connection} page ${page} ($(tr '\n' ' ' <"${GQL_PAGE_ERR}"))"
       fi
     else
       if ! gh api graphql -f owner="${OWNER}" -f name="${NAME}" -F number="${PR}" \
           -f query="${query}" >"${GQL_PAGE_FILE}" 2>"${GQL_PAGE_ERR}"; then
-        not_ready "could not read ${connection} page ${page} ($(tr '\n' ' ' <"${GQL_PAGE_ERR}"))"
+        connection_failure "${connection}" "could not read ${connection} page ${page} ($(tr '\n' ' ' <"${GQL_PAGE_ERR}"))"
       fi
     fi
     if ! meta="$(python3 -I "${LIB_FILE}" connection-page \
         --page "${GQL_PAGE_FILE}" --aggregate "${aggregate}" \
         --connection "${connection}" --page-number "${page}" \
         --page-cap "${GRAPHQL_PAGE_CAP}" 2>"${GQL_PAGE_ERR}")"; then
-      not_ready "could not parse ${connection} page ${page} ($(tr '\n' ' ' <"${GQL_PAGE_ERR}"))"
+      connection_failure "${connection}" "could not parse ${connection} page ${page} ($(tr '\n' ' ' <"${GQL_PAGE_ERR}"))"
     fi
     has_next="$(python3 -I -c 'import json,sys; print("true" if json.loads(sys.argv[1])["has_next"] else "false")' "${meta}")"
     if [ "${has_next}" != "true" ]; then
       break
     fi
     end_cursor="$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1])["end_cursor"])' "${meta}")"
-    [ -n "${end_cursor}" ] || not_ready "${connection} pagination returned an empty cursor"
+    [ -n "${end_cursor}" ] || connection_failure "${connection}" "${connection} pagination returned an empty cursor"
     cursor="${end_cursor}"
   done
 }
@@ -464,11 +474,34 @@ paginate_graphql_connection "reviewThreads" "${THREADS_FILE}" "${THREADS_QUERY}"
 fetch_paginated_array "repos/${REPO}/issues/${PR}/comments" "${COMMENTS_RAW}" "${COMMENTS_FILE}" "${COMMENTS_ERR}" "PR comments"
 require_json "${COMMENTS_FILE}"
 
-if ! python3 -I "${LIB_FILE}" review-state --reviews "${REVIEWS_FILE}" \
-    --comments "${COMMENTS_FILE}" --bots "${BOTS_FILE}" --head "${HEAD_SHA}" \
-    >"${REVIEW_STATE_FILE}" 2>"${GQL_ERR}"; then
+run_review_state() {
+  local head_time="${1:-}" review_state_rc
+  if [ -n "${head_time}" ]; then
+    python3 -I "${LIB_FILE}" review-state --reviews "${REVIEWS_FILE}" \
+      --comments "${COMMENTS_FILE}" --bots "${BOTS_FILE}" --head "${HEAD_SHA}" \
+      --head-time "${head_time}" >"${REVIEW_STATE_FILE}" 2>"${GQL_ERR}"
+  else
+    python3 -I "${LIB_FILE}" review-state --reviews "${REVIEWS_FILE}" \
+      --comments "${COMMENTS_FILE}" --bots "${BOTS_FILE}" --head "${HEAD_SHA}" \
+      >"${REVIEW_STATE_FILE}" 2>"${GQL_ERR}"
+  fi
+  review_state_rc=$?
+  if [ "${review_state_rc}" -eq 0 ]; then
+    return 0
+  fi
+  if [ "${review_state_rc}" -eq 2 ]; then
+    if grep -q '^rate-limit exemption:' "${GQL_ERR}"; then
+      ask "could not decide a rate-limit exemption ($(tr '\n' ' ' <"${GQL_ERR}"))"
+    fi
+    ask "could not measure review decisions ($(tr '\n' ' ' <"${GQL_ERR}"))"
+  fi
+  if [ -n "${head_time}" ]; then
+    not_ready "could not validate rate-limit comments ($(tr '\n' ' ' <"${GQL_ERR}"))"
+  fi
   not_ready "could not determine whether a rate-limit exemption needs a timestamp ($(tr '\n' ' ' <"${GQL_ERR}"))"
-fi
+}
+
+run_review_state
 EXEMPTION_NEEDED="$(python3 -I -c 'import json,sys; print("yes" if json.load(open(sys.argv[1],encoding="utf-8"))["candidate_bots"] else "no")' "${REVIEW_STATE_FILE}")"
 
 HEAD_TIME=""
@@ -508,11 +541,7 @@ PY
 fi
 
 if [ -n "${HEAD_TIME}" ]; then
-  if ! python3 -I "${LIB_FILE}" review-state --reviews "${REVIEWS_FILE}" \
-      --comments "${COMMENTS_FILE}" --bots "${BOTS_FILE}" --head "${HEAD_SHA}" \
-      --head-time "${HEAD_TIME}" >"${REVIEW_STATE_FILE}" 2>"${GQL_ERR}"; then
-    not_ready "could not validate rate-limit comments ($(tr '\n' ' ' <"${GQL_ERR}"))"
-  fi
+  run_review_state "${HEAD_TIME}"
 fi
 
 if ! gh pr checks "${PR}" --repo "${REPO}" --required --json name,bucket,state \
@@ -623,10 +652,31 @@ try:
     failing_bots = [
         f"{login}={state.lower()}"
         for login, state in latest_bot_state.items()
-        if state in {"PENDING", "CHANGES_REQUESTED"}
+        if state == "PENDING"
     ]
     if failing_bots:
         problems_not_ready.append("review bots: " + ", ".join(failing_bots))
+
+    outstanding = review_state.get("outstanding_change_requests")
+    if not isinstance(outstanding, list):
+        fail("review state response has malformed outstanding change requests")
+    outstanding_details = []
+    for item in outstanding:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("login"), str)
+            or not item["login"]
+            or not isinstance(item.get("__typename"), str)
+            or not item["__typename"]
+            or not isinstance(item.get("commit"), str)
+            or not item["commit"]
+        ):
+            fail("review state response has malformed outstanding change request")
+        outstanding_details.append(
+            f"{item['login']} ({item['__typename']}) requested changes on {item['commit']}"
+        )
+    if outstanding_details:
+        problems_not_ready.append("review decisions: " + "; ".join(outstanding_details))
 
     head_bot_reviewer_logins = set(review_state["head_bot_reviewer_logins"])
     recent_rate_limited_bots = set(review_state["recent_rate_limited_bots"])

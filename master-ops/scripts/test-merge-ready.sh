@@ -208,14 +208,24 @@ DEFAULT_LEGACY='{"contexts":[],"checks":[]}'
 DEFAULT_REVIEWS='[{"state":"COMMENTED","body":"Automated review","comments":{"nodes":[],"pageInfo":{"hasNextPage":false}},"commit":{"oid":"HEAD_SHA_PLACEHOLDER"},"author":{"login":"coderabbitai","__typename":"Bot"}},{"state":"COMMENTED","body":"Automated review","comments":{"nodes":[],"pageInfo":{"hasNextPage":false}},"commit":{"oid":"HEAD_SHA_PLACEHOLDER"},"author":{"login":"cubic-dev-ai","__typename":"Bot"}}]'
 DEFAULT_REVIEWS="${DEFAULT_REVIEWS//HEAD_SHA_PLACEHOLDER/${HEAD_SHA}}"
 CUBIC_REVIEW="[{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}}]"
-PAGINATED_BLOCKING_REVIEW="[{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}},{\"state\":\"CHANGES_REQUESTED\",\"body\":\"\",\"comments\":{\"nodes\":[{\"databaseId\":3,\"replyTo\":null}],\"pageInfo\":{\"hasNextPage\":true}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}}]"
+PAGINATED_BLOCKING_REVIEW="[{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}},{\"state\":\"CHANGES_REQUESTED\",\"submittedAt\":\"2026-11-01T10:00:00Z\",\"body\":\"\",\"comments\":{\"nodes\":[{\"databaseId\":3,\"replyTo\":null}],\"pageInfo\":{\"hasNextPage\":true}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}}]"
 UNPAGED_COMMENT_REVIEW="[{\"state\":\"COMMENTED\",\"body\":\"\",\"comments\":{\"nodes\":[{\"databaseId\":4,\"replyTo\":{\"databaseId\":5}}],\"pageInfo\":{\"hasNextPage\":true}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}}]"
 THREAD_REPLY_REVIEW="[{\"state\":\"COMMENTED\",\"body\":\"\",\"comments\":{\"nodes\":[{\"databaseId\":1,\"replyTo\":{\"databaseId\":2}}],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}}]"
-DISMISSED_REVIEW="[{\"state\":\"DISMISSED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}}]"
+DISMISSED_REVIEW="[{\"state\":\"DISMISSED\",\"submittedAt\":\"2026-11-01T10:00:00Z\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}}]"
 MALFORMED_PAGEINFO_REVIEW="[{\"state\":\"COMMENTED\",\"body\":\"\",\"comments\":{\"nodes\":[]},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}}]"
 NONBOOLEAN_PAGEINFO_REVIEW="[{\"state\":\"COMMENTED\",\"body\":\"\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":\"false\"}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}}]"
 MALFORMED_REVIEW_STATE="[{\"state\":\"UNKNOWN\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}}]"
 MISSING_REPLYTO_REVIEW="[{\"state\":\"COMMENTED\",\"body\":\"\",\"comments\":{\"nodes\":[{\"databaseId\":8}],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}}]"
+REVIEW_REQUESTED="[{\"state\":\"CHANGES_REQUESTED\",\"submittedAt\":\"2026-11-01T10:00:00Z\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"1111111111111111111111111111111111111111\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"submittedAt\":\"2026-11-02T10:00:00Z\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"submittedAt\":\"2026-11-02T10:00:00Z\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}}]"
+REVIEW_APPROVED="${REVIEW_REQUESTED%]*}, {\"state\":\"APPROVED\",\"submittedAt\":\"2026-11-03T10:00:00Z\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}}]"
+REVIEW_DISMISSED="${REVIEW_REQUESTED%]*}, {\"state\":\"DISMISSED\",\"submittedAt\":\"2026-11-03T10:00:00Z\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"1111111111111111111111111111111111111111\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"submittedAt\":\"2026-11-03T10:00:00Z\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"submittedAt\":\"2026-11-03T10:00:00Z\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}}]"
+REVIEW_HUMAN="[{\"state\":\"CHANGES_REQUESTED\",\"submittedAt\":\"2026-11-01T10:00:00Z\",\"body\":\"Human review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"2222222222222222222222222222222222222222\"},\"author\":{\"login\":\"owner\",\"__typename\":\"User\"}},{\"state\":\"COMMENTED\",\"submittedAt\":\"2026-11-02T10:00:00Z\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"submittedAt\":\"2026-11-02T10:00:00Z\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}}]"
+REVIEW_BOT_SUFFIX="[{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai[bot]\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}}]"
+REVIEW_TIE_BREAK="[{\"state\":\"APPROVED\",\"submittedAt\":\"2026-11-01T10:00:00Z\",\"body\":\"Older decision\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"4444444444444444444444444444444444444444\"},\"author\":{\"login\":\"tie-reviewer\",\"__typename\":\"User\"}},{\"state\":\"CHANGES_REQUESTED\",\"submittedAt\":\"2026-11-01T10:00:00Z\",\"body\":\"Later decision\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"4444444444444444444444444444444444444444\"},\"author\":{\"login\":\"tie-reviewer\",\"__typename\":\"User\"}},{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}}]"
+REVIEW_PENDING="[{\"state\":\"CHANGES_REQUESTED\",\"submittedAt\":\"2026-11-01T10:00:00Z\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"1111111111111111111111111111111111111111\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}},{\"state\":\"PENDING\",\"submittedAt\":\"2026-11-02T10:00:00Z\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}}]"
+MALFORMED_PENDING_REVIEW="[{\"state\":\"PENDING\",\"submittedAt\":\"not-a-timestamp\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}}]"
+REVIEW_SHARED_LOGIN="[{\"state\":\"CHANGES_REQUESTED\",\"submittedAt\":\"2026-11-01T10:00:00Z\",\"body\":\"Human review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"2222222222222222222222222222222222222222\"},\"author\":{\"login\":\"shared-reviewer\",\"__typename\":\"User\"}},{\"state\":\"APPROVED\",\"submittedAt\":\"2026-11-02T10:00:00Z\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"shared-reviewer\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"coderabbitai\",\"__typename\":\"Bot\"}},{\"state\":\"COMMENTED\",\"body\":\"Automated review\",\"comments\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":false}},\"commit\":{\"oid\":\"${HEAD_SHA}\"},\"author\":{\"login\":\"cubic-dev-ai\",\"__typename\":\"Bot\"}}]"
+EMPTY_REVIEWS='[]'
 
 NON_HEAD_REVIEW='[{"state":"COMMENTED","commit":{"oid":"1111111111111111111111111111111111111111"},"author":{"login":"coderabbitai","__typename":"Bot"}}]'
 
@@ -353,7 +363,7 @@ fi
 paginated_blocking_review_dir="${WORK_DIR}/paginated-blocking-review"
 write_fixture "${paginated_blocking_review_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${PAGINATED_BLOCKING_REVIEW}"
 out=$(run_case "${paginated_blocking_review_dir}"); rc=$?
-if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'review bots: coderabbitai=changes_requested'; then
+if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'review decisions: coderabbitai (Bot) requested changes on 0123456789abcdef0123456789abcdef01234567'; then
   ok "a current blocking review with a top-level first-page comment remains blocking when more comments exist"
 else
   fail "paginated blocking review: got ${rc}: ${out}"
@@ -362,8 +372,8 @@ fi
 unpaged_comment_review_dir="${WORK_DIR}/unpaged-comment-review"
 write_fixture "${unpaged_comment_review_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${UNPAGED_COMMENT_REVIEW}"
 out=$(run_case "${unpaged_comment_review_dir}"); rc=$?
-if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'could not determine whether a rate-limit exemption needs a timestamp'; then
-  ok "a review without a first-page top-level comment does not silently pass while more pages remain"
+if [ "${rc}" -eq 2 ] && printf '%s' "${out}" | grep -q 'could not decide a rate-limit exemption'; then
+  ok "a review without a first-page top-level comment is unmeasurable while more pages remain"
 else
   fail "unpaged review comments: got ${rc}: ${out}"
 fi
@@ -470,8 +480,8 @@ fi
 malformed_pageinfo_dir="${WORK_DIR}/malformed-pageinfo"
 write_fixture "${malformed_pageinfo_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${MALFORMED_PAGEINFO_REVIEW}"
 out=$(run_case "${malformed_pageinfo_dir}"); rc=$?
-if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'could not determine whether a rate-limit exemption needs a timestamp'; then
-  ok "missing nested review-comment pageInfo exits 1"
+if [ "${rc}" -eq 2 ] && printf '%s' "${out}" | grep -q 'could not decide a rate-limit exemption'; then
+  ok "missing nested review-comment pageInfo exits 2"
 else
   fail "missing nested review-comment pageInfo: got ${rc}: ${out}"
 fi
@@ -479,8 +489,8 @@ fi
 nonboolean_pageinfo_dir="${WORK_DIR}/nonboolean-pageinfo"
 write_fixture "${nonboolean_pageinfo_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${NONBOOLEAN_PAGEINFO_REVIEW}"
 out=$(run_case "${nonboolean_pageinfo_dir}"); rc=$?
-if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'could not determine whether a rate-limit exemption needs a timestamp'; then
-  ok "non-boolean nested review-comment pageInfo exits 1"
+if [ "${rc}" -eq 2 ] && printf '%s' "${out}" | grep -q 'could not decide a rate-limit exemption'; then
+  ok "non-boolean nested review-comment pageInfo exits 2"
 else
   fail "non-boolean nested review-comment pageInfo: got ${rc}: ${out}"
 fi
@@ -488,19 +498,112 @@ fi
 malformed_review_state_dir="${WORK_DIR}/malformed-review-state"
 write_fixture "${malformed_review_state_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${MALFORMED_REVIEW_STATE}"
 out=$(run_case "${malformed_review_state_dir}"); rc=$?
-if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'malformed review state'; then
-  ok "an unknown review state exits 1"
+if [ "${rc}" -eq 2 ] && printf '%s' "${out}" | grep -q 'could not measure review decisions'; then
+  ok "an unknown review state exits 2"
 else
   fail "unknown review state: got ${rc}: ${out}"
+fi
+
+malformed_pending_dir="${WORK_DIR}/malformed-pending"
+write_fixture "${malformed_pending_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${MALFORMED_PENDING_REVIEW}"
+out=$(run_case "${malformed_pending_dir}"); rc=$?
+if [ "${rc}" -eq 2 ] && printf '%s' "${out}" | grep -q 'could not measure review decisions'; then
+  ok "a malformed non-null PENDING submittedAt exits 2"
+else
+  fail "malformed PENDING submittedAt: got ${rc}: ${out}"
 fi
 
 missing_replyto_dir="${WORK_DIR}/missing-replyto"
 write_fixture "${missing_replyto_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${MISSING_REPLYTO_REVIEW}"
 out=$(run_case "${missing_replyto_dir}"); rc=$?
-if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'malformed review comment replyTo'; then
-  ok "a missing review-comment replyTo field exits 1"
+if [ "${rc}" -eq 2 ] && printf '%s' "${out}" | grep -q 'could not decide a rate-limit exemption'; then
+  ok "a missing review-comment replyTo field exits 2"
 else
   fail "missing review-comment replyTo: got ${rc}: ${out}"
+fi
+
+review_requested_dir="${WORK_DIR}/review-requested"
+write_fixture "${review_requested_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${REVIEW_REQUESTED}"
+out=$(run_case "${review_requested_dir}"); rc=$?
+if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'review decisions: coderabbitai (Bot) requested changes on 1111111111111111111111111111111111111111'; then
+  ok "an older bot change request remains blocking after a head comment"
+else
+  fail "older bot change request: got ${rc}: ${out}"
+fi
+
+review_approved_dir="${WORK_DIR}/review-approved"
+write_fixture "${review_approved_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${REVIEW_APPROVED}"
+out=$(run_case "${review_approved_dir}"); rc=$?
+if [ "${rc}" -eq 0 ]; then
+  ok "a later approval clears an older bot change request"
+else
+  fail "later approval: got ${rc}: ${out}"
+fi
+
+review_dismissed_dir="${WORK_DIR}/review-dismissed"
+write_fixture "${review_dismissed_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${REVIEW_DISMISSED}"
+out=$(run_case "${review_dismissed_dir}"); rc=$?
+if [ "${rc}" -eq 0 ]; then
+  ok "a dismissal clears an older bot change request"
+else
+  fail "dismissed change request: got ${rc}: ${out}"
+fi
+
+review_human_dir="${WORK_DIR}/review-human"
+write_fixture "${review_human_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${REVIEW_HUMAN}"
+out=$(run_case "${review_human_dir}"); rc=$?
+if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'review decisions: owner (User) requested changes on 2222222222222222222222222222222222222222'; then
+  ok "a human change request is blocking"
+else
+  fail "human change request: got ${rc}: ${out}"
+fi
+
+review_pending_dir="${WORK_DIR}/review-pending"
+write_fixture "${review_pending_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${REVIEW_PENDING}"
+out=$(run_case "${review_pending_dir}"); rc=$?
+if [ "${rc}" -eq 1 ] \
+  && printf '%s' "${out}" | grep -q 'review bots: cubic-dev-ai=pending' \
+  && printf '%s' "${out}" | grep -q 'review decisions: cubic-dev-ai (Bot) requested changes on 1111111111111111111111111111111111111111'; then
+  ok "a later PENDING review leaves an older bot change request outstanding"
+else
+  fail "later PENDING review: got ${rc}: ${out}"
+fi
+
+review_bot_suffix_dir="${WORK_DIR}/review-bot-suffix"
+write_fixture "${review_bot_suffix_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${REVIEW_BOT_SUFFIX}"
+out=$(run_case "${review_bot_suffix_dir}"); rc=$?
+assert_rc "a bot suffix is merged for review roster matching" 0 "${out}" "${rc}"
+
+review_tie_break_dir="${WORK_DIR}/review-tie-break"
+write_fixture "${review_tie_break_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${REVIEW_TIE_BREAK}"
+out=$(run_case "${review_tie_break_dir}"); rc=$?
+if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'review decisions: tie-reviewer (User) requested changes on 4444444444444444444444444444444444444444'; then
+  ok "equal review timestamps use the later list position as the tie-break"
+else
+  fail "equal review timestamp tie-break: got ${rc}: ${out}"
+fi
+
+review_shared_login_dir="${WORK_DIR}/review-shared-login"
+write_fixture "${review_shared_login_dir}" '[{"filename":"README.md"}]' "" "${DEFAULT_CHECKS}" "${REVIEW_SHARED_LOGIN}"
+out=$(run_case "${review_shared_login_dir}"); rc=$?
+if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'review decisions: shared-reviewer (User) requested changes on 2222222222222222222222222222222222222222'; then
+  ok "human and bot reviewers sharing a login keep separate decisions"
+else
+  fail "shared human and bot login: got ${rc}: ${out}"
+fi
+
+empty_reviews_dir="${WORK_DIR}/empty-reviews"
+mkdir -p "${empty_reviews_dir}"
+printf '%s' "${EMPTY_REVIEWS}" >"${empty_reviews_dir}/reviews.json"
+printf '%s' '[]' >"${empty_reviews_dir}/comments.json"
+cp "${INSTALL_DIR}/config/merge-ready-bots.txt" "${empty_reviews_dir}/bots.txt"
+out=$(python3 -I "${SCRIPT_DIR}/lib/merge_ready.py" review-state \
+  --reviews "${empty_reviews_dir}/reviews.json" --comments "${empty_reviews_dir}/comments.json" \
+  --bots "${empty_reviews_dir}/bots.txt" --head "${HEAD_SHA}" 2>&1); rc=$?
+if [ "${rc}" -eq 0 ] && printf '%s' "${out}" | grep -q '"outstanding_change_requests": \[\]'; then
+  ok "no reviews produce no outstanding change requests"
+else
+  fail "no reviews: got ${rc}: ${out}"
 fi
 
 nonboolean_thread_dir="${WORK_DIR}/nonboolean-thread"
@@ -699,9 +802,36 @@ json.dump(page("reviewThreads", [{"isResolved": True}], False, None), open(f"{ro
 PY
 out=$(run_case "${graphql_pagination_dir}" graphql-paginated); rc=$?
 if [ "${rc}" -eq 0 ] && printf '%s' "${out}" | grep -q 'merge-ready: merge'; then
-  ok "reviews and review threads paginate beyond 100 nodes"
+  ok "clean reviews and review threads remain merge-ready after multi-page pagination"
 else
-  fail "GraphQL reviews and threads pagination: got ${rc}: ${out}"
+  fail "clean GraphQL reviews and threads pagination: got ${rc}: ${out}"
+fi
+
+python3 - "${graphql_pagination_dir}" "${HEAD_SHA}" <<'PY'
+import json
+import sys
+
+root, head_sha = sys.argv[1:]
+path = f"{root}/review-page-2.json"
+data = json.load(open(path, encoding="utf-8"))
+data["data"]["repository"]["pullRequest"]["reviews"]["nodes"].append(
+    {
+        "state": "CHANGES_REQUESTED",
+        "submittedAt": "2026-11-01T10:00:00Z",
+        "body": "Human review",
+        "comments": {"nodes": [], "pageInfo": {"hasNextPage": False}},
+        "commit": {"oid": "3333333333333333333333333333333333333333"},
+        "author": {"login": "reviewer-page-2", "__typename": "User"},
+    }
+)
+json.dump(data, open(path, "w", encoding="utf-8"))
+PY
+rm -f "${graphql_pagination_dir}/review-page-count" "${graphql_pagination_dir}/thread-page-count"
+out=$(run_case "${graphql_pagination_dir}" graphql-paginated); rc=$?
+if [ "${rc}" -eq 1 ] && printf '%s' "${out}" | grep -q 'review decisions: reviewer-page-2 (User) requested changes on 3333333333333333333333333333333333333333'; then
+  ok "a page-two change request remains blocking after pagination"
+else
+  fail "blocking GraphQL reviews and threads pagination: got ${rc}: ${out}"
 fi
 
 graphql_malformed_dir="${WORK_DIR}/graphql-malformed-second"
@@ -1167,8 +1297,11 @@ assert_rc "non-required failing check is excluded" 0 "${out}" "${rc}"
 out=$(run_case "${clean_dir}" checks-fail); rc=$?
 assert_rc "GitHub failure exits 1" 1 "${out}" "${rc}"
 
+out=$(run_case "${clean_dir}" graphql-fail); rc=$?
+assert_rc "reviews transport failure exits 1" 1 "${out}" "${rc}"
+
 out=$(run_case "${clean_dir}" graphql-bad-json); rc=$?
-assert_rc "unparseable GitHub reply exits 1" 1 "${out}" "${rc}"
+assert_rc "unparseable reviews reply exits 1" 1 "${out}" "${rc}"
 
 scan_rc=0
 grep -Eq 'eval|tarball|test-command|TEST_CMD' "${SCRIPT_DIR}/merge-ready" >/dev/null || scan_rc=$?

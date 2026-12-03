@@ -1905,7 +1905,29 @@ RSYNC_PLAIN_LONG_OPTIONS={"--bwlimit", "--timeout"}
 SEGMENT_SEPARATORS={";", "&&", "||", "|", "&"}
 REMOTE_SHELL_PRECEDING_COMMANDS={"cat", "cd", "echo", "ls", "mkdir", "pwd", "true"}
 HOME_TILDE="MOGUIHOMETILDE"
-THIS_MACHINE_NAMES={socket.gethostname().lower().rstrip("."), socket.gethostname().lower().partition(".")[0]}
+def is_loopback_address(address):
+    try:
+        packed=socket.inet_aton(address)
+    except OSError:
+        try:
+            return socket.inet_pton(socket.AF_INET6, address) in (bytes(15) + bytes([1]), bytes(16))
+        except OSError:
+            return False
+    return packed[0] == 127 or packed == bytes(4)
+def this_machine_names():
+    host_name=socket.gethostname().lower().rstrip(".")
+    short_name=host_name.partition(".")[0]
+    names={"localhost", host_name, short_name, short_name + ".local"}
+    try:
+        with open("/etc/hosts", encoding="utf-8", errors="replace") as hosts:
+            for line in hosts:
+                fields=line.partition("#")[0].split()
+                if len(fields) > 1 and is_loopback_address(fields[0]):
+                    names.update(name.lower().rstrip(".") for name in fields[1:])
+    except OSError:
+        pass
+    return names
+THIS_MACHINE_NAMES=this_machine_names()
 def mark_home_tildes(text):
     out=[]
     in_single=False
@@ -1967,20 +1989,14 @@ def remote_shell_segment_words(text, token_segments):
     admitted={}
     for segment in token_segments:
         words=words_by_start.get(segment[4])
-        if words and words[0] in REMOTE_SHELL_VALUE_FLAGS:
+        if words and words[0] in REMOTE_SHELL_VALUE_FLAGS and remote_shell_local_targets(words, words[0]) is not None:
             admitted[segment[4]]=words
         elif not words or words[0] not in REMOTE_SHELL_PRECEDING_COMMANDS:
             break
     return admitted
 def is_this_machine(host):
     name=host.rpartition("@")[2].lower().rstrip(".")
-    if name == "localhost" or name.endswith(".localhost") or name in THIS_MACHINE_NAMES:
-        return True
-    try:
-        address=socket.inet_aton(name)
-    except OSError:
-        return False
-    return address[0] == 127 or address == bytes(4)
+    return name in THIS_MACHINE_NAMES or name.endswith(".localhost") or is_loopback_address(name)
 def plain_word(word, colon=True):
     if not REMOTE_SHELL_PLAIN_WORD_RE.match(word) or (not colon and ":" in word):
         raise RemoteShellMismatch
@@ -3000,7 +3016,8 @@ fi
 # path outside the write root, so the denial names that path and no other.
 outside_path=""
 case "$result" in
-  *$'\n'OUTSIDE$'\t'*) outside_path=${result##*$'\n'OUTSIDE$'\t'}; result=${result%%$'\n'OUTSIDE$'\t'*};;
+  *$'\n'OUTSIDE$'\t'*$'\n'*) blocked "$PARSE_FAILURE" "" unresolved_target ;;
+  *$'\n'OUTSIDE$'\t'*) outside_path=${result#*$'\n'OUTSIDE$'\t'}; result=${result%%$'\n'OUTSIDE$'\t'*};;
 esac
 case "$result" in
   *$'\n'*|*$'\t'$'\t'*|*$'\t') blocked "$PARSE_FAILURE" "" unresolved_target ;;

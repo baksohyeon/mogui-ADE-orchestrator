@@ -1951,6 +1951,7 @@ expect_blocked "worker mode: ssh |& pipe into a file outside the root" run_worke
 expect_blocked "worker mode: ssh run by a path, not by name" run_worker bash "./ssh $ssh_host cp ./a $ops/x"
 expect_blocked "worker mode: ssh after PATH is reassigned" run_worker bash "PATH=./bin; ssh $ssh_host cp ./a $ops/x"
 expect_blocked "worker mode: ssh after PATH is exported under a quoted name" run_worker bash "export PA\"\"TH=./bin; ssh $ssh_host cp ./a $ops/x"
+expect_blocked "worker mode: ssh after a function with a subshell body takes its name" run_worker bash "ssh () ( \"\${@:2}\" ); ssh $ssh_host cp ./a $ops/x"
 expect_blocked "worker mode: ssh after hash binds the name to a path" run_worker bash "hash -p ./bin/x ssh; ssh $ssh_host cp ./a $ops/x"
 expect_blocked "worker mode: ssh to localhost runs its command here" run_worker bash "ssh localhost cp ./a $ops/x"
 expect_blocked "worker mode: ssh to a short loopback address" run_worker bash "ssh 127.1 cp ./a $ops/x"

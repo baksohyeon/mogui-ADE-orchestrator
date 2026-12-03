@@ -182,7 +182,7 @@ worker mode only, a segment whose command word is exactly `ssh`, `scp`, or
 word fits a narrow grammar. The grammar trusts that name to run the installed
 program, so it applies only while every earlier segment of the command is
 `cat`, `cd`, `echo`, `ls`, `mkdir`, `pwd`, `true`, or another `ssh`, `scp`,
-or `rsync`: anything else before it, such as a `PATH` assignment, `hash`,
+or `rsync` segment that fits the grammar itself: anything else before it, such as a `PATH` assignment, `hash`,
 `alias`, or `source`, could change what the name runs. A segment that does
 not fit gets the same token-level check as before these rules.
 
@@ -216,9 +216,10 @@ The grammar:
   `RSYNC_RSH`.
 - Hosts: a destination or remote operand host that names this machine
   does not fit: `localhost`, a name ending in `.localhost`, this machine's
-  host name, `0.0.0.0`, or any `127.0.0.0/8` address, including short and
-  numeric forms such as `127.1` or `2130706433`. IPv6 addresses such as
-  `::1` hold a `:` and do not fit either.
+  host name (also as `<short name>.local`), a name `/etc/hosts` maps to a
+  loopback address, `0.0.0.0`, or any `127.0.0.0/8` address, including short
+  and numeric forms such as `127.1` or `2130706433`. IPv6 addresses such as
+  `::1` hold a `:` and do not fit either. No name is looked up in DNS.
 - `ssh`: the destination holds no `/` or `:`. Options after it are still
   options, as OpenSSH parses them. The first word after them starts the
   remote command, whose words are not checked.
@@ -231,8 +232,8 @@ the write targets, each resolved as one path against the working directory;
 files are read, not written, so a key under `~/.ssh` is admitted. Known
 limits: a config file under `~/.ssh` can set `ProxyCommand` or
 `LocalCommand`, and a host name that only resolves to this machine through
-DNS, `/etc/hosts`, a `HostName` line in `~/.ssh/config`, or one of this
-machine's network addresses writes here; both run local commands the guard
+DNS (for example a wildcard DNS name for `127.0.0.1`), a `HostName` line in
+`~/.ssh/config`, or one of this machine's network addresses writes here; both run local commands the guard
 does not see, as `ssh -F ./cfg` already could before these rules. OpenSSH also records new
 host keys in `~/.ssh/known_hosts`. The grammar applies in worker mode only.
 

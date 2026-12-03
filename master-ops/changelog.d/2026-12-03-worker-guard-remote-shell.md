@@ -7,8 +7,8 @@
   this machine's name, and a `-F` file whose `~` the shell expands. Commands
   outside the grammar get the earlier check unchanged.
   Known limits: an `~/.ssh` config can set `ProxyCommand` or `LocalCommand`, and a
-  host name that resolves to this machine only through DNS, `/etc/hosts`, or
-  `~/.ssh/config` runs its remote command here. OpenSSH also records new host keys
+  host name that resolves to this machine only through DNS, `~/.ssh/config`, or
+  one of this machine's network addresses runs its remote command here. OpenSSH also records new host keys
   in `~/.ssh/known_hosts`, outside the root.
 - In every mode the guard runs every Python with `-I`, so a module file in the
   working directory or on `PYTHONPATH` is never imported; the parser body reaches

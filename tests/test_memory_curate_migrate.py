@@ -56,6 +56,25 @@ def test_migrate_skips_reserved_host_name_and_applies_other_body(tmp_path: Path)
     assert checked.returncode == 0, checked.stdout + checked.stderr
 
 
+def test_migrate_rejects_reserved_fallback_name_before_writes(tmp_path: Path, monkeypatch):
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / "legacy.md").write_text("legacy body\n", encoding="utf-8")
+    set_state(tmp_path, {})
+    memory = tmp_path / "memory"
+    module = import_module()
+    monkeypatch.setenv("FAKE_BD_STATE", str(tmp_path / "bd-state.json"))
+    monkeypatch.setenv("BD_BIN", str(FAKE_BD))
+    monkeypatch.setattr(module, "_unique_name", lambda base, suffix, used: "schema_version")
+    bd = module.BdClient(str(FAKE_BD))
+
+    module.migrate(memory, host, bd, dry_run=False)
+
+    assert not (memory / "schema_version.md").exists()
+    state = json.loads((tmp_path / "bd-state.json").read_text(encoding="utf-8"))
+    assert json.loads(state["kv"]["memory-curator.keys"]) == []
+
+
 def test_migrate_imports_host_and_bd_only_items(tmp_path: Path):
     host = tmp_path / "host"
     host.mkdir()
@@ -69,6 +88,7 @@ def test_migrate_imports_host_and_bd_only_items(tmp_path: Path):
     assert "Host rule" in (memory / "host-rule.md").read_text(encoding="utf-8")
     assert "A Beads rule" in (memory / "bd-only.md").read_text(encoding="utf-8")
     assert "migrated_from: \"bd:bd-only\"" in (memory / "bd-only.md").read_text(encoding="utf-8")
+    assert 'migrated_value: "[L0] A Beads rule"' in (memory / "bd-only.md").read_text(encoding="utf-8")
     assert "migrated_from: \"host:host-rule.md\"" in (memory / "host-rule.md").read_text(encoding="utf-8")
     state = json.loads((tmp_path / "bd-state.json").read_text(encoding="utf-8"))
     assert "bd-only" in json.loads(state["kv"]["memory-curator.keys"])
@@ -214,6 +234,27 @@ def test_migrate_reclaims_bd_body_when_value_matches_rendered_body(tmp_path: Pat
     migrated = run_curate(tmp_path, "--migrate", "--from-host", str(host), "--memory-dir", str(memory))
     assert migrated.returncode == 0, migrated.stdout + migrated.stderr
 
+    state = json.loads((tmp_path / "bd-state.json").read_text(encoding="utf-8"))
+    assert json.loads(state["kv"]["memory-curator.keys"]) == ["recoverable"]
+    assert state["memories"]["recoverable"] == "[L1] recovered body (memory/recoverable.md)"
+
+
+def test_migrate_reclaims_interrupted_l1_body_from_migrated_value(tmp_path: Path):
+    host = tmp_path / "host"
+    host.mkdir()
+    set_state(tmp_path, {"recoverable": "[L1] recovered body"})
+    memory = tmp_path / "memory"
+
+    first = run_curate(tmp_path, "--migrate", "--from-host", str(host), "--memory-dir", str(memory))
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert 'migrated_value: "[L1] recovered body"' in (memory / "recoverable.md").read_text(encoding="utf-8")
+    state = json.loads((tmp_path / "bd-state.json").read_text(encoding="utf-8"))
+    state["kv"]["memory-curator.keys"] = "[]"
+    state["memories"]["recoverable"] = "[L1] recovered body"
+    (tmp_path / "bd-state.json").write_text(json.dumps(state), encoding="utf-8")
+
+    migrated = run_curate(tmp_path, "--migrate", "--from-host", str(host), "--memory-dir", str(memory))
+    assert migrated.returncode == 0, migrated.stdout + migrated.stderr
     state = json.loads((tmp_path / "bd-state.json").read_text(encoding="utf-8"))
     assert json.loads(state["kv"]["memory-curator.keys"]) == ["recoverable"]
     assert state["memories"]["recoverable"] == "[L1] recovered body (memory/recoverable.md)"

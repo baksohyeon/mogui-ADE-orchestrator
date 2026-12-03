@@ -98,6 +98,7 @@ class Body:
     text: str
     path: Path
     migrated_from: str = ""
+    migrated_value: str = ""
     parse_error: str = ""
     front_matter: tuple[tuple[str, str], ...] = ()
 
@@ -247,6 +248,7 @@ def _body_from_values(path: Path, values: dict[str, str], text: str) -> Body:
         text=text.strip("\r\n"),
         path=path,
         migrated_from=values.get("migrated_from", ""),
+        migrated_value=values.get("migrated_value", ""),
         front_matter=tuple(values.items()),
     )
 
@@ -448,6 +450,8 @@ def render_body(body: Body) -> str:
                 value = standard[key]
             elif key == "migrated_from":
                 value = body.migrated_from
+            elif key == "migrated_value":
+                value = body.migrated_value
             else:
                 value = original_value
             values.append((key, value))
@@ -457,10 +461,14 @@ def render_body(body: Body) -> str:
                 values.append((key, value))
         if body.migrated_from and "migrated_from" not in seen:
             values.append(("migrated_from", body.migrated_from))
+        if body.migrated_value and "migrated_value" not in seen:
+            values.append(("migrated_value", body.migrated_value))
     else:
         values = list(standard.items())
         if body.migrated_from:
             values.append(("migrated_from", body.migrated_from))
+        if body.migrated_value:
+            values.append(("migrated_value", body.migrated_value))
     lines = ["---"]
     for key, value in values:
         if value == "":
@@ -824,7 +832,7 @@ def apply(bodies: list[Body], bd: BdClient, host_dir: Path | None, memory_dir: P
         bodies = load_bodies(memory_dir)
         invalid = [body for body in bodies if body.parse_error]
         if invalid:
-            details = ", ".join(f"{body.path}: {body.parse_error}" for body in invalid)
+            details = ", ".join(f"{body.path!r}: {body.parse_error!r}" for body in invalid)
             raise ValueError("cannot apply with invalid body front matter: " + details)
         memories = bd.memories()
         owned = _owned_keys(bd)
@@ -1091,6 +1099,7 @@ def _migrated_body(
     tier: str = "L1",
     description: str | None = None,
     body_type: str = "reference",
+    migrated_value: str = "",
 ) -> Body:
     today = dt.date.today().isoformat()
     first = next((line.strip("# ") for line in text.splitlines() if line.strip()), name)
@@ -1107,6 +1116,7 @@ def _migrated_body(
         text=text.strip("\r\n"),
         path=path,
         migrated_from=migrated_from,
+        migrated_value=migrated_value,
     )
 
 
@@ -1162,10 +1172,11 @@ def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = Fals
         if migrated_from in existing_sources:
             print(f"migration skip: {migrated_from} already imported")
             continue
-        if path.stem in BD_METADATA_KEYS:
-            print(f"migration skip: {migrated_from} uses reserved Beads metadata name {path.stem}")
-            continue
-        name = _unique_name(_safe_name(path.stem), "-host", used)
+        base_name = _safe_name(path.stem)
+        name = _unique_name(base_name, "-host", used)
+        if name != base_name:
+            reason = "reserved Beads metadata name" if base_name in BD_METADATA_KEYS else "existing body"
+            print(f"migration collision: {path.stem} kept as {name} to avoid {reason}")
         used.add(name)
         source_text = raw.removeprefix(MARKER).strip()
         try:
@@ -1188,6 +1199,9 @@ def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = Fals
                 description=values.get("description"),
                 body_type=values.get("type", "reference"),
             )
+        if body.name in BD_METADATA_KEYS:
+            print(f"migration skip: {migrated_from} uses reserved Beads metadata name {body.name}")
+            continue
         planned.append(body)
     memories = bd.memories()
     memory_keys = set(memories)
@@ -1210,7 +1224,17 @@ def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = Fals
         used.add(name)
         tier = "L0" if value.startswith("[L0") else "L1"
         content = re.sub(r"^\[L[01]\]\s*", "", value)
-        body = _migrated_body(memory_dir / f"{name}.md", name, content, migrated_from, tier)
+        body = _migrated_body(
+            memory_dir / f"{name}.md",
+            name,
+            content,
+            migrated_from,
+            tier,
+            migrated_value=value,
+        )
+        if body.name in BD_METADATA_KEYS:
+            print(f"migration skip: {migrated_from} uses reserved Beads metadata name {body.name}")
+            continue
         planned.append(body)
         if name == base_name:
             adoptable_paths[key] = body.path
@@ -1226,6 +1250,9 @@ def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = Fals
         fresh_sources = {body.migrated_from for body in fresh_bodies if body.migrated_from}
         written_paths: set[Path] = set()
         for body in planned:
+            if body.name in BD_METADATA_KEYS:
+                print(f"migration skip: {body.migrated_from} uses reserved Beads metadata name {body.name}")
+                continue
             if body.migrated_from in fresh_sources:
                 print(f"migration skip: {body.migrated_from} already imported")
                 continue
@@ -1258,7 +1285,10 @@ def migrate(memory_dir: Path, host_dir: Path, bd: BdClient, dry_run: bool = Fals
                     body.name == _safe_name(key)
                     and key in memories
                     and expected_value is not None
-                    and memories[key] == expected_value
+                    and (
+                        memories[key] == expected_value
+                        or (body.migrated_value and memories[key] == body.migrated_value)
+                    )
                     and key not in current_owned
                 ):
                     current_owned.add(key)

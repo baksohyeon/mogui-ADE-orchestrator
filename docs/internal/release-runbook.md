@@ -93,13 +93,19 @@ set -e
 git fetch origin main --tags
 version="$(./scripts/next-version)"
 printf '%s\n' "$version"
-git tag "v${version}" origin/main
-git push origin "refs/tags/v${version}"
+if ! grep -Fqx "## v${version}" master-ops/CHANGELOG.md ||
+   ! grep -Fq "## [${version}] - " CHANGELOG.md; then
+  printf '%s\n' 'release metadata does not match derived version; stop for review' >&2
+  exit 1
+fi
+git push origin "origin/main:refs/tags/v${version}"
+git fetch origin "refs/tags/v${version}:refs/tags/v${version}"
 ```
 
-If the tag push is rejected because the tag already exists, run the sync block
-again to re-derive the version and stop the cut for review. Never reuse the old
-number.
+If the tag push is rejected because the tag already exists, run only these two
+commands: `git fetch origin main --tags` and
+`version="$(./scripts/next-version)"`. Then stop the cut for review; do not
+rerun the tag commands or reuse the old number.
 
 Confirm that the tag identifies a commit already on `origin/main` before
 creating the Release:

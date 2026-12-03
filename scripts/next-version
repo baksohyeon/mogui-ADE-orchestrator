@@ -40,6 +40,7 @@ if [[ "$(git rev-parse --is-shallow-repository)" == "true" ]]; then
 fi
 
 highest_patch=-1
+max_patch=999999999
 while IFS= read -r tag; do
   if [[ "$tag" =~ ^v([0-9]+)\.([0-9]+)\.(0|[1-9][0-9]{0,8})$ ]]; then
     tag_major_minor="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
@@ -51,5 +52,10 @@ while IFS= read -r tag; do
     fi
   fi
 done < <(git tag --list)
+
+if (( highest_patch == max_patch )); then
+  printf 'next-version: highest allowed patch %s is already in use; no next version is available\n' "$max_patch" >&2
+  exit 2
+fi
 
 printf '%s.%s\n' "$OWNER_MANAGED_MAJOR_MINOR" "$((highest_patch + 1))"

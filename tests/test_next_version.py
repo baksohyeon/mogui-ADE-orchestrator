@@ -163,6 +163,13 @@ def test_overlong_patch_is_ignored(tmp_path: Path) -> None:
     assert result.stdout == "0.5.0\n"
 
 
+def test_maximum_patch_exits_two(tmp_path: Path) -> None:
+    result = _run(_repository_with_origin(tmp_path, tags=["v0.5.999999999"]))
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "highest allowed patch 999999999" in result.stderr
+
+
 def test_unreachable_origin_does_not_trigger_a_fetch(tmp_path: Path) -> None:
     repo = _repository_with_origin(tmp_path, tags=["v0.5.353"])
     _git(

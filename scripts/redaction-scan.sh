@@ -233,7 +233,7 @@ if ! command -v "${PYTHON}" >/dev/null 2>&1; then
   echo "redaction-scan: FAIL - ${PYTHON} is not on PATH (python3, or REDACTION_PYTHON); install Python 3 (e.g. brew install python or apt install python3)" >&2
   exit 2
 fi
-if ! "${PYTHON}" -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then
+if ! "${PYTHON}" -I -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then
   echo "redaction-scan: FAIL - could not decide: ${PYTHON} did not run a basic Python 3 check" >&2
   exit 2
 fi
@@ -256,8 +256,8 @@ fi
 list_scan_files() {
   case "${MODE}" in
     tracked) git ls-files -z ;;
-    staged)  git diff --cached --name-only -z --diff-filter=ACMR ;;
-    range)   git diff --no-renames --name-only -z --diff-filter=ACMR "${RANGE}" ;;
+    staged)  git diff --cached --name-only -z --diff-filter=ACMRT ;;
+    range)   git diff --no-renames --name-only -z --diff-filter=ACMRT "${RANGE}" ;;
   esac
 }
 
@@ -298,38 +298,72 @@ if [[ "${MODE}" == "range" ]]; then
     exit 2
   fi
 
-  RANGE_STATS="$("${PYTHON}" - "${RANGE}" "${RANGE_BASE}" "${RANGE_RIGHT_COMMIT}" "${MAX_RANGE_BYTES}" <<'PY'
+  RANGE_STATS="$("${PYTHON}" -I - "${RANGE}" "${RANGE_BASE}" "${RANGE_RIGHT_COMMIT}" "${MAX_RANGE_BYTES}" <<'PY'
 import subprocess
 import sys
 
 range_spec, base_revision, right_revision, limit = sys.argv[1:]
-diff = subprocess.run(
-    ["git", "diff", "--numstat", "--no-renames", "--diff-filter=ACMRD", "-z", range_spec],
+raw_diff = subprocess.run(
+    ["git", "diff", "--raw", "--no-renames", "--diff-filter=ACMRDT", "-z", range_spec],
     capture_output=True,
     check=False,
 )
-if diff.returncode != 0:
-    detail = diff.stderr.decode("utf-8", errors="replace").strip()
+if raw_diff.returncode != 0:
+    detail = raw_diff.stderr.decode("utf-8", errors="replace").strip()
     print(f"could not enumerate range{(': ' + detail) if detail else ''}", file=sys.stderr)
     raise SystemExit(1)
+
+raw_parts = raw_diff.stdout.split(b"\0")
+if raw_parts and raw_parts[-1] == b"":
+    raw_parts.pop()
+if len(raw_parts) % 2:
+    print("could not parse range raw diff output", file=sys.stderr)
+    raise SystemExit(1)
+gitlink_paths = set()
+raw_paths = []
+for index in range(0, len(raw_parts), 2):
+    try:
+        fields = raw_parts[index].decode("utf-8").split()
+        path = raw_parts[index + 1].decode("utf-8")
+        old_mode, new_mode = fields[0].lstrip(":"), fields[1]
+    except (UnicodeDecodeError, IndexError, ValueError):
+        print("could not parse range raw diff output", file=sys.stderr)
+        raise SystemExit(1)
+    raw_paths.append(path)
+    if old_mode == "160000" or new_mode == "160000":
+        gitlink_paths.add(path)
+
+numstat = subprocess.run(
+    ["git", "diff", "--numstat", "--no-renames", "--diff-filter=ACMRDT", "-z", range_spec],
+    capture_output=True,
+    check=False,
+)
+if numstat.returncode != 0:
+    detail = numstat.stderr.decode("utf-8", errors="replace").strip()
+    print(f"could not enumerate range{(': ' + detail) if detail else ''}", file=sys.stderr)
+    raise SystemExit(1)
+
+numstat_by_path = {}
+for record in numstat.stdout.split(b"\0"):
+    if not record:
+        continue
+    try:
+        additions, deletions, path_bytes = record.split(b"\t", 2)
+        numstat_by_path[path_bytes.decode("utf-8")] = (additions, deletions)
+    except (UnicodeDecodeError, ValueError):
+        print("could not parse range numstat output", file=sys.stderr)
+        raise SystemExit(1)
 
 file_count = 0
 binary_count = 0
 total_bytes = 0
 seen = set()
-for record in diff.stdout.split(b"\0"):
-    if not record:
-        continue
-    try:
-        additions, deletions, path_bytes = record.split(b"\t", 2)
-        path = path_bytes.decode("utf-8")
-    except (UnicodeDecodeError, ValueError):
-        print("could not parse range numstat output", file=sys.stderr)
-        raise SystemExit(1)
-    if path in seen:
+for path in raw_paths:
+    if path in seen or path in gitlink_paths:
         continue
     seen.add(path)
     file_count += 1
+    additions, deletions = numstat_by_path.get(path, (b"0", b"0"))
     if additions == b"-" or deletions == b"-":
         binary_count += 1
 
@@ -374,6 +408,7 @@ CONFIG="${BASE_CONFIG}"
 # Keep priority changes on the engine process. The wrapper is a file so the
 # Python probes below use the same platform behavior as the shell calls.
 ENGINE_WRAPPER="${WORK_DIR}/redaction-engine"
+ENGINE_SHELL="${BASH:-bash}"
 PRIORITY_MODE="normal"
 PLATFORM="$(uname -s)"
 if [[ "${REDACTION_DISABLE_PRIORITY:-0}" == "1" ]]; then
@@ -418,12 +453,20 @@ run_engine() {
   "${ENGINE_WRAPPER}" "$@"
 }
 
+engine_exit_code() {
+  local engine_rc="$1"
+  if [[ "${engine_rc}" -eq 1 ]]; then
+    exit 1
+  fi
+  exit 2
+}
+
 # Translate the organization rules file into a gitleaks config that extends the
 # committed one. The operator-facing format does not change, so no host has to
 # convert anything, and the patterns stay outside version control.
 if [[ -n "${REDACTION_EXTRA_PATTERNS:-}" && -f "${REDACTION_EXTRA_PATTERNS}" ]]; then
   ORG_CONFIG="${WORK_DIR}/org.toml"
-  if "${PYTHON}" - "${REDACTION_EXTRA_PATTERNS}" "${BASE_CONFIG}" "${ORG_CONFIG}" "${REDACTION_PROFILE}" > "${WORK_DIR}/counts" <<'PY'
+  if "${PYTHON}" -I - "${REDACTION_EXTRA_PATTERNS}" "${BASE_CONFIG}" "${ORG_CONFIG}" "${REDACTION_PROFILE}" > "${WORK_DIR}/counts" <<'PY'
 import re
 import sys
 
@@ -505,17 +548,23 @@ fi
 # proven against the actual engine before anything is scanned, and a failure
 # names the rule ids only, never the patterns they protect.
 if [[ "${CONFIG}" != "${BASE_CONFIG}" ]]; then
-  if ! printf 'redaction-scan engine self-test\n' \
-    | run_engine gitleaks stdin --config "${CONFIG}" --no-banner --exit-code 0 >/dev/null 2>&1; then
+  engine_rc=0
+  printf 'redaction-scan engine self-test\n' \
+    | run_engine gitleaks stdin --config "${CONFIG}" --no-banner --exit-code 0 >/dev/null 2>&1 \
+    || engine_rc=$?
+  if [[ "${engine_rc}" -ne 0 ]]; then
     # One Python pass isolates the offending rules: it reuses the same parse
     # the translator applied and probes each rule alone through gitleaks, so
     # the rules file format lives in one shape and an id indented with a tab cannot
     # slip the net. Ids only, never patterns.
-    bad_ids=$("${PYTHON}" - "${REDACTION_EXTRA_PATTERNS}" "${WORK_DIR}" "${REDACTION_PROFILE}" "${ENGINE_WRAPPER}" <<'PY'
+    if [[ "${engine_rc}" -eq 1 ]]; then
+      engine_exit_code "${engine_rc}"
+    fi
+    bad_ids=$("${PYTHON}" -I - "${REDACTION_EXTRA_PATTERNS}" "${WORK_DIR}" "${REDACTION_PROFILE}" "${ENGINE_WRAPPER}" "${ENGINE_SHELL}" <<'PY'
 import subprocess
 import sys
 
-source, work_dir, profile, engine = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+source, work_dir, profile, engine, engine_shell = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
 bad = []
 with open(source, encoding="utf-8") as handle:
     for line in handle:
@@ -536,7 +585,7 @@ with open(source, encoding="utf-8") as handle:
             out.write('description = "probe"\n')
             out.write("regex = '''%s'''\n" % regex)
         probe = subprocess.run(
-            [engine, "gitleaks", "stdin", "--config", single, "--no-banner", "--exit-code", "0"],
+            [engine_shell, engine, "gitleaks", "stdin", "--config", single, "--no-banner", "--exit-code", "0"],
             input="x\n", capture_output=True, text=True,
         )
         if probe.returncode != 0:
@@ -578,7 +627,7 @@ annotate_report() {
   local report_path="$1"
   local origin="$2"
   local file_label="${3:-}"
-  "${PYTHON}" - "${report_path}" "${origin}" "${file_label}" <<'PY'
+  "${PYTHON}" -I - "${report_path}" "${origin}" "${file_label}" <<'PY'
 import json
 import sys
 
@@ -613,16 +662,18 @@ scan_path() {
     fi
   fi
   if [[ "${diff_attribute}" == *": diff: unset" ]]; then
-    if ! run_engine gitleaks stdin \
+    engine_rc=0
+    run_engine gitleaks stdin \
       --config "${CONFIG}" \
       --no-banner \
       --exit-code 0 \
       --report-format json \
       --report-path "${REPORTS}/${report_index}.json" \
       < "${path}" \
-      >/dev/null 2>&1; then
+      >/dev/null 2>&1 || engine_rc=$?
+    if [[ "${engine_rc}" -ne 0 ]]; then
       echo "redaction-scan: FAIL — gitleaks failed on ${path} (engine error, not a finding)" >&2
-      exit 2
+      engine_exit_code "${engine_rc}"
     fi
     if grep -q '"RuleID"' "${REPORTS}/${report_index}.json"; then
       annotate_report "${REPORTS}/${report_index}.json" "file_content" "${path}"
@@ -630,17 +681,19 @@ scan_path() {
     return 0
   fi
 
-  if ! run_engine gitleaks dir "${path}" \
+  engine_rc=0
+  run_engine gitleaks dir "${path}" \
     --config "${CONFIG}" \
     --no-banner \
     --exit-code 0 \
     --report-format json \
     --report-path "${REPORTS}/${report_index}.json" \
-    >/dev/null 2>&1; then
+    >/dev/null 2>&1 || engine_rc=$?
+  if [[ "${engine_rc}" -ne 0 ]]; then
     # --exit-code 0 makes findings exit 0, so nonzero here is the engine
     # failing, and a failed engine must not read as a clean file.
     echo "redaction-scan: FAIL — gitleaks failed on ${path} (engine error, not a finding)" >&2
-    exit 2
+    engine_exit_code "${engine_rc}"
   fi
   if grep -q '"RuleID"' "${REPORTS}/${report_index}.json"; then
     annotate_report "${REPORTS}/${report_index}.json" "file_content"
@@ -663,16 +716,18 @@ scan_commit_messages() {
   while IFS= read -r sha; do
     [[ -z "${sha}" ]] && continue
     report_index=$((report_index + 1))
-    if ! git log -1 --format=%B "${sha}" \
+    engine_rc=0
+    git log -1 --format=%B "${sha}" \
       | run_engine gitleaks stdin \
           --config "${CONFIG}" \
           --no-banner \
           --exit-code 0 \
           --report-format json \
           --report-path "${REPORTS}/${report_index}.json" \
-          >/dev/null 2>&1; then
+          >/dev/null 2>&1 || engine_rc=$?
+    if [[ "${engine_rc}" -ne 0 ]]; then
       echo "redaction-scan: FAIL — gitleaks failed on commit ${sha:0:12} message (engine error, not a finding)" >&2
-      exit 2
+      engine_exit_code "${engine_rc}"
     fi
     if [[ -s "${REPORTS}/${report_index}.json" ]]; then
       annotate_report "${REPORTS}/${report_index}.json" "commit_message" "commit:${sha:0:12}"
@@ -702,7 +757,8 @@ fi
 # in the same path at the range base revision.
 RANGE_GIT_REPORT="${WORK_DIR}/range-git.json"
 if [[ "${MODE}" == "range" ]]; then
-  if ! run_engine gitleaks git \
+  engine_rc=0
+  run_engine gitleaks git \
     --log-opts="${RANGE} --diff-merges=first-parent --text --no-textconv" \
     --config "${CONFIG}" \
     --no-banner \
@@ -710,9 +766,10 @@ if [[ "${MODE}" == "range" ]]; then
     --report-format json \
     --report-path "${RANGE_GIT_REPORT}" \
     "${TARGET_ROOT}" \
-    >/dev/null 2>&1; then
+    >/dev/null 2>&1 || engine_rc=$?
+  if [[ "${engine_rc}" -ne 0 ]]; then
     echo "redaction-scan: FAIL — gitleaks git could not scan range ${RANGE} (engine error, not a finding)" >&2
-    exit 2
+    engine_exit_code "${engine_rc}"
   fi
   if [[ ! -f "${RANGE_GIT_REPORT}" ]]; then
     echo "redaction-scan: FAIL — gitleaks git returned no report for range ${RANGE}" >&2
@@ -724,7 +781,7 @@ if [[ "${MODE}" == "range" ]]; then
   # There is no tip blob to compare for positive base evidence in this case.
   DIFF_ATTRIBUTE_ERROR="${WORK_DIR}/diff-attribute-error"
   DIFF_ATTRIBUTE_PATHS="${WORK_DIR}/deleted-diff-paths"
-  if ! "${PYTHON}" - "${RANGE}" "${RANGE_GIT_REPORT}" > "${DIFF_ATTRIBUTE_PATHS}" 2>"${DIFF_ATTRIBUTE_ERROR}" <<'PY'
+  if ! "${PYTHON}" -I - "${RANGE}" "${RANGE_GIT_REPORT}" > "${DIFF_ATTRIBUTE_PATHS}" 2>"${DIFF_ATTRIBUTE_ERROR}" <<'PY'
 import json
 import subprocess
 import sys
@@ -817,16 +874,18 @@ if [[ "${MODE}" == "tracked" && -f "${GITLEAKSIGNORE}" ]] \
     [[ -z "${path}" ]] && continue
     [[ -f "${path}" ]] || continue
     ufi_index=$((ufi_index + 1))
-    if ! run_engine gitleaks dir "${path}" \
+    engine_rc=0
+    run_engine gitleaks dir "${path}" \
       --config "${CONFIG}" \
       --no-banner \
       --exit-code 0 \
       --report-format json \
       --report-path "${UNFILTERED_REPORTS}/${ufi_index}.json" \
       -i "${NO_IGNORE_DIR}" \
-      >/dev/null 2>&1; then
+      >/dev/null 2>&1 || engine_rc=$?
+    if [[ "${engine_rc}" -ne 0 ]]; then
       echo "redaction-scan: FAIL — gitleaks failed on ${path} during the fingerprint-staleness check (engine error, not a finding)" >&2
-      exit 2
+      engine_exit_code "${engine_rc}"
     fi
     if grep -q '"RuleID"' "${UNFILTERED_REPORTS}/${ufi_index}.json"; then
       annotate_report "${UNFILTERED_REPORTS}/${ufi_index}.json" "file_content"
@@ -849,7 +908,8 @@ if [[ "${MODE}" == "tracked" && -f "${GITLEAKSIGNORE}" ]] \
     while IFS= read -r sha; do
       [[ -z "${sha}" ]] && continue
       ufm_index=$((ufm_index + 1))
-      if ! ( cd "${NO_IGNORE_DIR}" && git -C "${TARGET_ROOT}" log -1 --format=%B "${sha}" \
+      engine_rc=0
+      ( cd "${NO_IGNORE_DIR}" && git -C "${TARGET_ROOT}" log -1 --format=%B "${sha}" \
         | run_engine gitleaks stdin \
             --config "${CONFIG}" \
             --no-banner \
@@ -857,9 +917,10 @@ if [[ "${MODE}" == "tracked" && -f "${GITLEAKSIGNORE}" ]] \
             --report-format json \
             --report-path "${UNFILTERED_REPORTS}/commit-${ufm_index}.json" \
             -i "${NO_IGNORE_DIR}" \
-            >/dev/null 2>&1 ); then
+            >/dev/null 2>&1 ) || engine_rc=$?
+      if [[ "${engine_rc}" -ne 0 ]]; then
         echo "redaction-scan: FAIL — gitleaks failed on commit ${sha:0:12} message during the fingerprint-staleness check (engine error, not a finding)" >&2
-        exit 2
+        engine_exit_code "${engine_rc}"
       fi
       if grep -q '"RuleID"' "${UNFILTERED_REPORTS}/commit-${ufm_index}.json"; then
         annotate_report "${UNFILTERED_REPORTS}/commit-${ufm_index}.json" "commit_message" "commit:${sha:0:12}"
@@ -868,7 +929,7 @@ if [[ "${MODE}" == "tracked" && -f "${GITLEAKSIGNORE}" ]] \
   fi
 
   STALE_CHECK_ERROR="${WORK_DIR}/stale-check-error"
-  if ! "${PYTHON}" - "${GITLEAKSIGNORE}" "${UNFILTERED_REPORTS}" "${STALE_FINGERPRINTS_FILE}" \
+  if ! "${PYTHON}" -I - "${GITLEAKSIGNORE}" "${UNFILTERED_REPORTS}" "${STALE_FINGERPRINTS_FILE}" \
     "${COMMIT_RANGE:+1}" \
     > "${STALE_CHECK_ERROR}" <<'PY'
 import json
@@ -939,7 +1000,7 @@ BASE_EVIDENCE_DIR="${WORK_DIR}/base-evidence"
 mkdir -p "${BASE_EVIDENCE_DIR}"
 CLASSIFY_ERROR="${WORK_DIR}/classify-error"
 classify_rc=0
-"${PYTHON}" - "${REPORTS}" "${FINDINGS_FILE}" "${PREEXISTING_FILE}" "${MODE}" "${RANGE_GIT_REPORT}" "${RANGE_BASE}" "${CONFIG}" "${BASE_EVIDENCE_DIR}" "${ENGINE_WRAPPER}" > /dev/null 2>"${CLASSIFY_ERROR}" <<'PY' || classify_rc=$?
+"${PYTHON}" -I - "${REPORTS}" "${FINDINGS_FILE}" "${PREEXISTING_FILE}" "${MODE}" "${RANGE_GIT_REPORT}" "${RANGE_BASE}" "${CONFIG}" "${BASE_EVIDENCE_DIR}" "${ENGINE_WRAPPER}" "${ENGINE_SHELL}" > /dev/null 2>"${CLASSIFY_ERROR}" <<'PY' || classify_rc=$?
 import hashlib
 import json
 import pathlib
@@ -947,7 +1008,7 @@ import re
 import subprocess
 import sys
 
-reports, findings_path, preexisting_path, mode, range_report_path, range_base, config, evidence_dir, engine = (
+reports, findings_path, preexisting_path, mode, range_report_path, range_base, config, evidence_dir, engine, engine_shell = (
     pathlib.Path(sys.argv[1]),
     pathlib.Path(sys.argv[2]),
     pathlib.Path(sys.argv[3]),
@@ -957,6 +1018,7 @@ reports, findings_path, preexisting_path, mode, range_report_path, range_base, c
     pathlib.Path(sys.argv[7]),
     pathlib.Path(sys.argv[8]),
     sys.argv[9],
+    sys.argv[10],
 )
 MASKS = (
     (re.compile(r"(AKIA)[0-9A-Z]{16}"), r"\1****************"),
@@ -1076,6 +1138,7 @@ def base_findings(file_):
     try:
         base_scan = subprocess.run(
             [
+                engine_shell,
                 engine,
                 "gitleaks",
                 "dir",

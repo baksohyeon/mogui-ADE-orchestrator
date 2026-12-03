@@ -60,6 +60,10 @@ covered only generic patterns and is not a clean pass; see
 [Organization-specific rules](tooling/redaction-scan.md#organization-specific-rules-redaction_extra_patterns)
 for where the rules file comes from.
 
+Exit 3 means the range-size preflight blocked the release gate. A person must
+review the range and choose `--allow-large` when the larger scan is intentional;
+the result requires that decision before the release can pass.
+
 ## 4) Finalize release metadata
 
 This repository cuts through a release pull request (`release: cut v0.5.265`

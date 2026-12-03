@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
+
+import pytest
 
 from test_redaction_scan_commit_messages import _git, _repo_with_commits
 
@@ -22,7 +25,7 @@ def _write_executable(path: Path, content: str) -> None:
     path.chmod(0o755)
 
 
-def _fake_engine_bin(tmp_path: Path) -> tuple[Path, Path]:
+def _fake_engine_bin(tmp_path: Path, *, exit_code: int = 0) -> tuple[Path, Path]:
     bin_dir = tmp_path / "fake-bin"
     bin_dir.mkdir()
     engine_log = tmp_path / "engine.log"
@@ -30,34 +33,62 @@ def _fake_engine_bin(tmp_path: Path) -> tuple[Path, Path]:
         bin_dir / "gitleaks",
         "#!/bin/sh\n"
         "printf '%s\\n' \"$*\" >> \"$FAKE_ENGINE_LOG\"\n"
+        "cat >/dev/null\n"
         "previous=\n"
         "for arg do\n"
         "  if [ \"$previous\" = \"--report-path\" ]; then\n"
         "    printf '[]' > \"$arg\"\n"
         "  fi\n"
         "  previous=\"$arg\"\n"
-        "done\n",
+        f"done\nexit {exit_code}\n",
     )
     return bin_dir, engine_log
 
 
-def _fake_priority_bin(tmp_path: Path, bin_dir: Path) -> Path:
+def _fake_priority_bin(
+    tmp_path: Path,
+    bin_dir: Path,
+    *,
+    platform: str = "Linux",
+    available: bool = True,
+) -> Path:
     priority_log = tmp_path / "priority.log"
-    _write_executable(bin_dir / "uname", "#!/bin/sh\nprintf 'Linux\\n'\n")
-    _write_executable(
-        bin_dir / "nice",
-        "#!/bin/sh\n"
-        "printf 'nice %s\\n' \"$*\" >> \"$FAKE_PRIORITY_LOG\"\n"
-        "shift 2\n"
-        "exec \"$@\"\n",
-    )
-    _write_executable(
-        bin_dir / "ionice",
-        "#!/bin/sh\n"
-        "printf 'ionice %s\\n' \"$*\" >> \"$FAKE_PRIORITY_LOG\"\n"
-        "shift\n"
-        "exec \"$@\"\n",
-    )
+    _write_executable(bin_dir / "uname", f"#!/bin/sh\nprintf '{platform}\\n'\n")
+    if platform == "Darwin":
+        if available:
+            taskpolicy = (
+                "#!/bin/sh\n"
+                "printf 'taskpolicy %s\\n' \"$*\" >> \"$FAKE_PRIORITY_LOG\"\n"
+                "if [ \"$2\" = \"true\" ]; then exit 0; fi\n"
+                "shift\n"
+                "exec \"$@\"\n"
+            )
+        else:
+            taskpolicy = (
+                "#!/bin/sh\n"
+                "printf 'taskpolicy %s\\n' \"$*\" >> \"$FAKE_PRIORITY_LOG\"\n"
+                "exit 1\n"
+            )
+        _write_executable(bin_dir / "taskpolicy", taskpolicy)
+    else:
+        if available:
+            nice = (
+                "#!/bin/sh\n"
+                "printf 'nice %s\\n' \"$*\" >> \"$FAKE_PRIORITY_LOG\"\n"
+                "shift 2\n"
+                "exec \"$@\"\n"
+            )
+            ionice = (
+                "#!/bin/sh\n"
+                "printf 'ionice %s\\n' \"$*\" >> \"$FAKE_PRIORITY_LOG\"\n"
+                "shift\n"
+                "exec \"$@\"\n"
+            )
+        else:
+            nice = "#!/bin/sh\nexit 1\n"
+            ionice = "#!/bin/sh\nexit 1\n"
+        _write_executable(bin_dir / "nice", nice)
+        _write_executable(bin_dir / "ionice", ionice)
     return priority_log
 
 
@@ -116,10 +147,21 @@ def test_oversized_range_stops_before_starting_the_engine(tmp_path: Path) -> Non
     assert not engine_log.exists(), output
 
 
-def test_allow_large_runs_with_background_priority_wrapper(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("platform", "expected_invocation"),
+    (
+        ("Linux", "nice -n 19 ionice -c3 gitleaks git"),
+        ("Darwin", "taskpolicy -b gitleaks git"),
+    ),
+)
+def test_allow_large_runs_with_background_priority_wrapper(
+    tmp_path: Path,
+    platform: str,
+    expected_invocation: str,
+) -> None:
     repo, base = _range_repo(tmp_path)
     bin_dir, engine_log = _fake_engine_bin(tmp_path)
-    priority_log = _fake_priority_bin(tmp_path, bin_dir)
+    priority_log = _fake_priority_bin(tmp_path, bin_dir, platform=platform)
 
     result = _scan(
         repo,
@@ -140,8 +182,7 @@ def test_allow_large_runs_with_background_priority_wrapper(tmp_path: Path) -> No
     assert "bytes=32" in result.stdout, output
     assert "git" in engine_log.read_text(encoding="utf-8"), output
     priority = priority_log.read_text(encoding="utf-8")
-    assert "nice" in priority, priority
-    assert "ionice" in priority, priority
+    assert expected_invocation in priority, priority
 
 
 def test_small_range_keeps_zero_file_scan_clean(tmp_path: Path) -> None:
@@ -166,3 +207,169 @@ def test_small_range_keeps_zero_file_scan_clean(tmp_path: Path) -> None:
     assert "files=0" in result.stdout, output
     assert "binary-files=0" in result.stdout, output
     assert "bytes=0" in result.stdout, output
+
+
+def test_darwin_priority_falls_back_when_taskpolicy_is_unavailable(tmp_path: Path) -> None:
+    repo, base = _range_repo(tmp_path)
+    bin_dir, engine_log = _fake_engine_bin(tmp_path)
+    priority_log = _fake_priority_bin(
+        tmp_path, bin_dir, platform="Darwin", available=False
+    )
+
+    result = _scan(
+        repo,
+        "--range",
+        f"{base}..HEAD",
+        "--allow-large",
+        env_extra={
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_ENGINE_LOG": str(engine_log),
+            "FAKE_PRIORITY_LOG": str(priority_log),
+        },
+    )
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 0, output
+    assert "taskpolicy is unavailable" in output, output
+    assert "git" in engine_log.read_text(encoding="utf-8"), output
+    assert "taskpolicy -b gitleaks git" not in priority_log.read_text(
+        encoding="utf-8"
+    ), output
+
+
+def test_gitlink_entries_are_skipped_by_range_preflight(tmp_path: Path) -> None:
+    repo = _repo_with_commits(tmp_path, ["seed"])
+    base = _head(repo)
+    submodule = tmp_path / "submodule"
+    submodule.mkdir()
+    _git(submodule, "init", "-q")
+    (submodule / "module.txt").write_text("module content\n", encoding="utf-8")
+    _git(submodule, "add", "module.txt")
+    _git(submodule, "commit", "-q", "-m", "module seed")
+    _git(
+        repo,
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        str(submodule),
+        "nested",
+    )
+    _git(repo, "add", ".gitmodules", "nested")
+    _git(repo, "commit", "-q", "-m", "add module")
+    bin_dir, engine_log = _fake_engine_bin(tmp_path)
+
+    result = _scan(
+        repo,
+        "--range",
+        f"{base}..HEAD",
+        env_extra={
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_ENGINE_LOG": str(engine_log),
+        },
+    )
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 0, output
+    assert "files=1" in result.stdout, output
+    assert "could not resolve blob size" not in output, output
+
+
+def test_python_blocks_run_in_isolated_mode(tmp_path: Path) -> None:
+    repo, base = _range_repo(tmp_path)
+    (repo / "subprocess.py").write_text(
+        'raise RuntimeError("PLANTED_SUBPROCESS_RAN")\n', encoding="utf-8"
+    )
+    _git(repo, "add", "subprocess.py")
+    _git(repo, "commit", "-q", "-m", "add module named subprocess")
+    bin_dir, engine_log = _fake_engine_bin(tmp_path)
+
+    result = _scan(
+        repo,
+        "--range",
+        f"{base}..HEAD",
+        "--allow-large",
+        env_extra={
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_ENGINE_LOG": str(engine_log),
+        },
+    )
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 0, output
+    assert "PLANTED_SUBPROCESS_RAN" not in output, output
+
+
+def test_range_diff_failure_is_exit_two_before_engine(tmp_path: Path) -> None:
+    repo, base = _range_repo(tmp_path)
+    bin_dir, engine_log = _fake_engine_bin(tmp_path)
+    real_git = shutil.which("git")
+    assert real_git
+    _write_executable(
+        bin_dir / "git",
+        "#!/bin/sh\n"
+        "if [ \"$1\" = diff ] && [ \"$2\" = --raw ]; then\n"
+        "  printf 'synthetic diff failure\\n' >&2\n"
+        "  exit 1\n"
+        "fi\n"
+        f"exec {real_git} \"$@\"\n",
+    )
+
+    result = _scan(
+        repo,
+        "--range",
+        f"{base}..HEAD",
+        env_extra={
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_ENGINE_LOG": str(engine_log),
+        },
+    )
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 2, output
+    assert "could not preflight range" in output, output
+    assert not engine_log.exists(), output
+
+
+def test_invalid_range_size_limit_is_exit_two(tmp_path: Path) -> None:
+    repo, base = _range_repo(tmp_path)
+    bin_dir, engine_log = _fake_engine_bin(tmp_path)
+
+    result = _scan(
+        repo,
+        "--range",
+        f"{base}..HEAD",
+        env_extra={
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_ENGINE_LOG": str(engine_log),
+            "REDACTION_MAX_RANGE_BYTES": "large",
+        },
+    )
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 2, output
+    assert "REDACTION_MAX_RANGE_BYTES must be a non-negative integer" in output
+    assert not engine_log.exists(), output
+
+
+def test_engine_exit_one_is_preserved(tmp_path: Path) -> None:
+    repo, base = _range_repo(tmp_path)
+    bin_dir, engine_log = _fake_engine_bin(tmp_path, exit_code=1)
+    priority_log = _fake_priority_bin(tmp_path, bin_dir)
+
+    result = _scan(
+        repo,
+        "--range",
+        f"{base}..HEAD",
+        "--allow-large",
+        env_extra={
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_ENGINE_LOG": str(engine_log),
+            "FAKE_PRIORITY_LOG": str(priority_log),
+        },
+    )
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 1, output
+    assert "engine error, not a finding" in output, output

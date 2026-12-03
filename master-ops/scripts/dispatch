@@ -2089,10 +2089,11 @@ runtime_command() {
 # as the only write root. The file holds the worktree path, the hook path and
 # the permission mode, nothing else: no pane handle, no token. claude 2.1.335
 # asks "Make auto mode your default permission mode?" on its first screen, where
-# the question swallows an injected spec (measured 2026-12-02), unless a
-# project, local, flag or policy settings source sets permissions.defaultMode;
-# bypassPermissions is the mode --dangerously-skip-permissions already gives
-# the worker. No cleanup path removes it today
+# the question swallows an injected spec (measured 2026-12-02), when the user
+# settings set a permissions.defaultMode other than auto and no project, local,
+# flag or policy settings source sets one; bypassPermissions is the mode
+# --dangerously-skip-permissions already gives the worker. No cleanup path
+# removes the file today
 # (worker-reap lives in src/, outside this change); it is left in place. A
 # reused pane (--terminal) cannot take it; see step 3.
 # $1 task id, $2 absolute worktree path. Prints the file path.

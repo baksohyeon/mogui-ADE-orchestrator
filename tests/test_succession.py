@@ -1088,16 +1088,24 @@ def test_retire_pane_surviving_close_is_refused() -> None:
 def test_spawn_successor_creates_and_verifies_worktree(tmp_path: Path) -> None:
     calls = []
     create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+    predecessor = _list_terminal("term-predecessor", "folder:unit-a", "predecessor")
     kickoff_path = tmp_path / "kickoff.md"
     kickoff_path.write_text(
         "start here docs/runbooks/succession-boot-card.md\n", encoding="utf-8"
     )
     runner = _recording_runner(
         {
-            _GLOBAL_SNAPSHOT_FIXTURE: (0, _orca_json_from_terminals(), ""),
+            _GLOBAL_SNAPSHOT_FIXTURE: (0, _orca_json_from_terminals(predecessor), ""),
             _LIST_COMMAND: [
-                (0, _orca_json_from_terminals(), ""),
-                (0, _orca_json_from_terminals(_list_terminal("term-new", "folder:unit-a", "successor")), ""),
+                (0, _orca_json_from_terminals(predecessor), ""),
+                (
+                    0,
+                    _orca_json_from_terminals(
+                        predecessor,
+                        _list_terminal("term-new", "folder:unit-a", "successor"),
+                    ),
+                    "",
+                ),
             ],
             create_command: (0, _orca_create_json("term-new", "folder:unit-a"), ""),
         },
@@ -1146,12 +1154,25 @@ def _spawn_append_error_report(kickoff_path: Path):
     )
     runner = _recording_runner(
         {
-            _GLOBAL_SNAPSHOT_FIXTURE: (0, _orca_json_from_terminals(), ""),
+            _GLOBAL_SNAPSHOT_FIXTURE: (
+                0,
+                _orca_json_from_terminals(
+                    _list_terminal("term-predecessor", "folder:unit-a", "predecessor")
+                ),
+                "",
+            ),
             _LIST_COMMAND: [
-                (0, _orca_json_from_terminals(), ""),
                 (
                     0,
                     _orca_json_from_terminals(
+                        _list_terminal("term-predecessor", "folder:unit-a", "predecessor")
+                    ),
+                    "",
+                ),
+                (
+                    0,
+                    _orca_json_from_terminals(
+                        _list_terminal("term-predecessor", "folder:unit-a", "predecessor"),
                         _list_terminal("term-new", "folder:unit-a", "successor")
                     ),
                     "",
@@ -1175,19 +1196,36 @@ def _spawn_append_error_report(kickoff_path: Path):
         )
 
 
-def _assert_cli_spawn_kickoff_append_error(kickoff_path: Path, capsys) -> None:
-    kickoff_text = kickoff_path.read_text(encoding="utf-8")
+def _assert_cli_spawn_kickoff_append_error(kickoff_path, capsys) -> None:
+    kickoff_text = (
+        kickoff_path.read_text(encoding="utf-8")
+        if kickoff_path is not None
+        else "start here docs/runbooks/succession-boot-card.md"
+    )
     create_command = _spawn_create_command(
         "folder:unit-a", kickoff_text, "/repo/example", "successor"
     )
     runner = _recording_runner(
         {
-            _GLOBAL_SNAPSHOT_FIXTURE: (0, _orca_json_from_terminals(), ""),
+            _GLOBAL_SNAPSHOT_FIXTURE: (
+                0,
+                _orca_json_from_terminals(
+                    _list_terminal("term-predecessor", "folder:unit-a", "predecessor")
+                ),
+                "",
+            ),
             _LIST_COMMAND: [
-                (0, _orca_json_from_terminals(), ""),
                 (
                     0,
                     _orca_json_from_terminals(
+                        _list_terminal("term-predecessor", "folder:unit-a", "predecessor")
+                    ),
+                    "",
+                ),
+                (
+                    0,
+                    _orca_json_from_terminals(
+                        _list_terminal("term-predecessor", "folder:unit-a", "predecessor"),
                         _list_terminal("term-new", "folder:unit-a", "successor")
                     ),
                     "",
@@ -1203,6 +1241,11 @@ def _assert_cli_spawn_kickoff_append_error(kickoff_path: Path, capsys) -> None:
     )
     script["main"].__globals__["_fixture_runner"] = lambda _fixture_json: runner
     measured = "2026-12-04T20:10:01+09:00"
+    kickoff_args = (
+        ["--kickoff-file", str(kickoff_path)]
+        if kickoff_path is not None
+        else ["--kickoff-text", kickoff_text]
+    )
     with patch(
         "master_runtime.core.succession._measured_spawn_time",
         return_value=measured,
@@ -1212,8 +1255,7 @@ def _assert_cli_spawn_kickoff_append_error(kickoff_path: Path, capsys) -> None:
                 "spawn",
                 "--workspace-selector",
                 "folder:unit-a",
-                "--kickoff-file",
-                str(kickoff_path),
+                *kickoff_args,
                 "--root",
                 "/repo/example",
                 "--title",
@@ -1229,8 +1271,12 @@ def _assert_cli_spawn_kickoff_append_error(kickoff_path: Path, capsys) -> None:
     assert exit_code == 0
     assert payload["status"] == "CREATED"
     assert payload["spawned_at"] == measured
-    assert payload["kickoff_append_error"]
-    assert "warning: could not append spawned_at to kickoff:" in captured.err
+    if kickoff_path is None:
+        assert "kickoff_append_error" not in payload
+        assert captured.err == ""
+    else:
+        assert payload["kickoff_append_error"]
+        assert "warning: could not append spawned_at to kickoff:" in captured.err
 
 
 @skip_windows_exec_surface
@@ -1249,6 +1295,11 @@ def test_cli_spawn_read_only_kickoff_reports_append_error(tmp_path: Path, capsys
         kickoff_path.chmod(0o644)
 
 
+@skip_windows_exec_surface
+def test_cli_spawn_text_kickoff_has_no_append_error(capsys) -> None:
+    _assert_cli_spawn_kickoff_append_error(None, capsys)
+
+
 def test_spawn_missing_kickoff_directory_reports_append_error(tmp_path: Path) -> None:
     kickoff_path = tmp_path / "missing" / "kickoff.md"
     report = _spawn_append_error_report(kickoff_path)
@@ -1264,6 +1315,48 @@ def test_spawn_dangling_kickoff_symlink_reports_append_error(tmp_path: Path) -> 
     assert report.kickoff_append_error
     assert kickoff_path.is_symlink()
     assert not (tmp_path / "missing-target.md").exists()
+
+
+def test_founding_spawn_keeps_kickoff_byte_identical(tmp_path: Path) -> None:
+    kickoff_path = tmp_path / "kickoff.md"
+    initial_kickoff = "start here docs/runbooks/succession-boot-card.md\n"
+    kickoff_path.write_text(initial_kickoff, encoding="utf-8")
+    create_command = _spawn_create_command(
+        "folder:unit-a", initial_kickoff, "/repo/example", "successor"
+    )
+    runner = _recording_runner(
+        {
+            _GLOBAL_SNAPSHOT_FIXTURE: (0, _orca_json_from_terminals(), ""),
+            _LIST_COMMAND: [
+                (0, _orca_json_from_terminals(), ""),
+                (
+                    0,
+                    _orca_json_from_terminals(
+                        _list_terminal("term-new", "folder:unit-a", "successor")
+                    ),
+                    "",
+                ),
+            ],
+            create_command: (0, _orca_create_json("term-new", "folder:unit-a"), ""),
+        },
+        [],
+    )
+    with patch(
+        "master_runtime.core.succession._measured_spawn_time",
+        return_value="2026-12-04T20:10:01+09:00",
+    ):
+        report = spawn_successor(
+            workspace_selector="folder:unit-a",
+            kickoff_text=initial_kickoff,
+            root="/repo/example",
+            title="successor",
+            orca_runner=runner,
+            kickoff_path=kickoff_path,
+        )
+
+    assert report.status == "CREATED"
+    assert report.kickoff_append_error is None
+    assert kickoff_path.read_text(encoding="utf-8") == initial_kickoff
 
 
 def test_spawn_successor_refuses_kickoff_without_boot_card_path() -> None:
@@ -1965,15 +2058,26 @@ def test_spawn_successor_reissued_handle_resolves_via_list(tmp_path: Path) -> No
         {
             _GLOBAL_SNAPSHOT_FIXTURE: (
                 0,
-                _orca_json_from_terminals(_list_terminal("term-user", "folder:other", "shell")),
+                _orca_json_from_terminals(
+                    _list_terminal("term-user", "folder:other", "shell"),
+                    _list_terminal("term-predecessor", "folder:unit-a", "predecessor"),
+                ),
                 "",
             ),
             _LIST_COMMAND: [
-                (0, _orca_json_from_terminals(_list_terminal("term-user", "folder:other", "shell")), ""),
                 (
                     0,
                     _orca_json_from_terminals(
                         _list_terminal("term-user", "folder:other", "shell"),
+                        _list_terminal("term-predecessor", "folder:unit-a", "predecessor"),
+                    ),
+                    "",
+                ),
+                (
+                    0,
+                    _orca_json_from_terminals(
+                        _list_terminal("term-user", "folder:other", "shell"),
+                        _list_terminal("term-predecessor", "folder:unit-a", "predecessor"),
                         _list_terminal("term-reissued", "folder:unit-a", "⠂ successor"),
                     ),
                     "",

@@ -685,7 +685,7 @@ def _append_spawned_at(
     spawned_at: str,
 ) -> Optional[str]:
     if kickoff_path is None:
-        return "kickoff path is not provided"
+        return None
     try:
         resolved_path = Path(kickoff_path).expanduser().resolve(strict=False)
         if not resolved_path.is_file():
@@ -770,6 +770,7 @@ def spawn_successor(
             "spawn precheck list failed: " + str(exc),
             SPAWN_LIST_ERROR,
         ) from exc
+    founding_spawn = not snapshot_handles
     global_snapshot_handles = None
     try:
         # A scoped snapshot cannot prove that a mismatch handle is new in a
@@ -880,7 +881,11 @@ def spawn_successor(
         None,
     )
     if matched_live_session is not None:
-        kickoff_append_error = _append_spawned_at(kickoff_path, kickoff, spawned_at)
+        kickoff_append_error = (
+            None
+            if founding_spawn
+            else _append_spawned_at(kickoff_path, kickoff, spawned_at)
+        )
         return SpawnReport(
             "CREATED",
             handle,
@@ -944,7 +949,11 @@ def spawn_successor(
             global_snapshot_handles=global_snapshot_handles,
         )
 
-    kickoff_append_error = _append_spawned_at(kickoff_path, kickoff, spawned_at)
+    kickoff_append_error = (
+        None
+        if founding_spawn
+        else _append_spawned_at(kickoff_path, kickoff, spawned_at)
+    )
     return SpawnReport(
         "CREATED",
         reissued.handle,

@@ -1,9 +1,14 @@
 # Release runbook
 
-This runbook describes one orchestrator release cut under `MAJOR.MINOR.BUILD`.
+This runbook describes one orchestrator release cut under `MAJOR.MINOR.PATCH`.
 MAJOR and MINOR are owner-managed milestones; automation must never bump them.
+The patch number is one greater than the highest strict `vMAJOR.MINOR.PATCH`
+tag for the owner-managed MAJOR.MINOR. The patch must match zero or a non-zero
+digit followed by no more than eight digits; tags for another MAJOR.MINOR or
+tags that do not match that pattern are ignored. With no matching tag, the
+patch starts at 0.
 
-## 1) Sync and derive the build number
+## 1) Sync and derive the patch number
 
 If the repository is shallow, unshallow first:
 
@@ -62,6 +67,8 @@ was #196), so the fold and the roll below are committed on the release branch
 and merged before anything is tagged.
 
 - Ensure `CHANGELOG.md` has the release notes for `v${version}`.
+- Run `orca --version` and write `Verified with Orca <version>` into the
+  release notes at this step, before the release pull request merges.
 - Verify links and release date text.
 - Roll the root changelog's `## [Unreleased]` section into `## [${version}]`:
   `./scripts/changelog-release --roll-root CHANGELOG.md --version "${version}"`.
@@ -71,22 +78,43 @@ and merged before anything is tagged.
 - Inspect `git diff HEAD --stat`, stage the changed files, and commit
   `release: cut v${version}` on the release branch.
 
-## 5) Tagging is owner-approved and manual
+## 5) Master-cut patch release after the pull request merges
 
-The tag below is created from `main` after that release pull request merges.
+The maintainer agent cuts patch releases after the release pull request merges,
+unless a known regression is present on `main`. MAJOR.MINOR changes still need
+the owner's approval.
 
-Use the command below only after explicit owner approval:
+After the release pull request merges, sync `main` and derive the version
+again. This prevents a shell restart or another release pull request from
+reusing a stale value:
 
 ```console
-[ -n "${version:-}" ] || exit 1
-git tag "v${version}"
+set -e
+git fetch origin main --tags
+version="$(./scripts/next-version)"
+printf '%s\n' "$version"
+if ! grep -Fqx "## v${version}" master-ops/CHANGELOG.md ||
+   ! grep -Fq "## [${version}] - " CHANGELOG.md; then
+  printf '%s\n' 'release metadata does not match derived version; stop for review' >&2
+  exit 1
+fi
+git push origin "origin/main:refs/tags/v${version}"
+git fetch origin "refs/tags/v${version}:refs/tags/v${version}"
 ```
 
-Never automate tag creation or tag push. Do not push tags unless the owner asks
-for that release cut action.
+If the tag push is rejected because the tag already exists, run only these two
+commands: `git fetch origin main --tags` and
+`version="$(./scripts/next-version)"`. Then stop the cut for review; do not
+rerun the tag commands or reuse the old number.
 
-After the owner approves `git push origin "v${version}"`, create the Release from
-the pushed tag:
+Confirm that the tag identifies a commit already on `origin/main` before
+creating the Release:
+
+```console
+git merge-base --is-ancestor "v${version}" origin/main
+```
+
+Create the Release from the pushed tag:
 
 ```console
 awk -v ver="${version}" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' master-ops/CHANGELOG.md > "${TMPDIR:-/tmp}/release-notes-v${version}.md" && \
@@ -121,5 +149,5 @@ awk -v ver="0.5.265" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exi
 gh release create "v0.5.265" --title "v0.5.265" --notes-file "${TMPDIR:-/tmp}/release-notes-v0.5.265.md" --verify-tag --generate-notes --notes-start-tag "v0.5.258"
 ```
 
-This step inherits the rule above: tagging and the
-Release stay manual and owner-approved.
+The `Verified with Orca <version>` line is written in step 4 before the release
+pull request merges; step 5 re-derives and tags the merged `origin/main` commit.

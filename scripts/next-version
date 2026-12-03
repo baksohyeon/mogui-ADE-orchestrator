@@ -9,7 +9,13 @@ usage() {
 Usage: scripts/next-version [--help]
 
 Prints the release version that would be cut right now.
-BUILD is derived from: git rev-list --count refs/remotes/origin/main
+Reads local tags only. Fetch current refs and tags before running it with:
+git fetch origin main --tags
+The patch number is one greater than the highest strict vMAJOR.MINOR.PATCH
+tag for the owner-managed MAJOR.MINOR. The patch must match
+zero or a non-zero digit followed by no more than eight digits; tags for
+another MAJOR.MINOR or tags that do not match that pattern are ignored. With
+no matching tag, the patch starts at 0.
 EOF
 }
 
@@ -33,5 +39,23 @@ if [[ "$(git rev-parse --is-shallow-repository)" == "true" ]]; then
   exit 2
 fi
 
-build="$(git rev-list --count refs/remotes/origin/main)"
-printf '%s.%s\n' "$OWNER_MANAGED_MAJOR_MINOR" "$build"
+highest_patch=-1
+max_patch=999999999
+while IFS= read -r tag; do
+  if [[ "$tag" =~ ^v([0-9]+)\.([0-9]+)\.(0|[1-9][0-9]{0,8})$ ]]; then
+    tag_major_minor="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+    if [[ "$tag_major_minor" == "$OWNER_MANAGED_MAJOR_MINOR" ]]; then
+      patch_number=$((10#${BASH_REMATCH[3]}))
+      if (( patch_number > highest_patch )); then
+        highest_patch=$patch_number
+      fi
+    fi
+  fi
+done < <(git tag --list)
+
+if (( highest_patch == max_patch )); then
+  printf 'next-version: highest allowed patch %s is already in use; no next version is available\n' "$max_patch" >&2
+  exit 2
+fi
+
+printf '%s.%s\n' "$OWNER_MANAGED_MAJOR_MINOR" "$((highest_patch + 1))"

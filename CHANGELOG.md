@@ -8,10 +8,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Versioning
 
-Releases use `MAJOR.MINOR.BUILD`.
-`BUILD` is derived at cut time with `git rev-list --count origin/main`.
+Releases use `MAJOR.MINOR.PATCH`.
+`PATCH` is one greater than the highest strict `vMAJOR.MINOR.PATCH` tag for
+the owner-managed MAJOR.MINOR at cut time; when no matching tag exists, the
+first patch is `0`. Fetch `origin/main` and its tags before running the version
+helper.
 Only the owner moves `MAJOR` or `MINOR`; automation never bumps either digit.
-The first release under this scheme is a `0.5` cut with BUILD derived at cut
+The first release under this scheme is a `0.5` cut with PATCH derived at cut
 time.
 
 While the major version is 0, the public surface is unstable: CLI flags, file

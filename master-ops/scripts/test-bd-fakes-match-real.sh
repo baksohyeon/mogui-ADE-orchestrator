@@ -223,6 +223,9 @@ elif ! pre_stub_candidates="$(rg -l --glob '*.sh' --glob '*.py' 'cat >.*bin/bd|B
   fail "stub scan failed"
   pre_stub_candidates=""
 fi
+if ! printf '%s\n' "$pre_stub_candidates" | grep -Fxq 'scripts/test-bd-fakes-match-real.sh'; then
+  fail "stub scan sentinel missing: scanner returned no self-match"
+fi
 for candidate in $pre_stub_candidates; do
   case "$candidate" in
     scripts/test-dispatch-card.sh|scripts/test-pr-done.sh) ;;

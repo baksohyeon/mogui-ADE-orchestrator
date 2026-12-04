@@ -1,0 +1,503 @@
+#!/usr/bin/env python3
+"""Clean up an operations worktree after its pull request has merged."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+from typing import Any
+
+
+class CommandError(RuntimeError):
+    def __init__(self, label: str, message: str) -> None:
+        super().__init__(message)
+        self.label = label
+
+
+TRACKER_ACTOR_PATTERN = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def run_command(command: list[str], label: str, cwd: str | None = None) -> subprocess.CompletedProcess[str]:
+    try:
+        result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, check=False)
+    except OSError as exc:
+        raise CommandError(label, str(exc)) from exc
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or f"exit {result.returncode}").strip().replace("\n", " ")
+        raise CommandError(label, detail)
+    return result
+
+
+def read_json_command(command: list[str], label: str) -> dict[str, Any]:
+    result = run_command(command, label)
+    try:
+        value = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise CommandError(label, f"invalid JSON: {exc.msg}") from exc
+    if not isinstance(value, dict):
+        raise CommandError(label, "response was not an object")
+    return value
+
+
+def tracker_actor_config_path() -> str:
+    configured = os.environ.get("MOGUI_INSTANCE_RUNTIME_CONFIG")
+    if configured:
+        return configured
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config", "instance-runtime.json")
+
+
+def load_tracker_actor_config(path: str) -> tuple[str, list[str]]:
+    actor = "dispatch"
+    aliases: list[str] = []
+    try:
+        with open(path, encoding="utf-8") as stream:
+            data = json.load(stream)
+    except FileNotFoundError:
+        data = {}
+    except (OSError, json.JSONDecodeError) as exc:
+        raise CommandError("tracker actor", f"cannot read tracker actor config: {exc}") from exc
+    if not isinstance(data, dict):
+        raise CommandError("tracker actor", "tracker actor config root is not an object")
+    if "tracker_dispatch_actor" in data:
+        value = data["tracker_dispatch_actor"]
+        if not isinstance(value, str) or not value.strip():
+            raise CommandError("tracker actor", "tracker_dispatch_actor must be a non-empty string")
+        actor = value.strip()
+    if "tracker_dispatch_actor_aliases" in data:
+        value = data["tracker_dispatch_actor_aliases"]
+        if not isinstance(value, list):
+            raise CommandError("tracker actor", "tracker_dispatch_actor_aliases must be an array")
+        for item in value:
+            if not isinstance(item, str) or not item.strip():
+                raise CommandError(
+                    "tracker actor", "tracker_dispatch_actor_aliases entries must be non-empty strings"
+                )
+            aliases.append(item.strip())
+    if TRACKER_ACTOR_PATTERN.fullmatch(actor) is None:
+        raise CommandError("tracker actor", "tracker_dispatch_actor must match [A-Za-z0-9._-]+")
+    if any(TRACKER_ACTOR_PATTERN.fullmatch(alias) is None for alias in aliases):
+        raise CommandError(
+            "tracker actor", "tracker_dispatch_actor_aliases entries must match [A-Za-z0-9._-]+"
+        )
+    return actor, aliases
+
+
+def git_user_actor() -> str:
+    try:
+        result = subprocess.run(
+            ["git", "config", "--get", "user.name"], capture_output=True, text=True, check=False
+        )
+    except OSError:
+        return ""
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def tracker_card_assignee(card: str) -> str | None:
+    result = run_command(["bd", "show", card, "--json"], f"show card {card}")
+    try:
+        payload: Any = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise CommandError(f"show card {card}", f"invalid JSON: {exc.msg}") from exc
+    if isinstance(payload, list):
+        payload = payload[0] if payload and isinstance(payload[0], dict) else None
+    if not isinstance(payload, dict):
+        raise CommandError(f"show card {card}", "response was not an object")
+    assignee = payload.get("assignee")
+    return assignee.strip() if isinstance(assignee, str) and assignee.strip() else None
+
+
+def run_tracker_write(
+    command: list[str],
+    label: str,
+    dispatch_actor: str,
+    actor_aliases: list[str],
+    git_actor: str,
+) -> subprocess.CompletedProcess[str]:
+    actor_command = [*command, "--actor", dispatch_actor]
+    try:
+        result = subprocess.run(actor_command, capture_output=True, text=True, check=False)
+    except OSError as exc:
+        raise CommandError(label, str(exc)) from exc
+    if result.returncode == 0:
+        return result
+    error = (result.stderr or result.stdout or f"exit {result.returncode}").strip()
+    try:
+        holder = tracker_card_assignee(command[2])
+    except CommandError:
+        raise CommandError(label, error.replace("\n", " "))
+    migration_alias = (
+        holder
+        and holder != dispatch_actor
+        and (holder == git_actor or holder in actor_aliases)
+    )
+    if not migration_alias:
+        raise CommandError(label, error.replace("\n", " "))
+    try:
+        retry = subprocess.run(
+            [*command, "--actor", holder], capture_output=True, text=True, check=False
+        )
+    except OSError as exc:
+        raise CommandError(label, str(exc)) from exc
+    if retry.returncode != 0:
+        retry_error = (retry.stderr or retry.stdout or f"exit {retry.returncode}").strip()
+        raise CommandError(label, retry_error.replace("\n", " "))
+    return retry
+
+
+def tracker_card_status(card: str) -> str | None:
+    try:
+        result = run_command(["bd", "show", card, "--json"], f"show card {card}")
+    except CommandError:
+        return None
+    try:
+        payload = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(payload, list):
+        payload = payload[0] if payload and isinstance(payload[0], dict) else None
+    if not isinstance(payload, dict):
+        return None
+    status = payload.get("status")
+    return str(status).strip().lower() if status is not None else None
+
+
+def ledger_cards_for_branch(ledger: str, branch: str, git_common_dir: str) -> list[str]:
+    """Return distinct cards recorded for the exact branch and Git common directory."""
+    try:
+        stream = open(ledger, encoding="utf-8")
+    except OSError:
+        return []
+
+    cards: list[str] = []
+    seen: set[str] = set()
+    with stream:
+        for line in stream:
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(entry, dict):
+                continue
+            card = str(entry.get("card") or "").strip()
+            if not card or card in seen:
+                continue
+            recorded_branch = str(entry.get("worktree_branch") or "").strip()
+            recorded_git_common_dir = str(entry.get("git_common_dir") or "").strip()
+            if not recorded_branch or not recorded_git_common_dir:
+                continue
+            matches = (
+                recorded_branch == branch
+                and os.path.realpath(recorded_git_common_dir)
+                == os.path.realpath(git_common_dir)
+            )
+            if matches:
+                seen.add(card)
+                cards.append(card)
+    return cards
+
+
+def report(status: str, step: str, detail: str) -> None:
+    print(f"{status} {step}: {detail}")
+
+
+def parser() -> argparse.ArgumentParser:
+    result = argparse.ArgumentParser(
+        usage="scripts/pr-done --repo <owner/name> --pr <n> --worktree <abs path> "
+        "[--card <id>...] [--ledger <path>] [--checkout <abs path>]"
+    )
+    result.add_argument("--repo", required=True)
+    result.add_argument("--pr", required=True, type=int)
+    result.add_argument("--worktree", required=True)
+    result.add_argument("--card", action="append", default=[])
+    result.add_argument("--ledger")
+    result.add_argument("--checkout")
+    result.add_argument("--allow-ignored", action="store_true")
+    return result
+
+
+def validate_arguments(argument_parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    if args.pr <= 0:
+        argument_parser.error("--pr must be a positive integer")
+    if "/" not in args.repo or len(args.repo.split("/")) != 2 or not all(args.repo.split("/")):
+        argument_parser.error("--repo must be owner/name")
+    if not os.path.isabs(args.worktree):
+        argument_parser.error("--worktree must be an absolute path")
+    if args.checkout and not os.path.isabs(args.checkout):
+        argument_parser.error("--checkout must be an absolute path")
+
+
+def dispatch_ledger_path(args: argparse.Namespace) -> str:
+    if args.ledger:
+        return args.ledger
+    configured = os.environ.get("DISPATCH_GATE_LEDGER")
+    if configured:
+        return configured
+    state_dir = os.environ.get("MOGUI_STATE_DIR") or os.path.join(os.path.expanduser("~"), ".mogui")
+    return os.path.join(state_dir, "dispatch-ledger.jsonl")
+
+
+def main(argv: list[str] | None = None) -> int:
+    argument_parser = parser()
+    args = argument_parser.parse_args(argv)
+    validate_arguments(argument_parser, args)
+
+    try:
+        dispatch_actor, actor_aliases = load_tracker_actor_config(tracker_actor_config_path())
+    except CommandError as exc:
+        report("FAIL", exc.label, str(exc))
+        return 2
+    git_actor = git_user_actor()
+
+    try:
+        pr = read_json_command(
+            [
+                "gh",
+                "pr",
+                "view",
+                str(args.pr),
+                "--repo",
+                args.repo,
+                "--json",
+                "state,headRefOid,headRefName,mergeCommit",
+            ],
+            "pr state",
+        )
+    except CommandError as exc:
+        report("FAIL", exc.label, str(exc))
+        return 2
+
+    state = pr.get("state")
+    head = pr.get("headRefOid")
+    head_name = pr.get("headRefName")
+    if (
+        not isinstance(state, str)
+        or not isinstance(head, str)
+        or not head
+        or not isinstance(head_name, str)
+        or not head_name
+    ):
+        report("FAIL", "pr state", "response was missing state, headRefOid, or headRefName")
+        return 2
+    if state.upper() != "MERGED":
+        report("FAIL", "pr state", f"state is {state}; cleanup requires MERGED")
+        return 1
+    report("ok", "pr state", "MERGED")
+
+    merge_commit = pr.get("mergeCommit")
+    merge_sha = merge_commit.get("oid") if isinstance(merge_commit, dict) else None
+    if merge_sha is not None and not isinstance(merge_sha, str):
+        report("FAIL", "merge commit", "mergeCommit.oid was malformed")
+        return 2
+    if merge_sha:
+        report("ok", "merge commit", merge_sha)
+    else:
+        report("FAIL", "merge commit", "merged PR has no mergeCommit.oid; refusing cleanup")
+        return 2
+
+    try:
+        branch = run_command(
+            ["git", "-C", args.worktree, "branch", "--show-current"], "worktree branch"
+        ).stdout.strip()
+    except CommandError as exc:
+        report("FAIL", exc.label, str(exc))
+        return 2
+    if not branch:
+        report("FAIL", "worktree branch", "worktree is detached; refusing removal")
+        return 1
+    if branch != head_name:
+        report("FAIL", "worktree branch", f"current branch {branch} does not match PR head {head_name}; refusing removal")
+        return 1
+    report("ok", "worktree branch", f"current branch matches PR head {head_name}")
+
+    try:
+        git_common_dir = run_command(
+            [
+                "git",
+                "-C",
+                args.worktree,
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-common-dir",
+            ],
+            "worktree Git common directory",
+        ).stdout.strip()
+    except CommandError as exc:
+        report("FAIL", exc.label, str(exc))
+        return 2
+    if not git_common_dir:
+        report("FAIL", "worktree Git common directory", "Git common directory was not measured")
+        return 2
+    report("ok", "worktree Git common directory", git_common_dir)
+
+    try:
+        status = run_command(
+            [
+                "git",
+                "-C",
+                args.worktree,
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+                "--ignored=matching",
+            ],
+            "worktree status",
+        ).stdout
+    except CommandError as exc:
+        report("FAIL", exc.label, str(exc))
+        return 2
+    status_lines = status.splitlines()
+    ignored = [line for line in status_lines if line.startswith("!! ")]
+    dirty = [line for line in status_lines if not line.startswith("!! ")]
+    if dirty:
+        report("FAIL", "worktree status", "worktree has tracked or untracked changes; refusing removal")
+        print("\n".join(dirty))
+        return 1
+    if ignored and not args.allow_ignored:
+        report("FAIL", "worktree status", "ignored files are present; refusing removal")
+        print("\n".join(ignored))
+        return 1
+    if ignored:
+        report("ok", "worktree status", "clean; ignored files allowed")
+        print("\n".join(ignored))
+    else:
+        report("ok", "worktree status", "clean")
+
+    try:
+        extra = run_command(
+            ["git", "-C", args.worktree, "log", "--oneline", "--no-decorate", f"{head}..HEAD"],
+            "worktree history",
+        ).stdout
+    except CommandError as exc:
+        report("FAIL", exc.label, str(exc))
+        return 2
+    if extra:
+        report("FAIL", "worktree history", "commits are not reachable from the PR head; refusing removal")
+        print(extra, end="" if extra.endswith("\n") else "\n")
+        return 1
+    report("ok", "worktree history", "no commits beyond the PR head")
+
+    branch_present = False
+    if args.checkout:
+        try:
+            branch_tip = run_command(
+                ["git", "-C", args.checkout, "rev-parse", "--verify", f"refs/heads/{branch}"],
+                "branch safety",
+            ).stdout.strip()
+            ancestor = subprocess.run(
+                ["git", "-C", args.checkout, "merge-base", "--is-ancestor", branch_tip, head],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if ancestor.returncode == 1:
+                report("FAIL", "branch safety", f"{branch} is not an ancestor of the PR head; refusing removal")
+                return 1
+            if ancestor.returncode != 0:
+                detail = (ancestor.stderr or ancestor.stdout or "merge-base failed").strip().replace("\n", " ")
+                report("FAIL", "branch safety", detail)
+                return 2
+            branch_present = True
+            report("ok", "branch safety", f"{branch} tip is an ancestor of the PR head")
+        except CommandError as exc:
+            # A missing branch is already safe to leave absent. Any other git
+            # failure means the safety predicate was not measured.
+            if "unknown revision" in str(exc).lower() or "needed a single revision" in str(exc).lower():
+                report("ok", "branch safety", f"{branch} is already absent")
+            else:
+                report("FAIL", exc.label, str(exc))
+                return 2
+    else:
+        report("ok", "branch safety", "skipped because --checkout was not supplied")
+
+    cards_to_close = list(args.card)
+    if not cards_to_close:
+        cards_to_close = ledger_cards_for_branch(
+            dispatch_ledger_path(args), branch, git_common_dir
+        )
+
+    # Every read-only check is complete before terminal ownership changes.
+    try:
+        run_command(
+            ["orca", "terminal", "close", "--worktree", f"path:{args.worktree}", "--all"],
+            "close terminals",
+        )
+        report("ok", "close terminals", "closed all terminals for the worktree")
+    except CommandError as exc:
+        report("FAIL", exc.label, str(exc))
+        return 2
+
+    try:
+        run_command(
+            ["orca", "worktree", "rm", "--worktree", f"path:{args.worktree}", "--delete-branch"],
+            "remove worktree",
+        )
+        report("ok", "remove worktree", "removed the clean worktree")
+    except CommandError as exc:
+        report("FAIL", exc.label, str(exc))
+        return 2
+
+    command_failed = False
+    if args.checkout and branch and branch_present:
+        exists = subprocess.run(
+            ["git", "-C", args.checkout, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if exists.returncode == 0:
+            try:
+                run_command(["git", "-C", args.checkout, "branch", "-D", "--", branch], "delete branch")
+                report("ok", "delete branch", branch)
+            except CommandError as exc:
+                report("FAIL", exc.label, str(exc))
+                command_failed = True
+        elif exists.returncode == 1:
+            report("ok", "delete branch", f"{branch} was removed with the worktree")
+        else:
+            report("FAIL", "delete branch", "could not determine whether the branch remained")
+            command_failed = True
+    elif args.checkout:
+        report("ok", "delete branch", "branch was already absent or detached")
+    else:
+        report("ok", "delete branch", "handled by Orca because --checkout was not supplied")
+
+    if args.checkout:
+        try:
+            run_command(["git", "-C", args.checkout, "pull", "--ff-only", "origin", "main"], "update checkout")
+            report("ok", "update checkout", "fast-forwarded from origin main")
+        except CommandError as exc:
+            report("FAIL", exc.label, str(exc))
+            command_failed = True
+
+    reason = f"{args.repo}#{args.pr} merged {merge_sha}" if merge_sha else None
+    if not cards_to_close and not args.card:
+        print(f"no ledger card for {branch}")
+    for card in cards_to_close:
+        if reason is None:
+            report("FAIL", f"close card {card}", "merge commit sha is unavailable")
+            command_failed = True
+            continue
+        if tracker_card_status(card) == "closed":
+            report("ok", f"skip card {card}", "already closed")
+            continue
+        try:
+            run_tracker_write(
+                ["bd", "close", card, "--reason", reason],
+                f"close card {card}",
+                dispatch_actor,
+                actor_aliases,
+                git_actor,
+            )
+            report("ok", f"close card {card}", reason)
+        except CommandError as exc:
+            report("FAIL", exc.label, str(exc))
+            command_failed = True
+
+    return 2 if command_failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

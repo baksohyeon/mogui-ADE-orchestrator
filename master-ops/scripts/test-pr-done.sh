@@ -1,0 +1,265 @@
+#!/usr/bin/env bash
+# Regression coverage for post-merge worktree cleanup.
+set -u
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PR_DONE="${PR_DONE_OVERRIDE:-$SCRIPT_DIR/pr-done}"
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+
+F=0
+ok() { echo "ok: $*"; }
+fail() { echo "FAIL: $*" >&2; F=1; }
+
+mkdir -p "$T/bin"
+cat >"$T/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+set -u
+printf 'gh %s\n' "$*" >>"$TEST_LOG"
+printf '%s\n' '{"state":"'"${GH_STATE:-MERGED}"'","headRefOid":"'"${TEST_PR_HEAD}"'","headRefName":"'"${TEST_PR_HEAD_NAME}"'","mergeCommit":{"oid":"'"${TEST_MERGE_SHA}"'"}}'
+EOF
+cat >"$T/bin/orca" <<'EOF'
+#!/usr/bin/env bash
+set -u
+printf 'orca %s\n' "$*" >>"$TEST_LOG"
+if [ "${1:-}" = "worktree" ] && [ "${2:-}" = "rm" ]; then
+  git -C "$TEST_CHECKOUT" worktree remove --force "$TEST_WORKTREE"
+fi
+EOF
+cat >"$T/bin/bd" <<'EOF'
+#!/usr/bin/env bash
+set -u
+printf 'bd %s\n' "$*" >>"$TEST_LOG"
+stub_actor=""
+stub_previous=""
+for stub_arg in "$@"; do
+  if [ "$stub_previous" = "--actor" ]; then
+    stub_actor="$stub_arg"
+  fi
+  stub_previous="$stub_arg"
+done
+if [ "${1:-}" = recall ]; then
+  if [ "${2:-}" = "${BD_SHAPE_PRESENT_KEY:-}" ]; then
+    printf '%s\n' "${BD_SHAPE_VALUE:-shape-value}"
+    exit 0
+  fi
+  printf 'No memory with key "%s"\n' "$2" >&2
+  exit 1
+fi
+if [ "${1:-}" = memories ] && [ "${2:-}" = --json ]; then
+  printf '{\n  "memories": {\n    "%s": "%s"\n  }\n}\n' \
+    "${BD_SHAPE_PRESENT_KEY:-shape-key}" "${BD_SHAPE_VALUE:-shape-value}"
+  exit 0
+fi
+if [ "${1:-}" = kv ] && [ "${2:-}" = get ] \
+    && [ "${3:-}" = "${BD_SHAPE_ABSENT_KEY:-}" ]; then
+  printf '%s (not set)\n' "$3" >&2
+  exit 1
+fi
+if [ "${1:-}" = show ]; then
+  if [ "${BD_SHOW_FAIL:-}" = 1 ]; then
+    printf 'bd show failed for %s\n' "$2" >&2
+    exit 1
+  fi
+  if [ "${2:-}" = "${BD_CLOSED_CARD:-}" ]; then
+    printf '[\n  {"id":"%s","status":"closed"}\n]\n' "$2"
+  elif [ -n "${BD_HOLDER:-}" ]; then
+    printf '[\n  {"id":"%s","status":"open","assignee":"%s"}\n]\n' "$2" "$BD_HOLDER"
+  else
+    printf '[\n  {"id":"%s","status":"open"}\n]\n' "$2"
+  fi
+fi
+if [ "${1:-}" = close ] && [ -n "${BD_HOLDER:-}" ] && [ "$stub_actor" != "$BD_HOLDER" ]; then
+  printf 'cannot close %s: assignee is "%s", actor is "%s"\n' "$2" "$BD_HOLDER" "$stub_actor" >&2
+  exit 1
+fi
+EOF
+chmod +x "$T/bin/gh" "$T/bin/orca" "$T/bin/bd"
+export PATH="$T/bin:$PATH"
+
+make_repo() {
+  local name="$1"
+  local origin="$T/$name-origin.git" repo="$T/$name-repo" wt="$T/$name-wt"
+  git init --quiet --bare --initial-branch=main "$origin"
+git clone --quiet "$origin" "$repo" 2>/dev/null
+  git -C "$repo" config user.email "pr-done-test@example.invalid"
+  git -C "$repo" config user.name "pr-done test"
+  printf 'base\n' >"$repo/README.md"
+  git -C "$repo" add README.md
+  git -C "$repo" commit --quiet -m base
+  git -C "$repo" push --quiet origin HEAD:main
+  git -C "$repo" branch -M main
+  git -C "$repo" worktree add --quiet -b merge-ready-tool "$wt" main
+  TEST_CHECKOUT="$repo"
+  TEST_WORKTREE="$wt"
+  TEST_PR_HEAD="$(git -C "$wt" rev-parse HEAD)"
+  TEST_PR_HEAD_NAME="merge-ready-tool"
+  TEST_MERGE_SHA="$TEST_PR_HEAD"
+  TEST_GIT_COMMON_DIR="$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)"
+  TEST_LOG="$T/$name.log"
+  TEST_LEDGER="$T/$name-ledger.jsonl"
+  : >"$TEST_LOG"
+  : >"$TEST_LEDGER"
+  export TEST_CHECKOUT TEST_WORKTREE TEST_PR_HEAD TEST_PR_HEAD_NAME TEST_MERGE_SHA TEST_GIT_COMMON_DIR TEST_LOG TEST_LEDGER
+}
+
+add_ignored_fixture() {
+  printf 'dist/\n' >"$TEST_WORKTREE/.gitignore"
+  git -C "$TEST_WORKTREE" add .gitignore
+  git -C "$TEST_WORKTREE" commit --quiet -m "ignore build output"
+  TEST_PR_HEAD="$(git -C "$TEST_WORKTREE" rev-parse HEAD)"
+  TEST_MERGE_SHA="$TEST_PR_HEAD"
+  mkdir -p "$TEST_WORKTREE/dist"
+  printf 'build output\n' >"$TEST_WORKTREE/dist/output.txt"
+  export TEST_PR_HEAD TEST_MERGE_SHA
+}
+
+run_done() {
+  local name="$1" expected_rc="$2" card_args="${3:-}"
+  GH_STATE="${GH_STATE:-MERGED}" "$PR_DONE" --repo owner/repo --pr 7 --worktree "$TEST_WORKTREE" --checkout "$TEST_CHECKOUT" --ledger "$TEST_LEDGER" $card_args >"$T/$name.out" 2>&1
+  local rc=$?
+  if [ "$rc" -eq "$expected_rc" ]; then
+    ok "$name exits $expected_rc"
+  else
+    fail "$name exits $rc, expected $expected_rc: $(cat "$T/$name.out")"
+  fi
+}
+
+make_repo clean
+GH_STATE=MERGED run_done clean 0 "--card mgm-okp1 --card mgm-followup"
+[ ! -d "$TEST_WORKTREE" ] || fail "clean path left the worktree"
+if git -C "$TEST_CHECKOUT" show-ref --verify --quiet refs/heads/merge-ready-tool; then
+  fail "clean path left the branch"
+else
+  ok "clean path removes the branch after the worktree"
+fi
+grep -q '^orca terminal close ' "$TEST_LOG" || fail "clean path did not close terminals"
+grep -q '^orca worktree rm ' "$TEST_LOG" || fail "clean path did not remove the worktree through Orca"
+terminal_line="$(grep -n '^orca terminal close ' "$TEST_LOG" | cut -d: -f1)"
+remove_line="$(grep -n '^orca worktree rm ' "$TEST_LOG" | cut -d: -f1)"
+[ -n "$terminal_line" ] && [ -n "$remove_line" ] && [ "$terminal_line" -lt "$remove_line" ] || fail "clean path closed terminals after removal"
+grep -q 'bd close mgm-okp1 --reason owner/repo#7 merged ' "$TEST_LOG" || fail "first card was not closed with the merge sha"
+grep -q 'bd close mgm-followup --reason owner/repo#7 merged ' "$TEST_LOG" || fail "second card was not closed with the merge sha"
+
+make_repo migration
+printf '{"tracker_dispatch_actor":"fixed-dispatch","tracker_dispatch_actor_aliases":["old-dispatch"]}\n' >"$T/instance-runtime.json"
+export MOGUI_INSTANCE_RUNTIME_CONFIG="$T/instance-runtime.json"
+BD_HOLDER=old-dispatch BEADS_ACTOR=master-gen44 GH_STATE=MERGED run_done migration 0 "--card mgm-migration"
+grep -q 'bd close mgm-migration --reason owner/repo#7 merged .*--actor fixed-dispatch' "$TEST_LOG" \
+  || fail "migration did not try the configured dispatcher actor"
+grep -q 'bd close mgm-migration --reason owner/repo#7 merged .*--actor old-dispatch' "$TEST_LOG" \
+  || fail "migration did not retry through the configured alias holder"
+unset BD_HOLDER MOGUI_INSTANCE_RUNTIME_CONFIG
+
+make_repo unrelated-holder
+printf '{"tracker_dispatch_actor":"fixed-dispatch","tracker_dispatch_actor_aliases":["old-dispatch"]}\n' >"$T/instance-runtime.json"
+export MOGUI_INSTANCE_RUNTIME_CONFIG="$T/instance-runtime.json"
+BD_HOLDER=unrelated BEADS_ACTOR=master-gen45 GH_STATE=MERGED run_done unrelated-holder 2 "--card mgm-unrelated"
+[ "$(grep -c 'bd close mgm-unrelated ' "$TEST_LOG")" -eq 1 ] \
+  || fail "unrelated holder was retried"
+unset BD_HOLDER MOGUI_INSTANCE_RUNTIME_CONFIG
+
+make_repo show-fail
+printf '{"tracker_dispatch_actor":"fixed-dispatch","tracker_dispatch_actor_aliases":["old-dispatch"]}\n' >"$T/instance-runtime.json"
+export MOGUI_INSTANCE_RUNTIME_CONFIG="$T/instance-runtime.json"
+BD_HOLDER=old-dispatch BD_SHOW_FAIL=1 BEADS_ACTOR=master-gen46 GH_STATE=MERGED run_done show-fail 2 "--card mgm-show-fail"
+grep -q 'cannot close mgm-show-fail: assignee is "old-dispatch", actor is "fixed-dispatch"' "$T/show-fail.out" \
+  || fail "bd show failure did not preserve the original close refusal"
+[ "$(grep -c 'bd close mgm-show-fail ' "$TEST_LOG")" -eq 1 ] \
+  || fail "bd show failure retried close"
+unset BD_HOLDER BD_SHOW_FAIL MOGUI_INSTANCE_RUNTIME_CONFIG
+
+make_repo ledger-cards
+printf '%s\n' \
+  '{"card":"mgm-ledger-a","worktree_branch":"merge-ready-tool","git_common_dir":"'"$TEST_GIT_COMMON_DIR"'"}' \
+  '{"card":"mgm-ledger-a","worktree_branch":"merge-ready-tool","git_common_dir":"'"$TEST_GIT_COMMON_DIR"'"}' \
+  '{"card":"mgm-ledger-b","worktree_branch":"other-branch","git_common_dir":"'"$TEST_GIT_COMMON_DIR"'"}' \
+  '{"card":"mgm-other","worktree_branch":"merge-ready-tool","git_common_dir":"'"$T/another-repo/.git"'"}' \
+  '{"card":"mgm-closed","worktree_branch":"merge-ready-tool","git_common_dir":"'"$TEST_GIT_COMMON_DIR"'"}' >"$TEST_LEDGER"
+BD_CLOSED_CARD=mgm-closed
+export BD_CLOSED_CARD
+GH_STATE=MERGED run_done ledger-cards 0
+grep -q 'bd close mgm-ledger-a --reason owner/repo#7 merged ' "$TEST_LOG" || fail "ledger card A was not closed"
+[ "$(grep -c 'bd close mgm-ledger-a ' "$TEST_LOG")" -eq 1 ] || fail "duplicate ledger card A was closed more than once"
+if grep -q 'bd close mgm-ledger-b ' "$TEST_LOG"; then fail "ledger card from another branch was closed"; fi
+if grep -q 'bd close mgm-other ' "$TEST_LOG"; then fail "ledger card from another repository was closed"; fi
+grep -q 'skip card mgm-closed: already closed' "$T/ledger-cards.out" || fail "closed ledger card was not skipped"
+if grep -q 'bd close mgm-closed ' "$TEST_LOG"; then fail "closed ledger card was closed again"; fi
+unset BD_CLOSED_CARD
+
+make_repo no-ledger-card
+GH_STATE=MERGED run_done no-ledger-card 0
+grep -q '^no ledger card for merge-ready-tool$' "$T/no-ledger-card.out" || fail "missing ledger card line was not printed"
+if grep -q '^bd close ' "$TEST_LOG"; then fail "no-ledger-card path attempted a tracker close"; fi
+
+make_repo branch-mismatch
+TEST_PR_HEAD_NAME="different-branch"; export TEST_PR_HEAD_NAME
+GH_STATE=MERGED run_done branch-mismatch 1
+[ -d "$TEST_WORKTREE" ] || fail "branch mismatch refusal removed the worktree"
+if grep -q '^orca ' "$TEST_LOG"; then fail "branch mismatch refusal closed or removed anything"; else ok "branch mismatch refuses before cleanup"; fi
+
+make_repo detached
+git -C "$TEST_WORKTREE" checkout --detach --quiet
+GH_STATE=MERGED run_done detached 1
+[ -d "$TEST_WORKTREE" ] || fail "detached refusal removed the worktree"
+if grep -q '^orca ' "$TEST_LOG"; then fail "detached refusal closed or removed anything"; else ok "detached worktree refuses before cleanup"; fi
+
+make_repo open
+GH_STATE=OPEN run_done not-merged 1
+[ -d "$TEST_WORKTREE" ] || fail "not-merged refusal removed the worktree"
+if grep -q '^orca ' "$TEST_LOG"; then fail "not-merged refusal ran cleanup"; else ok "not-merged refusal runs no cleanup"; fi
+
+make_repo dirty
+printf 'uncommitted\n' >"$TEST_WORKTREE/dirty.txt"
+GH_STATE=MERGED run_done dirty 1
+[ -d "$TEST_WORKTREE" ] || fail "dirty refusal removed the worktree"
+if grep -q '^orca ' "$TEST_LOG"; then fail "dirty refusal closed or removed a dirty worktree"; else ok "dirty refusal stops before terminal close"; fi
+
+make_repo ignored
+add_ignored_fixture
+GH_STATE=MERGED run_done ignored 1
+[ -d "$TEST_WORKTREE" ] || fail "ignored-file refusal removed the worktree"
+grep -q '^FAIL worktree status: ignored files are present' "$T/ignored.out" || fail "ignored-file refusal was not named"
+grep -q '^!! dist/' "$T/ignored.out" || fail "ignored file was not listed"
+if grep -q '^orca ' "$TEST_LOG"; then fail "ignored-file refusal closed or removed anything"; else ok "ignored-file refusal stops before terminal close"; fi
+
+make_repo allow-ignored
+add_ignored_fixture
+GH_STATE=MERGED run_done allow-ignored 0 "--allow-ignored"
+[ ! -d "$TEST_WORKTREE" ] || fail "allow-ignored did not remove the worktree"
+ok "allow-ignored permits cleanup"
+
+make_repo missing-merge
+TEST_MERGE_SHA=""; export TEST_MERGE_SHA
+GH_STATE=MERGED run_done missing-merge 2
+[ -d "$TEST_WORKTREE" ] || fail "missing merge sha removed the worktree"
+if grep -q '^orca ' "$TEST_LOG"; then fail "missing merge sha closed or removed anything"; else ok "missing merge sha stops before cleanup"; fi
+
+make_repo extra
+base_head="$TEST_PR_HEAD"
+printf 'extra\n' >"$TEST_WORKTREE/extra.txt"
+git -C "$TEST_WORKTREE" add extra.txt
+git -C "$TEST_WORKTREE" commit --quiet -m extra
+TEST_PR_HEAD="$base_head"; export TEST_PR_HEAD
+GH_STATE=MERGED run_done extra-commit 1
+[ -d "$TEST_WORKTREE" ] || fail "unreachable-commit refusal removed the worktree"
+grep -q '^FAIL worktree history: commits are not reachable' "$T/extra-commit.out" || fail "unreachable commit was not named"
+
+if [ -z "${SKIP_FAILABILITY:-}" ]; then
+  # Run the dirty-worktree mutant through the complete suite. The forced Orca
+  # fixture removes the path only when the production refusal was removed.
+  mutant="$T/pr-done-dirty-mutant"
+  sed 's/if dirty:/if False:/' "$PR_DONE" >"$mutant"
+  chmod +x "$mutant"
+  if SKIP_FAILABILITY=1 PR_DONE_OVERRIDE="$mutant" bash "$0" >"$T/dirty-mutant.out" 2>&1; then
+    fail "dirty predicate mutant survived the regression suite"
+  else
+    ok "dirty predicate is covered by failability"
+  fi
+fi
+
+if [ "$F" -ne 0 ]; then
+  echo "test-pr-done: FAIL" >&2
+  exit 1
+fi
+echo "test-pr-done: PASS"

@@ -6,32 +6,55 @@ summary: executes supervised worker dispatch and completion gates
 # Supervised dispatch wrapper
 
 `scripts/dispatch` runs the checked and registered worker path. Every live
-dispatch carries a tracker card id in its register row when the tracker is
-available; an explicit reason records a deliberate or measured gap.
+dispatch records tracker-card selection in its register row; an explicit reason
+records a deliberate or measured gap.
 
 The card flags are:
 
 ```text
+--parent <id>           create a new child card under an open epic
 --card <id>             use an existing tracker card and claim no new card
 --no-card <reason>      dispatch with no card, recording why
 ```
 
-When neither flag is supplied, the wrapper reads the contract's H1 title,
-runs `bd create "<title>" -t task -p 2 --json`, parses its JSON `id`, and
-claims that id with `bd update <id> --claim`. If the claim fails, the created id
-is retained with `card_reason: claim failed`; if `bd` or its tracker is
-unavailable, it prints a warning and records `card_reason: tracker unavailable`.
-If card creation fails, it records `card_reason: tracker create failed`; if the
-command succeeds without returning a usable id, it records
-`card_reason: tracker create returned no id`. In either case it puts
-`Tracker card: none` in the prepared prompt. If a later task, gate, or delivery
-step fails after a claim, the wrapper returns the card to open status and says
-whether that release succeeded. `--check-only` never creates or claims a card.
+When neither `--card` nor `--no-card` is supplied, pass `--parent <id>`. The
+wrapper reads `bd show <id> --json` before creating a card and refuses a missing,
+non-epic, or closed parent. It reads the contract SHA and worktree path into
+the new card's notes, creates the child with `bd create --parent <id>`, and
+claims the child with `bd update <id> --claim`. A claim failure retains the
+created id with `card_reason: claim failed`; card creation failures record the
+specific failure reason. `--check-only` validates an explicit parent and does
+not create or claim a card.
+
+A follow-up dispatched with `--terminal <pane>` and no card flag or parent
+reuses the newest open card recorded for that pane. It records the
+orchestration Task ID in appended notes after task creation. A pane without a
+ledger card must use `--parent`, `--card`, or `--no-card`.
+
+New worker panes launch with `BEADS_ACTOR=worker-<runtime>-<orchestration-task>`.
+Codex receives the same value through its measured
+`shell_environment_policy.set.BEADS_ACTOR` configuration. The prepared prompt
+also tells every worker to export the value in each shell before running `bd`.
+
+Dispatch and post-merge tracker writes use one dispatcher actor. Set
+`tracker_dispatch_actor` in `config/instance-runtime.json` to a value matching
+`[A-Za-z0-9._-]+`; the default is `dispatch`. Optional
+`tracker_dispatch_actor_aliases` lists previous dispatcher actors eligible for
+one migration retry when a card is held by one of those actors. The current
+git-user fallback is read with `git config --get user.name`, and every tracker
+write carries the configured dispatcher actor. A worker's per-task
+`BEADS_ACTOR` remains scoped to worker shells.
 
 The prepared prompt includes `Tracker card: <id>` (or `none`) after the
 contract and standing-rule material, so a worker can retain the association
 through context compaction. The register milestone names the same card; the
 ledger is the source of truth for later reconciliation.
+
+After a merged pull request, `scripts/pr-done` closes every distinct card whose
+ledger records both the pull request's head branch and the measured Git common
+directory for the repository when no `--card` override is supplied. Already
+closed cards are skipped. A branch without a matching ledger card is reported
+and cleanup still succeeds.
 
 ## Required infrastructure for workers (#317 stage 2)
 

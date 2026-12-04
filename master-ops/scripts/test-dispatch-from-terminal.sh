@@ -100,7 +100,8 @@ run_case() {
   if out=$("${env_args[@]}" bash "$target" \
     --contract "$contract" \
     --runtime opencode --model model-test --terminal term_worker \
-    --spec test-spec --tier-policy "$policy" 2>&1); then
+    --spec test-spec --tier-policy "$policy" \
+    --no-card "sender-terminal argv coverage" 2>&1); then
     status=0
   else
     status=$?

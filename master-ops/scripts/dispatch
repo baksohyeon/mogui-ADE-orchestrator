@@ -1059,10 +1059,25 @@ transcript_glob_for() {
 # before/after snapshot around this worker's launch in new_rollout_since,
 # below.
 snapshot_codex_rollouts() {
-  local glob="$1" candidate
-  for candidate in $glob; do
-    [ -e "$candidate" ] && printf '%s\n' "$candidate"
-  done
+  local glob="$1"
+  # Account homes can symlink home/sessions to one shared physical directory.
+  # Resolve with Python so macOS and Linux use the same resolver without relying
+  # on realpath, which is absent from some macOS installations.
+  python3 -I - "$glob" <<'PY'
+import glob
+import os
+import sys
+
+seen = set()
+for candidate in sorted(glob.glob(sys.argv[1])):
+    if not os.path.exists(candidate):
+        continue
+    physical = os.path.realpath(candidate)
+    if physical in seen:
+        continue
+    seen.add(physical)
+    print(candidate)
+PY
 }
 
 snapshot_agy_brain_dirs() {

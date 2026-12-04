@@ -3038,6 +3038,124 @@ EOF
 )
 codex_hooks_vet_wiring_test "$dispatch" || exit 1
 
+# --- Feature: codex rollouts dedupe symlinked account homes ------------------
+#
+# Each account home may expose the same sessions directory through a symlink.
+# The snapshot must count that physical rollout once, while distinct rollout
+# files for the same worker must continue to produce an unavailable probe.
+codex_rollout_symlink_dedupe_test() (
+  set +e
+  set -u
+  local dispatch="$1" work snapshot_fn session_fn new_fn
+  local accounts shared glob target before existing_before out status after_count
+  local ambiguous_accounts ambiguous_sessions ambiguous_glob first second ambiguous_before
+
+  snapshot_fn=$(awk '$0=="snapshot_codex_rollouts() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  session_fn=$(awk '$0=="codex_rollout_session_for_worktree() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  new_fn=$(awk '$0=="new_rollout_since() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  [ -n "$snapshot_fn" ] || { echo "FAIL: could not extract snapshot_codex_rollouts" >&2; return 1; }
+  [ -n "$session_fn" ] || { echo "FAIL: could not extract codex_rollout_session_for_worktree" >&2; return 1; }
+  [ -n "$new_fn" ] || { echo "FAIL: could not extract new_rollout_since" >&2; return 1; }
+
+  work="${TMPDIR:-/tmp}/mogui-dispatch-codex-rollout-dedupe-test.$$"
+  accounts="$work/accounts"
+  shared="$work/shared-sessions"
+  mkdir -p "$accounts/account-a/home" "$accounts/account-b/home" \
+    "$shared/2026/12/04" "$work/worktree"
+  ln -s "$shared" "$accounts/account-a/home/sessions"
+  ln -s "$shared" "$accounts/account-b/home/sessions"
+  trap 'rm -rf "$work"' EXIT
+
+  glob="$accounts/*/home/sessions/*/*/*/rollout-*.jsonl"
+  target="$shared/2026/12/04/rollout-worker.jsonl"
+  before=$(bash -c '
+    set -u
+    eval "$1"
+    snapshot_codex_rollouts "$2"
+  ' bash "$snapshot_fn" "$glob")
+  printf '{"type":"session_meta","payload":{"cwd":"%s","id":"worker"}}\n' "$work/worktree" > "$target"
+  after_count=$(bash -c '
+    set -u
+    eval "$1"
+    snapshot_codex_rollouts "$2"
+  ' bash "$snapshot_fn" "$glob" | sed '/^$/d' | wc -l | tr -d ' ')
+  out=$(bash -c '
+    set -u
+    eval "$1"
+    eval "$2"
+    eval "$3"
+    new_rollout_since "$4" "$5" "$6"
+    new_status=$?
+    printf "ROLLOUT=%s\nREASON=%s\n" "$CODEX_ROLLOUT" "$CODEX_ROLLOUT_REASON"
+    exit "$new_status"
+  ' bash "$snapshot_fn" "$session_fn" "$new_fn" "$before" "$glob" "$work/worktree" 2>&1)
+  status=$?
+  if [ "$status" -ne 0 ] || [ "$after_count" -ne 1 ] || \
+      ! printf '%s\n' "$out" | grep -Eq '^ROLLOUT=.+$'; then
+    echo "FAIL: one physical rollout through two account-home symlinks should verify once: $out" >&2
+    return 1
+  fi
+  echo 'ok   : one symlinked physical rollout is counted once and verifies the Codex probe'
+
+  existing_before=$(bash -c '
+    set -u
+    eval "$1"
+    snapshot_codex_rollouts "$2"
+  ' bash "$snapshot_fn" "$glob")
+  out=$(bash -c '
+    set -u
+    eval "$1"
+    eval "$2"
+    eval "$3"
+    new_rollout_since "$4" "$5" "$6"
+    new_status=$?
+    printf "ROLLOUT=%s\nREASON=%s\n" "$CODEX_ROLLOUT" "$CODEX_ROLLOUT_REASON"
+    exit "$new_status"
+  ' bash "$snapshot_fn" "$session_fn" "$new_fn" "$existing_before" "$glob" "$work/worktree" 2>&1)
+  status=$?
+  if [ "$status" -eq 0 ] || ! printf '%s\n' "$out" | grep -Fq 'REASON=no new rollout with a session cwd matching this worker' || \
+      ! printf '%s\n' "$out" | grep -Fq 'ROLLOUT='; then
+    echo "FAIL: a pre-existing rollout must stay out of the new-rollout set: $out" >&2
+    return 1
+  fi
+  echo 'ok   : a pre-existing rollout seen through another account symlink is not new'
+
+  ambiguous_accounts="$work/ambiguous-accounts"
+  ambiguous_sessions="$work/ambiguous-sessions"
+  mkdir -p "$ambiguous_accounts/account-a/home" "$ambiguous_accounts/account-b/home" \
+    "$ambiguous_sessions/2026/12/04" "$ambiguous_sessions/2026/12/05"
+  ln -s "$ambiguous_sessions" "$ambiguous_accounts/account-a/home/sessions"
+  ln -s "$ambiguous_sessions" "$ambiguous_accounts/account-b/home/sessions"
+  ambiguous_glob="$ambiguous_accounts/*/home/sessions/*/*/*/rollout-*.jsonl"
+  ambiguous_before=$(bash -c '
+    set -u
+    eval "$1"
+    snapshot_codex_rollouts "$2"
+  ' bash "$snapshot_fn" "$ambiguous_glob")
+  first="$ambiguous_sessions/2026/12/04/rollout-first.jsonl"
+  second="$ambiguous_sessions/2026/12/05/rollout-second.jsonl"
+  printf '{"type":"session_meta","payload":{"cwd":"%s","id":"first"}}\n' "$work/worktree" > "$first"
+  printf '{"type":"session_meta","payload":{"cwd":"%s","id":"second"}}\n' "$work/worktree" > "$second"
+  out=$(bash -c '
+    set -u
+    eval "$1"
+    eval "$2"
+    eval "$3"
+    new_rollout_since "$4" "$5" "$6"
+    new_status=$?
+    printf "ROLLOUT=%s\nREASON=%s\n" "$CODEX_ROLLOUT" "$CODEX_ROLLOUT_REASON"
+    exit "$new_status"
+  ' bash "$snapshot_fn" "$session_fn" "$new_fn" "$ambiguous_before" "$ambiguous_glob" "$work/worktree" 2>&1)
+  status=$?
+  if [ "$status" -eq 0 ] || ! printf '%s\n' "$out" | grep -Fq 'REASON=more than one new rollout matched this worker; cannot scope to this worker' || \
+      ! printf '%s\n' "$out" | grep -Fq 'ROLLOUT='; then
+    echo "FAIL: two distinct new rollouts should remain ambiguous: $out" >&2
+    return 1
+  fi
+  echo 'ok   : two distinct new rollouts for one worker remain ambiguous'
+)
+codex_rollout_symlink_dedupe_test "$dispatch" || exit 1
+
 # --- Feature: missing standing-rules file refuses before the gate call -----
 #
 # A missing install file used to leave DISPATCH_STANDING_RULES unset, so the
@@ -3535,4 +3653,4 @@ RULES
 )
 mail_before_done_always_test "$dispatch" || exit 1
 
-echo "dispatch multi-vendor / vendor-mismatch / model-brief / check-only / state-dir-seam / contract-delivery / cursor-pretrust / claude-pretrust / claude-pretrust-call-site / claude-hook-trust-marker / claude-auto-mode-marker / fresh-claude-prompt-marker / delivery-result / codex-launch / worker-settings / approval-markers / codex-start-screen / codex-start-screen-wiring / codex-hooks-vet / codex-hooks-vet-wiring / standing-rules-missing-file / standing-rules-append / mail-before-done-always regression tests passed"
+echo "dispatch multi-vendor / vendor-mismatch / model-brief / check-only / state-dir-seam / contract-delivery / cursor-pretrust / claude-pretrust / claude-pretrust-call-site / claude-hook-trust-marker / claude-auto-mode-marker / fresh-claude-prompt-marker / delivery-result / codex-launch / worker-settings / approval-markers / codex-start-screen / codex-start-screen-wiring / codex-hooks-vet / codex-hooks-vet-wiring / codex-rollout-symlink-dedupe / standing-rules-missing-file / standing-rules-append / mail-before-done-always regression tests passed"

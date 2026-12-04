@@ -145,6 +145,88 @@ else
   fail "empty recall was converted to text output framing"
 fi
 
+extract_bd_stub() {
+  local source="$1" destination="$2"
+  awk '/cat >.*bin\/bd.*EOF/ { capture=1; next } capture && $0 == "EOF" { exit } capture { print }' \
+    "$source" >"$destination"
+  chmod +x "$destination"
+  [ -s "$destination" ]
+}
+
+assert_refusal() {
+  local fake="$1" command_name="$2" expected="$3" stdout_path="$4" stderr_path="$5"
+  shift 5
+  run_capture "$stdout_path" "$stderr_path" "$@"
+  local actual
+  actual="$(cat "$stderr_path")"
+  if [ "$CAPTURE_RC" -eq 1 ] && [ "$actual" = "$expected" ] && [ ! -s "$stdout_path" ]; then
+    ok "$fake $command_name refusal matches the expected refusal text"
+  else
+    fail "$fake $command_name refusal differs (expected $expected, rc 1, got rc $CAPTURE_RC: $actual)"
+  fi
+}
+
+PRE_CARD="mgm-bd-fakes-placeholder"
+PRE_HOLDER="shape-holder"
+PRE_ACTOR="shape-dispatcher"
+PRE_FAKE_STATE="$T/pre-fake-bd-state.json"
+python3 - "$PRE_FAKE_STATE" "$PRE_CARD" <<'PY'
+import json
+import sys
+
+state_path, card = sys.argv[1:]
+state = {"issues": {card: {"id": card, "status": "open"}}, "memories": {}, "kv": {}, "audit": {}}
+with open(state_path, "w", encoding="utf-8") as stream:
+    json.dump(state, stream, ensure_ascii=False)
+PY
+
+PRE_UNKNOWN_CARD="mgm-bd-fakes-pre-skip-missing-${BASHPID:-$$}"
+pre_missing_status=0
+env FAKE_BD_STATE="$PRE_FAKE_STATE" python3 scripts/fixtures/fake_bd.py show "$PRE_UNKNOWN_CARD" --json \
+  >"$T/pre-fake-missing-show.out" 2>"$T/pre-fake-missing-show.err" || pre_missing_status=$?
+if [ "$pre_missing_status" -eq 1 ] && [ ! -s "$T/pre-fake-missing-show.out" ]; then
+  ok "pre-skip fake_bd.py rejects an unknown card"
+else
+  fail "pre-skip fake_bd.py accepted an unknown card (rc $pre_missing_status)"
+fi
+
+DISPATCH_STUB="$T/dispatch-bd"
+PR_DONE_STUB="$T/pr-done-bd"
+if ! extract_bd_stub scripts/test-dispatch-card.sh "$DISPATCH_STUB"; then
+  fail "could not extract the dispatch-card bd stub before the real bd probe"
+else
+  ok "dispatch-card bd stub extracted before the real bd probe"
+fi
+if ! extract_bd_stub scripts/test-pr-done.sh "$PR_DONE_STUB"; then
+  fail "could not extract the pr-done bd stub before the real bd probe"
+else
+  ok "pr-done bd stub extracted before the real bd probe"
+fi
+
+CLAIM_REFUSAL='issue claimed by a different actor: %s is held by %s'
+CLOSE_REFUSAL='cannot close %s: assignee is "%s", actor is "%s"'
+export CARD_LOG="$T/pre-dispatch-card.log" TEST_LOG="$T/pre-pr-done.log"
+assert_refusal dispatch-card update \
+  "$(printf "$CLAIM_REFUSAL" "$PRE_CARD" "$PRE_HOLDER")" "$T/pre-dispatch-claim.out" "$T/pre-dispatch-claim.err" \
+  env BD_HOLDER="$PRE_HOLDER" "$DISPATCH_STUB" update "$PRE_CARD" --claim --actor "$PRE_ACTOR"
+assert_refusal dispatch-card unclaim \
+  "$(printf "$CLAIM_REFUSAL" "$PRE_CARD" "$PRE_HOLDER")" "$T/pre-dispatch-unclaim.out" "$T/pre-dispatch-unclaim.err" \
+  env BD_HOLDER="$PRE_HOLDER" "$DISPATCH_STUB" unclaim "$PRE_CARD" --actor "$PRE_ACTOR"
+assert_refusal pr-done close \
+  "$(printf "$CLOSE_REFUSAL" "$PRE_CARD" "$PRE_HOLDER" "$PRE_ACTOR")" "$T/pre-pr-close.out" "$T/pre-pr-close.err" \
+  env BD_HOLDER="$PRE_HOLDER" "$PR_DONE_STUB" close "$PRE_CARD" --reason merge --actor "$PRE_ACTOR"
+
+pre_stub_candidates="$(rg -l --glob '*.sh' --glob '*.py' 'cat >.*bin/bd|BD_STUB=|cat >.*[/]bd' scripts || true)"
+for candidate in $pre_stub_candidates; do
+  case "$candidate" in
+    scripts/test-dispatch-card.sh|scripts/test-pr-done.sh) ;;
+    scripts/fixtures/fake_bd.py) ;;
+    scripts/test-bd-fakes-match-real.sh) ;;
+    scripts/test-compact-rehydration-hook.sh|scripts/test-harness-selfcheck-grading.sh|scripts/test-hook-verdict.sh) ;;
+    *) fail "unlisted bd stub $candidate is not checked against real bd output shapes" ;;
+  esac
+done
+
 if ! command -v bd >/dev/null 2>&1; then
   skip "real bd is not on PATH"
 fi
@@ -188,14 +270,6 @@ if [ "$CAPTURE_RC" -eq 0 ]; then
 fi
 signature kv-absent "$T/real-kv-absent.out" "$T/real-kv-absent.err" "$CAPTURE_RC" "$ABSENT_KEY" >"$T/real-kv-absent.shape"
 
-extract_bd_stub() {
-  local source="$1" destination="$2"
-  awk '/cat >.*bin\/bd.*EOF/ { capture=1; next } capture && $0 == "EOF" { exit } capture { print }' \
-    "$source" >"$destination"
-  chmod +x "$destination"
-  [ -s "$destination" ]
-}
-
 compare_shape() {
   local fake="$1" command_name="$2" baseline="$3" probe_key="$4" stdout_path="$5" stderr_path="$6"
   shift 6
@@ -229,15 +303,6 @@ PY
 
 compare_shape fixture-fake_bd.py show "$T/real-show.shape" "" "$T/fake-show.out" "$T/fake-show.err" \
   env FAKE_BD_STATE="$FAKE_STATE" python3 scripts/fixtures/fake_bd.py show "$CARD" --json
-UNKNOWN_CARD="mgm-bd-fakes-match-real-missing-${BASHPID:-$$}"
-missing_status=0
-env FAKE_BD_STATE="$FAKE_STATE" python3 scripts/fixtures/fake_bd.py show "$UNKNOWN_CARD" --json \
-  >"$T/fake-missing-show.out" 2>"$T/fake-missing-show.err" || missing_status=$?
-if [ "$missing_status" -eq 1 ] && [ ! -s "$T/fake-missing-show.out" ]; then
-  ok "fixture-fake_bd.py rejects an unknown card instead of fabricating one"
-else
-  fail "fixture-fake_bd.py accepted an unknown card (rc $missing_status)"
-fi
 compare_shape fixture-fake_bd.py recall-present "$T/real-recall-present.shape" "$PRESENT_KEY" "$T/fake-recall-present.out" "$T/fake-recall-present.err" \
   env FAKE_BD_STATE="$FAKE_STATE" python3 scripts/fixtures/fake_bd.py recall "$PRESENT_KEY"
 compare_shape fixture-fake_bd.py recall-absent "$T/real-recall-absent.shape" "$ABSENT_KEY" "$T/fake-recall-absent.out" "$T/fake-recall-absent.err" \
@@ -246,34 +311,6 @@ compare_shape fixture-fake_bd.py memories "$T/real-memories.shape" "" "$T/fake-m
   env FAKE_BD_STATE="$FAKE_STATE" python3 scripts/fixtures/fake_bd.py memories --json
 compare_shape fixture-fake_bd.py kv-absent "$T/real-kv-absent.shape" "$ABSENT_KEY" "$T/fake-kv.out" "$T/fake-kv.err" \
   env FAKE_BD_STATE="$FAKE_STATE" python3 scripts/fixtures/fake_bd.py kv get "$ABSENT_KEY"
-
-# Measured against bd 1.3.0 on 2026-12-04.
-CLAIM_REFUSAL='issue claimed by a different actor: %s is held by %s'
-CLOSE_REFUSAL='cannot close %s: assignee is "%s", actor is "%s"'
-HOLDER="shape-holder"
-ACTOR="shape-dispatcher"
-
-assert_refusal() {
-  local fake="$1" command_name="$2" expected="$3" stdout_path="$4" stderr_path="$5"
-  shift 5
-  run_capture "$stdout_path" "$stderr_path" "$@"
-  local actual
-  actual="$(cat "$stderr_path")"
-  if [ "$CAPTURE_RC" -eq 1 ] && [ "$actual" = "$expected" ] && [ ! -s "$stdout_path" ]; then
-    ok "$fake $command_name refusal matches the expected refusal text"
-  else
-    fail "$fake $command_name refusal differs (expected $expected, rc 1, got rc $CAPTURE_RC: $actual)"
-  fi
-}
-
-DISPATCH_STUB="$T/dispatch-bd"
-PR_DONE_STUB="$T/pr-done-bd"
-if ! extract_bd_stub scripts/test-dispatch-card.sh "$DISPATCH_STUB"; then
-  fail "could not extract the dispatch-card bd stub"
-fi
-if ! extract_bd_stub scripts/test-pr-done.sh "$PR_DONE_STUB"; then
-  fail "could not extract the pr-done bd stub"
-fi
 
 export BD_SHAPE_PRESENT_KEY="$PRESENT_KEY" BD_SHAPE_VALUE="$PRESENT_VALUE" BD_SHAPE_ABSENT_KEY="$ABSENT_KEY"
 export CARD_LOG="$T/dispatch-card.log" TEST_LOG="$T/pr-done.log"
@@ -291,29 +328,6 @@ for fake_spec in "dispatch-card:$DISPATCH_STUB" "pr-done:$PR_DONE_STUB"; do
     "$stub" memories --json
   compare_shape "$fake" kv-absent "$T/real-kv-absent.shape" "$ABSENT_KEY" "$T/$fake-kv.out" "$T/$fake-kv.err" \
     "$stub" kv get "$ABSENT_KEY"
-done
-
-assert_refusal dispatch-card update \
-  "$(printf "$CLAIM_REFUSAL" "$CARD" "$HOLDER")" "$T/dispatch-claim.out" "$T/dispatch-claim.err" \
-  env BD_HOLDER="$HOLDER" "$DISPATCH_STUB" update "$CARD" --claim --actor "$ACTOR"
-assert_refusal dispatch-card unclaim \
-  "$(printf "$CLAIM_REFUSAL" "$CARD" "$HOLDER")" "$T/dispatch-unclaim.out" "$T/dispatch-unclaim.err" \
-  env BD_HOLDER="$HOLDER" "$DISPATCH_STUB" unclaim "$CARD" --actor "$ACTOR"
-assert_refusal pr-done close \
-  "$(printf "$CLOSE_REFUSAL" "$CARD" "$HOLDER" "$ACTOR")" "$T/pr-close.out" "$T/pr-close.err" \
-  env BD_HOLDER="$HOLDER" "$PR_DONE_STUB" close "$CARD" --reason merge --actor "$ACTOR"
-
-# Search all script-local bd writers. The remaining matches are behavioral
-# stubs for unavailable/failure paths, not doubles that claim a bd read shape.
-stub_candidates="$(rg -l --glob '*.sh' --glob '*.py' 'cat >.*bin/bd|BD_STUB=|cat >.*[/]bd' scripts || true)"
-for candidate in $stub_candidates; do
-  case "$candidate" in
-    scripts/test-dispatch-card.sh|scripts/test-pr-done.sh) ;;
-    scripts/fixtures/fake_bd.py) ;;
-    scripts/test-bd-fakes-match-real.sh) ;;
-    scripts/test-compact-rehydration-hook.sh|scripts/test-harness-selfcheck-grading.sh|scripts/test-hook-verdict.sh) ;;
-    *) fail "unlisted bd stub $candidate is not checked against real bd output shapes" ;;
-  esac
 done
 
 if [ "$F" -ne 0 ]; then

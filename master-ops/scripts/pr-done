@@ -581,19 +581,82 @@ def main(argv: list[str] | None = None) -> int:
                     report("FAIL", "branch safety", detail)
                     command_failed = True
                 else:
-                    run_command(
-                        [
-                            "git",
-                            "-C",
-                            args.checkout,
-                            "update-ref",
-                            "-d",
-                            f"refs/heads/{branch}",
-                            current_branch_tip,
-                        ],
-                        "delete branch",
-                    )
-                    report("ok", "delete branch", branch)
+                    worktree_listing = run_command(
+                        ["git", "-C", args.checkout, "worktree", "list", "--porcelain"],
+                        "branch safety",
+                    ).stdout
+                    branch_ref = f"branch refs/heads/{branch}"
+                    if any(line.strip() == branch_ref for line in worktree_listing.splitlines()):
+                        report(
+                            "FAIL",
+                            "delete branch",
+                            f"{branch} remains checked out in another worktree; branch was retained",
+                        )
+                        command_failed = True
+                    else:
+                        run_command(
+                            [
+                                "git",
+                                "-C",
+                                args.checkout,
+                                "update-ref",
+                                "-d",
+                                f"refs/heads/{branch}",
+                                current_branch_tip,
+                            ],
+                            "delete branch",
+                        )
+                        report("ok", "delete branch", branch)
+                        branch_after_delete = subprocess.run(
+                            [
+                                "git",
+                                "-C",
+                                args.checkout,
+                                "show-ref",
+                                "--verify",
+                                "--quiet",
+                                f"refs/heads/{branch}",
+                            ],
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                            env=command_environment(),
+                        )
+                        if branch_after_delete.returncode == 0:
+                            report(
+                                "ok",
+                                "delete branch config",
+                                f"{branch} was recreated; branch config was retained",
+                            )
+                        elif branch_after_delete.returncode == 1:
+                            try:
+                                run_command(
+                                    [
+                                        "git",
+                                        "-C",
+                                        args.checkout,
+                                        "config",
+                                        "--remove-section",
+                                        f"branch.{branch}",
+                                    ],
+                                    "delete branch config",
+                                )
+                            except CommandError as exc:
+                                if "no such section" in str(exc).lower():
+                                    report("ok", "delete branch config", f"{branch} config was already absent")
+                                else:
+                                    report("FAIL", exc.label, str(exc))
+                                    command_failed = True
+                            else:
+                                report("ok", "delete branch config", branch)
+                        else:
+                            detail = (
+                                branch_after_delete.stderr
+                                or branch_after_delete.stdout
+                                or "could not determine whether the branch was recreated"
+                            ).strip().replace("\n", " ")
+                            report("FAIL", "delete branch config", detail)
+                            command_failed = True
             except CommandError as exc:
                 report("FAIL", exc.label, str(exc))
                 command_failed = True

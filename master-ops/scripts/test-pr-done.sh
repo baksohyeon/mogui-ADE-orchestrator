@@ -26,6 +26,9 @@ set -u
 printf 'orca %s\n' "$*" >>"$TEST_LOG"
 if [ "${1:-}" = "worktree" ] && [ "${2:-}" = "rm" ]; then
   git -C "$TEST_CHECKOUT" worktree remove --force "$TEST_WORKTREE"
+  if [ "${ADD_BRANCH_WORKTREE_ON_REMOVE:-}" = 1 ]; then
+    git -C "$TEST_CHECKOUT" worktree add --quiet "$TEST_SECOND_WORKTREE" "$TEST_PR_HEAD_NAME"
+  fi
   if [ "${MOVE_BRANCH_ON_REMOVE:-}" = 1 ]; then
     moved_tree="$(git -C "$TEST_CHECKOUT" rev-parse "$TEST_PR_HEAD^{tree}")"
     moved_commit="$(printf 'moved\n' | git -C "$TEST_CHECKOUT" commit-tree "$moved_tree" -p "$TEST_PR_HEAD")"
@@ -305,6 +308,37 @@ grep -q '^FAIL branch safety:' "$T/branch-race.out" \
   || fail "branch race was not reported"
 grep -q '^orca worktree rm ' "$TEST_LOG" || fail "branch race did not reach worktree removal"
 
+make_repo checked-out-branch
+TEST_SECOND_WORKTREE="$T/checked-out-branch-second"; export TEST_SECOND_WORKTREE
+ADD_BRANCH_WORKTREE_ON_REMOVE=1 GH_STATE=MERGED run_done checked-out-branch 2
+[ -d "$TEST_SECOND_WORKTREE" ] || fail "checked-out branch race did not create the second worktree"
+git -C "$TEST_CHECKOUT" show-ref --verify --quiet "refs/heads/$TEST_PR_HEAD_NAME" \
+  || fail "checked-out branch race deleted the branch"
+grep -q '^FAIL delete branch: .*remains checked out in another worktree' "$T/checked-out-branch.out" \
+  || fail "checked-out branch race was not reported"
+
+make_repo branch-config
+git -C "$TEST_CHECKOUT" config "branch.$TEST_PR_HEAD_NAME.remote" origin
+git -C "$TEST_CHECKOUT" config "branch.$TEST_PR_HEAD_NAME.merge" "refs/heads/main"
+GH_STATE=MERGED run_done branch-config 0
+if git -C "$TEST_CHECKOUT" config --get-regexp "^branch\\.$TEST_PR_HEAD_NAME\\." >/dev/null 2>&1; then
+  fail "branch cleanup left branch config behind"
+else
+  ok "branch cleanup removes branch config"
+fi
+
+if grep -Fq 'worktree was removed, but ' "$PR_DONE"; then
+  ok "branch safety message names the removed worktree and retained branch"
+else
+  fail "branch safety message does not describe the post-removal outcome"
+fi
+CHANGELOG="$SCRIPT_DIR/../changelog.d/2026-12-04-dispatch-cleanup-safety.md"
+if grep -Fxq '# Dispatch cleanup safety' "$CHANGELOG"; then
+  ok "cleanup changelog fragment has a title"
+else
+  fail "cleanup changelog fragment has no title"
+fi
+
 make_repo branch-race-update-ref
 if [ -z "${REAL_GIT_BIN:-}" ]; then
   REAL_GIT_BIN="$(command -v git)"
@@ -325,6 +359,13 @@ MOVE_BRANCH_ON_UPDATE_REF=1 GH_STATE=MERGED run_done branch-race-update-ref 2
 [ ! -d "$TEST_WORKTREE" ] || fail "update-ref branch race did not remove the worktree"
 grep -q '^FAIL delete branch:' "$T/branch-race-update-ref.out" \
   || fail "update-ref branch race was not reported"
+if ! moved_branch_tip="$(git -C "$TEST_CHECKOUT" rev-parse --verify "refs/heads/$TEST_PR_HEAD_NAME" 2>/dev/null)"; then
+  fail "update-ref branch race deleted the moved branch"
+elif [ "$moved_branch_tip" = "$TEST_PR_HEAD" ]; then
+  fail "update-ref branch race did not retain the moved commit"
+else
+  ok "update-ref branch race retains the moved branch commit"
+fi
 
 make_repo checkout-branch
 git -C "$TEST_CHECKOUT" checkout --quiet -b staging

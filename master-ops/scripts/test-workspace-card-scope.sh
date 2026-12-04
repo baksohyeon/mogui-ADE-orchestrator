@@ -91,7 +91,7 @@ fi
 
 placement_table_ok() {
   awk -F'|' -v base="$README_OPS_REPO_ROOT" -v header="$README_TABLE_HEADER" '
-index($0, header) == 1 { table=1; next }
+$0 == header { table=1; next }
 table && /^[|] ---/ { next }
 table && /^[|]/ {
   home=$3
@@ -156,6 +156,16 @@ if placement_table_ok "$README_MUTANT"; then
   fail=$((fail + 1))
 else
   echo "ok   - placement-table check rejects an embedded backtick"
+  pass=$((pass + 1))
+fi
+
+README_HEADER_MUTANT="${probe_root}/README-header-mutant.md"
+sed "s#${README_TABLE_HEADER}#${README_TABLE_HEADER} malformed#" "$README" > "$README_HEADER_MUTANT"
+if placement_table_ok "$README_HEADER_MUTANT"; then
+  echo "FAIL - placement-table check accepted a malformed header"
+  fail=$((fail + 1))
+else
+  echo "ok   - placement-table check rejects a malformed header"
   pass=$((pass + 1))
 fi
 

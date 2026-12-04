@@ -220,6 +220,7 @@ compare_shape fixture-fake_bd.py memories "$T/real-memories.shape" "" "$T/fake-m
 compare_shape fixture-fake_bd.py kv-absent "$T/real-kv-absent.shape" "$ABSENT_KEY" "$T/fake-kv.out" "$T/fake-kv.err" \
   env FAKE_BD_STATE="$FAKE_STATE" python3 scripts/fixtures/fake_bd.py kv get "$ABSENT_KEY"
 
+# Measured against bd 1.3.0 on 2026-12-04.
 CLAIM_REFUSAL='issue claimed by a different actor: %s is held by %s'
 CLOSE_REFUSAL='cannot close %s: assignee is "%s", actor is "%s"'
 HOLDER="shape-holder"

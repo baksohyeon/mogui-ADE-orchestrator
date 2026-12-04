@@ -496,6 +496,7 @@ MOGUI_STATE_DIR="$STATE" "$WRAPPER" \
   --contract "$SCRATCH_CONTRACT" --spec "smoke: read the contract and do what it says" \
   --worktree "path:$WORKTREE_PATH" --runtime claude --model "$MODEL" \
   --same-host-reason smoke --tier-policy "$TIER_POLICY" \
+  --no-card smoke \
   >> "$NORMAL_LOG" 2>&1 &
 WRAPPER_PID=$!
 tail -n +1 -f "$NORMAL_LOG" &

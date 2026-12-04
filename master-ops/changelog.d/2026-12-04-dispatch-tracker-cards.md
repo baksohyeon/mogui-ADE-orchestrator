@@ -10,5 +10,8 @@ distinct ledger cards matching the merged branch and Git common directory.
 The template also carries the real `bd` JSON and refusal shapes in its fakes and
 adds a comparison test against a reachable `bd` 1.3.0 store.
 
+The seat smoke now records an explicit no-card reason, and the worker-wait and
+spawn guidance documents follow-up card reuse and the open-epic parent.
+
 Deferred from this change are leases and heartbeat, the decision comment form,
 and a seat `BEADS_ACTOR`.

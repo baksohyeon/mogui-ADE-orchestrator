@@ -114,8 +114,9 @@ def test_template_dispatch_quotes_model_and_checks_top_before_gate():
     preflight = 'CHK=$("$GATE" "${GATE_ARGS[@]}" --no-record 2>"$GATE_STDERR_FILE")'
     pretrust = 'ensure_codex_pretrust "$RUNTIME" "$WORKTREE"'
     recording = 'CHK=$("$GATE" "${GATE_ARGS[@]}" 2>"$GATE_STDERR_FILE")'
-    assert dispatch.index(preflight) < dispatch.index('if [ "$CHECK_ONLY" = 1 ]; then')
-    assert dispatch.index('if [ "$CHECK_ONLY" = 1 ]; then') < dispatch.index(pretrust)
+    check_only_branch = 'if [ "$CHECK_ONLY" = 1 ]; then\n  [ "$TIER" = "top" ]'
+    assert dispatch.index(preflight) < dispatch.index(check_only_branch)
+    assert dispatch.index(check_only_branch) < dispatch.index(pretrust)
     assert dispatch.index(pretrust) < dispatch.index(recording)
     assert 'TOP_APPROVED_TEXT=${TOP_APPROVED//[[:space:]]/}' in dispatch
     assert '[ "$TIER" = "top" ] && [ -n "$TOP_APPROVED_TEXT" ]' in dispatch

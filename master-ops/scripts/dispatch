@@ -2950,8 +2950,8 @@ EOF
 
 # Called bare, not through $(...): see unavailable_runtimes_guard's own
 # comment for why that is the only way its exit can reach this process.
-resolve_dispatch_actor || exit $?
 unavailable_runtimes_guard
+resolve_dispatch_actor || exit $?
 
 if [ -z "$RUNTIME" ]; then
   RUNTIME=$(choose_default_runtime)

@@ -48,6 +48,42 @@ installation was taken from alongside the tag.
 
 ## Unreleased
 
+## v0.5.355
+
+Release v0.5.355 (2026-12-04): folded 5 pending master-ops changelog fragments and rolled the root CHANGELOG.md Unreleased section into 0.5.355.
+
+Verified with Orca 1.4.288.
+
+- Thanks to @Sn-Kinos for contributing #415, which keeps Claude's auto-mode question off new worker panes.
+
+# master-succeed spawn records the measured spawn time
+
+`master-succeed spawn` now measures the local-offset spawn time in `spawned_at` and appends the same value to a real kickoff file. Dry runs remain side-effect free.
+
+- `scripts/memory-curate --apply` writes curator-rendered Beads values before recording ownership, re-reads the values, and claims only values that still match. A regression test covers an interruption between the write and ownership claim so an intervening owner value remains preserved.
+
+Range redaction scans now preflight merge-aware touched file counts and distinct blob bytes, stop oversized ranges with documented exit code 3, and accept `--allow-large` or `REDACTION_ALLOW_LARGE=1` for an explicit continuation. The scan engine runs at background priority where the platform supports it, with a stderr fallback when priority tools are unavailable.
+
+# Release runbook guards tag metadata and recovery
+
+Updated the release runbook to require the verified Orca line, document resume
+after a pushed tag, centralize the notes path, brace shell version expansions,
+and provide an API tag alternative.
+
+- `scripts/dispatch` writes `permissions.defaultMode: bypassPermissions` into the per-task worker
+  settings file it already passes to claude with `--settings`. claude 2.1.335 shows its
+  "Make auto mode your default permission mode?" question once per config dir when the user
+  settings set a default mode other than `auto` and no project, local, flag or policy settings
+  source sets one; on a config dir that had not seen it, the question opened about 3 s after
+  launch, read as idle, and swallowed the injected spec. Measured with real claude on throwaway
+  config dirs: with the setting the worker comes up on its input prompt with bypass permissions on
+  and the guard hooks loaded, and the question does not open within 30 s. The mode is the one
+  `--dangerously-skip-permissions` already gives the worker, and no claude config or state file is
+  written. A pane reused with `--terminal` keeps the settings it was started with, so a claude
+  started by hand there can still have the question open; dispatch to a new pane in that case.
+  If the question is still on screen when dispatch reads the pane after the inject, its title
+  line classifies the pane as hook-trust and the failure message names the question.
+
 ## v0.5.354
 
 Release v0.5.354 (2026-12-03): folded 27 pending master-ops changelog fragments and rolled the root CHANGELOG.md Unreleased section into 0.5.354.

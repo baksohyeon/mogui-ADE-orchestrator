@@ -23,6 +23,10 @@ you build on it.
 
 ## [Unreleased]
 
+## [0.5.355] - 2026-12-04
+
+- No orchestrator-root changes were included in this release.
+
 ## [0.5.354] - 2026-12-03
 
 ### Changed
@@ -529,7 +533,8 @@ tests pass, 1 skipped.
 There is no CI at this tag. Tests and the redaction scanners run locally before
 a push, so a passing count in a pull request is the author's word.
 
-[Unreleased]: https://github.com/baksohyeon/mogui-ADE-orchestrator/compare/v0.5.354...HEAD
+[Unreleased]: https://github.com/baksohyeon/mogui-ADE-orchestrator/compare/v0.5.355...HEAD
+[0.5.355]: https://github.com/baksohyeon/mogui-ADE-orchestrator/compare/v0.5.354...v0.5.355
 [0.5.354]: https://github.com/baksohyeon/mogui-ADE-orchestrator/compare/v0.5.353...v0.5.354
 [0.5.353]: https://github.com/baksohyeon/mogui-ADE-orchestrator/compare/v0.5.345...v0.5.353
 [0.5.345]: https://github.com/baksohyeon/mogui-ADE-orchestrator/compare/v0.5.338...v0.5.345

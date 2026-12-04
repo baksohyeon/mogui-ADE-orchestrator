@@ -1,1 +1,0 @@
-- `scripts/memory-curate --apply` writes curator-rendered Beads values before recording ownership, re-reads the values, and claims only values that still match. A regression test covers an interruption between the write and ownership claim so an intervening owner value remains preserved.

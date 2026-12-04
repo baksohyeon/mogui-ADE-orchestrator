@@ -21,6 +21,8 @@ scripts/land --repo <path> --gate '<command>' <commit>...
 example `PYTHONPATH=src python -m pytest tests -q`); `<commit>...` are one or more commit-ishes,
 in the order they should land.
 
+`land` rejects exact `true`, exact `:`, and comment-only gates before fetching or changing the checkout.
+
 The checkout must not be edited while `land` runs, by anything other than the gate itself: `land`
 is re-checking that checkout from a clean, known start, and any change it did not make is one it
 cannot tell apart from a gate's own (possibly bad) edit. A gate that rewrites a tracked file, or
@@ -41,9 +43,10 @@ In order, stopping at the first failure:
    commits, amends, checks out something else, or leaves an edit on a tracked file without
    committing it fails this step
 5. confirm `origin/main` (as fetched in step 1) is an ancestor of `picked`
-6. `git push origin "${picked}:main"` (never `--force`), the sha the gate actually ran on, not
+6. `git push origin "${picked}:refs/heads/main"` (never `--force`), the sha the gate actually ran on, not
    whatever `HEAD` happens to be by then
-7. fetch again and confirm `origin/main` now has `picked` as an ancestor
+7. fetch again and confirm `origin/main` now has `picked` as an ancestor; if this post-push fetch
+   fails, leave local `main` at the pushed sha because the push may already have landed
 
 A step-1 failure (wrong branch, dirty checkout, or local `main` not equal to `origin/main`)
 leaves the checkout exactly as it was found, since nothing has changed yet. A failure from step 2
@@ -57,9 +60,9 @@ is present; if Git reports no operation to abort, remove the stale `.git/sequenc
 `git checkout main && git reset --hard <start_sha>`. That dirty check runs before
 `cherry-pick --abort` in every case except the cherry-picks' own conflict in step 2, so a conflict
 the gate itself leaves unresolved in step 3 reads as a refusal instead of being discarded by the
-abort before `land` ever sees it. A failure in step 7 resets the checkout the same way, but the
-push in step 6 already went out by then; the message names the sha that may already have landed
-on the remote.
+abort before `land` ever sees it. A failure in step 7's confirmation resets the checkout the same
+way, but the push in step 6 already went out by then. A post-push fetch failure leaves local `main`
+at the pushed sha and reports that the push succeeded.
 
 ## Exit Codes
 
@@ -67,11 +70,12 @@ on the remote.
 - `1`: a step above said no, and the checkout reset cleanly to the sha it started from. The
   repository was not ready (step 1), the cherry-pick conflicted, the gate exited nonzero, the
   gate moved the checkout without leaving it dirty (step 4), the ancestor check failed, the push
-  failed, or the post-push fetch or confirmation (step 7) failed. A step-1 failure leaves the
+  failed, or the post-push confirmation (step 7) failed. A step-1 failure leaves the
   checkout untouched, since nothing has changed yet.
 - `2`: the check could not run at all, or could not safely recover from a failure: bad usage,
   the repository path given is not a git checkout, a commit argument does not resolve, a
-  `--gate` that is empty or only whitespace, the pre-push `git fetch` (step 1) failed, an
+  `--gate` that is empty, whitespace-only, exact `true`, exact `:`, or comment-only, the pre-push
+  `git fetch` (step 1) failed, an
   internal step (reading `HEAD`, writing a log file) failed, resetting the checkout itself
   failed, or a reset was refused because the gate left the checkout dirty (an uncommitted edit,
   an unfinished cherry-pick) and a `reset --hard` would have destroyed that instead of
@@ -79,10 +83,10 @@ on the remote.
 
 ## Honest Limit
 
-The gate is whatever command the caller passes; `land` only trusts its exit code, and that exit
-code runs under `set -o pipefail`, so a pipeline inside the gate command reports its first
-failing stage rather than only its last one. A gate that itself exits `0` without actually
-testing anything will still land.
+The gate is whatever command the caller passes, so the caller remains responsible for supplying a
+real check. `land` only trusts its exit code, and that exit code runs under `set -o pipefail`, so a
+pipeline inside the gate command reports its first failing stage rather than only its last one;
+exact `true`, exact `:`, and comment-only gates are refused before the checkout changes.
 
 Step 4's clean check does not distinguish a tracked-file edit from an untracked build artifact;
 anything a gate's own run leaves behind that is not already gitignored reads as the gate having

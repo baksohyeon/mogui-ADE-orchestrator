@@ -758,6 +758,11 @@ def parse_placeholder_args(items: list[str] | None) -> dict[str, str]:
                 f"template-apply: unknown placeholder {key!r}; "
                 f"allowed: {', '.join(p[2:-2] for p in PLACEHOLDERS)}"
             )
+        if "'" in value:
+            raise SystemExit(
+                f"template-apply: placeholder {key!r} contains a single quote; "
+                "use a value without a single quote"
+            )
         values[key] = value
     return values
 
@@ -843,6 +848,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         values = parse_placeholder_args(args.placeholder)
     except SystemExit as exc:
+        if isinstance(exc.code, str):
+            sys.stderr.write(f"{exc.code}\n")
         return int(exc.code) if isinstance(exc.code, int) else 2
 
     # Default TEMPLATE_VERSION from the template when not supplied.

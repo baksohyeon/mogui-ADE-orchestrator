@@ -12,8 +12,8 @@ AGENTS_CARD="workspace-card/AGENTS.md"
 README="workspace-card/README.md"
 OPS_REPO_ROOT="{{OPS_REPO}}"
 README_OPS_REPO_ROOT="<ops-repo>"
+README_TABLE_HEADER='| Addition | Home | Use it for |'
 LOCAL_RELATIVE_PATH="workspace-card/LOCAL.md"
-CARD_HOME="${OPS_REPO_ROOT}/workspace-card"
 LOCAL_PATH="${OPS_REPO_ROOT}/${LOCAL_RELATIVE_PATH}"
 README_CARD_HOME="${README_OPS_REPO_ROOT}/workspace-card"
 README_LOCAL_PATH="${README_OPS_REPO_ROOT}/${LOCAL_RELATIVE_PATH}"
@@ -76,7 +76,7 @@ else
   fail=$((fail + 1))
 fi
 
-if grep -qF '| Addition | Home | Use it for |' "$README" &&
+if grep -qF "$README_TABLE_HEADER" "$README" &&
    grep -qF "| Card | \`${README_CARD_HOME}/CLAUDE.md\` and \`${README_CARD_HOME}/AGENTS.md\` |" "$README" &&
    grep -qF "| \`LOCAL.md\` | \`${README_LOCAL_PATH}\` |" "$README" &&
    grep -qF "| Role state | \`${README_OPS_REPO_ROOT}/docs/runbooks/role-state.md\` |" "$README" &&
@@ -89,8 +89,9 @@ else
   fail=$((fail + 1))
 fi
 
-if awk -F'|' -v base="$README_OPS_REPO_ROOT" '
-/^[|] Addition [|] Home [|] Use it for [|]$/ { table=1; next }
+placement_table_ok() {
+  awk -F'|' -v base="$README_OPS_REPO_ROOT" -v header="$README_TABLE_HEADER" '
+index($0, header) == 1 { table=1; next }
 table && /^[|] ---/ { next }
 table && /^[|]/ {
   home=$3
@@ -99,7 +100,7 @@ table && /^[|]/ {
   count = split(home, parts, " and ")
   valid = (count >= 1 && count <= 2)
   for (i = 1; i <= count; i++) {
-    if (substr(parts[i], 1, 1) != "`" || substr(parts[i], length(parts[i]), 1) != "`") {
+    if (parts[i] !~ /^`[^`]+`$/) {
       valid = 0
       continue
     }
@@ -115,7 +116,10 @@ table && /^[|]/ {
 }
 table { exit }
 END { exit (rows > 0 && !bad ? 0 : 1) }
-' "$README"; then
+' "$1"
+}
+
+if placement_table_ok "$README"; then
   echo "ok   - every placement-table row uses the workspace-root ops path base"
   pass=$((pass + 1))
 else
@@ -140,8 +144,20 @@ else
 fi
 
 probe_root="$(mktemp -d)"
-mkdir -p "$probe_root/$PROBE_ROOT/${LOCAL_RELATIVE_PATH%/*}"
-trap 'rm -rf "$probe_root"' EXIT
+probe_card_home="${probe_root}/${PROBE_ROOT}"
+probe_local_path="${probe_card_home}/${LOCAL_RELATIVE_PATH}"
+mkdir -p "${probe_card_home}/${LOCAL_RELATIVE_PATH%/*}"
+trap 'rm -rf "${probe_root:?}"' EXIT
+
+README_MUTANT="${probe_root}/README-mutant.md"
+sed 's#<ops-repo>/memory/#<ops-repo>/mem`ory/#' "$README" > "$README_MUTANT"
+if placement_table_ok "$README_MUTANT"; then
+  echo "FAIL - placement-table check accepted an embedded backtick"
+  fail=$((fail + 1))
+else
+  echo "ok   - placement-table check rejects an embedded backtick"
+  pass=$((pass + 1))
+fi
 
 run_local_probe() {
   (cd "$1" && eval "$LOCAL_PROBE_RUNTIME")
@@ -159,7 +175,7 @@ else
   fail=$((fail + 1))
 fi
 
-printf '%s\n' 'local fixture' > "$probe_root/$PROBE_ROOT/$LOCAL_RELATIVE_PATH"
+printf '%s\n' 'local fixture' > "$probe_local_path"
 present_output="$(run_local_probe "$probe_root")"
 present_rc=$?
 if [ "$probe_ok" = true ] &&

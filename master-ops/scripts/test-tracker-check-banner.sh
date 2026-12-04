@@ -14,6 +14,10 @@ PATH="/usr/bin:/bin:$PATH"
 LOG="$TMP/fire.jsonl"
 TEST_HINT="tracker-check-test-$$"
 CONFIG="$TMP/instance-runtime.json"
+SETTINGS3="$TMP/settings3.json"
+MALFORMED_INSTANCE="$TMP/malformed-instance.json"
+CHOICE_HOOKS="$TMP/choice-hooks"
+SETTINGS4="$TMP/settings4.json"
 printf '%s\n' '{}' > "$CONFIG"
 mkdir -p "$TMP/hooks" "$TMP/bin"; for n in a-guard.sh b-warn.sh c-unwired.sh tracker-check.sh; do : > "$TMP/hooks/$n"; done
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "%s/%s/.beads"\n' "$TMP" "$OPS_BASENAME" > "$TMP/bin/bd"; chmod +x "$TMP/bin/bd"
@@ -85,28 +89,27 @@ PY
 }
 # An install can keep a shipped hook unwired by choice with a reason, while other
 # unwired hooks remain warnings.
-printf '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"command":"bash /x/hooks/a-guard.sh"}]}]},"intentionally_unwired":{"b-warn.sh":"host settings must be ignored"}}' > "$TMP/settings3.json"
+printf '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"command":"bash /x/hooks/a-guard.sh"}]}]},"intentionally_unwired":{"b-warn.sh":"host settings must be ignored"}}' > "$SETTINGS3"
 INTENTIONAL_CONFIG="$TMP/instance-intentional.json"
 printf '%s\n' '{"intentionally_unwired_hooks":{"b-warn":"superseded by the blocking guard"}}' > "$INTENTIONAL_CONFIG"
-out3=$(env -u BEADS_DIR MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_RUNTIME_HINT="$TEST_HINT" MOGUI_INSTANCE_RUNTIME_CONFIG="$INTENTIONAL_CONFIG" MOGUI_SETTINGS_FILE="$TMP/settings3.json" MOGUI_HOOKS_DIR="$TMP/hooks" WORKSPACE_ROOT="$TMP" PATH="$TMP/bin:$PATH" bash "$T" 2>/dev/null | grep '^\[protections\]')
+out3=$(env -u BEADS_DIR MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_RUNTIME_HINT="$TEST_HINT" MOGUI_INSTANCE_RUNTIME_CONFIG="$INTENTIONAL_CONFIG" MOGUI_SETTINGS_FILE="$SETTINGS3" MOGUI_HOOKS_DIR="$TMP/hooks" WORKSPACE_ROOT="$TMP" PATH="$TMP/bin:$PATH" bash "$T" 2>/dev/null | grep '^\[protections\]')
 case "$out3" in *"unwired by choice: b-warn: superseded by the blocking guard"*) echo "  ok:   intentional unwiring names its reason";; *) echo "  FAIL: intentional unwiring missing reason: '$out3'"; F=1;; esac
 case "$out3" in *"NOT WIRED: c-unwired"*) echo "  ok:   non-intentional unwiring remains a warning";; *) echo "  FAIL: non-intentional unwiring not warned: '$out3'"; F=1;; esac
 # The established INSTANCE_RUNTIME_CONFIG alias remains a supported fallback when
 # the newer MOGUI_INSTANCE_RUNTIME_CONFIG name is absent.
-env -u MOGUI_INSTANCE_RUNTIME_CONFIG INSTANCE_RUNTIME_CONFIG="$INTENTIONAL_CONFIG" MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_RUNTIME_HINT="$TEST_HINT" MOGUI_SETTINGS_FILE="$TMP/settings3.json" MOGUI_HOOKS_DIR="$TMP/hooks" WORKSPACE_ROOT="$TMP" PATH="$TMP/bin:$PATH" bash "$T" >/dev/null 2>&1
-alias_out=$(env -u MOGUI_INSTANCE_RUNTIME_CONFIG INSTANCE_RUNTIME_CONFIG="$INTENTIONAL_CONFIG" MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_RUNTIME_HINT="$TEST_HINT" MOGUI_SETTINGS_FILE="$TMP/settings3.json" MOGUI_HOOKS_DIR="$TMP/hooks" WORKSPACE_ROOT="$TMP" PATH="$TMP/bin:$PATH" bash "$T" 2>/dev/null | grep '^\[protections\]')
+alias_out=$(env -u MOGUI_INSTANCE_RUNTIME_CONFIG INSTANCE_RUNTIME_CONFIG="$INTENTIONAL_CONFIG" MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_RUNTIME_HINT="$TEST_HINT" MOGUI_SETTINGS_FILE="$SETTINGS3" MOGUI_HOOKS_DIR="$TMP/hooks" WORKSPACE_ROOT="$TMP" PATH="$TMP/bin:$PATH" bash "$T" 2>/dev/null | grep '^\[protections\]')
 case "$alias_out" in *"unwired by choice: b-warn: superseded by the blocking guard"*) echo "  ok:   INSTANCE_RUNTIME_CONFIG alias loads intentional unwiring";; *) echo "  FAIL: INSTANCE_RUNTIME_CONFIG alias was ignored: '$alias_out'"; F=1;; esac
 # Malformed instance configuration keeps the banner undecided and names the
-# configuration path and parser reason instead of dropping the entries quietly.
-printf '%s\n' '{"intentionally_unwired_hooks":[]}' > "$TMP/malformed-instance.json"
-malformed_instance_out=$(env -u INSTANCE_RUNTIME_CONFIG MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_RUNTIME_HINT="$TEST_HINT" MOGUI_INSTANCE_RUNTIME_CONFIG="$TMP/malformed-instance.json" MOGUI_SETTINGS_FILE="$TMP/settings3.json" MOGUI_HOOKS_DIR="$TMP/hooks" WORKSPACE_ROOT="$TMP" PATH="$TMP/bin:$PATH" bash "$T" 2>/dev/null)
-case "$malformed_instance_out" in *"instance config could not be read ($TMP/malformed-instance.json): intentionally_unwired_hooks must be an object"*) echo "  ok:   malformed instance config reports its path and shape";; *) echo "  FAIL: malformed instance config diagnostic missing: '$malformed_instance_out'"; F=1;; esac
-case "$malformed_instance_out" in *"NOT WIRED:"*) echo "  FAIL: malformed instance config produced a partial hook inventory: '$malformed_instance_out'"; F=1;; esac
+# configuration path and parser reason while retaining the hook inventory.
+printf '%s\n' '{"intentionally_unwired_hooks":[]}' > "$MALFORMED_INSTANCE"
+malformed_instance_out=$(env -u INSTANCE_RUNTIME_CONFIG MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_RUNTIME_HINT="$TEST_HINT" MOGUI_INSTANCE_RUNTIME_CONFIG="$MALFORMED_INSTANCE" MOGUI_SETTINGS_FILE="$SETTINGS3" MOGUI_HOOKS_DIR="$TMP/hooks" WORKSPACE_ROOT="$TMP" PATH="$TMP/bin:$PATH" bash "$T" 2>/dev/null)
+case "$malformed_instance_out" in *"instance config could not be read ($MALFORMED_INSTANCE): intentionally_unwired_hooks must be an object"*) echo "  ok:   malformed instance config reports its path and shape";; *) echo "  FAIL: malformed instance config diagnostic missing: '$malformed_instance_out'"; F=1;; esac
+case "$malformed_instance_out" in *"NOT WIRED:"*"b-warn"*) echo "  ok:   malformed instance config retains the hook inventory";; *) echo "  FAIL: malformed instance config lost the hook inventory: '$malformed_instance_out'"; F=1;; esac
 # A deliberate omission is quiet when it is the only unwired shipped hook.
-mkdir -p "$TMP/choice-hooks"
-: > "$TMP/choice-hooks/b-warn.sh"
-printf '%s\n' '{"hooks":{}}' > "$TMP/settings4.json"
-env -u BEADS_DIR MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_RUNTIME_HINT="$TEST_HINT" MOGUI_INSTANCE_RUNTIME_CONFIG="$INTENTIONAL_CONFIG" MOGUI_SETTINGS_FILE="$TMP/settings4.json" MOGUI_HOOKS_DIR="$TMP/choice-hooks" WORKSPACE_ROOT="$TMP" PATH="$TMP/bin:$PATH" bash "$T" >/dev/null 2>&1
+mkdir -p "$CHOICE_HOOKS"
+: > "$CHOICE_HOOKS/b-warn.sh"
+printf '%s\n' '{"hooks":{}}' > "$SETTINGS4"
+env -u BEADS_DIR MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_RUNTIME_HINT="$TEST_HINT" MOGUI_INSTANCE_RUNTIME_CONFIG="$INTENTIONAL_CONFIG" MOGUI_SETTINGS_FILE="$SETTINGS4" MOGUI_HOOKS_DIR="$CHOICE_HOOKS" WORKSPACE_ROOT="$TMP" PATH="$TMP/bin:$PATH" bash "$T" >/dev/null 2>&1
 v=$(last_verdict 2>/dev/null || true); [ "$v" = "pass" ] && echo "  ok:   intentional-only unwiring -> pass" || { echo "  FAIL: intentional-only unwiring expected pass got ${v:-<none>}"; F=1; }
 # Verdict warn: unwired hooks emit NOT WIRED.
 env -u BEADS_DIR MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_RUNTIME_HINT="$TEST_HINT" MOGUI_INSTANCE_RUNTIME_CONFIG="$CONFIG" MOGUI_SETTINGS_FILE="$TMP/settings.json" MOGUI_HOOKS_DIR="$TMP/hooks" WORKSPACE_ROOT="$TMP" PATH="$TMP/bin:$PATH" bash "$T" >/dev/null 2>&1

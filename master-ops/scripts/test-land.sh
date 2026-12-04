@@ -549,13 +549,17 @@ git -C "${clone_u}" checkout --quiet -b work
 sha_u="$(make_commit "${clone_u}" change-u.txt one "commit u")"
 git -C "${clone_u}" checkout --quiet main
 git_real="$(command -v git)"
-mkdir -p "${WORK_DIR}/u-bin"
-cat >"${WORK_DIR}/u-bin/git" <<EOF
+fetch_count_u="${WORK_DIR}/u-fetch-count"
+push_args_u="${WORK_DIR}/u-push-args"
+git_bin_dir_u="${WORK_DIR}/u-bin"
+git_wrapper_u="${git_bin_dir_u}/git"
+mkdir -p "${git_bin_dir_u}"
+cat >"${git_wrapper_u}" <<EOF
 #!/usr/bin/env bash
 set -u
 real_git="${git_real}"
-count_file="${WORK_DIR}/u-fetch-count"
-args_file="${WORK_DIR}/u-push-args"
+count_file="${fetch_count_u}"
+args_file="${push_args_u}"
 is_fetch=0
 is_push=0
 for arg in "\$@"; do
@@ -577,17 +581,19 @@ if [ "\$is_fetch" -eq 1 ]; then
 fi
 exec "\$real_git" "\$@"
 EOF
-chmod +x "${WORK_DIR}/u-bin/git"
-out_u=$(cd "${clone_u}" && PATH="${WORK_DIR}/u-bin:${PATH}" "${LAND}" --repo "${clone_u}" --gate "${WORK_DIR}/gate-pass.sh" "${sha_u}" 2>&1)
+chmod +x "${git_wrapper_u}"
+out_u=$(cd "${clone_u}" && PATH="${git_bin_dir_u}:${PATH}" "${LAND}" --repo "${clone_u}" --gate "${WORK_DIR}/gate-pass.sh" "${sha_u}" 2>&1)
 rc_u=$?
 head_u="$(git -C "${clone_u}" rev-parse HEAD)"
 remote_u="$(remote_sha "${bare_u}")"
-if [ "${rc_u}" -eq 1 ] && [ "${head_u}" != "${start_u}" ] && [ "${head_u}" = "${remote_u}" ] \
-  && printf '%s' "${out_u}" | rg -q 'local main remains at' \
-  && rg -q 'refs/heads/main' "${WORK_DIR}/u-push-args"; then
+branch_u="$(git -C "${clone_u}" branch --show-current)"
+if [ "${rc_u}" -eq 1 ] && [ "${branch_u}" = "main" ] && [ "${head_u}" != "${start_u}" ] && [ "${head_u}" = "${remote_u}" ] \
+  && printf '%s' "${out_u}" | rg -q "local main remains at ${head_u}" \
+  && printf '%s' "${out_u}" | rg -q "push to ${head_u} succeeded" \
+  && rg -q 'refs/heads/main' "${push_args_u}"; then
   ok "post-push fetch failure preserves local main and uses an explicit main refspec"
 else
-  fail "post-push fetch failure did not preserve local main: rc=${rc_u} head=${head_u} remote=${remote_u} want_start=${start_u}"
+  fail "post-push fetch failure did not preserve local main: rc=${rc_u} branch=${branch_u} head=${head_u} remote=${remote_u} want_start=${start_u}"
   echo "       output: ${out_u}"
 fi
 

@@ -171,7 +171,7 @@ for name, reason in entries.items():
     else
       echo "[protections] undecided: instance config could not be read ($INSTANCE_CONFIG): ${intentional_blob:-unknown error}"
     fi
-    exit 0
+    intentional_blob=""
   fi
   intentional_reason() {
     local hook_name="$1" entry_name reason

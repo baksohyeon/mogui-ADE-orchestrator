@@ -23,7 +23,7 @@ Onboarding step 05 deploys the filled card. Reverify check 7 compares the two an
 
 ## Card path base
 
-All relative paths on the card resolve from the **workspace root**, because that is where the card is read. This includes the `<ops-repo>/workspace-card/LOCAL.md` path even though the source copy lives inside that directory. A link written relative to this storage directory would break the moment the file is deployed. This is the one place in the repository where the working-directory rule in [contract conventions](../docs/runbooks/contract-conventions.md) points somewhere other than the file's own home, and it is deliberate.
+All relative paths on the card resolve from the **workspace root**, because that is where the card is read. The rendered card substitutes the installation's absolute ops-repository path for the `<ops-repo>` slot in its `workspace-card/LOCAL.md` path. A link written relative to this storage directory would break the moment the file is deployed. This is the one place in the repository where the working-directory rule in [contract conventions](../docs/runbooks/contract-conventions.md) points somewhere other than the file's own home, and it is deliberate.
 
 When editing, verify each link by resolving it from the workspace root (with the card's installation values already filled), not from this directory.
 

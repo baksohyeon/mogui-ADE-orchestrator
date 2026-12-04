@@ -128,7 +128,7 @@ while [[ $# -gt 0 ]]; do
       fi
       shift 2
       ;;
-    --allow-large) ALLOW_LARGE=1; ALLOW_LARGE_FLAG=1; shift ;;
+    --allow-large) ALLOW_LARGE_FLAG=1; shift ;;
     --commit-messages)
       COMMIT_RANGE="${2:-}"
       if [[ -z "${COMMIT_RANGE}" ]]; then
@@ -288,12 +288,10 @@ if [[ "${MODE}" == "range" ]]; then
     fi
   else
     RANGE_LEFT="${RANGE%%..*}"
-    RANGE_RIGHT="${RANGE#*..}"
     if [[ -z "${RANGE_LEFT}" ]]; then
       echo "redaction-scan: FAIL — could not resolve the base revision for range ${RANGE}" >&2
       exit 2
     fi
-    [[ -n "${RANGE_RIGHT}" ]] || RANGE_RIGHT="HEAD"
     if ! RANGE_BASE="$(git rev-parse --verify "${RANGE_LEFT}^{commit}" 2>/dev/null)" \
       || [[ -z "${RANGE_BASE}" ]]; then
       echo "redaction-scan: FAIL — could not resolve the base revision for range ${RANGE}" >&2
@@ -305,6 +303,13 @@ if [[ "${MODE}" == "range" ]]; then
     echo "redaction-scan: FAIL — REDACTION_MAX_RANGE_BYTES must be a non-negative integer (received: ${MAX_RANGE_BYTES})" >&2
     exit 2
   fi
+  if [[ "${ALLOW_LARGE}" != "0" && "${ALLOW_LARGE}" != "1" ]]; then
+    echo "redaction-scan: FAIL — REDACTION_ALLOW_LARGE must be 0 or 1 in --range mode (received: ${ALLOW_LARGE})" >&2
+    exit 2
+  fi
+  if [[ "${ALLOW_LARGE_FLAG}" == "1" ]]; then
+    ALLOW_LARGE="1"
+  fi
 
   RANGE_STATS="$("${PYTHON}" -I - "${RANGE}" "${RANGE_DIFF_MERGES}" "${MAX_RANGE_BYTES}" <<'PY'
 import subprocess
@@ -314,6 +319,7 @@ range_spec, diff_merges, limit = sys.argv[1:]
 ENUMERATION_ERROR = "could not enumerate range"
 GITLINK_MODE = "160000"
 ZERO_OID = "0" * 40
+ZERO_MODE = "000000"
 raw_log = subprocess.run(
     ["git", "log", "--raw", "--no-renames", "--no-abbrev", "-z", "--format=", diff_merges, range_spec],
     capture_output=True,
@@ -342,11 +348,11 @@ for index in range(0, len(raw_parts), 2):
     except (UnicodeDecodeError, IndexError, ValueError):
         print("could not parse range raw diff output", file=sys.stderr)
         raise SystemExit(1)
-    if new_mode != GITLINK_MODE and new_mode != "000000" and new_oid != ZERO_OID:
+    if new_mode != GITLINK_MODE and new_mode != ZERO_MODE and new_oid != ZERO_OID:
         regular_paths.add(path)
         blob_oids.add(new_oid)
         blob_paths.setdefault(new_oid, set()).add(path)
-    elif old_mode != GITLINK_MODE and old_mode != "000000" and old_oid != ZERO_OID:
+    elif old_mode != GITLINK_MODE and old_mode != ZERO_MODE and old_oid != ZERO_OID:
         regular_paths.add(path)
         blob_oids.add(old_oid)
         blob_paths.setdefault(old_oid, set()).add(path)
@@ -422,7 +428,7 @@ PY
     echo "redaction-scan: FAIL — range preflight returned an invalid size result: ${RANGE_IS_LARGE}" >&2
     exit 2
   fi
-  if [[ "${RANGE_IS_LARGE}" == "1" && "${ALLOW_LARGE}" -ne 1 ]]; then
+  if [[ "${RANGE_IS_LARGE}" == "1" && "${ALLOW_LARGE}" == "0" ]]; then
     echo "redaction-scan: FAIL — range preflight blocked ${RANGE_FILE_COUNT} file(s), ${RANGE_BINARY_COUNT} binary file(s), ${RANGE_BYTES} bytes (limit ${MAX_RANGE_BYTES} from REDACTION_MAX_RANGE_BYTES); review the range, then pass --allow-large or set REDACTION_ALLOW_LARGE=1 to continue (exit 3)" >&2
     echo "redaction-scan: largest blobs:" >&2
     while IFS=$'\t' read -r largest_size largest_paths; do
@@ -430,6 +436,14 @@ PY
       echo "  ${largest_size} bytes: ${largest_paths}" >&2
     done <<< "${RANGE_LARGEST}"
     exit 3
+  elif [[ "${RANGE_IS_LARGE}" == "1" ]]; then
+    if [[ "${ALLOW_LARGE_FLAG}" == "1" && "${REDACTION_ALLOW_LARGE:-0}" == "1" ]]; then
+      echo "redaction-scan: range size limit bypassed by --allow-large and REDACTION_ALLOW_LARGE=1" >&2
+    elif [[ "${ALLOW_LARGE_FLAG}" == "1" ]]; then
+      echo "redaction-scan: range size limit bypassed by --allow-large" >&2
+    else
+      echo "redaction-scan: range size limit bypassed by REDACTION_ALLOW_LARGE=1" >&2
+    fi
   fi
 fi
 

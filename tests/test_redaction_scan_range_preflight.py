@@ -219,7 +219,34 @@ def test_environment_allow_large_continues_the_range_scan(tmp_path: Path) -> Non
 
     assert result.returncode == 0, output
     assert "bytes=32" in result.stdout, output
+    assert "range size limit bypassed by REDACTION_ALLOW_LARGE=1" in result.stderr, output
     assert "git" in engine_log.read_text(encoding="utf-8"), output
+
+
+@pytest.mark.parametrize("value", ("yes", "true", "1a", " 1", "2"))
+def test_invalid_environment_allow_large_fails_in_range(
+    tmp_path: Path, value: str
+) -> None:
+    repo, base = _range_repo(tmp_path)
+    bin_dir, engine_log = _fake_engine_bin(tmp_path)
+
+    result = _scan(
+        repo,
+        "--range",
+        f"{base}..HEAD",
+        env_extra={
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_ENGINE_LOG": str(engine_log),
+            "REDACTION_ALLOW_LARGE": value,
+            "REDACTION_MAX_RANGE_BYTES": "8",
+        },
+    )
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 2, output
+    assert "REDACTION_ALLOW_LARGE" in output, output
+    assert value in output, output
+    assert not engine_log.exists(), output
 
 
 @pytest.mark.parametrize("args", ((), ("--staged",)))
@@ -248,6 +275,25 @@ def test_environment_allow_large_is_ignored_outside_range(
     )
     assert with_variable.stdout == baseline.stdout
     assert with_variable.stderr == baseline.stderr
+
+
+def test_invalid_environment_allow_large_is_ignored_full_tree(
+    tmp_path: Path,
+) -> None:
+    repo = _repo_with_commits(tmp_path, ["plain change"])
+    bin_dir, engine_log = _fake_engine_bin(tmp_path)
+
+    result = _scan(
+        repo,
+        env_extra={
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_ENGINE_LOG": str(engine_log),
+            "REDACTION_ALLOW_LARGE": "yes",
+        },
+    )
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 0, output
 
 
 def test_small_range_keeps_zero_file_scan_clean(tmp_path: Path) -> None:

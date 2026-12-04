@@ -101,6 +101,7 @@ def _scan(
     env.pop("REDACTION_EXTRA_PATTERNS", None)
     env.pop("REDACTION_REQUIRE_EXTRA", None)
     env.pop("REDACTION_ALLOW_LARGE", None)
+    env.pop("REDACTION_DISABLE_PRIORITY", None)
     env["HOME"] = str(repo.parent / "test-home")
     if env_extra:
         env.update(env_extra)

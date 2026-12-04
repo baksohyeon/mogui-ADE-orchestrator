@@ -35,6 +35,7 @@ def _scan_with_python_override(repo: Path, python_override: Path) -> subprocess.
     env = {**os.environ, "REDACTION_PYTHON": str(python_override)}
     env.pop("REDACTION_EXTRA_PATTERNS", None)
     env.pop("REDACTION_REQUIRE_EXTRA", None)
+    env.pop("REDACTION_DISABLE_PRIORITY", None)
     env["HOME"] = str(repo.parent / "test-home")
     return subprocess.run(
         ["bash", str(repo / "scripts" / "redaction-scan.sh")],

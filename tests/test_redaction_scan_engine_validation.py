@@ -31,6 +31,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 def _scan_with_extra(repo: Path, extra: Path, *args: str) -> subprocess.CompletedProcess:
     env = {**os.environ, "REDACTION_EXTRA_PATTERNS": str(extra)}
     env.pop("REDACTION_REQUIRE_EXTRA", None)
+    env.pop("REDACTION_DISABLE_PRIORITY", None)
     return subprocess.run(
         ["bash", str(repo / "scripts" / "redaction-scan.sh"), *args],
         cwd=repo,
@@ -68,10 +69,10 @@ def test_lookbehind_rule_fails_closed_and_names_the_rule(tmp_path: Path) -> None
 
 
 @requires_gitleaks
-def test_broken_toml_rule_fails_closed_and_names_the_rule(tmp_path: Path) -> None:
+def test_unsupported_re2_rule_fails_closed_and_names_the_rule(tmp_path: Path) -> None:
     repo = _repo_with_commits(tmp_path, ["one commit"])
     extra = tmp_path / "extra.txt"
-    extra.write_text("tq_rule|broken TOML marker|a'''b\n", encoding="utf-8")
+    extra.write_text("tq_rule|unsupported RE2 marker|(?<=a)b\n", encoding="utf-8")
 
     result = _scan_with_extra(repo, extra)
 

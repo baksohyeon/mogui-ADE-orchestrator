@@ -14,7 +14,7 @@ The charter consists of eleven sections covering the master's role, execution, a
 
 | Section | Topic | When to open | File |
 |---------|-------|--------------|------|
-| §1 | Document Map | Planning or orientation | [charter/01-document-map.md](charter/01-document-map.md) — maps current state and document ownership; research records use [runbooks/research-workflow.md](runbooks/research-workflow.md) and [research/README.md](research/README.md) to preserve source coverage, verified literature, and owner-open conclusions |
+| §1 | Document Map | Planning or orientation | [charter/01-document-map.md](charter/01-document-map.md) — maps current state and document ownership |
 | §2 | Role Constitution | Role switch or Role Lock question | [charter/02-role-constitution.md](charter/02-role-constitution.md) — defines the master's role, allowed roles, and role-state format |
 | §3 | Execution Principles | Proposal/Approval questions or scope drift | [charter/03-execution-principles.md](charter/03-execution-principles.md) — governs the default execution path and recovery procedures |
 | §4 | Worker Routing and Review | Dispatch planning or worker evaluation | [charter/04-worker-routing-review.md](charter/04-worker-routing-review.md) — governs worker dispatch, model selection, and review practices; contract drafting conventions live in [runbooks/contract-conventions.md](runbooks/contract-conventions.md) |
@@ -25,3 +25,5 @@ The charter consists of eleven sections covering the master's role, execution, a
 | §9 | Incident-Derived Rules | Understanding a safety measure | [charter/09-incident-derived-rules.md](charter/09-incident-derived-rules.md) — records rules from production incidents with measurement criteria |
 | §10 | Closed Principles Pointer | Architecture or scope questions | [charter/10-closed-principles-pointer.md](charter/10-closed-principles-pointer.md) — references closed decisions and where to find them |
 | §11 | Earn Its Place | Adding or reviewing a card section, skill, hook, memory file, or dispatch artifact | [charter/11-earn-its-place.md](charter/11-earn-its-place.md) — governs how a harness part justifies its ongoing cost, and where its measurement lives |
+
+Research records use [runbooks/research-workflow.md](runbooks/research-workflow.md) and [research/README.md](research/README.md) to preserve source coverage, verified literature, and owner-open conclusions.

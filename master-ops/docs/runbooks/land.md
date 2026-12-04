@@ -87,10 +87,9 @@ message names the relevant sha and recovery state.
 ## Honest Limit
 
 The gate is whatever command the caller passes, so the caller remains responsible for supplying a
-real check. `land` only trusts its exit code, and that exit code runs under `set -o pipefail`, so a
-pipeline inside the gate command reports its first failing stage rather than only its last one;
-exact `true`, exact `:`, decorated no-op gates, blank lines before a no-op, and comment-only gates
-are refused before the checkout changes.
+real check. `land` only trusts its exit code. With `set -o pipefail`, a failed stage fails the gate;
+Bash returns the rightmost nonzero status. Exact `true`, exact `:`, decorated no-op gates, blank
+lines before a no-op, and comment-only gates are refused before the checkout changes.
 
 Step 4's clean check does not distinguish a tracked-file edit from an untracked build artifact;
 anything a gate's own run leaves behind that is not already gitignored reads as the gate having

@@ -1054,10 +1054,9 @@ transcript_glob_for() {
   esac
 }
 
-# Lists every file currently matching glob $1 (expanded by the caller's
-# shell via an unquoted `for ... in $1`), one path per line. Used to take a
-# before/after snapshot around this worker's launch in new_rollout_since,
-# below.
+# Lists every physical file currently matching glob $1, one canonical path per
+# line. Account-home symlinks are aliases of the same rollout and must produce
+# the same key in both snapshots taken around this worker's launch.
 snapshot_codex_rollouts() {
   local glob="$1"
   # Account homes can symlink home/sessions to one shared physical directory.
@@ -1076,7 +1075,7 @@ for candidate in sorted(glob.glob(sys.argv[1])):
     if physical in seen:
         continue
     seen.add(physical)
-    print(candidate)
+    print(physical)
 PY
 }
 

@@ -68,6 +68,7 @@ REQUIRE_EXTRA="${REDACTION_REQUIRE_EXTRA:-0}"
 DEFAULT_MAX_RANGE_BYTES=1073741824
 MAX_RANGE_BYTES="${REDACTION_MAX_RANGE_BYTES:-${DEFAULT_MAX_RANGE_BYTES}}"
 ALLOW_LARGE="${REDACTION_ALLOW_LARGE:-0}"
+ALLOW_LARGE_FLAG=0
 TARGET_ROOT_INPUT="${REDACTION_REPO_ROOT:-}"
 COMMIT_MESSAGES_SCANNED="not-scanned"
 EXTRA_RULE_COUNT=0
@@ -127,7 +128,7 @@ while [[ $# -gt 0 ]]; do
       fi
       shift 2
       ;;
-    --allow-large) ALLOW_LARGE=1; shift ;;
+    --allow-large) ALLOW_LARGE=1; ALLOW_LARGE_FLAG=1; shift ;;
     --commit-messages)
       COMMIT_RANGE="${2:-}"
       if [[ -z "${COMMIT_RANGE}" ]]; then
@@ -155,8 +156,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ "${ALLOW_LARGE}" == "1" && "${MODE}" != "range" ]]; then
-  echo "redaction-scan: --allow-large and REDACTION_ALLOW_LARGE=1 require --range" >&2
+if [[ "${ALLOW_LARGE_FLAG}" == "1" && "${MODE}" != "range" ]]; then
+  echo "redaction-scan: --allow-large requires --range" >&2
   exit 2
 fi
 

@@ -24,6 +24,10 @@ REDACTION_ALLOW_LARGE=1 scripts/redaction-scan.sh --range "$remote_sha..$local_s
 scripts/redaction-scan.sh --commit-messages "$remote_sha..$local_sha"
 ```
 
+`REDACTION_ALLOW_LARGE=1` only bypasses the size gate for `--range`; full-tree
+and `--staged` scans ignore it. The `--allow-large` flag requires `--range` and
+exits 2 in other modes.
+
 - **Fail-closed:** any match that is not exempted → exit 1.
 - **Engine:** gitleaks does the matching. The script scopes the scan to tracked content, scans commit messages, translates the organization rules, and reports what it covered.
 - **Tools:** `bash`, `git`, `python3`, and `gitleaks` on `PATH`. The former `rg` and `grep -E` paths are gone.

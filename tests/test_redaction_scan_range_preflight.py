@@ -222,6 +222,34 @@ def test_environment_allow_large_continues_the_range_scan(tmp_path: Path) -> Non
     assert "git" in engine_log.read_text(encoding="utf-8"), output
 
 
+@pytest.mark.parametrize("args", ((), ("--staged",)))
+def test_environment_allow_large_is_ignored_outside_range(
+    tmp_path: Path, args: tuple[str, ...]
+) -> None:
+    repo = _repo_with_commits(tmp_path, ["plain change"])
+    bin_dir, baseline_engine_log = _fake_engine_bin(tmp_path)
+    common_env = {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "FAKE_ENGINE_LOG": str(baseline_engine_log),
+    }
+
+    baseline = _scan(repo, *args, env_extra=common_env)
+    with_variable = _scan(
+        repo,
+        *args,
+        env_extra={**common_env, "REDACTION_ALLOW_LARGE": "1"},
+    )
+
+    assert with_variable.returncode == baseline.returncode, (
+        baseline.stdout
+        + baseline.stderr
+        + with_variable.stdout
+        + with_variable.stderr
+    )
+    assert with_variable.stdout == baseline.stdout
+    assert with_variable.stderr == baseline.stderr
+
+
 def test_small_range_keeps_zero_file_scan_clean(tmp_path: Path) -> None:
     repo = _repo_with_commits(tmp_path, ["seed"])
     head = _head(repo)
@@ -263,6 +291,9 @@ def test_range_without_right_endpoint_scans_to_head(tmp_path: Path) -> None:
 
     assert result.returncode == 0, output
     assert "range preflight" in result.stdout, output
+    assert "files=1" in result.stdout, output
+    assert "binary-files=1" in result.stdout, output
+    assert "bytes=32" in result.stdout, output
     assert "git" in engine_log.read_text(encoding="utf-8"), output
 
 
@@ -325,7 +356,7 @@ def test_allow_large_without_range_is_exit_two(tmp_path: Path) -> None:
     output = result.stdout + result.stderr
 
     assert result.returncode == 2, output
-    assert "require --range" in output, output
+    assert "requires --range" in output, output
 
 
 def test_darwin_priority_falls_back_when_taskpolicy_is_unavailable(tmp_path: Path) -> None:

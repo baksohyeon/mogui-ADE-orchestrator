@@ -40,6 +40,7 @@ else
 fi
 HOOK_DIR=$(cd "$(dirname "$HOOK_PATH")" && pwd)
 PY_GUARD="$HOOK_DIR/product_path_guard.py"
+PY_EXTRA="$HOOK_DIR/product_path_guard_extra.py"
 ALLOWLIST="${MOGUI_PRODUCT_GUARD_ALLOWLIST:-$HOOK_DIR/product-path-guard-readonly-allowlist.txt}"
 FIRE_LOG="${MOGUI_HOOK_FIRE_LOG:-${HOME:-$(cd ~ && pwd)}/.mogui/hook-fire-log.jsonl}"
 FAIL_CLOSED="${MOGUI_PRODUCT_GUARD_FAIL_CLOSED:-0}"
@@ -207,6 +208,29 @@ blocked() {
   exit 2
 }
 
+run_parser_with_timeout() {
+  local parser="$1"
+  EXTRA_PARSER_NAME="${PY_EXTRA##*/}" "$PY" -I -c '
+import os, subprocess, sys
+parser = sys.argv[1]
+payload = sys.stdin.buffer.read()
+try:
+    child = subprocess.run(
+        [sys.executable, "-I", parser],
+        input=payload,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=0.8 if os.path.basename(parser) == os.environ["EXTRA_PARSER_NAME"] else 6.3,
+        check=False,
+    )
+except subprocess.TimeoutExpired:
+    raise SystemExit(124)
+sys.stdout.buffer.write(child.stdout)
+sys.stderr.buffer.write(child.stderr)
+raise SystemExit(child.returncode)
+' "$parser"
+}
+
 if [ ! -f "$PY_GUARD" ] || [ ! -r "$PY_GUARD" ]; then
   blocked "parser file missing or unreadable: $PY_GUARD" "" parser_startup
 fi
@@ -256,7 +280,25 @@ fi
 command=$(printf '%s' "$input" | "$PY" -I -c 'import json,sys; print(json.load(sys.stdin)["tool_input"].get("command", ""))' 2>/dev/null) || blocked "invalid hook input" ""
 [ -n "$command" ] || { mg_emit info product_path_guard pass empty_command; exit 0; }
 
-result=$(PRODUCT_ROOTS="$repos" WORKER_MODE="${WORKER_ROOT:+1}" ALLOWLIST="$ALLOWLIST" FAIL_CLOSED="$FAIL_CLOSED" DISPATCH_WRAPPER="$HOOK_DIR/../dispatch" "$PY" -I "$PY_GUARD" <<<"$input")
+if [ ! -f "$PY_EXTRA" ] || [ ! -r "$PY_EXTRA" ]; then
+  blocked "extra parser file missing or unreadable: $PY_EXTRA" "extra" parser_startup
+fi
+
+extra_result=$(PRODUCT_ROOTS="$repos" WORKER_MODE="${WORKER_ROOT:+1}" MOGUI_EXTRA_SKIP_CD=1 ALLOWLIST="$ALLOWLIST" FAIL_CLOSED="$FAIL_CLOSED" DISPATCH_WRAPPER="$HOOK_DIR/../dispatch" run_parser_with_timeout "$PY_EXTRA" <<<"$input")
+extra_status=$?
+if [ "$extra_status" -ne 0 ]; then
+  blocked "cannot safely run extra guard pass" "extra" unresolved_target
+fi
+if [[ "$extra_result" == *$'\n'* ]] || { [ "$extra_result" != "ABSTAIN" ] && [[ "$extra_result" != DENY\ * ]]; }; then
+  blocked "extra guard pass did not return exactly one verdict" "extra" unresolved_target
+fi
+if [[ "$extra_result" == DENY\ * ]]; then
+  extra_reason=${extra_result#DENY }
+  [ -n "$extra_reason" ] || blocked "extra guard pass returned an incomplete verdict" "extra" unresolved_target
+  blocked "$extra_reason" "extra" guarded_target
+fi
+
+result=$(PRODUCT_ROOTS="$repos" WORKER_MODE="${WORKER_ROOT:+1}" ALLOWLIST="$ALLOWLIST" FAIL_CLOSED="$FAIL_CLOSED" DISPATCH_WRAPPER="$HOOK_DIR/../dispatch" run_parser_with_timeout "$PY_GUARD" <<<"$input")
 parser_status=$?
 if [ "$parser_status" -ne 0 ]; then
   blocked "cannot safely parse Bash command" "" unresolved_target
@@ -279,6 +321,21 @@ if [ "$decision" != ALLOW ] && [ "$decision" != DENY ]; then
 fi
 if [ "$command_class" = "$result" ] || [ "$reason" = "$result" ] || [ -z "$command_class" ] || [ -z "$reason" ]; then
   blocked "parser returned an incomplete verdict" "$command_class" unresolved_target
+fi
+if [ "$decision" = ALLOW ]; then
+  extra_result=$(PRODUCT_ROOTS="$repos" WORKER_MODE="${WORKER_ROOT:+1}" MOGUI_EXTRA_SKIP_CD=0 ALLOWLIST="$ALLOWLIST" FAIL_CLOSED="$FAIL_CLOSED" DISPATCH_WRAPPER="$HOOK_DIR/../dispatch" run_parser_with_timeout "$PY_EXTRA" <<<"$input")
+  extra_status=$?
+  if [ "$extra_status" -ne 0 ]; then
+    blocked "cannot safely run extra guard pass" "extra" unresolved_target
+  fi
+  if [[ "$extra_result" == *$'\n'* ]] || { [ "$extra_result" != "ABSTAIN" ] && [[ "$extra_result" != DENY\ * ]]; }; then
+    blocked "extra guard pass did not return exactly one verdict" "extra" unresolved_target
+  fi
+  if [[ "$extra_result" == DENY\ * ]]; then
+    extra_reason=${extra_result#DENY }
+    [ -n "$extra_reason" ] || blocked "extra guard pass returned an incomplete verdict" "extra" unresolved_target
+    blocked "$extra_reason" "extra" guarded_target
+  fi
 fi
 if [ "$decision" = DENY ]; then
   if [ "$reason" = "unparseable command" ] || [ "$reason" = "cd target cannot be resolved" ] || [ "$reason" = "heredoc body expansion" ] || [ "$reason" = "ansi-c quote" ]; then

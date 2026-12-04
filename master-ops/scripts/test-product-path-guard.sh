@@ -5,6 +5,8 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 HOOK="$ROOT/scripts/hooks/product-path-guard.sh"
 PARSER="$ROOT/scripts/hooks/product_path_guard.py"
+EXTRA_PARSER="$ROOT/scripts/hooks/product_path_guard_extra.py"
+EXTRA_PARSER_NAME="${EXTRA_PARSER##*/}"
 # Keep hook subprocesses on the interpreter selected by the caller. Resolving
 # the executable before the fixture changes HOME avoids version-manager shims
 # trying to install a runtime for each temporary test home.
@@ -96,7 +98,7 @@ run_bash_mode() {
   local working_directory="${5:-.}"
   local case_root case_hook hook_dir command_for_case script
   hook_dir=$(dirname "$hook")
-  if [ "$hook" = "$HOOK" ] || [ -f "$hook.parser" ] || [ -f "$hook_dir/product_path_guard.py" ]; then
+  if [ "$hook" = "$HOOK" ] || [ -f "$hook.parser" ] || [ -f "$hook_dir/product_path_guard.py" ] || [ -f "$hook.extra" ] || [ -f "$hook_dir/$EXTRA_PARSER_NAME" ]; then
     case_root=$(mktemp -d "$TMP/hook-case.XXXXXX") || return 1
     mkdir -p "$case_root/scripts/hooks" || return 1
     case_hook="$case_root/scripts/hooks/product-path-guard.sh"
@@ -105,6 +107,11 @@ run_bash_mode() {
       cp "$hook.parser" "$case_root/scripts/hooks/product_path_guard.py" || return 1
     elif [ -f "$hook_dir/product_path_guard.py" ]; then
       cp "$hook_dir/product_path_guard.py" "$case_root/scripts/hooks/product_path_guard.py" || return 1
+    fi
+    if [ -f "$hook.extra" ]; then
+      cp "$hook.extra" "$case_root/scripts/hooks/$EXTRA_PARSER_NAME" || return 1
+    elif [ -f "$hook_dir/$EXTRA_PARSER_NAME" ]; then
+      cp "$hook_dir/$EXTRA_PARSER_NAME" "$case_root/scripts/hooks/$EXTRA_PARSER_NAME" || return 1
     fi
     for script in dispatch core-dev-sync measure redaction-scan.sh; do
       [ -f "$ROOT/scripts/$script" ] && cp "$ROOT/scripts/$script" "$case_root/scripts/$script" || true
@@ -912,6 +919,25 @@ expect_round2_blocked git-dir-braced-home-assignment "GIT_DIR=\${HOME}/product/.
 expect_round2_blocked leading-git-dir-assignment "GIT_DIR=$product/.git git tag v9"
 expect_round2_blocked basename-shadowing "ln -s /bin/rm ./ls && ./ls -rf $product/basename-shadow.txt"
 
+# Round four keeps the second pass read-only for commands whose operands are
+# dynamic or point at the product checkout only for inspection. The shell
+# expansion stays unresolved here on purpose, so the extra pass must decide
+# from the command shape rather than inventing a guarded target.
+expect_round2_allowed over-refusal-git-diff-tee 'git -C /tmp diff | tee "$TMPDIR/d.txt"'
+expect_round2_allowed over-refusal-unzip-list 'unzip -l "$ZIP"'
+expect_round2_allowed over-refusal-base64-input 'base64 -i "$F"'
+expect_round2_allowed over-refusal-openssl-text 'openssl x509 -in "$CERT" -noout -text'
+expect_round2_allowed over-refusal-gzip-stdout 'gzip -dc "$F" | head'
+expect_round2_allowed over-refusal-make-dry-run 'make -n -C "$DIR"'
+expect_round2_allowed over-refusal-pip-show 'pip show "$PKG"'
+expect_round2_blocked wrapper-env-expansion "env touch \${U:-$product}/f"
+expect_round2_blocked wrapper-time-expansion "time touch \${U:-$product}/f"
+expect_round2_blocked wrapper-command-expansion "command touch \${U:-$product}/f"
+expect_round2_blocked git-c-expansion "git -C \${U:-$product} commit --allow-empty -m m"
+expect_round2_blocked ditto-expansion "ditto /etc/hosts \${U:-$product}/f"
+expect_round2_blocked find-delete-expansion "find \${U:-$product} -delete"
+expect_round2_blocked absolute-sudo-shell "/usr/bin/sudo -s \"touch $product/d\""
+
 # Round 3 covers option spellings that GNU env and time accept, every HOME
 # path spelling used by the guard's path operands, and eval's quoted body.
 expect_round2_blocked env-cluster-short-iC "env -iC $product touch env-cluster-short-iC.txt"
@@ -1354,6 +1380,17 @@ if [ ! -f "$CD_NO_ADVANCE_MUTANT_HOOK" ] || cmp -s "$PARSER" "$CD_NO_ADVANCE_MUT
   exit 1
 fi
 chmod +x "$CD_NO_ADVANCE_MUTANT_HOOK"
+python3 - "$EXTRA_PARSER" "$CD_NO_ADVANCE_MUTANT_HOOK.extra" <<'PY'
+from pathlib import Path
+import sys
+
+source = Path(sys.argv[1]).read_text(encoding="utf-8")
+needle = "if not SKIP_CD:\n    check_failed_cd(command, {})"
+replacement = "if False:\n    check_failed_cd(command, {})"
+if needle not in source:
+    raise SystemExit("cd extra-pass mutant patch anchor not found")
+Path(sys.argv[2]).write_text(source.replace(needle, replacement, 1), encoding="utf-8")
+PY
 
 (
   expect_blocked cd-no-advance-failability-mutant run_bash_hook "$CD_NO_ADVANCE_MUTANT_HOOK" "cd /tmp >/no/such/dir/x ; touch pwned.txt" "$product2"
@@ -1419,6 +1456,7 @@ if [ ! -f "$CD_MUTANT_HOOK" ] || cmp -s "$PARSER" "$CD_MUTANT_HOOK.parser"; then
   exit 1
 fi
 chmod +x "$CD_MUTANT_HOOK"
+cp "$CD_NO_ADVANCE_MUTANT_HOOK.extra" "$CD_MUTANT_HOOK.extra"
 
 (
   expect_allowed cd-redirection-failability-mutant run_bash_hook "$CD_MUTANT_HOOK" "cd $ops 2>/dev/null && printf ok > $ops/out.txt"
@@ -1467,6 +1505,7 @@ if [ ! -f "$DIGIT_MUTANT_HOOK" ] || cmp -s "$PARSER" "$DIGIT_MUTANT_HOOK.parser"
   exit 1
 fi
 chmod +x "$DIGIT_MUTANT_HOOK"
+cp "$CD_NO_ADVANCE_MUTANT_HOOK.extra" "$DIGIT_MUTANT_HOOK.extra"
 
 (
   expect_blocked cd-fd-adjacency-failability-mutant run_bash_hook "$DIGIT_MUTANT_HOOK" "cd $ops 2 > /dev/null" "$product"
@@ -1528,6 +1567,7 @@ if [ ! -f "$CD_REDIRECTION_ROOT_MUTANT_HOOK" ] || cmp -s "$PARSER" "$CD_REDIRECT
   exit 1
 fi
 chmod +x "$CD_REDIRECTION_ROOT_MUTANT_HOOK"
+cp "$CD_NO_ADVANCE_MUTANT_HOOK.extra" "$CD_REDIRECTION_ROOT_MUTANT_HOOK.extra"
 
 (
   expect_blocked cd-redirection-root-failability-mutant run_bash_hook_strict "$CD_REDIRECTION_ROOT_MUTANT_HOOK" "cd $product >/dev/null ; touch pwned.txt" "$ops"
@@ -1567,15 +1607,10 @@ PY
 }
 # Mutant: the pre-fix lexer, where every newline token separates.
 NL_TOKEN_MUTANT_HOOK="$TMP/product-path-guard-newline-token-mutant.sh"
+NL_NEWLINE_ANCHOR='def mark_unquoted_newlines(text):'
+NL_NEWLINE_REPLACEMENT=$'def mark_unquoted_newlines(text):\n    return ""\n    if False: pass'
 make_newline_mutant "$NL_TOKEN_MUTANT_HOOK" \
-  '            out.append(" ; ")' '            out.append(ch)' \
-  'segments=[]; current=[]
-for token in tokens:
-    if token in {";","&&","||","|","&"}:' 'segments=[]; current=[]
-for token in tokens:
-    if token in {";","&&","||","|","&","\n"}:' \
-  '    lexer.commenters=""' '    lexer.commenters=""
-    lexer.whitespace=lexer.whitespace.replace("\n", "")'
+  "$NL_NEWLINE_ANCHOR" "$NL_NEWLINE_REPLACEMENT"
 # Mutant: a backslash newline is kept instead of removed as a continuation.
 NL_CONT_MUTANT_HOOK="$TMP/product-path-guard-newline-continuation-mutant.sh"
 make_newline_mutant "$NL_CONT_MUTANT_HOOK" 'if i + 1 < n and text[i + 1] == "\n":' 'if False:'
@@ -1593,6 +1628,9 @@ def has_ansi_c_quote_opener' '        if ch == "\n":
         i += 1
     return "".join(out)
 def mark_attached_cd_fds'
+for newline_mutant in "$NL_TOKEN_MUTANT_HOOK" "$NL_CONT_MUTANT_HOOK" "$NL_SEP_MUTANT_HOOK" "$NL_DENY_MUTANT_HOOK"; do
+  printf '%s\n' 'print("ABSTAIN")' >"$newline_mutant.extra"
+done
 
 expect_newline_case() {
   local want="$1" label="$2" command="$3" mutant="$4" mutant_exit
@@ -1737,6 +1775,7 @@ if cmp -s "$HOOK" "$stamped_hook"; then
 fi
 chmod +x "$stamped_hook"
 cp "$PARSER" "$(dirname "$stamped_hook")/product_path_guard.py"
+cp "$EXTRA_PARSER" "$(dirname "$stamped_hook")/$EXTRA_PARSER_NAME"
 expect_allowed stamped-ops-root-default-config run_bash_default_config "ls" "$ops" "$stamped_hook"
 expect_verdict pass stamped-ops-root-default-config
 
@@ -1849,7 +1888,8 @@ INSTALL_RUNTIME="$INSTALL_OPS/config/instance-runtime.json"
 mkdir -p "$INSTALL_TEMPLATE/scripts/hooks" "$INSTALL_OPS/config" "$INSTALL_HOME"
 cp "$HOOK" "$INSTALL_TEMPLATE/scripts/hooks/product-path-guard.sh"
 cp "$PARSER" "$INSTALL_TEMPLATE/scripts/hooks/product_path_guard.py"
-printf '%s\n' '{"template_version":"v0.0.0","files":["scripts/hooks/product-path-guard.sh","scripts/hooks/product_path_guard.py"]}' >"$INSTALL_TEMPLATE/MANIFEST.json"
+cp "$EXTRA_PARSER" "$INSTALL_TEMPLATE/scripts/hooks/$EXTRA_PARSER_NAME"
+printf '%s\n' '{"template_version":"v0.0.0","files":["scripts/hooks/product-path-guard.sh","scripts/hooks/product_path_guard.py","scripts/hooks/product_path_guard_extra.py"]}' >"$INSTALL_TEMPLATE/MANIFEST.json"
 template_apply_output="$TMP/template-apply-parser-install.json"
 if ! python3 "$ROOT/scripts/template-apply" \
   --ops "$INSTALL_OPS" \

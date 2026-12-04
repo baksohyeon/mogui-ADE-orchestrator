@@ -141,7 +141,7 @@ dispatch to the same pane (`scripts/dispatch --terminal <handle> --contract
 omits `--card`, `--no-card`, and `--parent`, `scripts/dispatch` reuses the
 newest tracker card only when the newest matching ledger record identifies a
 readable card with a nonempty, non-closed status; otherwise supply an open epic
-with `--parent`, choose an explicit card flag, or use `--no-card`. Text typed
+with `--parent`, choose an explicit card flag, or use `--no-card <reason>`. Text typed
 into the pane is outside any dispatch, so Orca sends no stop alerts for it.
 Messages to a running worker use `orca orchestration send --to dispatch:<id>`;
 because these workers are unsupervised, delivery depends on the worker

@@ -29,7 +29,7 @@ not create or claim a card.
 A follow-up dispatched with `--terminal <pane>` and no card flag or parent
 reuses the newest open card recorded for that pane. It records the
 orchestration Task ID in appended notes after task creation. A pane without a
-ledger card must use `--parent`, `--card`, or `--no-card`.
+ledger card must use `--parent`, `--card <id>`, or `--no-card <reason>`.
 
 New worker panes launch with `BEADS_ACTOR=worker-<runtime>-<orchestration-task>`.
 Codex receives the same value through its measured

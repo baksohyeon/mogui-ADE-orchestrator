@@ -26,6 +26,11 @@ set -u
 printf 'orca %s\n' "$*" >>"$TEST_LOG"
 if [ "${1:-}" = "worktree" ] && [ "${2:-}" = "rm" ]; then
   git -C "$TEST_CHECKOUT" worktree remove --force "$TEST_WORKTREE"
+  if [ "${MOVE_BRANCH_ON_REMOVE:-}" = 1 ]; then
+    moved_tree="$(git -C "$TEST_CHECKOUT" rev-parse "$TEST_PR_HEAD^{tree}")"
+    moved_commit="$(printf 'moved\n' | git -C "$TEST_CHECKOUT" commit-tree "$moved_tree" -p "$TEST_PR_HEAD")"
+    git -C "$TEST_CHECKOUT" update-ref "refs/heads/$TEST_PR_HEAD_NAME" "$moved_commit"
+  fi
 fi
 EOF
 cat >"$T/bin/bd" <<'EOF'
@@ -263,6 +268,42 @@ GH_STATE=MERGED run_done ledger-error 2
 grep -q '^FAIL dispatch ledger: cannot read dispatch ledger:' "$T/ledger-error.out" \
   || fail "ledger read failure was not reported"
 if grep -q '^orca ' "$TEST_LOG"; then fail "ledger read failure ran cleanup"; fi
+
+make_repo ledger-invalid
+printf '\377\n' >"$TEST_LEDGER"
+GH_STATE=MERGED run_done ledger-invalid 2
+[ -d "$TEST_WORKTREE" ] || fail "invalid ledger encoding removed the worktree"
+grep -q '^FAIL dispatch ledger: cannot read dispatch ledger:' "$T/ledger-invalid.out" \
+  || fail "invalid ledger encoding was not reported"
+if grep -q '^orca ' "$TEST_LOG"; then fail "invalid ledger encoding ran cleanup"; fi
+
+make_repo git-env
+export GIT_DIR="$T/missing.git" GIT_WORK_TREE="$T/missing-tree"
+GH_STATE=MERGED run_done git-env 0
+unset GIT_DIR GIT_WORK_TREE
+[ ! -d "$TEST_WORKTREE" ] || fail "inherited Git environment blocked cleanup"
+
+make_repo checkout-mismatch
+foreign="$T/foreign-checkout"
+git init --quiet --initial-branch=main "$foreign"
+git -C "$foreign" config user.email "pr-done-test@example.invalid"
+git -C "$foreign" config user.name "pr-done test"
+printf 'foreign\n' >"$foreign/README.md"
+git -C "$foreign" add README.md
+git -C "$foreign" commit --quiet -m foreign
+TEST_CHECKOUT="$foreign"; export TEST_CHECKOUT
+GH_STATE=MERGED run_done checkout-mismatch 1
+[ -d "$TEST_WORKTREE" ] || fail "checkout repository mismatch removed the worktree"
+grep -q '^FAIL checkout Git common directory:' "$T/checkout-mismatch.out" \
+  || fail "checkout repository mismatch was not reported"
+if grep -q '^orca ' "$TEST_LOG"; then fail "checkout repository mismatch ran cleanup"; fi
+
+make_repo branch-race
+MOVE_BRANCH_ON_REMOVE=1 GH_STATE=MERGED run_done branch-race 2
+[ ! -d "$TEST_WORKTREE" ] || fail "branch race did not remove the worktree before revalidation"
+grep -q '^FAIL branch safety:' "$T/branch-race.out" \
+  || fail "branch race was not reported"
+grep -q '^orca worktree rm ' "$TEST_LOG" || fail "branch race did not reach worktree removal"
 
 make_repo checkout-branch
 git -C "$TEST_CHECKOUT" checkout --quiet -b staging

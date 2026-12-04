@@ -20,9 +20,24 @@ class CommandError(RuntimeError):
 TRACKER_ACTOR_PATTERN = re.compile(r"[A-Za-z0-9._-]+")
 
 
+def command_environment() -> dict[str, str]:
+    """Keep path-based Git commands scoped to their explicit -C target."""
+    environment = os.environ.copy()
+    environment.pop("GIT_DIR", None)
+    environment.pop("GIT_WORK_TREE", None)
+    return environment
+
+
 def run_command(command: list[str], label: str, cwd: str | None = None) -> subprocess.CompletedProcess[str]:
     try:
-        result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, check=False)
+        result = subprocess.run(
+            command,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            check=False,
+            env=command_environment(),
+        )
     except OSError as exc:
         raise CommandError(label, str(exc)) from exc
     if result.returncode != 0:
@@ -88,7 +103,11 @@ def load_tracker_actor_config(path: str) -> tuple[str, list[str]]:
 def git_user_actor() -> str:
     try:
         result = subprocess.run(
-            ["git", "config", "--get", "user.name"], capture_output=True, text=True, check=False
+            ["git", "config", "--get", "user.name"],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=command_environment(),
         )
     except OSError:
         return ""
@@ -118,7 +137,13 @@ def run_tracker_write(
 ) -> subprocess.CompletedProcess[str]:
     actor_command = [*command, "--actor", dispatch_actor]
     try:
-        result = subprocess.run(actor_command, capture_output=True, text=True, check=False)
+        result = subprocess.run(
+            actor_command,
+            capture_output=True,
+            text=True,
+            check=False,
+            env=command_environment(),
+        )
     except OSError as exc:
         raise CommandError(label, str(exc)) from exc
     if result.returncode == 0:
@@ -137,7 +162,11 @@ def run_tracker_write(
         raise CommandError(label, error.replace("\n", " "))
     try:
         retry = subprocess.run(
-            [*command, "--actor", holder], capture_output=True, text=True, check=False
+            [*command, "--actor", holder],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=command_environment(),
         )
     except OSError as exc:
         raise CommandError(label, str(exc)) from exc
@@ -194,7 +223,7 @@ def ledger_cards_for_branch(ledger: str, branch: str, git_common_dir: str) -> li
                     cards.append(card)
     except FileNotFoundError:
         return []
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise CommandError("dispatch ledger", f"cannot read dispatch ledger: {exc}") from exc
     return cards
 
@@ -393,6 +422,32 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         report("ok", "checkout branch", "checkout is on main")
         try:
+            checkout_git_common_dir = run_command(
+                [
+                    "git",
+                    "-C",
+                    args.checkout,
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--git-common-dir",
+                ],
+                "checkout Git common directory",
+            ).stdout.strip()
+        except CommandError as exc:
+            report("FAIL", exc.label, str(exc))
+            return 2
+        if not checkout_git_common_dir:
+            report("FAIL", "checkout Git common directory", "Git common directory was not measured")
+            return 2
+        if os.path.realpath(checkout_git_common_dir) != os.path.realpath(git_common_dir):
+            report(
+                "FAIL",
+                "checkout Git common directory",
+                "checkout Git common directory does not match worktree Git common directory; refusing removal",
+            )
+            return 1
+        report("ok", "checkout Git common directory", "matches worktree Git common directory")
+        try:
             branch_tip = run_command(
                 ["git", "-C", args.checkout, "rev-parse", "--verify", f"refs/heads/{branch}"],
                 "branch safety",
@@ -402,6 +457,7 @@ def main(argv: list[str] | None = None) -> int:
                 capture_output=True,
                 text=True,
                 check=False,
+                env=command_environment(),
             )
             if ancestor.returncode == 1:
                 report("FAIL", "branch safety", f"{branch} is not an ancestor of the PR head; refusing removal")
@@ -489,11 +545,37 @@ def main(argv: list[str] | None = None) -> int:
             capture_output=True,
             text=True,
             check=False,
+            env=command_environment(),
         )
         if exists.returncode == 0:
             try:
-                run_command(["git", "-C", args.checkout, "branch", "-D", "--", branch], "delete branch")
-                report("ok", "delete branch", branch)
+                current_branch_tip = run_command(
+                    ["git", "-C", args.checkout, "rev-parse", "--verify", f"refs/heads/{branch}"],
+                    "branch safety",
+                ).stdout.strip()
+                latest_ancestor = subprocess.run(
+                    ["git", "-C", args.checkout, "merge-base", "--is-ancestor", current_branch_tip, head],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=command_environment(),
+                )
+                if latest_ancestor.returncode == 1:
+                    report(
+                        "FAIL",
+                        "branch safety",
+                        f"{branch} tip changed and is not an ancestor of the PR head; refusing removal",
+                    )
+                    command_failed = True
+                elif latest_ancestor.returncode != 0:
+                    detail = (
+                        latest_ancestor.stderr or latest_ancestor.stdout or "merge-base failed"
+                    ).strip().replace("\n", " ")
+                    report("FAIL", "branch safety", detail)
+                    command_failed = True
+                else:
+                    run_command(["git", "-C", args.checkout, "branch", "-D", "--", branch], "delete branch")
+                    report("ok", "delete branch", branch)
             except CommandError as exc:
                 report("FAIL", exc.label, str(exc))
                 command_failed = True

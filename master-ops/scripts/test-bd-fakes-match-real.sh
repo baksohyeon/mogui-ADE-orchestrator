@@ -15,14 +15,6 @@ skip() {
   exit 0
 }
 
-if ! command -v bd >/dev/null 2>&1; then
-  skip "real bd is not on PATH"
-fi
-
-if ! bd where >"$T/where.out" 2>"$T/where.err"; then
-  skip "real bd store is unreachable"
-fi
-
 run_capture() {
   local stdout_path="$1" stderr_path="$2"
   shift 2
@@ -117,7 +109,7 @@ else:
     framing = "text"
     json_kind = "none"
 
-if label.startswith("recall-"):
+if label.startswith("recall-") and framing.startswith("json-"):
     framing = "text"
     json_kind = "none"
 
@@ -138,6 +130,24 @@ record = {
 print(json.dumps(record, sort_keys=True, separators=(",", ":")))
 PY
 }
+
+: >"$T/empty-recall.out"
+: >"$T/empty-recall.err"
+empty_recall_shape="$(signature recall-absent "$T/empty-recall.out" "$T/empty-recall.err" 1 absent-key)"
+if printf '%s' "$empty_recall_shape" | grep -Fq '"stdout_framing":"empty"' \
+    && printf '%s' "$empty_recall_shape" | grep -Fq '"stdout_json_kind":"none"'; then
+  ok "empty recall keeps empty output framing"
+else
+  fail "empty recall was converted to text output framing"
+fi
+
+if ! command -v bd >/dev/null 2>&1; then
+  skip "real bd is not on PATH"
+fi
+
+if ! bd where >"$T/where.out" 2>"$T/where.err"; then
+  skip "real bd store is unreachable"
+fi
 
 capture_baseline() {
   local name="$1" probe_key="$2" allow_failure="${3:-0}"

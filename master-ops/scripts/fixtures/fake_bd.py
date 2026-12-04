@@ -34,7 +34,8 @@ def main(argv: list[str]) -> int:
     if command == "show" and len(argv) >= 2 and "--json" in argv:
         issue = state.get("issues", {}).get(argv[1])
         if not isinstance(issue, dict):
-            issue = {"id": argv[1], "status": "open"}
+            print(f'issue {argv[1]} not found', file=sys.stderr)
+            return 1
         print(json.dumps([issue], ensure_ascii=False, indent=2))
         return 0
     if command == "memories":

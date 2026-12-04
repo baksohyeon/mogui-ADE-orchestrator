@@ -17,5 +17,11 @@ The dispatch tests verify conditional reused-pane resolution, validate
 unavailable runtime configuration before tracker actor parsing, and keep the
 promoted scripts in the install manifest.
 
+Cleanup now closes ledger cards before removing a worktree, retains the
+worktree when a close cannot complete, rejects unreadable ledgers and non-main
+checkouts, and keeps the worker actor scoped to each task. The fake tracker,
+shape checks, smoke assertions, and follow-up guidance now cover missing-card,
+refusal, and latest-record behavior.
+
 Deferred from this change are leases and heartbeat, the decision comment form,
 and a seat `BEADS_ACTOR`.

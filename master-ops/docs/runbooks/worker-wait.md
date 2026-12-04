@@ -139,8 +139,9 @@ More work for a pane whose dispatch already sent `worker_done` goes as a new
 dispatch to the same pane (`scripts/dispatch --terminal <handle> --contract
 <path> --spec "<task>" ...`, both required together). When that follow-up
 omits `--card`, `--no-card`, and `--parent`, `scripts/dispatch` reuses the
-newest tracker card recorded for the pane; if no ledger card is present,
-supply an open epic with `--parent` or choose an explicit card flag. Text typed
+newest tracker card only when the newest matching ledger record identifies a
+readable card with a nonempty, non-closed status; otherwise supply an open epic
+with `--parent`, choose an explicit card flag, or use `--no-card`. Text typed
 into the pane is outside any dispatch, so Orca sends no stop alerts for it.
 Messages to a running worker use `orca orchestration send --to dispatch:<id>`;
 because these workers are unsupervised, delivery depends on the worker

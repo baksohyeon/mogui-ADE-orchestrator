@@ -543,11 +543,18 @@ normal_card_flag_test() (
     found {print}
     found && /^  >> "\$NORMAL_LOG" 2>&1 &$/ {exit}
   ' "$smoke")
-  if ! printf '%s\n' "$invocation" | grep -Fq -- '--no-card smoke'; then
+  if ! printf '%s\n' "$invocation" | grep -Eq '^  --no-card smoke \\$'; then
     echo "FAIL: dispatch-smoke normal invocation must carry --no-card smoke" >&2
     return 1
   fi
   echo "ok   : dispatch-smoke normal invocation carries an explicit no-card reason"
+
+  local mutant_invocation=${invocation/--no-card smoke/--card smoke}
+  if printf '%s\n' "$mutant_invocation" | grep -Eq '^  --no-card smoke \\$'; then
+    echo "FAIL: failability: replacing --no-card smoke did not change the exact argument line" >&2
+    return 1
+  fi
+  echo "ok   : failability: replacing --no-card smoke makes the exact argument check fail"
 )
 normal_card_flag_test "$smoke" || exit 1
 

@@ -166,36 +166,36 @@ def tracker_card_status(card: str) -> str | None:
 
 def ledger_cards_for_branch(ledger: str, branch: str, git_common_dir: str) -> list[str]:
     """Return distinct cards recorded for the exact branch and Git common directory."""
-    try:
-        stream = open(ledger, encoding="utf-8")
-    except OSError:
-        return []
-
     cards: list[str] = []
     seen: set[str] = set()
-    with stream:
-        for line in stream:
-            try:
-                entry = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(entry, dict):
-                continue
-            card = str(entry.get("card") or "").strip()
-            if not card or card in seen:
-                continue
-            recorded_branch = str(entry.get("worktree_branch") or "").strip()
-            recorded_git_common_dir = str(entry.get("git_common_dir") or "").strip()
-            if not recorded_branch or not recorded_git_common_dir:
-                continue
-            matches = (
-                recorded_branch == branch
-                and os.path.realpath(recorded_git_common_dir)
-                == os.path.realpath(git_common_dir)
-            )
-            if matches:
-                seen.add(card)
-                cards.append(card)
+    try:
+        with open(ledger, encoding="utf-8") as stream:
+            for line in stream:
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(entry, dict):
+                    continue
+                card = str(entry.get("card") or "").strip()
+                if not card or card in seen:
+                    continue
+                recorded_branch = str(entry.get("worktree_branch") or "").strip()
+                recorded_git_common_dir = str(entry.get("git_common_dir") or "").strip()
+                if not recorded_branch or not recorded_git_common_dir:
+                    continue
+                matches = (
+                    recorded_branch == branch
+                    and os.path.realpath(recorded_git_common_dir)
+                    == os.path.realpath(git_common_dir)
+                )
+                if matches:
+                    seen.add(card)
+                    cards.append(card)
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise CommandError("dispatch ledger", f"cannot read dispatch ledger: {exc}") from exc
     return cards
 
 
@@ -382,6 +382,17 @@ def main(argv: list[str] | None = None) -> int:
     branch_present = False
     if args.checkout:
         try:
+            checkout_branch = run_command(
+                ["git", "-C", args.checkout, "branch", "--show-current"], "checkout branch"
+            ).stdout.strip()
+        except CommandError as exc:
+            report("FAIL", exc.label, str(exc))
+            return 2
+        if checkout_branch != "main":
+            report("FAIL", "branch safety", f"checkout is on {checkout_branch or 'a detached HEAD'}; cleanup requires main")
+            return 1
+        report("ok", "checkout branch", "checkout is on main")
+        try:
             branch_tip = run_command(
                 ["git", "-C", args.checkout, "rev-parse", "--verify", f"refs/heads/{branch}"],
                 "branch safety",
@@ -414,9 +425,41 @@ def main(argv: list[str] | None = None) -> int:
 
     cards_to_close = list(args.card)
     if not cards_to_close:
-        cards_to_close = ledger_cards_for_branch(
-            dispatch_ledger_path(args), branch, git_common_dir
-        )
+        try:
+            cards_to_close = ledger_cards_for_branch(
+                dispatch_ledger_path(args), branch, git_common_dir
+            )
+        except CommandError as exc:
+            report("FAIL", exc.label, str(exc))
+            return 2
+
+    reason = f"{args.repo}#{args.pr} merged {merge_sha}" if merge_sha else None
+    command_failed = False
+    if not cards_to_close and not args.card:
+        print(f"no ledger card for {branch}")
+    for card in cards_to_close:
+        if reason is None:
+            report("FAIL", f"close card {card}", "merge commit sha is unavailable")
+            command_failed = True
+            continue
+        if tracker_card_status(card) == "closed":
+            report("ok", f"skip card {card}", "already closed")
+            continue
+        try:
+            run_tracker_write(
+                ["bd", "close", card, "--reason", reason],
+                f"close card {card}",
+                dispatch_actor,
+                actor_aliases,
+                git_actor,
+            )
+            report("ok", f"close card {card}", reason)
+        except CommandError as exc:
+            report("FAIL", exc.label, str(exc))
+            command_failed = True
+    if command_failed:
+        report("FAIL", "card close", "worktree is retained for recovery")
+        return 2
 
     # Every read-only check is complete before terminal ownership changes.
     try:
@@ -468,30 +511,6 @@ def main(argv: list[str] | None = None) -> int:
         try:
             run_command(["git", "-C", args.checkout, "pull", "--ff-only", "origin", "main"], "update checkout")
             report("ok", "update checkout", "fast-forwarded from origin main")
-        except CommandError as exc:
-            report("FAIL", exc.label, str(exc))
-            command_failed = True
-
-    reason = f"{args.repo}#{args.pr} merged {merge_sha}" if merge_sha else None
-    if not cards_to_close and not args.card:
-        print(f"no ledger card for {branch}")
-    for card in cards_to_close:
-        if reason is None:
-            report("FAIL", f"close card {card}", "merge commit sha is unavailable")
-            command_failed = True
-            continue
-        if tracker_card_status(card) == "closed":
-            report("ok", f"skip card {card}", "already closed")
-            continue
-        try:
-            run_tracker_write(
-                ["bd", "close", card, "--reason", reason],
-                f"close card {card}",
-                dispatch_actor,
-                actor_aliases,
-                git_actor,
-            )
-            report("ok", f"close card {card}", reason)
         except CommandError as exc:
             report("FAIL", exc.label, str(exc))
             command_failed = True

@@ -23,8 +23,8 @@ Before launching any worker, follow `docs/MASTER-OPERATIONS.md` §3: MEASURE the
 When this seat uses `scripts/dispatch` for a new tracker-backed worker, pass
 `--parent <open-epic-id>` so the wrapper can validate the parent before creating
 the child card. A follow-up on an existing pane may omit the parent only when
-the dispatch ledger has a card for that pane; otherwise use `--card` or
-`--no-card` explicitly.
+the newest matching ledger record identifies a readable, nonempty, non-closed
+card; otherwise use `--parent`, `--card`, or `--no-card` explicitly.
 
 Export the approved absolute ops repository path before calling the orchestrator checkout's Python entry points. They use `MOGUI_OPS_REPO` as their default instance-config root when `INSTANCE_RUNTIME_CONFIG` is not set; the explicit `INSTANCE_RUNTIME_CONFIG` override remains available for a deliberate path.
 

@@ -350,6 +350,19 @@ else
   fail "worker actor case: $out"
 fi
 
+actor_prompt='Export BEADS_ACTOR=worker-<your runtime>-<your Task ID from the preamble> in your shell before running bd.'
+if grep -Fq "$actor_prompt" "$DISPATCH"; then
+  ok "worker prompt always assigns the task-scoped Beads actor"
+else
+  fail "worker prompt does not require assigning the task-scoped Beads actor"
+fi
+mutant_prompt=${actor_prompt/Export BEADS_ACTOR=/If BEADS_ACTOR is unset, export BEADS_ACTOR=}
+if grep -Fq "$mutant_prompt" "$DISPATCH"; then
+  fail "worker actor prompt mutant survived"
+else
+  ok "worker actor prompt rejects the unset-only wording mutant"
+fi
+
 : > "$BD_LOG"
 make_harness actor-flow
 out=$(BEADS_ACTOR=master-gen42 bash "$T/harness-actor-flow.sh")
@@ -566,6 +579,12 @@ printf '# production check-only fixture\n' > "$T/contract-production.md"
 cat > "$T/runtime/scripts/dispatch-gate" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "${GATE_CALLS:-/dev/null}"
+for arg in "$@"; do
+  if [ "$arg" = lock-path ]; then
+    printf '%s\n' "${MOGUI_STATE_DIR:?}/dispatch-ledger.lock"
+    exit 0
+  fi
+done
 if [ "${GATE_SETTLE_FAIL:-}" = 1 ]; then
   for arg in "$@"; do
     if [ "$arg" = settle ]; then
@@ -597,11 +616,12 @@ out=$(MOGUI_OPS_REPO="$T/ops" MOGUI_RUNTIME_ROOT="$T/runtime" \
     --contract "$T/contract-production.md" --spec production-check-only \
     --runtime claude --model claude-haiku-4-5-20251001 \
     --tier-policy "$T/ops/model-tier-policy.json" \
-    --worktree "path:$T/unused" --no-card check-only --check-only 2>&1)
+    --worktree "path:$T/unused" --parent epic-1 --check-only 2>&1)
 status=$?
 if [ "$status" -eq 0 ] \
     && printf '%s\n' "$out" | grep -q 'card=not-created(check-only)' \
-    && [ ! -s "$BD_LOG" ]; then
+    && grep -Fxq 'show epic-1 --json' "$BD_LOG" \
+    && ! grep -Eq '^(create|update|unclaim) ' "$BD_LOG"; then
   ok "production --check-only skips tracker-card creation"
 else
   fail "production --check-only case: rc=$status out=$out calls=$(tr '\n' ';' < "$BD_LOG")"
@@ -699,6 +719,10 @@ production_failure_case() {
 #!/usr/bin/env bash
 register=0
 for arg in "$@"; do
+  if [ "$arg" = lock-path ]; then
+    printf '%s\n' "${MOGUI_STATE_DIR:?}/dispatch-ledger.lock"
+    exit 0
+  fi
   [ "$arg" = register ] && register=1
 done
 if [ "$GATE_MODE" = gate-failure ] && [ "$register" = 1 ]; then

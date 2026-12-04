@@ -157,6 +157,10 @@ make_repo unrelated-holder
 printf '%s\n' "$ACTOR_JSON" >"$CFG"
 export MOGUI_INSTANCE_RUNTIME_CONFIG="$CFG"
 BD_HOLDER=unrelated BEADS_ACTOR=master-gen45 GH_STATE=MERGED run_done unrelated-holder 2 "--card mgm-unrelated"
+[ -d "$TEST_WORKTREE" ] || fail "unrelated holder failure removed the worktree before card recovery"
+grep -q '^FAIL card close: worktree is retained for recovery$' "$T/unrelated-holder.out" \
+  || fail "unrelated holder failure did not report that the worktree was retained"
+if grep -q '^orca ' "$TEST_LOG"; then fail "unrelated holder failure ran destructive cleanup before card close"; fi
 [ "$(grep -c 'bd close mgm-unrelated ' "$TEST_LOG")" -eq 1 ] \
   || fail "unrelated holder was retried"
 unset BD_HOLDER MOGUI_INSTANCE_RUNTIME_CONFIG
@@ -198,23 +202,27 @@ make_repo branch-mismatch
 TEST_PR_HEAD_NAME="different-branch"; export TEST_PR_HEAD_NAME
 GH_STATE=MERGED run_done branch-mismatch 1
 [ -d "$TEST_WORKTREE" ] || fail "branch mismatch refusal removed the worktree"
+grep -q '^FAIL worktree branch:' "$T/branch-mismatch.out" || fail "branch mismatch refusal was not reported"
 if grep -q '^orca ' "$TEST_LOG"; then fail "branch mismatch refusal closed or removed anything"; else ok "branch mismatch refuses before cleanup"; fi
 
 make_repo detached
 git -C "$TEST_WORKTREE" checkout --detach --quiet
 GH_STATE=MERGED run_done detached 1
 [ -d "$TEST_WORKTREE" ] || fail "detached refusal removed the worktree"
+grep -q '^FAIL worktree branch: worktree is detached' "$T/detached.out" || fail "detached refusal was not reported"
 if grep -q '^orca ' "$TEST_LOG"; then fail "detached refusal closed or removed anything"; else ok "detached worktree refuses before cleanup"; fi
 
 make_repo open
 GH_STATE=OPEN run_done not-merged 1
 [ -d "$TEST_WORKTREE" ] || fail "not-merged refusal removed the worktree"
+grep -q '^FAIL pr state:' "$T/not-merged.out" || fail "not-merged refusal was not reported"
 if grep -q '^orca ' "$TEST_LOG"; then fail "not-merged refusal ran cleanup"; else ok "not-merged refusal runs no cleanup"; fi
 
 make_repo dirty
 printf 'uncommitted\n' >"$TEST_WORKTREE/dirty.txt"
 GH_STATE=MERGED run_done dirty 1
 [ -d "$TEST_WORKTREE" ] || fail "dirty refusal removed the worktree"
+grep -q '^FAIL worktree status:' "$T/dirty.out" || fail "dirty refusal was not reported"
 if grep -q '^orca ' "$TEST_LOG"; then fail "dirty refusal closed or removed a dirty worktree"; else ok "dirty refusal stops before terminal close"; fi
 
 make_repo ignored
@@ -235,6 +243,7 @@ make_repo missing-merge
 TEST_MERGE_SHA=""; export TEST_MERGE_SHA
 GH_STATE=MERGED run_done missing-merge 2
 [ -d "$TEST_WORKTREE" ] || fail "missing merge sha removed the worktree"
+grep -q '^FAIL merge commit:' "$T/missing-merge.out" || fail "missing merge sha refusal was not reported"
 if grep -q '^orca ' "$TEST_LOG"; then fail "missing merge sha closed or removed anything"; else ok "missing merge sha stops before cleanup"; fi
 
 make_repo extra
@@ -246,6 +255,22 @@ TEST_PR_HEAD="$base_head"; export TEST_PR_HEAD
 GH_STATE=MERGED run_done extra-commit 1
 [ -d "$TEST_WORKTREE" ] || fail "unreachable-commit refusal removed the worktree"
 grep -q '^FAIL worktree history: commits are not reachable' "$T/extra-commit.out" || fail "unreachable commit was not named"
+
+make_repo ledger-error
+TEST_LEDGER="$T/ledger-error"; mkdir -p "$TEST_LEDGER"; export TEST_LEDGER
+GH_STATE=MERGED run_done ledger-error 2
+[ -d "$TEST_WORKTREE" ] || fail "ledger read failure removed the worktree"
+grep -q '^FAIL dispatch ledger: cannot read dispatch ledger:' "$T/ledger-error.out" \
+  || fail "ledger read failure was not reported"
+if grep -q '^orca ' "$TEST_LOG"; then fail "ledger read failure ran cleanup"; fi
+
+make_repo checkout-branch
+git -C "$TEST_CHECKOUT" checkout --quiet -b staging
+GH_STATE=MERGED run_done checkout-branch 1
+[ -d "$TEST_WORKTREE" ] || fail "non-main checkout refusal removed the worktree"
+grep -q '^FAIL branch safety: checkout is on staging; cleanup requires main$' "$T/checkout-branch.out" \
+  || fail "non-main checkout refusal was not reported"
+if grep -q '^orca ' "$TEST_LOG"; then fail "non-main checkout refusal ran cleanup"; fi
 
 if [ -z "${SKIP_FAILABILITY:-}" ]; then
   # Run the dirty-worktree mutant through the complete suite. The forced Orca

@@ -42,7 +42,8 @@ Dispatch and post-merge tracker writes use one dispatcher actor. Set
 `tracker_dispatch_actor_aliases` lists previous dispatcher actors eligible for
 one migration retry when a card is held by one of those actors. The current
 git-user fallback is read with `git config --get user.name`, and every tracker
-write carries the configured dispatcher actor. A worker's per-task
+write carries the configured dispatcher actor, except a migration retry uses
+the eligible legacy holder. A worker's per-task
 `BEADS_ACTOR` remains scoped to worker shells.
 
 The prepared prompt includes `Tracker card: <id>` (or `none`) after the

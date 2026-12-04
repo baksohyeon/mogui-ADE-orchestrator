@@ -117,6 +117,10 @@ else:
     framing = "text"
     json_kind = "none"
 
+if label.startswith("recall-"):
+    framing = "text"
+    json_kind = "none"
+
 stderr_lines = stderr_text.splitlines()
 if probe_key:
     stderr_lines = [line.replace(probe_key, "<key>") for line in stderr_lines]
@@ -211,6 +215,15 @@ PY
 
 compare_shape fixture-fake_bd.py show "$T/real-show.shape" "" "$T/fake-show.out" "$T/fake-show.err" \
   env FAKE_BD_STATE="$FAKE_STATE" python3 scripts/fixtures/fake_bd.py show "$CARD" --json
+UNKNOWN_CARD="mgm-bd-fakes-match-real-missing-${BASHPID:-$$}"
+missing_status=0
+env FAKE_BD_STATE="$FAKE_STATE" python3 scripts/fixtures/fake_bd.py show "$UNKNOWN_CARD" --json \
+  >"$T/fake-missing-show.out" 2>"$T/fake-missing-show.err" || missing_status=$?
+if [ "$missing_status" -eq 1 ] && [ ! -s "$T/fake-missing-show.out" ]; then
+  ok "fixture-fake_bd.py rejects an unknown card instead of fabricating one"
+else
+  fail "fixture-fake_bd.py accepted an unknown card (rc $missing_status)"
+fi
 compare_shape fixture-fake_bd.py recall-present "$T/real-recall-present.shape" "$PRESENT_KEY" "$T/fake-recall-present.out" "$T/fake-recall-present.err" \
   env FAKE_BD_STATE="$FAKE_STATE" python3 scripts/fixtures/fake_bd.py recall "$PRESENT_KEY"
 compare_shape fixture-fake_bd.py recall-absent "$T/real-recall-absent.shape" "$ABSENT_KEY" "$T/fake-recall-absent.out" "$T/fake-recall-absent.err" \
@@ -233,7 +246,7 @@ assert_refusal() {
   local actual
   actual="$(cat "$stderr_path")"
   if [ "$CAPTURE_RC" -eq 1 ] && [ "$actual" = "$expected" ] && [ ! -s "$stdout_path" ]; then
-    ok "$fake $command_name refusal matches real bd text"
+    ok "$fake $command_name refusal matches the expected refusal text"
   else
     fail "$fake $command_name refusal differs (expected $expected, rc 1, got rc $CAPTURE_RC: $actual)"
   fi
@@ -284,7 +297,8 @@ for candidate in $stub_candidates; do
     scripts/test-dispatch-card.sh|scripts/test-pr-done.sh) ;;
     scripts/fixtures/fake_bd.py) ;;
     scripts/test-bd-fakes-match-real.sh) ;;
-    *) printf '  note: discovered behavioral bd stub %s is outside the read-shape surface\n' "$candidate" ;;
+    scripts/test-compact-rehydration-hook.sh|scripts/test-harness-selfcheck-grading.sh|scripts/test-hook-verdict.sh) ;;
+    *) fail "unlisted bd stub $candidate is not checked against real bd output shapes" ;;
   esac
 done
 

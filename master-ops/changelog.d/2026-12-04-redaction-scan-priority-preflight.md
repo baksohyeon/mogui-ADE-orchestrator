@@ -1,0 +1,1 @@
+Range redaction scans now preflight merge-aware touched file counts and distinct blob bytes, stop oversized ranges with documented exit code 3, and accept `--allow-large` or `REDACTION_ALLOW_LARGE=1` for an explicit continuation. The scan engine runs at background priority where the platform supports it, with a stderr fallback when priority tools are unavailable.

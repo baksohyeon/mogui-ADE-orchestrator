@@ -35,6 +35,7 @@ def _scan_with_python_override(repo: Path, python_override: Path) -> subprocess.
     env = {**os.environ, "REDACTION_PYTHON": str(python_override)}
     env.pop("REDACTION_EXTRA_PATTERNS", None)
     env.pop("REDACTION_REQUIRE_EXTRA", None)
+    env.pop("REDACTION_DISABLE_PRIORITY", None)
     env["HOME"] = str(repo.parent / "test-home")
     return subprocess.run(
         ["bash", str(repo / "scripts" / "redaction-scan.sh")],
@@ -202,8 +203,8 @@ def test_redaction_python_override_runs_per_commit_normalizer(tmp_path: Path) ->
     assert result.returncode != 0, output
     assert "commit:" in output, output
     assert "aws_access_key" in output, output
-    # The resolved interpreter runs its Python 3 check, the two per-commit
-    # message normalizers, the deleted -diff preflight, and the final findings
-    # merge.
+    # The resolved interpreter runs its Python 3 check, the range-size
+    # preflight, the two per-commit message normalizers, the deleted -diff
+    # preflight, and the final findings merge.
     # Measured on this fixture with gitleaks 8.30.1.
-    assert len(log.read_text(encoding="utf-8").splitlines()) == 5
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 6

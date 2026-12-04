@@ -60,6 +60,11 @@ covered only generic patterns and is not a clean pass; see
 [Organization-specific rules](tooling/redaction-scan.md#organization-specific-rules-redaction_extra_patterns)
 for where the rules file comes from.
 
+Exit 3 comes only from `./scripts/redaction-scan.sh --range A..B` when the range
+exceeds `REDACTION_MAX_RANGE_BYTES`; the full-tree gate above does not run that
+preflight. If a range scan exits 3, a person reviews the range and reruns with
+`--allow-large` when the larger scan is intentional.
+
 ## 4) Finalize release metadata
 
 This repository cuts through a release pull request (`release: cut v0.5.265`

@@ -43,8 +43,7 @@ case "$invalid_out" in *"settings config could not be read ($TMP/invalid-setting
 missing_out=$(env -u BEADS_DIR MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_RUNTIME_HINT="$TEST_HINT" MOGUI_INSTANCE_RUNTIME_CONFIG="$CONFIG" MOGUI_SETTINGS_FILE="$TMP/missing-settings.json" MOGUI_HOOKS_DIR="$FIXTURE_HOOKS" WORKSPACE_ROOT="$TMP" PATH="$FIXTURE_PATH" bash "$T" 2>/dev/null)
 case "$missing_out" in *"NOT WIRED:"*) echo "  ok:   missing settings list shipped hooks as NOT WIRED";; *) echo "  FAIL: missing settings lost hook inventory: '$missing_out'"; F=1;; esac
 case "$missing_out" in *"settings wiring could not be parsed"*) echo "  FAIL: missing settings reported as parse failure: '$missing_out'"; F=1;; esac
-# Falsey values supplied where arrays or objects are required must remain
-# undecided rather than being coerced into an empty, apparently valid shape.
+# Malformed settings are reported as a warning while the hook inventory is retained.
 for malformed_name in null-hooks false-hooks false-nested-hooks nonstring-command; do
   case "$malformed_name" in
     null-hooks) malformed_json='{"hooks":null}' ;;
@@ -71,6 +70,20 @@ FALSE_PYTHON="/usr/bin/false"
 false_python_out=$(env -u BEADS_DIR MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_RUNTIME_HINT="$TEST_HINT" MOGUI_SETTINGS_FILE="$BASE_SETTINGS" MOGUI_INSTANCE_RUNTIME_CONFIG="$CONFIG" MOGUI_HOOKS_DIR="$FIXTURE_HOOKS" WORKSPACE_ROOT="$TMP" MOGUI_PYTHON="$FALSE_PYTHON" PATH="$FIXTURE_PATH" bash "$T" 2>/dev/null)
 case "$false_python_out" in *"undecided: MOGUI_PYTHON ($FALSE_PYTHON) failed to execute; hook-wiring check skipped"*) echo "  ok:   failing interpreter keeps the undecided hook-wiring result";; *) echo "  FAIL: failing interpreter result changed: '$false_python_out'"; F=1;; esac
 case "$false_python_out" in *"NOT WIRED:"*) echo "  FAIL: failing interpreter produced a partial hook inventory: '$false_python_out'"; F=1;; esac
+# An interpreter exit 2 without the parser prefix remains undecided without
+# producing a partial hook inventory.
+EXIT_TWO_PYTHON="$TMP/exit-two-python"
+printf '#!/bin/sh\nexit 2\n' > "$EXIT_TWO_PYTHON"
+chmod +x "$EXIT_TWO_PYTHON"
+exit_two_python_out=$(env -u BEADS_DIR MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_RUNTIME_HINT="$TEST_HINT" MOGUI_SETTINGS_FILE="$BASE_SETTINGS" MOGUI_INSTANCE_RUNTIME_CONFIG="$CONFIG" MOGUI_HOOKS_DIR="$FIXTURE_HOOKS" WORKSPACE_ROOT="$TMP" MOGUI_PYTHON="$EXIT_TWO_PYTHON" PATH="$FIXTURE_PATH" bash "$T" 2>/dev/null)
+case "$exit_two_python_out" in
+  *"undecided: MOGUI_PYTHON ($EXIT_TWO_PYTHON) failed to execute; hook-wiring check skipped"*)
+    case "$exit_two_python_out" in
+      *"NOT WIRED:"*) echo "  FAIL: exit 2 interpreter produced a partial hook inventory: '$exit_two_python_out'"; F=1;;
+      *) echo "  ok:   exit 2 without parser prefix stays undecided";;
+    esac;;
+  *) echo "  FAIL: exit 2 interpreter result changed: '$exit_two_python_out'"; F=1;;
+esac
 # Failability: a copy of the hook that reads no settings must call the wired hook NOT WIRED.
 python3 - "$T" "$TMP/mutant.sh" <<'PY'
 from pathlib import Path

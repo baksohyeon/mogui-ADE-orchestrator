@@ -131,7 +131,7 @@ except Exception as exc:
     raise SystemExit(2)' "$SETTINGS" 2>&1) || wired_status=$?
 if [ "$wired_status" -ne 0 ]; then
   VERDICT="warn"
-  if [ "$wired_status" -eq 2 ]; then
+  if [ "$wired_status" -eq 2 ] && [[ "$wired_blob" == *"settings wiring parse failed:"* ]]; then
     echo "[protections] settings config could not be read ($SETTINGS): ${wired_blob:-unknown parser error}"
   else
     echo "[protections] undecided: MOGUI_PYTHON ($PY) failed to execute; hook-wiring check skipped"
@@ -170,8 +170,16 @@ for name, reason in entries.items():
         print(f"{name}\t{reason}")' "$INSTANCE_CONFIG" 2>&1) || intentional_status=$?
   if [ "$intentional_status" -ne 0 ]; then
     VERDICT="warn"
-    echo "[protections] instance config could not be read ($INSTANCE_CONFIG): ${intentional_blob:-unknown parser error}"
-    intentional_blob=""
+    if [ "$intentional_status" -eq 2 ] && [[ "$intentional_blob" == *"instance config parse failed:"* ]]; then
+      echo "[protections] instance config could not be read ($INSTANCE_CONFIG): ${intentional_blob:-unknown parser error}"
+      intentional_blob=""
+    elif [ "$intentional_status" -eq 3 ]; then
+      echo "[protections] instance config could not be read ($INSTANCE_CONFIG): ${intentional_blob:-unknown parser error}"
+      intentional_blob=""
+    else
+      echo "[protections] undecided: MOGUI_PYTHON ($PY) failed to execute; hook-wiring check skipped"
+      exit 0
+    fi
   fi
 intentional_reason() {
     local hook_name="$1" entry_name reason

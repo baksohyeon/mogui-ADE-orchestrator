@@ -100,6 +100,7 @@ def _scan(
     env = {**os.environ}
     env.pop("REDACTION_EXTRA_PATTERNS", None)
     env.pop("REDACTION_REQUIRE_EXTRA", None)
+    env.pop("REDACTION_ALLOW_LARGE", None)
     env["HOME"] = str(repo.parent / "test-home")
     if env_extra:
         env.update(env_extra)
@@ -120,6 +121,20 @@ def _range_repo(tmp_path: Path) -> tuple[Path, str]:
     _git(repo, "add", "payload.bin")
     _git(repo, "commit", "-q", "-m", "add binary payload")
     return repo, base
+
+
+def _merge_range_repo(tmp_path: Path) -> tuple[Path, str]:
+    repo = _repo_with_commits(tmp_path, ["seed"])
+    main_branch = _git(repo, "branch", "--show-current").stdout.strip()
+    _git(repo, "switch", "-c", "feature")
+    _git(repo, "commit", "--allow-empty", "-q", "-m", "feature change")
+    _git(repo, "switch", main_branch)
+    (repo / "big.bin").write_bytes(b"x" * 4096)
+    _git(repo, "add", "big.bin")
+    _git(repo, "commit", "-q", "-m", "add big blob")
+    _git(repo, "switch", "feature")
+    _git(repo, "merge", "--no-ff", "-q", main_branch, "-m", "merge main")
+    return repo, main_branch
 
 
 def test_oversized_range_stops_before_starting_the_engine(tmp_path: Path) -> None:
@@ -185,6 +200,28 @@ def test_allow_large_runs_with_background_priority_wrapper(
     assert expected_invocation in priority, priority
 
 
+def test_environment_allow_large_continues_the_range_scan(tmp_path: Path) -> None:
+    repo, base = _range_repo(tmp_path)
+    bin_dir, engine_log = _fake_engine_bin(tmp_path)
+
+    result = _scan(
+        repo,
+        "--range",
+        f"{base}..HEAD",
+        env_extra={
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_ENGINE_LOG": str(engine_log),
+            "REDACTION_ALLOW_LARGE": "1",
+            "REDACTION_MAX_RANGE_BYTES": "8",
+        },
+    )
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 0, output
+    assert "bytes=32" in result.stdout, output
+    assert "git" in engine_log.read_text(encoding="utf-8"), output
+
+
 def test_small_range_keeps_zero_file_scan_clean(tmp_path: Path) -> None:
     repo = _repo_with_commits(tmp_path, ["seed"])
     head = _head(repo)
@@ -207,6 +244,88 @@ def test_small_range_keeps_zero_file_scan_clean(tmp_path: Path) -> None:
     assert "files=0" in result.stdout, output
     assert "binary-files=0" in result.stdout, output
     assert "bytes=0" in result.stdout, output
+
+
+def test_range_without_right_endpoint_scans_to_head(tmp_path: Path) -> None:
+    repo, base = _range_repo(tmp_path)
+    bin_dir, engine_log = _fake_engine_bin(tmp_path)
+
+    result = _scan(
+        repo,
+        "--range",
+        f"{base}..",
+        env_extra={
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_ENGINE_LOG": str(engine_log),
+        },
+    )
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 0, output
+    assert "range preflight" in result.stdout, output
+    assert "git" in engine_log.read_text(encoding="utf-8"), output
+
+
+def test_merge_first_parent_blob_is_counted_by_preflight(tmp_path: Path) -> None:
+    repo, main_branch = _merge_range_repo(tmp_path)
+    bin_dir, engine_log = _fake_engine_bin(tmp_path)
+
+    result = _scan(
+        repo,
+        "--range",
+        f"{main_branch}..feature",
+        env_extra={
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_ENGINE_LOG": str(engine_log),
+            "REDACTION_MAX_RANGE_BYTES": "1000",
+        },
+    )
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 3, output
+    assert "bytes=4096" in output, output
+    assert "big.bin" in output, output
+    assert not engine_log.exists(), output
+
+
+def test_oversized_range_names_five_largest_blob_paths(tmp_path: Path) -> None:
+    repo = _repo_with_commits(tmp_path, ["seed"])
+    base = _head(repo)
+    sizes = (("one.bin", 50), ("two.bin", 40), ("three.bin", 30), ("four.bin", 20), ("five.bin", 10), ("six.bin", 5))
+    for name, size in sizes:
+        (repo / name).write_bytes(bytes([size]) * size)
+    _git(repo, "add", *(name for name, _ in sizes))
+    _git(repo, "commit", "-q", "-m", "add range blobs")
+    bin_dir, engine_log = _fake_engine_bin(tmp_path)
+
+    result = _scan(
+        repo,
+        "--range",
+        f"{base}..HEAD",
+        env_extra={
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_ENGINE_LOG": str(engine_log),
+            "REDACTION_MAX_RANGE_BYTES": "1",
+        },
+    )
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 3, output
+    assert "largest blobs:" in output, output
+    for name, _ in sizes[:5]:
+        assert name in output, output
+    assert "six.bin" not in output, output
+    assert not engine_log.exists(), output
+
+
+def test_allow_large_without_range_is_exit_two(tmp_path: Path) -> None:
+    repo = _repo_with_commits(tmp_path, ["seed"])
+
+    result = _scan(repo, "--allow-large")
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 2, output
+    assert "require --range" in output, output
 
 
 def test_darwin_priority_falls_back_when_taskpolicy_is_unavailable(tmp_path: Path) -> None:

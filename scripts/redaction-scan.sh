@@ -14,6 +14,8 @@
 #   scripts/redaction-scan.sh --repo-root PATH         # scan PATH's repository instead of this one
 #   REDACTION_REPO_ROOT=PATH scripts/redaction-scan.sh # same, when a flag cannot be passed
 #   REDACTION_MAX_RANGE_BYTES=BYTES                  # override the 1 GiB range preflight limit
+#   REDACTION_ALLOW_LARGE=1                          # continue an oversized --range scan
+#   REDACTION_DISABLE_PRIORITY=1                     # keep the engine at normal priority
 #   An empty REDACTION_REPO_ROOT is treated as unset (today's behaviour); an empty
 #   or missing --repo-root operand is a usage error (exit 2).
 #   scripts/redaction-scan.sh --help
@@ -59,13 +61,13 @@ LEGACY_ALLOWLIST="${REDACTION_ALLOWLIST:-${SCRIPT_DIR}/redaction-allowlist.txt}"
 MODE="tracked"
 RANGE=""
 RANGE_BASE=""
-RANGE_RIGHT_COMMIT=""
+RANGE_DIFF_MERGES="--diff-merges=first-parent"
 COMMIT_RANGE=""
 VERBOSE=0
 REQUIRE_EXTRA="${REDACTION_REQUIRE_EXTRA:-0}"
 DEFAULT_MAX_RANGE_BYTES=1073741824
 MAX_RANGE_BYTES="${REDACTION_MAX_RANGE_BYTES:-${DEFAULT_MAX_RANGE_BYTES}}"
-ALLOW_LARGE=0
+ALLOW_LARGE="${REDACTION_ALLOW_LARGE:-0}"
 TARGET_ROOT_INPUT="${REDACTION_REPO_ROOT:-}"
 COMMIT_MESSAGES_SCANNED="not-scanned"
 EXTRA_RULE_COUNT=0
@@ -110,7 +112,7 @@ resolve_workspace_root() {
 }
 
 usage() {
-  sed -n '2,44p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,46p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 while [[ $# -gt 0 ]]; do
@@ -152,6 +154,11 @@ while [[ $# -gt 0 ]]; do
     *) echo "redaction-scan: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+
+if [[ "${ALLOW_LARGE}" == "1" && "${MODE}" != "range" ]]; then
+  echo "redaction-scan: --allow-large and REDACTION_ALLOW_LARGE=1 require --range" >&2
+  exit 2
+fi
 
 # The target to scan: this script's own repository unless told otherwise. The
 # gitleaks config (config/gitleaks.toml) stays anchored to REPO_ROOT, since that
@@ -274,20 +281,20 @@ if [[ "${MODE}" == "range" ]]; then
     RANGE_RIGHT="${RANGE#*...}"
     if [[ -z "${RANGE_LEFT}" || -z "${RANGE_RIGHT}" ]] \
       || ! RANGE_BASE="$(git merge-base "${RANGE_LEFT}" "${RANGE_RIGHT}" 2>/dev/null)" \
-      || [[ -z "${RANGE_BASE}" ]] \
-      || ! RANGE_RIGHT_COMMIT="$(git rev-parse --verify "${RANGE_RIGHT}^{commit}" 2>/dev/null)" \
-      || [[ -z "${RANGE_RIGHT_COMMIT}" ]]; then
+      || [[ -z "${RANGE_BASE}" ]]; then
       echo "redaction-scan: FAIL — could not resolve the merge base for range ${RANGE}" >&2
       exit 2
     fi
   else
     RANGE_LEFT="${RANGE%%..*}"
     RANGE_RIGHT="${RANGE#*..}"
-    if [[ -z "${RANGE_LEFT}" || -z "${RANGE_RIGHT}" ]] \
-      || ! RANGE_BASE="$(git rev-parse --verify "${RANGE_LEFT}^{commit}" 2>/dev/null)" \
-      || [[ -z "${RANGE_BASE}" ]] \
-      || ! RANGE_RIGHT_COMMIT="$(git rev-parse --verify "${RANGE_RIGHT}^{commit}" 2>/dev/null)" \
-      || [[ -z "${RANGE_RIGHT_COMMIT}" ]]; then
+    if [[ -z "${RANGE_LEFT}" ]]; then
+      echo "redaction-scan: FAIL — could not resolve the base revision for range ${RANGE}" >&2
+      exit 2
+    fi
+    [[ -n "${RANGE_RIGHT}" ]] || RANGE_RIGHT="HEAD"
+    if ! RANGE_BASE="$(git rev-parse --verify "${RANGE_LEFT}^{commit}" 2>/dev/null)" \
+      || [[ -z "${RANGE_BASE}" ]]; then
       echo "redaction-scan: FAIL — could not resolve the base revision for range ${RANGE}" >&2
       exit 2
     fi
@@ -298,19 +305,22 @@ if [[ "${MODE}" == "range" ]]; then
     exit 2
   fi
 
-  RANGE_STATS="$("${PYTHON}" -I - "${RANGE}" "${MAX_RANGE_BYTES}" <<'PY'
+  RANGE_STATS="$("${PYTHON}" -I - "${RANGE}" "${RANGE_DIFF_MERGES}" "${MAX_RANGE_BYTES}" <<'PY'
 import subprocess
 import sys
 
-range_spec, limit = sys.argv[1:]
+range_spec, diff_merges, limit = sys.argv[1:]
+ENUMERATION_ERROR = "could not enumerate range"
+GITLINK_MODE = "160000"
+ZERO_OID = "0" * 40
 raw_log = subprocess.run(
-    ["git", "log", "--raw", "--no-renames", "--abbrev=40", "-z", "--format=", range_spec],
+    ["git", "log", "--raw", "--no-renames", "--no-abbrev", "-z", "--format=", diff_merges, range_spec],
     capture_output=True,
     check=False,
 )
 if raw_log.returncode != 0:
     detail = raw_log.stderr.decode("utf-8", errors="replace").strip()
-    print(f"could not enumerate range{(': ' + detail) if detail else ''}", file=sys.stderr)
+    print(f"{ENUMERATION_ERROR}{(': ' + detail) if detail else ''}", file=sys.stderr)
     raise SystemExit(1)
 
 raw_parts = raw_log.stdout.split(b"\0")
@@ -321,6 +331,7 @@ if len(raw_parts) % 2:
     raise SystemExit(1)
 regular_paths = set()
 blob_oids = set()
+blob_paths = {}
 for index in range(0, len(raw_parts), 2):
     try:
         fields = raw_parts[index].strip().decode("utf-8").split()
@@ -330,21 +341,23 @@ for index in range(0, len(raw_parts), 2):
     except (UnicodeDecodeError, IndexError, ValueError):
         print("could not parse range raw diff output", file=sys.stderr)
         raise SystemExit(1)
-    if new_mode != "160000" and new_mode != "000000" and new_oid != "0" * 40:
+    if new_mode != GITLINK_MODE and new_mode != "000000" and new_oid != ZERO_OID:
         regular_paths.add(path)
         blob_oids.add(new_oid)
-    elif old_mode != "160000" and old_mode != "000000" and old_oid != "0" * 40:
+        blob_paths.setdefault(new_oid, set()).add(path)
+    elif old_mode != GITLINK_MODE and old_mode != "000000" and old_oid != ZERO_OID:
         regular_paths.add(path)
         blob_oids.add(old_oid)
+        blob_paths.setdefault(old_oid, set()).add(path)
 
 numstat = subprocess.run(
-    ["git", "log", "--numstat", "--no-renames", "--abbrev=40", "-z", "--format=", range_spec],
+    ["git", "log", "--numstat", "--no-renames", "--no-abbrev", "-z", "--format=", diff_merges, range_spec],
     capture_output=True,
     check=False,
 )
 if numstat.returncode != 0:
     detail = numstat.stderr.decode("utf-8", errors="replace").strip()
-    print(f"could not enumerate range{(': ' + detail) if detail else ''}", file=sys.stderr)
+    print(f"{ENUMERATION_ERROR}{(': ' + detail) if detail else ''}", file=sys.stderr)
     raise SystemExit(1)
 
 binary_paths = set()
@@ -391,15 +404,30 @@ total_bytes = sum(blob_sizes.values())
 
 is_large = int(total_bytes > int(limit))
 print(file_count, binary_count, total_bytes, is_large)
+for size, oid in sorted(
+    ((blob_sizes[oid], oid) for oid in blob_oids), reverse=True
+)[:5]:
+    print(f"{size}\t{', '.join(sorted(blob_paths[oid]))}")
 PY
 )" || {
     echo "redaction-scan: FAIL — could not preflight range ${RANGE}" >&2
     exit 2
   }
-  read -r RANGE_FILE_COUNT RANGE_BINARY_COUNT RANGE_BYTES RANGE_IS_LARGE <<< "${RANGE_STATS}"
+  RANGE_SUMMARY="${RANGE_STATS%%$'\n'*}"
+  RANGE_LARGEST="${RANGE_STATS#*$'\n'}"
+  read -r RANGE_FILE_COUNT RANGE_BINARY_COUNT RANGE_BYTES RANGE_IS_LARGE <<< "${RANGE_SUMMARY}"
   echo "redaction-scan: range preflight: files=${RANGE_FILE_COUNT}, binary-files=${RANGE_BINARY_COUNT}, bytes=${RANGE_BYTES}, limit=${MAX_RANGE_BYTES}"
+  if [[ "${RANGE_IS_LARGE}" != "0" && "${RANGE_IS_LARGE}" != "1" ]]; then
+    echo "redaction-scan: FAIL — range preflight returned an invalid size result: ${RANGE_IS_LARGE}" >&2
+    exit 2
+  fi
   if [[ "${RANGE_IS_LARGE}" == "1" && "${ALLOW_LARGE}" -ne 1 ]]; then
-    echo "redaction-scan: FAIL — range preflight blocked ${RANGE_FILE_COUNT} file(s), ${RANGE_BINARY_COUNT} binary file(s), ${RANGE_BYTES} bytes; pass --allow-large to continue (exit 3)" >&2
+    echo "redaction-scan: FAIL — range preflight blocked ${RANGE_FILE_COUNT} file(s), ${RANGE_BINARY_COUNT} binary file(s), ${RANGE_BYTES} bytes (limit ${MAX_RANGE_BYTES} from REDACTION_MAX_RANGE_BYTES); review the range, then pass --allow-large or set REDACTION_ALLOW_LARGE=1 to continue (exit 3)" >&2
+    echo "redaction-scan: largest blobs:" >&2
+    while IFS=$'\t' read -r largest_size largest_paths; do
+      [[ -z "${largest_size}" ]] && continue
+      echo "  ${largest_size} bytes: ${largest_paths}" >&2
+    done <<< "${RANGE_LARGEST}"
     exit 3
   fi
 fi
@@ -412,6 +440,10 @@ CONFIG="${BASE_CONFIG}"
 # Python probes below use the same platform behavior as the shell calls.
 ENGINE_WRAPPER="${WORK_DIR}/redaction-engine"
 ENGINE_SHELL="${BASH:-bash}"
+NICE_PRIORITY_ARGS="-n 19"
+IONICE_PRIORITY_ARGS="-c3"
+export REDACTION_NICE_PRIORITY_ARGS="${NICE_PRIORITY_ARGS}"
+export REDACTION_IONICE_PRIORITY_ARGS="${IONICE_PRIORITY_ARGS}"
 PRIORITY_MODE="normal"
 PLATFORM="$(uname -s)"
 if [[ "${REDACTION_DISABLE_PRIORITY:-0}" == "1" ]]; then
@@ -424,9 +456,9 @@ elif [[ "${PLATFORM}" == "Darwin" ]]; then
   fi
 elif [[ "${PLATFORM}" == "Linux" ]]; then
   if command -v nice >/dev/null 2>&1 && command -v ionice >/dev/null 2>&1 \
-    && nice -n 19 ionice -c3 true >/dev/null 2>&1; then
+    && nice ${NICE_PRIORITY_ARGS} ionice ${IONICE_PRIORITY_ARGS} true >/dev/null 2>&1; then
     PRIORITY_MODE="nice-ionice"
-  elif command -v nice >/dev/null 2>&1 && nice -n 19 true >/dev/null 2>&1; then
+  elif command -v nice >/dev/null 2>&1 && nice ${NICE_PRIORITY_ARGS} true >/dev/null 2>&1; then
     PRIORITY_MODE="nice"
   else
     echo "redaction-scan: nice cannot lower priority; running the scan engine at normal priority" >&2
@@ -441,8 +473,8 @@ set -euo pipefail
 
 case "${REDACTION_PRIORITY_MODE:-normal}" in
   taskpolicy) exec taskpolicy -b "$@" ;;
-  nice-ionice) exec nice -n 19 ionice -c3 "$@" ;;
-  nice) exec nice -n 19 "$@" ;;
+  nice-ionice) exec nice ${REDACTION_NICE_PRIORITY_ARGS} ionice ${REDACTION_IONICE_PRIORITY_ARGS} "$@" ;;
+  nice) exec nice ${REDACTION_NICE_PRIORITY_ARGS} "$@" ;;
   normal) exec "$@" ;;
   *)
     echo "redaction-scan: unknown priority mode; running the scan engine at normal priority" >&2
@@ -450,14 +482,8 @@ case "${REDACTION_PRIORITY_MODE:-normal}" in
     ;;
 esac
 WRAPPER
-chmod +x "${ENGINE_WRAPPER}"
-
 run_engine() {
-  "${ENGINE_WRAPPER}" "$@"
-}
-
-engine_exit_code() {
-  exit 2
+  "${ENGINE_SHELL}" "${ENGINE_WRAPPER}" "$@"
 }
 
 # Translate the organization rules file into a gitleaks config that extends the
@@ -556,9 +582,6 @@ if [[ "${CONFIG}" != "${BASE_CONFIG}" ]]; then
     # the translator applied and probes each rule alone through gitleaks, so
     # the rules file format lives in one shape and an id indented with a tab cannot
     # slip the net. Ids only, never patterns.
-    if [[ "${engine_rc}" -eq 1 ]]; then
-      engine_exit_code "${engine_rc}"
-    fi
     bad_ids=$("${PYTHON}" -I - "${REDACTION_EXTRA_PATTERNS}" "${WORK_DIR}" "${REDACTION_PROFILE}" "${ENGINE_WRAPPER}" "${ENGINE_SHELL}" <<'PY'
 import subprocess
 import sys
@@ -672,7 +695,7 @@ scan_path() {
       >/dev/null 2>&1 || engine_rc=$?
     if [[ "${engine_rc}" -ne 0 ]]; then
       echo "redaction-scan: FAIL — gitleaks failed on ${path} (engine error, not a finding)" >&2
-      engine_exit_code "${engine_rc}"
+      exit 2
     fi
     if grep -q '"RuleID"' "${REPORTS}/${report_index}.json"; then
       annotate_report "${REPORTS}/${report_index}.json" "file_content" "${path}"
@@ -692,7 +715,7 @@ scan_path() {
     # --exit-code 0 makes findings exit 0, so nonzero here is the engine
     # failing, and a failed engine must not read as a clean file.
     echo "redaction-scan: FAIL — gitleaks failed on ${path} (engine error, not a finding)" >&2
-    engine_exit_code "${engine_rc}"
+    exit 2
   fi
   if grep -q '"RuleID"' "${REPORTS}/${report_index}.json"; then
     annotate_report "${REPORTS}/${report_index}.json" "file_content"
@@ -726,7 +749,7 @@ scan_commit_messages() {
           >/dev/null 2>&1 || engine_rc=$?
     if [[ "${engine_rc}" -ne 0 ]]; then
       echo "redaction-scan: FAIL — gitleaks failed on commit ${sha:0:12} message (engine error, not a finding)" >&2
-      engine_exit_code "${engine_rc}"
+      exit 2
     fi
     if [[ -s "${REPORTS}/${report_index}.json" ]]; then
       annotate_report "${REPORTS}/${report_index}.json" "commit_message" "commit:${sha:0:12}"
@@ -758,7 +781,7 @@ RANGE_GIT_REPORT="${WORK_DIR}/range-git.json"
 if [[ "${MODE}" == "range" ]]; then
   engine_rc=0
   run_engine gitleaks git \
-    --log-opts="${RANGE} --diff-merges=first-parent --text --no-textconv" \
+    --log-opts="${RANGE} ${RANGE_DIFF_MERGES} --text --no-textconv" \
     --config "${CONFIG}" \
     --no-banner \
     --exit-code 0 \
@@ -768,7 +791,7 @@ if [[ "${MODE}" == "range" ]]; then
     >/dev/null 2>&1 || engine_rc=$?
   if [[ "${engine_rc}" -ne 0 ]]; then
     echo "redaction-scan: FAIL — gitleaks git could not scan range ${RANGE} (engine error, not a finding)" >&2
-    engine_exit_code "${engine_rc}"
+    exit 2
   fi
   if [[ ! -f "${RANGE_GIT_REPORT}" ]]; then
     echo "redaction-scan: FAIL — gitleaks git returned no report for range ${RANGE}" >&2
@@ -884,7 +907,7 @@ if [[ "${MODE}" == "tracked" && -f "${GITLEAKSIGNORE}" ]] \
       >/dev/null 2>&1 || engine_rc=$?
     if [[ "${engine_rc}" -ne 0 ]]; then
       echo "redaction-scan: FAIL — gitleaks failed on ${path} during the fingerprint-staleness check (engine error, not a finding)" >&2
-      engine_exit_code "${engine_rc}"
+      exit 2
     fi
     if grep -q '"RuleID"' "${UNFILTERED_REPORTS}/${ufi_index}.json"; then
       annotate_report "${UNFILTERED_REPORTS}/${ufi_index}.json" "file_content"
@@ -919,7 +942,7 @@ if [[ "${MODE}" == "tracked" && -f "${GITLEAKSIGNORE}" ]] \
             >/dev/null 2>&1 ) || engine_rc=$?
       if [[ "${engine_rc}" -ne 0 ]]; then
         echo "redaction-scan: FAIL — gitleaks failed on commit ${sha:0:12} message during the fingerprint-staleness check (engine error, not a finding)" >&2
-        engine_exit_code "${engine_rc}"
+        exit 2
       fi
       if grep -q '"RuleID"' "${UNFILTERED_REPORTS}/commit-${ufm_index}.json"; then
         annotate_report "${UNFILTERED_REPORTS}/commit-${ufm_index}.json" "commit_message" "commit:${sha:0:12}"

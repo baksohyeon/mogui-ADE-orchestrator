@@ -17,6 +17,9 @@ scripts/redaction-scan.sh --range "$remote_sha..$local_sha"
 # Continue after the range-size preflight reports an oversized range
 scripts/redaction-scan.sh --range "$remote_sha..$local_sha" --allow-large
 
+# The same continuation for fixed-argument hooks and CI jobs
+REDACTION_ALLOW_LARGE=1 scripts/redaction-scan.sh --range "$remote_sha..$local_sha"
+
 # Commit messages for any range, in any mode
 scripts/redaction-scan.sh --commit-messages "$remote_sha..$local_sha"
 ```
@@ -60,11 +63,11 @@ The range must resolve before either gitleaks scan starts. A missing commit or a
 
 ### Range size preflight and engine priority
 
-Every `--range` run reports the number of touched regular files, the number classified as binary by Git's numstat output, and the total size of distinct blobs added by the range's commits. The default limit is `1073741824` bytes (1 GiB), chosen below the reported 3,366 MB range that saturated the host. A range above the limit exits 3 before gitleaks starts and names the counts together with `--allow-large`; passing that flag bypasses the size check and continues the scan.
+Every `--range` run reports the number of touched regular files, the number classified as binary by Git's numstat output, and the total size of distinct blobs added by the range's commits. The preflight follows the same `--diff-merges=first-parent` history view as the engine. The default limit is `1073741824` bytes (1 GiB), chosen below the reported 3,366 MB range that saturated the host. A range above the limit exits 3 before gitleaks starts, prints the five largest blob paths, and names `--allow-large` together with `REDACTION_ALLOW_LARGE=1`; either continuation bypasses the size check and continues the scan.
 
 The limit is controlled by `REDACTION_MAX_RANGE_BYTES`, which accepts a non-negative integer. For example, `REDACTION_MAX_RANGE_BYTES=536870912` sets a 512 MiB limit. The preflight reads every commit's raw changes, counts each blob once, and uses the blob size from Git's object database. Gitlink entries use mode `160000` and are skipped; a gitlink-to-file change counts the regular-file blob that the scan reads. Binary files contribute their stored size even though Git reports their line counts as `-`.
 
-Exit 3 blocks the push or CI step. A person reviews the range and chooses `--allow-large` when the larger scan is intentional; the flag bypasses only the size check and keeps the priority wrapper active.
+Exit 3 blocks the push or CI step. A person reviews the range and chooses `--allow-large` or `REDACTION_ALLOW_LARGE=1` when the larger scan is intentional; the continuation bypasses only the size check and keeps the priority wrapper active.
 
 The gitleaks engine runs at background priority for the scan process. macOS uses `taskpolicy -b`; Linux uses `nice -n 19` and `ionice -c3` when available. If the platform wrapper is unavailable, the scanner reports the fallback on stderr and runs normally. Set `REDACTION_DISABLE_PRIORITY=1` when a caller explicitly needs normal priority; the scanner reports that choice on stderr. Only gitleaks subprocesses are wrapped.
 
@@ -116,7 +119,7 @@ push, make that gap fail instead:
 bash scripts/redaction-scan.sh --require-extra    # or REDACTION_REQUIRE_EXTRA=1
 ```
 
-Exit codes: `0` clean, `1` findings, `2` cannot decide — `gitleaks` missing, required organization rules missing, retired allowlist entries present, or a usage error. Exit `3` blocks an oversized range before the engine starts; a person can review it and pass `--allow-large` to continue.
+Exit codes: `0` clean, `1` findings, `2` cannot decide — `gitleaks` missing, required organization rules missing, retired allowlist entries present, or a usage error. Exit `3` comes from an oversized `--range` before the engine starts; a person can review it and pass `--allow-large` or set `REDACTION_ALLOW_LARGE=1` to continue.
 
 ## What this scan does not cover
 

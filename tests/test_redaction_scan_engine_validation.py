@@ -67,6 +67,19 @@ def test_lookbehind_rule_fails_closed_and_names_the_rule(tmp_path: Path) -> None
     assert "(?<!" not in result.stderr
 
 
+@requires_gitleaks
+def test_broken_toml_rule_fails_closed_and_names_the_rule(tmp_path: Path) -> None:
+    repo = _repo_with_commits(tmp_path, ["one commit"])
+    extra = tmp_path / "extra.txt"
+    extra.write_text("tq_rule|broken TOML marker|a'''b\n", encoding="utf-8")
+
+    result = _scan_with_extra(repo, extra)
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "crashes the engine" in result.stderr
+    assert "tq_rule" in result.stderr
+
+
 def test_engine_failure_during_scan_is_exit_2_not_silence(tmp_path: Path) -> None:
     """--exit-code 0 makes findings exit 0, so nonzero from gitleaks is the
     engine failing, and a failed engine must not read as a clean file."""

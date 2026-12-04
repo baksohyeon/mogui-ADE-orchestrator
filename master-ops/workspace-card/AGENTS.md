@@ -10,9 +10,9 @@ Commands on this card run from the workspace root and the shell stays there. Rea
 
 All relative paths on this card resolve from the workspace root.
 
-If `{{OPS_REPO}}/workspace-card/LOCAL.md` exists, read it after this card. Before reading, run this probe from the workspace root; it exits 0 in both cases and reports which case it found:
+If the instance-owned `LOCAL.md` exists, read it after this card. Before reading, run this probe from the workspace root; it exits 0 in both cases and reports which case it found:
 
-`if test -f "{{OPS_REPO}}/workspace-card/LOCAL.md"; then printf '%s\n' 'LOCAL.md: present'; cat "{{OPS_REPO}}/workspace-card/LOCAL.md"; else printf '%s\n' 'LOCAL.md: absent'; fi`
+`local_path='{{OPS_REPO}}/workspace-card/LOCAL.md'; if test -f "$local_path"; then printf '%s\n' 'LOCAL.md: present'; cat "$local_path" || printf '%s\n' 'LOCAL.md: unreadable'; else printf '%s\n' 'LOCAL.md: absent'; fi`
 
 The file holds this installation's own additions (for example duties the owner gives this master, or a reply language), and nothing in it overrides any rule on this card. When it is absent, nothing changes.
 

@@ -49,7 +49,7 @@ ok() { echo "  ok:   $*"; }
 fail() { echo "  FAIL: $*"; F=1; }
 
 WORK_DIR="$(mktemp -d)"
-trap 'rm -rf "${WORK_DIR}"' EXIT
+trap 'rm -rf "${WORK_DIR:?}"' EXIT
 
 # Isolate git from the operator's own global config (signing, default
 # branch, aliases) so the fixture behaves the same on every machine.
@@ -473,7 +473,7 @@ else
   fail "sequencer dir was not caught from another cwd: rc=${rc_p}"
   echo "       output: ${out_p}"
 fi
-rm -rf "${clone_p}/.git/sequencer"
+rm -rf "${clone_p:?}/.git/sequencer"
 
 # --- Case (q): the gate command is itself a pipeline -----------------------
 # Neither case (b) nor the failability mutant below ever runs a pipeline as
@@ -514,6 +514,81 @@ if [ "${rc_l}" -eq 2 ] && [ "${head_l}" = "${start_l}" ] && [ "${remote_l}" = "$
 else
   fail "whitespace-only --gate was accepted: rc=${rc_l} head=${head_l} remote=${remote_l} want=${start_l}"
   echo "       output: ${out_l}"
+fi
+
+# --- Cases (r), (s), and (t): no-op gate spellings exit 2 ------------------
+for no_op_case in r s t; do
+  clone_no_op="$(new_fixture "${no_op_case}")"
+  bare_no_op="${WORK_DIR}/${no_op_case}-origin.git"
+  start_no_op="$(git -C "${clone_no_op}" rev-parse HEAD)"
+  git -C "${clone_no_op}" checkout --quiet -b work
+  sha_no_op="$(make_commit "${clone_no_op}" "change-${no_op_case}.txt" one "commit ${no_op_case}")"
+  git -C "${clone_no_op}" checkout --quiet main
+  case "${no_op_case}" in
+    r) no_op_gate="true" ;;
+    s) no_op_gate=":" ;;
+    t) no_op_gate="# no-op" ;;
+  esac
+  out_no_op=$(cd "${clone_no_op}" && "${LAND}" --repo "${clone_no_op}" --gate "${no_op_gate}" "${sha_no_op}" 2>&1)
+  rc_no_op=$?
+  head_no_op="$(git -C "${clone_no_op}" rev-parse HEAD)"
+  remote_no_op="$(remote_sha "${bare_no_op}")"
+  if [ "${rc_no_op}" -eq 2 ] && [ "${head_no_op}" = "${start_no_op}" ] && [ "${remote_no_op}" = "${start_no_op}" ]; then
+    ok "a no-op gate (${no_op_gate}) is rejected: exits 2, nothing pushed"
+  else
+    fail "no-op gate (${no_op_gate}) was accepted: rc=${rc_no_op} head=${head_no_op} remote=${remote_no_op} want=${start_no_op}"
+    echo "       output: ${out_no_op}"
+  fi
+done
+
+# --- Case (u): post-push fetch failure preserves local main ----------------
+clone_u="$(new_fixture u)"
+bare_u="${WORK_DIR}/u-origin.git"
+start_u="$(git -C "${clone_u}" rev-parse HEAD)"
+git -C "${clone_u}" checkout --quiet -b work
+sha_u="$(make_commit "${clone_u}" change-u.txt one "commit u")"
+git -C "${clone_u}" checkout --quiet main
+git_real="$(command -v git)"
+mkdir -p "${WORK_DIR}/u-bin"
+cat >"${WORK_DIR}/u-bin/git" <<EOF
+#!/usr/bin/env bash
+set -u
+real_git="${git_real}"
+count_file="${WORK_DIR}/u-fetch-count"
+args_file="${WORK_DIR}/u-push-args"
+is_fetch=0
+is_push=0
+for arg in "\$@"; do
+  [ "\$arg" = fetch ] && is_fetch=1
+  [ "\$arg" = push ] && is_push=1
+done
+if [ "\$is_push" -eq 1 ]; then
+  printf '%s\\n' "\$@" >"\$args_file"
+fi
+if [ "\$is_fetch" -eq 1 ]; then
+  count=0
+  [ -f "\$count_file" ] && count="\$(cat "\$count_file")"
+  count=\$((count + 1))
+  printf '%s\\n' "\$count" >"\$count_file"
+  if [ "\$count" -ge 2 ]; then
+    echo 'forced post-push fetch failure' >&2
+    exit 1
+  fi
+fi
+exec "\$real_git" "\$@"
+EOF
+chmod +x "${WORK_DIR}/u-bin/git"
+out_u=$(cd "${clone_u}" && PATH="${WORK_DIR}/u-bin:${PATH}" "${LAND}" --repo "${clone_u}" --gate "${WORK_DIR}/gate-pass.sh" "${sha_u}" 2>&1)
+rc_u=$?
+head_u="$(git -C "${clone_u}" rev-parse HEAD)"
+remote_u="$(remote_sha "${bare_u}")"
+if [ "${rc_u}" -eq 1 ] && [ "${head_u}" != "${start_u}" ] && [ "${head_u}" = "${remote_u}" ] \
+  && printf '%s' "${out_u}" | rg -q 'local main remains at' \
+  && rg -q 'refs/heads/main' "${WORK_DIR}/u-push-args"; then
+  ok "post-push fetch failure preserves local main and uses an explicit main refspec"
+else
+  fail "post-push fetch failure did not preserve local main: rc=${rc_u} head=${head_u} remote=${remote_u} want_start=${start_u}"
+  echo "       output: ${out_u}"
 fi
 
 # --- Case (e): usage error (no arguments) exits 2 --------------------------

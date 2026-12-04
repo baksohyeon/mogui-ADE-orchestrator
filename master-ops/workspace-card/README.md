@@ -23,13 +23,13 @@ Onboarding step 05 deploys the filled card. Reverify check 7 compares the two an
 
 ## Card path base
 
-All relative paths on the card resolve from the **workspace root**, because that is where the card is read. This includes the `{{OPS_REPO}}/workspace-card/LOCAL.md` path even though the source copy lives inside that directory. A link written relative to this storage directory would break the moment the file is deployed. This is the one place in the repository where the working-directory rule in [contract conventions](../docs/runbooks/contract-conventions.md) points somewhere other than the file's own home, and it is deliberate.
+All relative paths on the card resolve from the **workspace root**, because that is where the card is read. This includes the `<ops-repo>/workspace-card/LOCAL.md` path even though the source copy lives inside that directory. A link written relative to this storage directory would break the moment the file is deployed. This is the one place in the repository where the working-directory rule in [contract conventions](../docs/runbooks/contract-conventions.md) points somewhere other than the file's own home, and it is deliberate.
 
 When editing, verify each link by resolving it from the workspace root (with the card's installation values already filled), not from this directory.
 
 ## Local extension
 
-An installation that needs sections of its own in the card (duties the owner gives this master, a reply language and tone) writes them to `{{OPS_REPO}}/workspace-card/LOCAL.md` from the workspace root, not into this pair. The card tells the master to read that file after the card when it exists; its additions never override a rule on the card. Without the file, the card reads exactly as before. Facts that already have a home stay there: the seat path and workspace id belong to role state (see [What is not here](#what-is-not-here)), and `LOCAL.md` points at them like the card does.
+An installation that needs sections of its own in the card (duties the owner gives this master, a reply language and tone) writes them to `<ops-repo>/workspace-card/LOCAL.md` from the workspace root, not into this pair. The card tells the master to read that file after the card when it exists; its additions never override a rule on the card. Without the file, the card reads exactly as before. Facts that already have a home stay there: the seat path and workspace id belong to role state (see [What is not here](#what-is-not-here)), and `LOCAL.md` points at them like the card does.
 
 The pointer reaches the master only through the deployed card. After an upgrade rewrites this pair, redeploy both files to the workspace root (Upgrade step 8 does this with the owner's confirmation); until then the root copy has no pointer and `LOCAL.md` is not read.
 
@@ -39,11 +39,11 @@ The file is instance-owned: `template-apply` refuses it by name, so a template u
 
 | Addition | Home | Use it for |
 | --- | --- | --- |
-| Card | `{{OPS_REPO}}/workspace-card/CLAUDE.md` and `{{OPS_REPO}}/workspace-card/AGENTS.md` | Rules every master and dispatched worker receives. |
-| `LOCAL.md` | `{{OPS_REPO}}/workspace-card/LOCAL.md` | Installation-specific additions that do not override the card. |
-| Role state | `{{OPS_REPO}}/docs/runbooks/role-state.md` | Current seat path, workspace ID, and role facts. |
-| `MASTER-OPERATIONS.md` | `{{OPS_REPO}}/docs/MASTER-OPERATIONS.md` | Durable operating procedures and architecture. |
-| Memory | `{{OPS_REPO}}/memory/` | Cross-session facts and decisions curated into tracker and host copies. |
+| Card | `<ops-repo>/workspace-card/CLAUDE.md` and `<ops-repo>/workspace-card/AGENTS.md` | Rules every master and dispatched worker receives. |
+| `LOCAL.md` | `<ops-repo>/workspace-card/LOCAL.md` | Installation-specific additions that do not override the card. |
+| Role state | `<ops-repo>/docs/runbooks/role-state.md` | Current seat path, workspace ID, and role facts. |
+| `MASTER-OPERATIONS.md` | `<ops-repo>/docs/MASTER-OPERATIONS.md` | Durable operating procedures and architecture. |
+| Memory | `<ops-repo>/memory/` | Cross-session facts and decisions curated into tracker and host copies. |
 
 ## What is not here
 

@@ -31,7 +31,7 @@ object there. Keys may include or omit the `.sh` suffix, and values explain the 
 }
 ```
 
-The banner reports each entry as `unwired by choice: <hook>: <reason>` without
+The banner prints one `unwired by choice:` label followed by a `<hook>: <reason>` pair for each entry without
 changing the verdict, while an unwired hook absent from the map remains `NOT WIRED`
 and keeps the warning. This exception map affects the boot banner; the full
 `harness-selfcheck.sh` hook inventory continues to report every unwired shell hook

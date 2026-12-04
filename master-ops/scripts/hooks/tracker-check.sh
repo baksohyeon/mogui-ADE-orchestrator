@@ -93,7 +93,7 @@ SEAT_ROOT="$WORKSPACE_ROOT_PATH"
 SETTINGS="${MOGUI_SETTINGS_FILE:-$SEAT_ROOT/.claude/settings.json}"
 # Intentional omissions are install facts. Keep them in the instance config,
 # which is separate from the host's settings file.
-INSTANCE_CONFIG="${MOGUI_INSTANCE_RUNTIME_CONFIG:-$(cd "$(dirname "$0")/../.." && pwd)/config/instance-runtime.json}"
+INSTANCE_CONFIG="${MOGUI_INSTANCE_RUNTIME_CONFIG:-${INSTANCE_RUNTIME_CONFIG:-$(cd "$(dirname "$0")/../.." && pwd)/config/instance-runtime.json}}"
 wired_status=0
 wired_blob=$("$PY" -c '
 import json,sys
@@ -135,23 +135,42 @@ if [ "$wired_status" -ne 0 ]; then
     echo "[protections] undecided: settings wiring could not be parsed; hook-wiring check skipped"
   fi
 else
-  if ! intentional_blob=$("$PY" -c '
+  intentional_status=0
+  intentional_blob=$("$PY" -c '
 import json,sys
-try: d=json.load(open(sys.argv[1]))
-except Exception: sys.exit(0)
-entries=d.get("intentionally_unwired_hooks")
-if isinstance(entries, dict):
-    for name, reason in entries.items():
-        if not isinstance(name, str) or not isinstance(reason, str):
-            continue
-        name = name.strip()
-        reason = " ".join(reason.split())
-        if "/" not in name and reason:
-            if not name.endswith(".sh"):
-                name += ".sh"
-            print(f"{name}\t{reason}")' "$INSTANCE_CONFIG" 2>/dev/null); then
+try:
+    with open(sys.argv[1], encoding="utf-8") as stream:
+        data=json.load(stream)
+except FileNotFoundError:
+    raise SystemExit(0)
+except Exception as exc:
+    print(f"instance config parse failed: {exc}", file=sys.stderr)
+    raise SystemExit(2)
+if not isinstance(data, dict):
+    print("instance config must be an object", file=sys.stderr)
+    raise SystemExit(3)
+entries=data.get("intentionally_unwired_hooks")
+if entries is None:
+    raise SystemExit(0)
+if not isinstance(entries, dict):
+    print("intentionally_unwired_hooks must be an object", file=sys.stderr)
+    raise SystemExit(3)
+for name, reason in entries.items():
+    if not isinstance(name, str) or not isinstance(reason, str):
+        continue
+    name = name.strip()
+    reason = " ".join(reason.split())
+    if "/" not in name and reason:
+        if not name.endswith(".sh"):
+            name += ".sh"
+        print(f"{name}\t{reason}")' "$INSTANCE_CONFIG" 2>&1) || intentional_status=$?
+  if [ "$intentional_status" -ne 0 ]; then
     VERDICT="warn"
-    echo "[protections] undecided: MOGUI_PYTHON ($PY) failed to execute; hook-wiring check skipped"
+    if [ "$intentional_status" -eq 126 ] || [ "$intentional_status" -eq 127 ]; then
+      echo "[protections] undecided: MOGUI_PYTHON ($PY) failed to execute; hook-wiring check skipped"
+    else
+      echo "[protections] undecided: instance config could not be read ($INSTANCE_CONFIG): ${intentional_blob:-unknown error}"
+    fi
     exit 0
   fi
   intentional_reason() {

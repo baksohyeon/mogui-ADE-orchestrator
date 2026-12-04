@@ -26,7 +26,7 @@
 #      commits, amends, checks out something else, or leaves an
 #      uncommitted edit on a tracked file fails this step)
 #   5. origin/main (pre-push) is an ancestor of `picked`
-#   6. git push origin "${picked}:main" (never --force)
+#   6. git push origin "${picked}:refs/heads/main" (never --force)
 #   7. fetch again and confirm origin/main now has `picked` as an ancestor
 #
 # Exit codes:
@@ -101,6 +101,11 @@ done
 # returns 0, so the gate would never run but still read as having passed.
 gate_trimmed="$(printf '%s' "${gate}" | tr -d '[:space:]')"
 [ -n "${gate_trimmed}" ] || usage
+case "${gate_trimmed}" in
+  true|:) usage ;;
+esac
+gate_without_comments="$(printf '%s\n' "${gate}" | sed '/^[[:space:]]*$/d; /^[[:space:]]*#/d')"
+[ -n "${gate_without_comments}" ] || usage
 
 root="$(git -C "${repo}" rev-parse --show-toplevel 2>/dev/null)" || error "${repo} is not a git repository"
 
@@ -252,14 +257,15 @@ if ! git -C "${root}" merge-base --is-ancestor "${remote_sha}" "${picked}"; then
 fi
 
 # --- Step 6: push the sha the gate actually ran on (never --force) ---------
-if ! git -C "${root}" push "${REMOTE}" "${picked}:${BRANCH}"; then
-  reset_and_fail "git push ${REMOTE} ${picked}:${BRANCH} failed"
+destination_ref="refs/heads/${BRANCH}"
+if ! git -C "${root}" push "${REMOTE}" "${picked}:${destination_ref}"; then
+  reset_and_fail "git push ${REMOTE} ${picked}:${destination_ref} failed"
 fi
 
 # --- Step 7: confirm the remote now has picked as an ancestor --------------
 pushed_sha="${picked}"
 if ! git -C "${root}" fetch --quiet "${REMOTE}"; then
-  reset_and_fail "post-push git fetch ${REMOTE} failed; the push to ${pushed_sha} may already have landed"
+  fail "post-push git fetch ${REMOTE} failed; the push to ${pushed_sha} may already have landed; local ${BRANCH} remains at ${pushed_sha}"
 fi
 confirmed_sha="$(git -C "${root}" rev-parse "${REMOTE}/${BRANCH}")"
 if ! git -C "${root}" merge-base --is-ancestor "${pushed_sha}" "${confirmed_sha}"; then

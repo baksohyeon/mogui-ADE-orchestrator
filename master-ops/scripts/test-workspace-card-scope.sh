@@ -11,14 +11,17 @@ CLAUDE_CARD="workspace-card/CLAUDE.md"
 AGENTS_CARD="workspace-card/AGENTS.md"
 README="workspace-card/README.md"
 OPS_REPO_ROOT="{{OPS_REPO}}"
+README_OPS_REPO_ROOT="<ops-repo>"
 LOCAL_RELATIVE_PATH="workspace-card/LOCAL.md"
 CARD_HOME="${OPS_REPO_ROOT}/workspace-card"
 LOCAL_PATH="${OPS_REPO_ROOT}/${LOCAL_RELATIVE_PATH}"
+README_CARD_HOME="${README_OPS_REPO_ROOT}/workspace-card"
+README_LOCAL_PATH="${README_OPS_REPO_ROOT}/${LOCAL_RELATIVE_PATH}"
 PROBE_ROOT="fixture-ops"
 
 SCOPE_SENTENCE="This card applies to the owner-appointed master of this workspace and to the workers that master dispatches."
-LOCAL_PROBE="if test -f \"${LOCAL_PATH}\"; then printf '%s\\n' 'LOCAL.md: present'; cat \"${LOCAL_PATH}\"; else printf '%s\\n' 'LOCAL.md: absent'; fi"
-LOCAL_PROBE_RUNTIME="if test -f \"${PROBE_ROOT}/${LOCAL_RELATIVE_PATH}\"; then printf '%s\\n' 'LOCAL.md: present'; cat \"${PROBE_ROOT}/${LOCAL_RELATIVE_PATH}\"; else printf '%s\\n' 'LOCAL.md: absent'; fi"
+LOCAL_PROBE="local_path='${LOCAL_PATH}'; if test -f \"\$local_path\"; then printf '%s\\n' 'LOCAL.md: present'; cat \"\$local_path\" || printf '%s\\n' 'LOCAL.md: unreadable'; else printf '%s\\n' 'LOCAL.md: absent'; fi"
+LOCAL_PROBE_RUNTIME="${LOCAL_PROBE//${LOCAL_PATH}/${PROBE_ROOT}/${LOCAL_RELATIVE_PATH}}"
 PATH_BASE_SENTENCE="All relative paths on this card resolve from the workspace root."
 
 pass=0
@@ -74,11 +77,11 @@ else
 fi
 
 if grep -qF '| Addition | Home | Use it for |' "$README" &&
-   grep -qF "| Card | \`${CARD_HOME}/CLAUDE.md\` and \`${CARD_HOME}/AGENTS.md\` |" "$README" &&
-   grep -qF "| \`LOCAL.md\` | \`${LOCAL_PATH}\` |" "$README" &&
-   grep -qF "| Role state | \`${OPS_REPO_ROOT}/docs/runbooks/role-state.md\` |" "$README" &&
-   grep -qF "| \`MASTER-OPERATIONS.md\` | \`${OPS_REPO_ROOT}/docs/MASTER-OPERATIONS.md\` |" "$README" &&
-   grep -qF "| Memory | \`${OPS_REPO_ROOT}/memory/\` |" "$README"; then
+   grep -qF "| Card | \`${README_CARD_HOME}/CLAUDE.md\` and \`${README_CARD_HOME}/AGENTS.md\` |" "$README" &&
+   grep -qF "| \`LOCAL.md\` | \`${README_LOCAL_PATH}\` |" "$README" &&
+   grep -qF "| Role state | \`${README_OPS_REPO_ROOT}/docs/runbooks/role-state.md\` |" "$README" &&
+   grep -qF "| \`MASTER-OPERATIONS.md\` | \`${README_OPS_REPO_ROOT}/docs/MASTER-OPERATIONS.md\` |" "$README" &&
+   grep -qF "| Memory | \`${README_OPS_REPO_ROOT}/memory/\` |" "$README"; then
   echo "ok   - README has a placement table for each workspace layer"
   pass=$((pass + 1))
 else
@@ -86,15 +89,26 @@ else
   fail=$((fail + 1))
 fi
 
-if awk -F'|' -v base="$OPS_REPO_ROOT" '
+if awk -F'|' -v base="$README_OPS_REPO_ROOT" '
 /^[|] Addition [|] Home [|] Use it for [|]$/ { table=1; next }
 table && /^[|] ---/ { next }
 table && /^[|]/ {
   home=$3
   gsub(/^[[:space:]]+|[[:space:]]+$/, "", home)
   rows++
-  expected = "^`" base "/[^`]+`( and `" base "/[^`]+`)?$"
-  if (home !~ expected) {
+  count = split(home, parts, " and ")
+  valid = (count >= 1 && count <= 2)
+  for (i = 1; i <= count; i++) {
+    if (substr(parts[i], 1, 1) != "`" || substr(parts[i], length(parts[i]), 1) != "`") {
+      valid = 0
+      continue
+    }
+    path = substr(parts[i], 2, length(parts[i]) - 2)
+    if (index(path, base "/") != 1 || length(path) <= length(base) + 1) {
+      valid = 0
+    }
+  }
+  if (!valid) {
     bad=1
   }
   next
@@ -116,7 +130,7 @@ for card in "$CLAUDE_CARD" "$AGENTS_CARD"; do
   fi
 done
 if [ "$path_base_ok" = true ] &&
-   grep -qF "writes them to \`${LOCAL_PATH}\`" "$README" &&
+   grep -qF "writes them to \`${README_LOCAL_PATH}\`" "$README" &&
    ! grep -qF 'writes them to `workspace-card/LOCAL.md`' "$README"; then
   echo "ok   - card and README use one workspace-root path base"
   pass=$((pass + 1))

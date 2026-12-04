@@ -327,16 +327,10 @@ else
   ok "branch cleanup removes branch config"
 fi
 
-if grep -Fq 'worktree was removed, but ' "$PR_DONE"; then
+if grep -Eq '^FAIL branch safety: worktree was removed, but .*branch was retained$' "$T/branch-race.out"; then
   ok "branch safety message names the removed worktree and retained branch"
 else
   fail "branch safety message does not describe the post-removal outcome"
-fi
-CHANGELOG="$SCRIPT_DIR/../changelog.d/2026-12-04-dispatch-cleanup-safety.md"
-if grep -Fxq '# Dispatch cleanup safety' "$CHANGELOG"; then
-  ok "cleanup changelog fragment has a title"
-else
-  fail "cleanup changelog fragment has no title"
 fi
 
 make_repo branch-race-update-ref

@@ -216,7 +216,13 @@ assert_refusal pr-done close \
   "$(printf "$CLOSE_REFUSAL" "$PRE_CARD" "$PRE_HOLDER" "$PRE_ACTOR")" "$T/pre-pr-close.out" "$T/pre-pr-close.err" \
   env BD_HOLDER="$PRE_HOLDER" "$PR_DONE_STUB" close "$PRE_CARD" --reason merge --actor "$PRE_ACTOR"
 
-pre_stub_candidates="$(rg -l --glob '*.sh' --glob '*.py' 'cat >.*bin/bd|BD_STUB=|cat >.*[/]bd' scripts || true)"
+if ! command -v rg >/dev/null 2>&1; then
+  fail "stub scan requires rg"
+  pre_stub_candidates=""
+elif ! pre_stub_candidates="$(rg -l --glob '*.sh' --glob '*.py' 'cat >.*bin/bd|BD_STUB=|cat >.*[/]bd' scripts)"; then
+  fail "stub scan failed"
+  pre_stub_candidates=""
+fi
 for candidate in $pre_stub_candidates; do
   case "$candidate" in
     scripts/test-dispatch-card.sh|scripts/test-pr-done.sh) ;;

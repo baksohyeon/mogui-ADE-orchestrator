@@ -21,6 +21,22 @@ Verifies each hook command referenced in the workspace settings file:
 
 Also detects hook scripts under `scripts/hooks/` that exist but are not wired to any event, since an unwired guard is the failure this whole check exists for.
 
+The SessionStart `tracker-check.sh` banner accepts an install-owned exception map in
+`config/instance-runtime.json`. Add the top-level `intentionally_unwired_hooks`
+object there. Keys may include or omit the `.sh` suffix, and values explain the decision:
+
+```json
+"intentionally_unwired_hooks": {
+  "compact-rehydration-hook.sh": "the seat does not use compact rehydration"
+}
+```
+
+The banner reports each entry as `unwired by choice: <hook>: <reason>` without
+changing the verdict, while an unwired hook absent from the map remains `NOT WIRED`
+and keeps the warning. This exception map affects the boot banner; the full
+`harness-selfcheck.sh` hook inventory continues to report every unwired shell hook
+so that the inventory remains an explicit wiring measurement.
+
 ### Tracker resolution
 Confirms the tracker (`bd where`) resolves from the workspace root to the ops repository, and that `BEADS_DIR` (if set) points to the correct location. Reuses the logic from `scripts/hooks/tracker-check.sh`.
 

@@ -146,9 +146,9 @@ out=$(cd "${clone_b}" && "${LAND}" --repo "${clone_b}" --gate "${WORK_DIR}/gate-
 rc=$?
 head_b="$(git -C "${clone_b}" rev-parse HEAD)"
 remote_b="$(remote_sha "${bare_b}")"
-log_path_b="$(printf '%s\n' "${out}" | grep -o '/[^ ]*land-gate[^ ,;]*' | head -1)"
+log_path_b="$(printf '%s\n' "${out}" | rg -o '/[^ ]*land-gate[^ ,;]*' | head -1)"
 if [ "${rc}" -eq 1 ] && [ "${head_b}" = "${start_b}" ] && [ "${remote_b}" = "${start_b}" ] \
-  && [ -n "${log_path_b}" ] && [ -f "${log_path_b}" ] && grep -q "pass" "${log_path_b}"; then
+  && [ -n "${log_path_b}" ] && [ -f "${log_path_b}" ] && rg -q "pass" "${log_path_b}"; then
   ok "gate's exit code is trusted over its last printed line: nothing pushed, checkout reset, log kept"
 else
   fail "gate's exit code was not trusted: rc=${rc} head=${head_b} remote=${remote_b} want=${start_b} log=${log_path_b}"
@@ -351,7 +351,7 @@ rc_k=$?
 content_k="$(cat "${clone_k}/file.txt" 2>/dev/null)"
 remote_k="$(remote_sha "${bare_k}")"
 if [ "${rc_k}" -eq 2 ] && [ "${content_k}" = "edited-by-gate" ] && [ "${remote_k}" = "${start_k}" ] \
-  && printf '%s' "${out_k}" | grep -q "${start_k}" && printf '%s' "${out_k}" | grep -q "NOT reset"; then
+  && printf '%s' "${out_k}" | rg -q "${start_k}" && printf '%s' "${out_k}" | rg -q "NOT reset"; then
   ok "gate leaves an uncommitted tracked-file edit then fails: exit 2, edit survives, nothing pushed"
 else
   fail "gate's uncommitted edit was not protected: rc=${rc_k} content=[${content_k}] remote=${remote_k} want_remote=${start_k}"
@@ -386,7 +386,7 @@ cherry_in_progress_m=0
 git -C "${clone_m}" rev-parse --quiet --verify CHERRY_PICK_HEAD >/dev/null 2>&1 && cherry_in_progress_m=1
 remote_m="$(remote_sha "${bare_m}")"
 if [ "${rc_m}" -eq 2 ] && [ "${cherry_in_progress_m}" -eq 1 ] && [ "${remote_m}" = "${start_m}" ] \
-  && printf '%s' "${out_m}" | grep -q "NOT reset"; then
+  && printf '%s' "${out_m}" | rg -q "NOT reset"; then
   ok "gate leaves its own cherry-pick conflicted then fails: not silently aborted, exit 2, nothing pushed"
 else
   fail "gate's own conflict was not protected: rc=${rc_m} cherry_in_progress=${cherry_in_progress_m} remote=${remote_m} want_remote=${start_m}"
@@ -423,7 +423,7 @@ cherry_in_progress_n=0
 git -C "${clone_n}" rev-parse --quiet --verify CHERRY_PICK_HEAD >/dev/null 2>&1 && cherry_in_progress_n=1
 remote_n="$(remote_sha "${bare_n}")"
 if [ "${rc_n}" -eq 2 ] && [ "${cherry_in_progress_n}" -eq 1 ] && [ "${remote_n}" = "${start_n}" ] \
-  && printf '%s' "${out_n}" | grep -q "NOT reset"; then
+  && printf '%s' "${out_n}" | rg -q "NOT reset"; then
   ok "gate resolves its own conflict to match HEAD and never continues: still caught, exit 2, nothing pushed"
 else
   fail "gate's unfinished cherry-pick was not caught: rc=${rc_n} cherry_in_progress=${cherry_in_progress_n} remote=${remote_n} want_remote=${start_n}"
@@ -451,7 +451,7 @@ rc_o=$?
 content_o="$(cat "${clone_o}/file.txt" 2>/dev/null)"
 remote_o="$(remote_sha "${bare_o}")"
 if [ "${rc_o}" -eq 2 ] && [ "${content_o}" = "edited-by-gate" ] && [ "${remote_o}" = "${start_o}" ] \
-  && printf '%s' "${out_o}" | grep -q "NOT reset"; then
+  && printf '%s' "${out_o}" | rg -q "NOT reset"; then
   ok "gate leaves a tracked-file edit uncommitted and exits 0: step 4 catches it, exit 2, nothing pushed"
 else
   fail "gate's passing-but-dirty run was not caught: rc=${rc_o} content=[${content_o}] remote=${remote_o} want_remote=${start_o}"
@@ -467,7 +467,7 @@ clone_p="$(new_fixture p)"
 mkdir -p "${clone_p}/.git/sequencer"
 out_p=$("${LAND}" --repo "${clone_p}" --gate "${WORK_DIR}/gate-pass.sh" "$(git -C "${clone_p}" rev-parse HEAD)" 2>&1)
 rc_p=$?
-if [ "${rc_p}" -eq 1 ] && printf '%s' "${out_p}" | grep -q "dirty"; then
+if [ "${rc_p}" -eq 1 ] && printf '%s' "${out_p}" | rg -q "dirty"; then
   ok "a pre-existing sequencer dir is caught from another cwd, before any change"
 else
   fail "sequencer dir was not caught from another cwd: rc=${rc_p}"

@@ -1,0 +1,1 @@
+#303: Existing installations keep their instance-owned `docs/MASTER-OPERATIONS.md` during Upgrade. Use the [runbook index](docs/runbooks/README.md) as the adoption pointer for this workflow; the template keeps eleven charter sections, while an ops copy retains the seat-only section 12.

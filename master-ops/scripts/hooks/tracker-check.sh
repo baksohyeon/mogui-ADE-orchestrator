@@ -72,6 +72,8 @@ fi
 # 2026-09-14: the previous fixed string called two unwired guards "active" on a peer
 # seat while the same boot's self-check listed them as UNWIRED. Wiring is read from the
 # settings file; a shipped hook that no command references prints as NOT WIRED. Warn only.
+# An install may record a deliberate omission in its instance config with the
+# intentionally_unwired_hooks map. Those entries are reported for context without warning.
 SUPPRESSIONS="$STATE_ROOT/guard-suppressions.jsonl"
 supp=0
 if [ -f "$SUPPRESSIONS" ]; then
@@ -89,6 +91,9 @@ HOOKS_DIR="${MOGUI_HOOKS_DIR:-$(cd "$(dirname "$0")" && pwd)}"
 # Seat settings live under the same root that passed the workspace-root gate.
 SEAT_ROOT="$WORKSPACE_ROOT_PATH"
 SETTINGS="${MOGUI_SETTINGS_FILE:-$SEAT_ROOT/.claude/settings.json}"
+# Intentional omissions are install facts. Keep them in the instance config,
+# which is separate from the host's settings file.
+INSTANCE_CONFIG="${MOGUI_INSTANCE_RUNTIME_CONFIG:-$(cd "$(dirname "$0")/../.." && pwd)/config/instance-runtime.json}"
 wired_status=0
 wired_blob=$("$PY" -c '
 import json,sys
@@ -130,12 +135,50 @@ if [ "$wired_status" -ne 0 ]; then
     echo "[protections] undecided: settings wiring could not be parsed; hook-wiring check skipped"
   fi
 else
-  active=""; unwired=""
+  if ! intentional_blob=$("$PY" -c '
+import json,sys
+try: d=json.load(open(sys.argv[1]))
+except Exception: sys.exit(0)
+entries=d.get("intentionally_unwired_hooks")
+if isinstance(entries, dict):
+    for name, reason in entries.items():
+        if not isinstance(name, str) or not isinstance(reason, str):
+            continue
+        name = name.strip()
+        reason = " ".join(reason.split())
+        if "/" not in name and reason:
+            if not name.endswith(".sh"):
+                name += ".sh"
+            print(f"{name}\t{reason}")' "$INSTANCE_CONFIG" 2>/dev/null); then
+    VERDICT="warn"
+    echo "[protections] undecided: MOGUI_PYTHON ($PY) failed to execute; hook-wiring check skipped"
+    exit 0
+  fi
+  intentional_reason() {
+    local hook_name="$1" entry_name reason
+    while IFS=$'\t' read -r entry_name reason; do
+      if [ "$entry_name" = "$hook_name" ]; then
+        printf '%s' "$reason"
+        return 0
+      fi
+    done <<< "$intentional_blob"
+    return 1
+  }
+  active=""; unwired=""; by_choice=""
   for f in "$HOOKS_DIR"/*.sh; do
     n=$(basename "$f"); [ "$n" = "tracker-check.sh" ] && continue
     # A hook counts as wired only when a command names it as a path token: /<name> followed by a quote, a space, or the end.
-    if printf '%s\n' "$wired_blob" | grep -qE "/$(printf '%s' "$n" | sed 's/\./\\./g')([\"' ]|\$)"; then active="$active ${n%.sh}"; else unwired="$unwired ${n%.sh}"; fi
+    if printf '%s\n' "$wired_blob" | grep -qE "/$(printf '%s' "$n" | sed 's/\./\\./g')([\"' ]|\$)"; then
+      active="$active ${n%.sh}"
+    elif reason=$(intentional_reason "$n"); then
+      by_choice="$by_choice ${n%.sh}: $reason"
+    else
+      unwired="$unwired ${n%.sh}"
+    fi
   done
   [ -n "$unwired" ] && VERDICT="warn"
-  echo "[protections] wired:${active:- none} (overrides logged: ${supp:-0}, ops-policy decisions: ${decisions:-0})${unwired:+ | NOT WIRED:$unwired}"
+  details=""
+  [ -n "$by_choice" ] && details="$details | unwired by choice:$by_choice"
+  [ -n "$unwired" ] && details="$details | NOT WIRED:$unwired"
+  echo "[protections] wired:${active:- none} (overrides logged: ${supp:-0}, ops-policy decisions: ${decisions:-0})$details"
 fi

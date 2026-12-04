@@ -21,19 +21,29 @@ Angle-bracket slots are filled by hand at redeploy time; this README carries no 
 
 Onboarding step 05 deploys the filled card. Reverify check 7 compares the two and **reports drift only** — it does not silently redeploy. There is no harness self-check script for this pair in the template; the reverify entry is the check.
 
-## The link base is the deployment location, not this one
+## Card path base
 
-**Decision (deliberate exception to the working-directory clause):** every path inside the card resolves from the **workspace root**, because that is where the card is read — not from `workspace-card/`, where it is stored. A link written relative to this storage directory would break the moment the file is deployed. This is the single place in the repository where a document's links are relative to somewhere other than its own directory, and it contradicts the working-directory clause in [contract conventions](../docs/runbooks/contract-conventions.md) on its face. That contradiction is intentional. Do not "fix" the card's links to resolve from this directory; that would break the deployed copy the master actually reads.
+All relative paths on the card resolve from the **workspace root**, because that is where the card is read. This includes the `{{OPS_REPO}}/workspace-card/LOCAL.md` path even though the source copy lives inside that directory. A link written relative to this storage directory would break the moment the file is deployed. This is the one place in the repository where the working-directory rule in [contract conventions](../docs/runbooks/contract-conventions.md) points somewhere other than the file's own home, and it is deliberate.
 
 When editing, verify each link by resolving it from the workspace root (with the card's installation values already filled), not from this directory.
 
 ## Local extension
 
-An installation that needs sections of its own in the card (duties the owner gives this master, a reply language and tone) writes them to `workspace-card/LOCAL.md` in the ops repository, not into this pair. The card tells the master to read that file after the card when it exists; its additions never override a rule on the card. Without the file, the card reads exactly as before. Facts that already have a home stay there: the seat path and workspace id belong to role state (see [What is not here](#what-is-not-here)), and `LOCAL.md` points at them like the card does.
+An installation that needs sections of its own in the card (duties the owner gives this master, a reply language and tone) writes them to `{{OPS_REPO}}/workspace-card/LOCAL.md` from the workspace root, not into this pair. The card tells the master to read that file after the card when it exists; its additions never override a rule on the card. Without the file, the card reads exactly as before. Facts that already have a home stay there: the seat path and workspace id belong to role state (see [What is not here](#what-is-not-here)), and `LOCAL.md` points at them like the card does.
 
 The pointer reaches the master only through the deployed card. After an upgrade rewrites this pair, redeploy both files to the workspace root (Upgrade step 8 does this with the owner's confirmation); until then the root copy has no pointer and `LOCAL.md` is not read.
 
 The file is instance-owned: `template-apply` refuses it by name, so a template upgrade that rewrites this pair leaves it alone. It lives next to the card, inside the ops repository, so it is versioned and backed up with the rest of the install; the template ships no copy and the manifest does not claim it. It is not deployed to the workspace root: the deployed card points at it in the ops repository, so there is still one copy to edit. The pointer is plain prose: an include would need syntax that some agent hosts reading `AGENTS.md` do not support, and the pair must stay byte-identical. Write no double-curly-brace placeholder token into `LOCAL.md`: `template-apply` never substitutes this file, and the reverify placeholder check scans the whole ops repository and reads any hit as an installation error.
+
+## Where does an addition go?
+
+| Addition | Home | Use it for |
+| --- | --- | --- |
+| Card | `{{OPS_REPO}}/workspace-card/CLAUDE.md` and `{{OPS_REPO}}/workspace-card/AGENTS.md` | Rules every master and dispatched worker receives. |
+| `LOCAL.md` | `{{OPS_REPO}}/workspace-card/LOCAL.md` | Installation-specific additions that do not override the card. |
+| Role state | `{{OPS_REPO}}/docs/runbooks/role-state.md` | Current seat path, workspace ID, and role facts. |
+| `MASTER-OPERATIONS.md` | `{{OPS_REPO}}/docs/MASTER-OPERATIONS.md` | Durable operating procedures and architecture. |
+| Memory | `{{OPS_REPO}}/memory/` | Cross-session facts and decisions curated into tracker and host copies. |
 
 ## What is not here
 

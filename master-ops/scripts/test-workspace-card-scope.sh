@@ -9,8 +9,17 @@ cd "$(dirname "$0")/.."
 
 CLAUDE_CARD="workspace-card/CLAUDE.md"
 AGENTS_CARD="workspace-card/AGENTS.md"
+README="workspace-card/README.md"
+OPS_REPO_ROOT="{{OPS_REPO}}"
+LOCAL_RELATIVE_PATH="workspace-card/LOCAL.md"
+CARD_HOME="${OPS_REPO_ROOT}/workspace-card"
+LOCAL_PATH="${OPS_REPO_ROOT}/${LOCAL_RELATIVE_PATH}"
+PROBE_ROOT="fixture-ops"
 
 SCOPE_SENTENCE="This card applies to the owner-appointed master of this workspace and to the workers that master dispatches."
+LOCAL_PROBE="if test -f \"${LOCAL_PATH}\"; then printf '%s\\n' 'LOCAL.md: present'; cat \"${LOCAL_PATH}\"; else printf '%s\\n' 'LOCAL.md: absent'; fi"
+LOCAL_PROBE_RUNTIME="if test -f \"${PROBE_ROOT}/${LOCAL_RELATIVE_PATH}\"; then printf '%s\\n' 'LOCAL.md: present'; cat \"${PROBE_ROOT}/${LOCAL_RELATIVE_PATH}\"; else printf '%s\\n' 'LOCAL.md: absent'; fi"
+PATH_BASE_SENTENCE="All relative paths on this card resolve from the workspace root."
 
 pass=0
 fail=0
@@ -47,6 +56,105 @@ if diff -q "$CLAUDE_CARD" "$AGENTS_CARD" >/dev/null; then
   pass=$((pass + 1))
 else
   echo "FAIL - $CLAUDE_CARD and $AGENTS_CARD differ"
+  fail=$((fail + 1))
+fi
+
+probe_ok=true
+for card in "$CLAUDE_CARD" "$AGENTS_CARD"; do
+  if ! grep -qF "$LOCAL_PROBE" "$card"; then
+    probe_ok=false
+  fi
+done
+if [ "$probe_ok" = true ]; then
+  echo "ok   - both cards include the zero-exit LOCAL.md case-reporting probe"
+  pass=$((pass + 1))
+else
+  echo "FAIL - both cards do not include the zero-exit LOCAL.md case-reporting probe"
+  fail=$((fail + 1))
+fi
+
+if grep -qF '| Addition | Home | Use it for |' "$README" &&
+   grep -qF "| Card | \`${CARD_HOME}/CLAUDE.md\` and \`${CARD_HOME}/AGENTS.md\` |" "$README" &&
+   grep -qF "| \`LOCAL.md\` | \`${LOCAL_PATH}\` |" "$README" &&
+   grep -qF "| Role state | \`${OPS_REPO_ROOT}/docs/runbooks/role-state.md\` |" "$README" &&
+   grep -qF "| \`MASTER-OPERATIONS.md\` | \`${OPS_REPO_ROOT}/docs/MASTER-OPERATIONS.md\` |" "$README" &&
+   grep -qF "| Memory | \`${OPS_REPO_ROOT}/memory/\` |" "$README"; then
+  echo "ok   - README has a placement table for each workspace layer"
+  pass=$((pass + 1))
+else
+  echo "FAIL - README is missing the workspace-layer placement table"
+  fail=$((fail + 1))
+fi
+
+if awk -F'|' -v base="$OPS_REPO_ROOT" '
+/^[|] Addition [|] Home [|] Use it for [|]$/ { table=1; next }
+table && /^[|] ---/ { next }
+table && /^[|]/ {
+  home=$3
+  gsub(/^[[:space:]]+|[[:space:]]+$/, "", home)
+  rows++
+  expected = "^`" base "/[^`]+`( and `" base "/[^`]+`)?$"
+  if (home !~ expected) {
+    bad=1
+  }
+  next
+}
+table { exit }
+END { exit (rows > 0 && !bad ? 0 : 1) }
+' "$README"; then
+  echo "ok   - every placement-table row uses the workspace-root ops path base"
+  pass=$((pass + 1))
+else
+  echo "FAIL - placement-table rows do not share the workspace-root ops path base"
+  fail=$((fail + 1))
+fi
+
+path_base_ok=true
+for card in "$CLAUDE_CARD" "$AGENTS_CARD"; do
+  if ! grep -qF "$PATH_BASE_SENTENCE" "$card"; then
+    path_base_ok=false
+  fi
+done
+if [ "$path_base_ok" = true ] &&
+   grep -qF "writes them to \`${LOCAL_PATH}\`" "$README" &&
+   ! grep -qF 'writes them to `workspace-card/LOCAL.md`' "$README"; then
+  echo "ok   - card and README use one workspace-root path base"
+  pass=$((pass + 1))
+else
+  echo "FAIL - card and README do not use one workspace-root path base"
+  fail=$((fail + 1))
+fi
+
+probe_root="$(mktemp -d)"
+mkdir -p "$probe_root/$PROBE_ROOT/${LOCAL_RELATIVE_PATH%/*}"
+trap 'rm -rf "$probe_root"' EXIT
+
+run_local_probe() {
+  (cd "$1" && eval "$LOCAL_PROBE_RUNTIME")
+}
+
+absent_output="$(run_local_probe "$probe_root")"
+absent_rc=$?
+if [ "$probe_ok" = true ] &&
+   [ "$absent_rc" -eq 0 ] &&
+   [ "$absent_output" = "LOCAL.md: absent" ]; then
+  echo "ok   - absent LOCAL.md reports absent and exits 0"
+  pass=$((pass + 1))
+else
+  echo "FAIL - absent LOCAL.md does not report absent with exit 0"
+  fail=$((fail + 1))
+fi
+
+printf '%s\n' 'local fixture' > "$probe_root/$PROBE_ROOT/$LOCAL_RELATIVE_PATH"
+present_output="$(run_local_probe "$probe_root")"
+present_rc=$?
+if [ "$probe_ok" = true ] &&
+   [ "$present_rc" -eq 0 ] &&
+   [ "$present_output" = $'LOCAL.md: present\nlocal fixture' ]; then
+  echo "ok   - present LOCAL.md reports present and exits 0"
+  pass=$((pass + 1))
+else
+  echo "FAIL - present LOCAL.md does not report present with exit 0"
   fail=$((fail + 1))
 fi
 

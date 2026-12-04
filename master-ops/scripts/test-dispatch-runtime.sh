@@ -3038,6 +3038,138 @@ EOF
 )
 codex_hooks_vet_wiring_test "$dispatch" || exit 1
 
+# --- Feature: codex rollouts use stable physical-path keys ------------------
+#
+# Each account home may expose the same sessions directory through a symlink.
+# Snapshots must use one physical key, preserve the before/after identity when
+# an alias changes, and keep distinct rollout files ambiguous.
+codex_rollout_symlink_dedupe_test() (
+  set +e
+  set -u
+  local dispatch="$1" work snapshot_fn session_fn new_fn mutant_snapshot_fn
+  local accounts shared glob target before existing_before after_count
+  local old_rollout alias_before first second distinct_before distinct_count
+  local worktree date_dir
+  local ROLLOUT_RUN_OUTPUT ROLLOUT_RUN_STATUS
+
+  snapshot_fn=$(awk '$0=="snapshot_codex_rollouts() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  session_fn=$(awk '$0=="codex_rollout_session_for_worktree() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  new_fn=$(awk '$0=="new_rollout_since() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  [ -n "$snapshot_fn" ] || { echo "FAIL: could not extract snapshot_codex_rollouts" >&2; return 1; }
+  [ -n "$session_fn" ] || { echo "FAIL: could not extract codex_rollout_session_for_worktree" >&2; return 1; }
+  [ -n "$new_fn" ] || { echo "FAIL: could not extract new_rollout_since" >&2; return 1; }
+
+  run_snapshot() {
+    local snapshot_impl="$1" rollout_glob="$2"
+    bash -c '
+      set -u
+      eval "$1"
+      snapshot_codex_rollouts "$2"
+    ' bash "$snapshot_impl" "$rollout_glob"
+  }
+
+  run_new_rollout_since() {
+    local snapshot_impl="$1" before_snapshot="$2" rollout_glob="$3" expected_path="$4"
+    ROLLOUT_RUN_OUTPUT=$(bash -c '
+      set -u
+      eval "$1"
+      eval "$2"
+      eval "$3"
+      new_rollout_since "$4" "$5" "$6"
+      new_status=$?
+      printf "ROLLOUT=%s\nREASON=%s\n" "$CODEX_ROLLOUT" "$CODEX_ROLLOUT_REASON"
+      exit "$new_status"
+    ' bash "$snapshot_impl" "$session_fn" "$new_fn" "$before_snapshot" "$rollout_glob" "$expected_path" 2>&1)
+    ROLLOUT_RUN_STATUS=$?
+  }
+
+  work="${TMPDIR:-/tmp}/mogui-dispatch-codex-rollout-dedupe-test.$$"
+  accounts="$work/accounts"
+  shared="$work/shared-sessions"
+  worktree="$work/worktree"
+  date_dir="$shared/2026/12/04"
+  mkdir -p "$accounts/account-a/home" "$accounts/account-b/home" \
+    "$date_dir" "$worktree"
+  trap 'rm -rf "$work"' EXIT
+
+  glob="$accounts/*/home/sessions/*/*/*/rollout-*.jsonl"
+  old_rollout="$date_dir/rollout-existing.jsonl"
+
+  # If the first alias changes during the launch window, the physical rollout
+  # remains in both snapshots and must not be reported as new.
+  ln -s "$shared" "$accounts/account-a/home/sessions"
+  printf '{"type":"session_meta","payload":{"cwd":"%s","id":"existing"}}\n' "$worktree" > "$old_rollout"
+  alias_before=$(run_snapshot "$snapshot_fn" "$glob")
+  rm "$accounts/account-a/home/sessions"
+  ln -s "$shared" "$accounts/account-b/home/sessions"
+  run_new_rollout_since "$snapshot_fn" "$alias_before" "$glob" "$worktree"
+  if [ "$ROLLOUT_RUN_STATUS" -eq 0 ] || \
+      ! printf '%s\n' "$ROLLOUT_RUN_OUTPUT" | grep -Fq 'REASON=no new rollout with a session cwd matching this worker' || \
+      ! printf '%s\n' "$ROLLOUT_RUN_OUTPUT" | grep -Fq 'ROLLOUT='; then
+    echo "FAIL: an alias change must not report a pre-existing physical rollout as new: $ROLLOUT_RUN_OUTPUT" >&2
+    return 1
+  fi
+  echo 'ok   : an alias change keeps a pre-existing physical rollout out of the new set'
+
+  rm "$accounts/account-b/home/sessions" "$old_rollout"
+  ln -s "$shared" "$accounts/account-a/home/sessions"
+  ln -s "$shared" "$accounts/account-b/home/sessions"
+  target="$date_dir/rollout-worker.jsonl"
+  before=$(run_snapshot "$snapshot_fn" "$glob")
+  printf '{"type":"session_meta","payload":{"cwd":"%s","id":"worker"}}\n' "$worktree" > "$target"
+  after_count=$(run_snapshot "$snapshot_fn" "$glob" | sed '/^$/d' | wc -l | tr -d ' ')
+  run_new_rollout_since "$snapshot_fn" "$before" "$glob" "$worktree"
+  if [ "$ROLLOUT_RUN_STATUS" -ne 0 ] || [ "$after_count" -ne 1 ] || \
+      ! printf '%s\n' "$ROLLOUT_RUN_OUTPUT" | grep -Eq '^ROLLOUT=.+$'; then
+    echo "FAIL: one physical rollout through two account-home symlinks should verify once: $ROLLOUT_RUN_OUTPUT" >&2
+    return 1
+  fi
+  echo 'ok   : one symlinked physical rollout is counted once and verifies the Codex probe'
+
+  # A mutant that restores alias strings makes the same physical rollout look
+  # like two candidates, so the counted-once assertion must fail.
+  mutant_snapshot_fn=$(printf '%s\n' "$snapshot_fn" | awk '
+    $0=="    physical = os.path.realpath(candidate)" {next}
+    $0=="    if physical in seen:" {skip=2; next}
+    skip {skip--; next}
+    $0=="    print(physical)" {$0="    print(candidate)"}
+    {print}
+  ')
+  run_new_rollout_since "$mutant_snapshot_fn" "$before" "$glob" "$worktree"
+  if [ "$ROLLOUT_RUN_STATUS" -eq 0 ] || \
+      ! printf '%s\n' "$ROLLOUT_RUN_OUTPUT" | grep -Fq 'REASON=more than one new rollout matched this worker; cannot scope to this worker'; then
+    echo "FAIL: failability: restoring alias printing should fail the counted-once case: $ROLLOUT_RUN_OUTPUT" >&2
+    return 1
+  fi
+  echo 'ok   : failability: restoring alias printing fails the counted-once case'
+
+  existing_before=$(run_snapshot "$snapshot_fn" "$glob")
+  run_new_rollout_since "$snapshot_fn" "$existing_before" "$glob" "$worktree"
+  if [ "$ROLLOUT_RUN_STATUS" -eq 0 ] || \
+      ! printf '%s\n' "$ROLLOUT_RUN_OUTPUT" | grep -Fq 'REASON=no new rollout with a session cwd matching this worker' || \
+      ! printf '%s\n' "$ROLLOUT_RUN_OUTPUT" | grep -Fq 'ROLLOUT='; then
+    echo "FAIL: a pre-existing rollout must stay out of the new-rollout set: $ROLLOUT_RUN_OUTPUT" >&2
+    return 1
+  fi
+  echo 'ok   : a pre-existing rollout seen through another account symlink is not new'
+
+  rm "$target"
+  distinct_before=$(run_snapshot "$snapshot_fn" "$glob")
+  first="$date_dir/rollout-first.jsonl"
+  second="$date_dir/rollout-second.jsonl"
+  printf '{"type":"session_meta","payload":{"cwd":"%s","id":"first"}}\n' "$worktree" > "$first"
+  printf '{"type":"session_meta","payload":{"cwd":"%s","id":"second"}}\n' "$worktree" > "$second"
+  distinct_count=$(run_snapshot "$snapshot_fn" "$glob" | sed '/^$/d' | wc -l | tr -d ' ')
+  run_new_rollout_since "$snapshot_fn" "$distinct_before" "$glob" "$worktree"
+  if [ "$ROLLOUT_RUN_STATUS" -eq 0 ] || [ "$distinct_count" -ne 2 ] || \
+      ! printf '%s\n' "$ROLLOUT_RUN_OUTPUT" | grep -Fq 'REASON=more than one new rollout matched this worker; cannot scope to this worker'; then
+    echo "FAIL: two distinct rollouts seen through both aliases should produce exactly two snapshot lines: $ROLLOUT_RUN_OUTPUT" >&2
+    return 1
+  fi
+  echo 'ok   : two distinct physical rollouts remain ambiguous with exactly two snapshot lines'
+)
+codex_rollout_symlink_dedupe_test "$dispatch" || exit 1
+
 # --- Feature: missing standing-rules file refuses before the gate call -----
 #
 # A missing install file used to leave DISPATCH_STANDING_RULES unset, so the
@@ -3535,4 +3667,4 @@ RULES
 )
 mail_before_done_always_test "$dispatch" || exit 1
 
-echo "dispatch multi-vendor / vendor-mismatch / model-brief / check-only / state-dir-seam / contract-delivery / cursor-pretrust / claude-pretrust / claude-pretrust-call-site / claude-hook-trust-marker / claude-auto-mode-marker / fresh-claude-prompt-marker / delivery-result / codex-launch / worker-settings / approval-markers / codex-start-screen / codex-start-screen-wiring / codex-hooks-vet / codex-hooks-vet-wiring / standing-rules-missing-file / standing-rules-append / mail-before-done-always regression tests passed"
+echo "dispatch multi-vendor / vendor-mismatch / model-brief / check-only / state-dir-seam / contract-delivery / cursor-pretrust / claude-pretrust / claude-pretrust-call-site / claude-hook-trust-marker / claude-auto-mode-marker / fresh-claude-prompt-marker / delivery-result / codex-launch / worker-settings / approval-markers / codex-start-screen / codex-start-screen-wiring / codex-hooks-vet / codex-hooks-vet-wiring / codex-rollout-symlink-dedupe / standing-rules-missing-file / standing-rules-append / mail-before-done-always regression tests passed"

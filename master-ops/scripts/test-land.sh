@@ -541,6 +541,39 @@ for no_op_case in r s t; do
   fi
 done
 
+# --- Cases (v), (w), (x), and (y): decorated no-op gates exit 2 -----------
+run_no_op_case() {
+  local case_name="$1" no_op_gate="$2"
+  local clone_no_op bare_no_op start_no_op no_op_file sha_no_op
+  local out_no_op rc_no_op head_no_op remote_no_op
+  clone_no_op="$(new_fixture "${case_name}")"
+  bare_no_op="${WORK_DIR}/${case_name}-origin.git"
+  start_no_op="$(git -C "${clone_no_op}" rev-parse HEAD)"
+  git -C "${clone_no_op}" checkout --quiet -b work
+  no_op_file="change-${case_name}.txt"
+  sha_no_op="$(make_commit "${clone_no_op}" "${no_op_file}" one "commit ${case_name}")"
+  git -C "${clone_no_op}" checkout --quiet main
+
+  out_no_op="$(cd "${clone_no_op}" && "${LAND}" --repo "${clone_no_op}" --gate "${no_op_gate}" "${sha_no_op}" 2>&1)"
+  rc_no_op=$?
+  head_no_op="$(git -C "${clone_no_op}" rev-parse HEAD)"
+  remote_no_op="$(remote_sha "${bare_no_op}")"
+  if [ "${rc_no_op}" -eq 2 ] && [ "${head_no_op}" = "${start_no_op}" ] && [ "${remote_no_op}" = "${start_no_op}" ]; then
+    ok "decorated no-op gate (${no_op_gate}) is refused: exits 2, nothing pushed"
+  else
+    fail "decorated no-op gate (${no_op_gate}) was accepted: rc=${rc_no_op} head=${head_no_op} remote=${remote_no_op} want=${start_no_op}"
+    echo "       output: ${out_no_op}"
+  fi
+}
+
+run_no_op_case "v" "true # comment"
+run_no_op_case "w" "true;"
+run_no_op_case "x" ": # x"
+run_no_op_case "y" "exit 0"
+run_no_op_case "z" $'\ntrue'
+run_no_op_case "aa" $'true #\tc'
+run_no_op_case "ab" $'# c\ntrue'
+
 # --- Case (u): post-push fetch failure preserves local main ----------------
 clone_u="$(new_fixture u)"
 bare_u="${WORK_DIR}/u-origin.git"

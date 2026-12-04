@@ -100,12 +100,17 @@ done
 # A gate string of only whitespace is still non-empty, and `eval` of one
 # returns 0, so the gate would never run but still read as having passed.
 gate_trimmed="$(printf '%s' "${gate}" | tr -d '[:space:]')"
-[ -n "${gate_trimmed}" ] || usage
 case "${gate_trimmed}" in
-  true|:) usage ;;
+  "") usage ;;
 esac
-gate_without_comments="$(printf '%s\n' "${gate}" | sed '/^[[:space:]]*$/d; /^[[:space:]]*#/d')"
+gate_without_comments="$(printf '%s\n' "${gate}" | sed -E 's/[[:space:]]*#.*$//; /^[[:space:]]*$/d')"
 [ -n "${gate_without_comments}" ] || usage
+# A shell comment and a trailing semicolon can make a no-op look like a
+# distinct command. Normalize those suffixes before applying the same refusal.
+gate_no_op="$(printf '%s\n' "${gate_without_comments}" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/[[:space:]]*;[[:space:]]*$//; s/^[[:space:]]+//; s/[[:space:]]+$//')"
+case "${gate_no_op}" in
+  true|:|"exit 0") usage ;;
+esac
 
 root="$(git -C "${repo}" rev-parse --show-toplevel 2>/dev/null)" || error "${repo} is not a git repository"
 

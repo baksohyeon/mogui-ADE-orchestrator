@@ -94,6 +94,8 @@ SETTINGS="${MOGUI_SETTINGS_FILE:-$SEAT_ROOT/.claude/settings.json}"
 # Intentional omissions are install facts. Keep them in the instance config,
 # which is separate from the host's settings file.
 INSTANCE_CONFIG="${MOGUI_INSTANCE_RUNTIME_CONFIG:-${INSTANCE_RUNTIME_CONFIG:-$(cd "$(dirname "$0")/../.." && pwd)/config/instance-runtime.json}}"
+# Parse settings strictly enough to explain malformed input, then keep the
+# inventory below running so a broken settings file cannot hide shipped hooks.
 wired_status=0
 wired_blob=$("$PY" -c '
 import json,sys
@@ -126,17 +128,19 @@ try:
     print("\n".join(commands))
 except Exception as exc:
     print(f"settings wiring parse failed: {exc}", file=sys.stderr)
-    raise SystemExit(2)' "$SETTINGS") || wired_status=$?
+    raise SystemExit(2)' "$SETTINGS" 2>&1) || wired_status=$?
 if [ "$wired_status" -ne 0 ]; then
   VERDICT="warn"
-  if [ "$wired_status" -eq 126 ] || [ "$wired_status" -eq 127 ]; then
-    echo "[protections] undecided: MOGUI_PYTHON ($PY) failed to execute; hook-wiring check skipped"
+  if [ "$wired_status" -eq 2 ]; then
+    echo "[protections] settings config could not be read ($SETTINGS): ${wired_blob:-unknown parser error}"
   else
-    echo "[protections] undecided: settings wiring could not be parsed; hook-wiring check skipped"
+    echo "[protections] undecided: MOGUI_PYTHON ($PY) failed to execute; hook-wiring check skipped"
+    exit 0
   fi
-else
-  intentional_status=0
-  intentional_blob=$("$PY" -c '
+  wired_blob=""
+fi
+intentional_status=0
+intentional_blob=$("$PY" -c '
 import json,sys
 try:
     with open(sys.argv[1], encoding="utf-8") as stream:
@@ -166,14 +170,10 @@ for name, reason in entries.items():
         print(f"{name}\t{reason}")' "$INSTANCE_CONFIG" 2>&1) || intentional_status=$?
   if [ "$intentional_status" -ne 0 ]; then
     VERDICT="warn"
-    if [ "$intentional_status" -eq 126 ] || [ "$intentional_status" -eq 127 ]; then
-      echo "[protections] undecided: MOGUI_PYTHON ($PY) failed to execute; hook-wiring check skipped"
-    else
-      echo "[protections] undecided: instance config could not be read ($INSTANCE_CONFIG): ${intentional_blob:-unknown error}"
-    fi
+    echo "[protections] instance config could not be read ($INSTANCE_CONFIG): ${intentional_blob:-unknown parser error}"
     intentional_blob=""
   fi
-  intentional_reason() {
+intentional_reason() {
     local hook_name="$1" entry_name reason
     while IFS=$'\t' read -r entry_name reason; do
       if [ "$entry_name" = "$hook_name" ]; then
@@ -183,8 +183,8 @@ for name, reason in entries.items():
     done <<< "$intentional_blob"
     return 1
   }
-  active=""; unwired=""; by_choice=""
-  for f in "$HOOKS_DIR"/*.sh; do
+active=""; unwired=""; by_choice=""
+for f in "$HOOKS_DIR"/*.sh; do
     n=$(basename "$f"); [ "$n" = "tracker-check.sh" ] && continue
     # A hook counts as wired only when a command names it as a path token: /<name> followed by a quote, a space, or the end.
     if printf '%s\n' "$wired_blob" | grep -qE "/$(printf '%s' "$n" | sed 's/\./\\./g')([\"' ]|\$)"; then
@@ -194,10 +194,9 @@ for name, reason in entries.items():
     else
       unwired="$unwired ${n%.sh}"
     fi
-  done
-  [ -n "$unwired" ] && VERDICT="warn"
-  details=""
-  [ -n "$by_choice" ] && details="$details | unwired by choice:$by_choice"
-  [ -n "$unwired" ] && details="$details | NOT WIRED:$unwired"
-  echo "[protections] wired:${active:- none} (overrides logged: ${supp:-0}, ops-policy decisions: ${decisions:-0})$details"
-fi
+done
+[ -n "$unwired" ] && VERDICT="warn"
+details=""
+[ -n "$by_choice" ] && details="$details | unwired by choice:$by_choice"
+[ -n "$unwired" ] && details="$details | NOT WIRED:$unwired"
+echo "[protections] wired:${active:- none} (overrides logged: ${supp:-0}, ops-policy decisions: ${decisions:-0})$details"

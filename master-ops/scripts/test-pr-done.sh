@@ -278,9 +278,9 @@ grep -q '^FAIL dispatch ledger: cannot read dispatch ledger:' "$T/ledger-invalid
 if grep -q '^orca ' "$TEST_LOG"; then fail "invalid ledger encoding ran cleanup"; fi
 
 make_repo git-env
-export GIT_DIR="$T/missing.git" GIT_WORK_TREE="$T/missing-tree"
+export GIT_DIR="$T/missing.git" GIT_WORK_TREE="$T/missing-tree" GIT_COMMON_DIR="$T/missing-common"
 GH_STATE=MERGED run_done git-env 0
-unset GIT_DIR GIT_WORK_TREE
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
 [ ! -d "$TEST_WORKTREE" ] || fail "inherited Git environment blocked cleanup"
 
 make_repo checkout-mismatch
@@ -304,6 +304,27 @@ MOVE_BRANCH_ON_REMOVE=1 GH_STATE=MERGED run_done branch-race 2
 grep -q '^FAIL branch safety:' "$T/branch-race.out" \
   || fail "branch race was not reported"
 grep -q '^orca worktree rm ' "$TEST_LOG" || fail "branch race did not reach worktree removal"
+
+make_repo branch-race-update-ref
+if [ -z "${REAL_GIT_BIN:-}" ]; then
+  REAL_GIT_BIN="$(command -v git)"
+  export REAL_GIT_BIN
+fi
+cat >"$T/bin/git" <<'EOF'
+#!/usr/bin/env bash
+set -u
+if [ "${MOVE_BRANCH_ON_UPDATE_REF:-}" = 1 ] && [ "${1:-}" = "-C" ] && [ "${3:-}" = "update-ref" ]; then
+  moved_tree="$("$REAL_GIT_BIN" -C "$TEST_CHECKOUT" rev-parse "$TEST_PR_HEAD^{tree}")"
+  moved_commit="$(printf 'moved after ancestry\n' | "$REAL_GIT_BIN" -C "$TEST_CHECKOUT" commit-tree "$moved_tree" -p "$TEST_PR_HEAD")"
+  "$REAL_GIT_BIN" -C "$TEST_CHECKOUT" update-ref "refs/heads/$TEST_PR_HEAD_NAME" "$moved_commit"
+fi
+exec "$REAL_GIT_BIN" "$@"
+EOF
+chmod +x "$T/bin/git"
+MOVE_BRANCH_ON_UPDATE_REF=1 GH_STATE=MERGED run_done branch-race-update-ref 2
+[ ! -d "$TEST_WORKTREE" ] || fail "update-ref branch race did not remove the worktree"
+grep -q '^FAIL delete branch:' "$T/branch-race-update-ref.out" \
+  || fail "update-ref branch race was not reported"
 
 make_repo checkout-branch
 git -C "$TEST_CHECKOUT" checkout --quiet -b staging

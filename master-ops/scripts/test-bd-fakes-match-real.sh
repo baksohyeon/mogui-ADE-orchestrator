@@ -11,6 +11,10 @@ F=0
 ok() { printf '  ok:   %s\n' "$*"; }
 fail() { printf '  FAIL: %s\n' "$*" >&2; F=1; }
 skip() {
+  if [ "$F" -ne 0 ]; then
+    printf 'test-bd-fakes-match-real: FAIL\n' >&2
+    exit 1
+  fi
   printf 'SKIP: %s\n' "$*"
   exit 0
 }

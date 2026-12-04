@@ -23,8 +23,15 @@ TRACKER_ACTOR_PATTERN = re.compile(r"[A-Za-z0-9._-]+")
 def command_environment() -> dict[str, str]:
     """Keep path-based Git commands scoped to their explicit -C target."""
     environment = os.environ.copy()
-    environment.pop("GIT_DIR", None)
-    environment.pop("GIT_WORK_TREE", None)
+    local_env_vars = subprocess.run(
+        ["git", "rev-parse", "--local-env-vars"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if local_env_vars.returncode == 0:
+        for variable in local_env_vars.stdout.splitlines():
+            environment.pop(variable.strip(), None)
     return environment
 
 
@@ -564,7 +571,7 @@ def main(argv: list[str] | None = None) -> int:
                     report(
                         "FAIL",
                         "branch safety",
-                        f"{branch} tip changed and is not an ancestor of the PR head; refusing removal",
+                        f"worktree was removed, but {branch} tip changed and is not an ancestor of the PR head; branch was retained",
                     )
                     command_failed = True
                 elif latest_ancestor.returncode != 0:
@@ -574,7 +581,18 @@ def main(argv: list[str] | None = None) -> int:
                     report("FAIL", "branch safety", detail)
                     command_failed = True
                 else:
-                    run_command(["git", "-C", args.checkout, "branch", "-D", "--", branch], "delete branch")
+                    run_command(
+                        [
+                            "git",
+                            "-C",
+                            args.checkout,
+                            "update-ref",
+                            "-d",
+                            f"refs/heads/{branch}",
+                            current_branch_tip,
+                        ],
+                        "delete branch",
+                    )
                     report("ok", "delete branch", branch)
             except CommandError as exc:
                 report("FAIL", exc.label, str(exc))

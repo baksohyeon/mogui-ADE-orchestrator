@@ -60,7 +60,11 @@ Verified with Orca 1.4.288.
 
 `master-succeed spawn` now measures the local-offset spawn time in `spawned_at` and appends the same value to a real kickoff file. Dry runs remain side-effect free.
 
+# memory-curate claims ownership only after the write is confirmed
+
 - `scripts/memory-curate --apply` writes curator-rendered Beads values before recording ownership, re-reads the values, and claims only values that still match. A regression test covers an interruption between the write and ownership claim so an intervening owner value remains preserved.
+
+# redaction-scan priority and range preflight
 
 Range redaction scans now preflight merge-aware touched file counts and distinct blob bytes, stop oversized ranges with documented exit code 3, and accept `--allow-large` or `REDACTION_ALLOW_LARGE=1` for an explicit continuation. The scan engine runs at background priority where the platform supports it, with a stderr fallback when priority tools are unavailable.
 
@@ -69,6 +73,8 @@ Range redaction scans now preflight merge-aware touched file counts and distinct
 Updated the release runbook to require the verified Orca line, document resume
 after a pushed tag, centralize the notes path, brace shell version expansions,
 and provide an API tag alternative.
+
+# Claude's auto-mode question stays off new worker panes
 
 - `scripts/dispatch` writes `permissions.defaultMode: bypassPermissions` into the per-task worker
   settings file it already passes to claude with `--settings`. claude 2.1.335 shows its

@@ -6,6 +6,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PR_DONE="${PR_DONE_OVERRIDE:-$SCRIPT_DIR/pr-done}"
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
+CFG="$T/instance-runtime.json"
+ACTOR_JSON='{"tracker_dispatch_actor":"fixed-dispatch","tracker_dispatch_actor_aliases":["old-dispatch"]}'
 
 F=0
 ok() { echo "ok: $*"; }
@@ -89,11 +91,11 @@ git clone --quiet "$origin" "$repo" 2>/dev/null
   git -C "$repo" commit --quiet -m base
   git -C "$repo" push --quiet origin HEAD:main
   git -C "$repo" branch -M main
-  git -C "$repo" worktree add --quiet -b merge-ready-tool "$wt" main
+  TEST_PR_HEAD_NAME="merge-ready-tool"
+  git -C "$repo" worktree add --quiet -b "$TEST_PR_HEAD_NAME" "$wt" main
   TEST_CHECKOUT="$repo"
   TEST_WORKTREE="$wt"
   TEST_PR_HEAD="$(git -C "$wt" rev-parse HEAD)"
-  TEST_PR_HEAD_NAME="merge-ready-tool"
   TEST_MERGE_SHA="$TEST_PR_HEAD"
   TEST_GIT_COMMON_DIR="$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)"
   TEST_LOG="$T/$name.log"
@@ -128,7 +130,7 @@ run_done() {
 make_repo clean
 GH_STATE=MERGED run_done clean 0 "--card mgm-okp1 --card mgm-followup"
 [ ! -d "$TEST_WORKTREE" ] || fail "clean path left the worktree"
-if git -C "$TEST_CHECKOUT" show-ref --verify --quiet refs/heads/merge-ready-tool; then
+if git -C "$TEST_CHECKOUT" show-ref --verify --quiet "refs/heads/$TEST_PR_HEAD_NAME"; then
   fail "clean path left the branch"
 else
   ok "clean path removes the branch after the worktree"
@@ -142,8 +144,8 @@ grep -q 'bd close mgm-okp1 --reason owner/repo#7 merged ' "$TEST_LOG" || fail "f
 grep -q 'bd close mgm-followup --reason owner/repo#7 merged ' "$TEST_LOG" || fail "second card was not closed with the merge sha"
 
 make_repo migration
-printf '{"tracker_dispatch_actor":"fixed-dispatch","tracker_dispatch_actor_aliases":["old-dispatch"]}\n' >"$T/instance-runtime.json"
-export MOGUI_INSTANCE_RUNTIME_CONFIG="$T/instance-runtime.json"
+printf '%s\n' "$ACTOR_JSON" >"$CFG"
+export MOGUI_INSTANCE_RUNTIME_CONFIG="$CFG"
 BD_HOLDER=old-dispatch BEADS_ACTOR=master-gen44 GH_STATE=MERGED run_done migration 0 "--card mgm-migration"
 grep -q 'bd close mgm-migration --reason owner/repo#7 merged .*--actor fixed-dispatch' "$TEST_LOG" \
   || fail "migration did not try the configured dispatcher actor"
@@ -152,16 +154,16 @@ grep -q 'bd close mgm-migration --reason owner/repo#7 merged .*--actor old-dispa
 unset BD_HOLDER MOGUI_INSTANCE_RUNTIME_CONFIG
 
 make_repo unrelated-holder
-printf '{"tracker_dispatch_actor":"fixed-dispatch","tracker_dispatch_actor_aliases":["old-dispatch"]}\n' >"$T/instance-runtime.json"
-export MOGUI_INSTANCE_RUNTIME_CONFIG="$T/instance-runtime.json"
+printf '%s\n' "$ACTOR_JSON" >"$CFG"
+export MOGUI_INSTANCE_RUNTIME_CONFIG="$CFG"
 BD_HOLDER=unrelated BEADS_ACTOR=master-gen45 GH_STATE=MERGED run_done unrelated-holder 2 "--card mgm-unrelated"
 [ "$(grep -c 'bd close mgm-unrelated ' "$TEST_LOG")" -eq 1 ] \
   || fail "unrelated holder was retried"
 unset BD_HOLDER MOGUI_INSTANCE_RUNTIME_CONFIG
 
 make_repo show-fail
-printf '{"tracker_dispatch_actor":"fixed-dispatch","tracker_dispatch_actor_aliases":["old-dispatch"]}\n' >"$T/instance-runtime.json"
-export MOGUI_INSTANCE_RUNTIME_CONFIG="$T/instance-runtime.json"
+printf '%s\n' "$ACTOR_JSON" >"$CFG"
+export MOGUI_INSTANCE_RUNTIME_CONFIG="$CFG"
 BD_HOLDER=old-dispatch BD_SHOW_FAIL=1 BEADS_ACTOR=master-gen46 GH_STATE=MERGED run_done show-fail 2 "--card mgm-show-fail"
 grep -q 'cannot close mgm-show-fail: assignee is "old-dispatch", actor is "fixed-dispatch"' "$T/show-fail.out" \
   || fail "bd show failure did not preserve the original close refusal"
@@ -171,11 +173,11 @@ unset BD_HOLDER BD_SHOW_FAIL MOGUI_INSTANCE_RUNTIME_CONFIG
 
 make_repo ledger-cards
 printf '%s\n' \
-  '{"card":"mgm-ledger-a","worktree_branch":"merge-ready-tool","git_common_dir":"'"$TEST_GIT_COMMON_DIR"'"}' \
-  '{"card":"mgm-ledger-a","worktree_branch":"merge-ready-tool","git_common_dir":"'"$TEST_GIT_COMMON_DIR"'"}' \
+  '{"card":"mgm-ledger-a","worktree_branch":"'"$TEST_PR_HEAD_NAME"'","git_common_dir":"'"$TEST_GIT_COMMON_DIR"'"}' \
+  '{"card":"mgm-ledger-a","worktree_branch":"'"$TEST_PR_HEAD_NAME"'","git_common_dir":"'"$TEST_GIT_COMMON_DIR"'"}' \
   '{"card":"mgm-ledger-b","worktree_branch":"other-branch","git_common_dir":"'"$TEST_GIT_COMMON_DIR"'"}' \
-  '{"card":"mgm-other","worktree_branch":"merge-ready-tool","git_common_dir":"'"$T/another-repo/.git"'"}' \
-  '{"card":"mgm-closed","worktree_branch":"merge-ready-tool","git_common_dir":"'"$TEST_GIT_COMMON_DIR"'"}' >"$TEST_LEDGER"
+  '{"card":"mgm-other","worktree_branch":"'"$TEST_PR_HEAD_NAME"'","git_common_dir":"'"$T/another-repo/.git"'"}' \
+  '{"card":"mgm-closed","worktree_branch":"'"$TEST_PR_HEAD_NAME"'","git_common_dir":"'"$TEST_GIT_COMMON_DIR"'"}' >"$TEST_LEDGER"
 BD_CLOSED_CARD=mgm-closed
 export BD_CLOSED_CARD
 GH_STATE=MERGED run_done ledger-cards 0
@@ -189,7 +191,7 @@ unset BD_CLOSED_CARD
 
 make_repo no-ledger-card
 GH_STATE=MERGED run_done no-ledger-card 0
-grep -q '^no ledger card for merge-ready-tool$' "$T/no-ledger-card.out" || fail "missing ledger card line was not printed"
+grep -q "^no ledger card for $TEST_PR_HEAD_NAME$" "$T/no-ledger-card.out" || fail "missing ledger card line was not printed"
 if grep -q '^bd close ' "$TEST_LOG"; then fail "no-ledger-card path attempted a tracker close"; fi
 
 make_repo branch-mismatch

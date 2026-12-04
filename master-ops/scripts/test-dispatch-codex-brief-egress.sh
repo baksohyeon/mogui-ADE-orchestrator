@@ -23,6 +23,20 @@ call_site=$(awk '
   $0=="append_codex_authorized_egress"{exit}
 ' "$dispatch")
 [ -n "$call_site" ] || { echo "FAIL: could not extract reused-terminal alignment call site" >&2; exit 1; }
+reused_guard=$(awk '
+  $0=="if [ -n \"$TERMINAL\" ] && [ -z \"$WORKTREE\" ]; then"{f=1}
+  f{print}
+  f && $0=="validate_tracker_selection || exit 2"{exit}
+' "$dispatch")
+[ -n "$reused_guard" ] || { echo "FAIL: could not extract reused-terminal resolver guard" >&2; exit 1; }
+printf '%s\n' "$reused_guard" | grep -Fxq '  resolve_reused_terminal_worktree' || {
+  echo "FAIL: reused-terminal resolver guard is missing" >&2
+  exit 1
+}
+printf '%s\n' "$reused_guard" | grep -Fxq 'validate_tracker_selection || exit 2' || {
+  echo "FAIL: reused-terminal resolver guard does not reach tracker selection" >&2
+  exit 1
+}
 resolve_fn=$(awk '$0=="resolve_product_repo_arg() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
 [ -n "$resolve_fn" ] || { echo "FAIL: could not extract product-repository resolver" >&2; exit 1; }
 

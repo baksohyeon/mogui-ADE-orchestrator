@@ -13,9 +13,9 @@ adds a comparison test against a reachable `bd` 1.3.0 store.
 The seat smoke now records an explicit no-card reason, and the worker-wait and
 spawn guidance documents follow-up card reuse and the open-epic parent.
 
-Round three aligns CI structure checks with conditional reused-pane resolution,
-validates unavailable runtime configuration before tracker actor parsing, and
-refreshes the install manifest for the promoted scripts.
+The dispatch tests verify conditional reused-pane resolution, validate
+unavailable runtime configuration before tracker actor parsing, and keep the
+promoted scripts in the install manifest.
 
 Deferred from this change are leases and heartbeat, the decision comment form,
 and a seat `BEADS_ACTOR`.

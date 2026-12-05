@@ -1520,6 +1520,35 @@ def test_template_apply_missing_placeholder_blocks_dry_run_and_write(tmp_path: P
     assert not (ops / "scripts" / "dispatch").exists()
 
 
+def test_template_apply_rejects_single_quote_in_placeholder_value(tmp_path: Path):
+    template = tmp_path / "template"
+    ops = tmp_path / "ops"
+    template.mkdir()
+    ops.mkdir()
+    (template / "TEMPLATE-VERSION").write_text("v0.0.0\n", encoding="utf-8")
+    (template / "card.md").write_text("ops={{OPS_REPO}}\n", encoding="utf-8")
+    (template / "MANIFEST.json").write_text(
+        json.dumps({"template_version": "v0.0.0", "files": ["card.md"]}) + "\n",
+        encoding="utf-8",
+    )
+
+    result = _run(
+        [
+            sys.executable,
+            str(TEMPLATE_APPLY),
+            "--ops",
+            str(ops),
+            "--template",
+            str(template),
+            "--placeholder",
+            "OPS_REPO=/tmp/owner's-ops",
+        ]
+    )
+    assert result.returncode == 2
+    assert "placeholder 'OPS_REPO' contains a single quote" in result.stderr
+    assert not (ops / "card.md").exists()
+
+
 def test_template_apply_missing_placeholder_catches_token_reintroduced_by_a_value(
     tmp_path: Path,
 ):

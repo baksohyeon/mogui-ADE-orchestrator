@@ -532,4 +532,30 @@ artifact_test() (
 )
 artifact_test "$smoke" || exit 1
 
+# --- Feature: normal wrapper carries explicit card selection ----------------
+normal_card_flag_test() (
+  set +e
+  set -u
+  local smoke="$1" invocation
+  invocation=$(awk '
+    /^NORMAL_LOG="\$STATE\/smoke.log"$/ {normal=1}
+    normal && /^MOGUI_STATE_DIR=/ {found=1}
+    found {print}
+    found && /^  >> "\$NORMAL_LOG" 2>&1 &$/ {exit}
+  ' "$smoke")
+  if ! printf '%s\n' "$invocation" | grep -Eq '^  --no-card smoke \\$'; then
+    echo "FAIL: dispatch-smoke normal invocation must carry --no-card smoke" >&2
+    return 1
+  fi
+  echo "ok   : dispatch-smoke normal invocation carries an explicit no-card reason"
+
+  local mutant_invocation=${invocation/--no-card smoke/--card smoke}
+  if printf '%s\n' "$mutant_invocation" | grep -Eq '^  --no-card smoke \\$'; then
+    echo "FAIL: failability: replacing --no-card smoke did not change the exact argument line" >&2
+    return 1
+  fi
+  echo "ok   : failability: replacing --no-card smoke makes the exact argument check fail"
+)
+normal_card_flag_test "$smoke" || exit 1
+
 echo "dispatch-smoke pure-function regression tests passed"

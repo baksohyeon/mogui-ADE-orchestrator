@@ -37,6 +37,9 @@ fi
 # even though onboarding step 01 verifies its existence.
 DEFAULT_MASTER_HOST_RUNTIME=codex
 INSTANCE_RUNTIME_CONFIG=${MOGUI_INSTANCE_RUNTIME_CONFIG:-$SCRIPTS_DIR/../config/instance-runtime.json}
+DISPATCH_ACTOR=dispatch
+DISPATCH_ACTOR_ALIASES=()
+DISPATCH_GIT_USER_ACTOR=""
 # Required infra (#317 stage 2): the one pinned source for the MCP servers a
 # claude worker gets via --mcp-config, the same version onboarding merges
 # into the master's own workspace-root .mcp.json. Resolved the same way
@@ -74,7 +77,7 @@ RUNTIME_CANDIDATES="claude codex cursor grok gemini agy opencode"
 usage() {
   echo "usage: dispatch --contract FILE --spec TEXT (--terminal HANDLE | --worktree SELECTOR) \\"
   echo "                [--model ID] [--runtime NAME] [--same-host-reason TEXT]"
-  echo "                [--card ID | --no-card REASON]"
+  echo "                [--parent ID] [--card ID | --no-card REASON]"
   echo "                [--top-approved TEXT]"
   echo "                [--tier-policy FILE]"
   echo "                [--est-chars N] [--transcript-glob GLOB] [--check-only]"
@@ -102,14 +105,19 @@ TIER_POLICY_OVERRIDE=""
 TOKEN_BUDGET=""
 TOKENS_BASIS="total"
 TOKEN_BUDGET_SOURCE=""
-# Tracker card choice. With neither flag, the wrapper creates and claims a card
-# from the contract's H1 title when bd resolves to an active tracker.
+# Tracker card choice. A new card requires an open epic parent; explicit cards,
+# no-card reasons, and follow-up pane reuse remain available.
 CARD=""
 CARD_ARG_SET=0
 NO_CARD_REASON=""
 NO_CARD_ARG_SET=0
+PARENT=""
+PARENT_ARG_SET=0
 CARD_REASON=""
 CARD_CLAIMED=0
+CARD_REUSED=0
+PARENT_VALIDATED=0
+TRACKER_PARENT_REQUIRED_ERROR="✗ --parent is required when neither --card nor --no-card is supplied"
 # Owner approval for a top-tier model, carrying the reason. Empty means unasked.
 TOP_APPROVED=""
 TGLOB=""
@@ -138,6 +146,7 @@ while [ $# -gt 0 ]; do
     --check-only) CHECK_ONLY=1; shift;;
     --card) CARD=$2; CARD_ARG_SET=1; shift 2;;
     --no-card) NO_CARD_REASON=$2; NO_CARD_ARG_SET=1; shift 2;;
+    --parent) PARENT=$2; PARENT_ARG_SET=1; shift 2;;
     --top-approved) TOP_APPROVED=$2; shift 2;;
     --tier-policy) TIER_POLICY_OVERRIDE=$2; shift 2;;
     --ledger-event) LEDGER_EVENT=$2; shift 2;;
@@ -158,6 +167,10 @@ done
 if [ "$CARD_ARG_SET" = 1 ] && [ "$NO_CARD_ARG_SET" = 1 ]; then
   echo "✗ choose one of --card or --no-card" >&2
   exit 1
+fi
+if [ "$PARENT_ARG_SET" = 1 ] && { [ "$CARD_ARG_SET" = 1 ] || [ "$NO_CARD_ARG_SET" = 1 ]; }; then
+  echo "✗ --parent cannot be combined with --card or --no-card" >&2
+  exit 2
 fi
 
 # Testability seam (docs/runbooks/host-harness-inventory.md): MOGUI_STATE_DIR
@@ -578,10 +591,28 @@ try:
     payload = json.loads(sys.stdin.read())
 except (TypeError, ValueError, json.JSONDecodeError):
     sys.exit(0)
+if isinstance(payload, list):
+    payload = payload[0] if payload and isinstance(payload[0], dict) else None
 if isinstance(payload, dict) and isinstance(payload.get("id"), str):
     card = payload["id"].strip()
     if re.fullmatch(r"[A-Za-z0-9]+-[A-Za-z0-9][A-Za-z0-9._-]*", card):
         print(card)
+'
+}
+
+tracker_json_object() {
+  python3 -c '
+import json
+import sys
+
+try:
+    payload = json.load(sys.stdin)
+except (TypeError, ValueError, json.JSONDecodeError):
+    raise SystemExit(0)
+if isinstance(payload, list):
+    payload = payload[0] if payload and isinstance(payload[0], dict) else None
+if isinstance(payload, dict):
+    print(json.dumps(payload, separators=(",", ":")))
 '
 }
 
@@ -596,7 +627,253 @@ if match:
 '
 }
 
+validate_tracker_parent() {
+  if [ "$PARENT_ARG_SET" != 1 ]; then
+    return 0
+  fi
+  if [ -z "${PARENT//[[:space:]]/}" ]; then
+    echo "✗ --parent requires a non-empty tracker id" >&2
+    return 2
+  fi
+  if ! command -v bd >/dev/null 2>&1; then
+    echo "✗ --parent $PARENT cannot be checked; bd is unavailable" >&2
+    return 2
+  fi
+  local parent_out parent_rc parent_fields parent_type parent_status parent_status_lc
+  parent_out=$(bd show "$PARENT" --json 2>&1)
+  parent_rc=$?
+  if [ "$parent_rc" != 0 ]; then
+    echo "✗ --parent $PARENT could not be read: $(printf '%s' "$parent_out" | tr '\n' ' ')" >&2
+    return 2
+  fi
+  parent_fields=$(printf '%s' "$parent_out" | tracker_json_object | python3 -c '
+import json
+import sys
+
+try:
+    payload = json.load(sys.stdin)
+except (TypeError, ValueError, json.JSONDecodeError):
+    payload = None
+if not isinstance(payload, dict):
+    print("\t")
+else:
+    issue_type = payload.get("issue_type", payload.get("issueType", ""))
+    status = payload.get("status", "")
+    print(f"{issue_type}\t{status}")
+')
+  parent_type=${parent_fields%%$'\t'*}
+  parent_status=${parent_fields#*$'\t'}
+  if [ "$parent_type" != epic ]; then
+    echo "✗ --parent $PARENT must be an epic; issue_type=${parent_type:-missing}" >&2
+    return 2
+  fi
+  parent_status_lc=$(printf '%s' "$parent_status" | tr '[:upper:]' '[:lower:]')
+  if [ "$parent_status_lc" = closed ]; then
+    echo "✗ --parent $PARENT is closed" >&2
+    return 2
+  fi
+  if [ -z "${parent_status//[[:space:]]/}" ]; then
+    echo "✗ --parent $PARENT has no status" >&2
+    return 2
+  fi
+  PARENT_VALIDATED=1
+  return 0
+}
+
+reuse_tracker_card_from_pane() {
+  [ -n "$TERMINAL" ] || return 1
+  [ -f "$LEDGER" ] || return 1
+  local latest_card card_out card_status
+  latest_card=$(python3 - "$LEDGER" "$TERMINAL" <<'PY'
+import json
+import sys
+
+ledger, pane = sys.argv[1:]
+try:
+    stream = open(ledger, encoding="utf-8")
+except OSError:
+    raise SystemExit(1)
+with stream:
+    card = ""
+    for line in stream:
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(entry, dict) or str(entry.get("pane") or entry.get("terminal") or "") != pane:
+            continue
+        card = str(entry.get("card") or "").strip()
+    if card:
+        print(card)
+PY
+  )
+  [ -n "$latest_card" ] || return 1
+  command -v bd >/dev/null 2>&1 || return 1
+  card_out=$(bd show "$latest_card" --json 2>&1) || return 1
+  card_status=$(printf '%s' "$card_out" | tracker_json_object | python3 -c '
+import json
+import sys
+
+try:
+    payload = json.load(sys.stdin)
+except (TypeError, ValueError, json.JSONDecodeError):
+    payload = {}
+status = payload.get("status") if isinstance(payload, dict) else ""
+print(str(status).strip().lower())
+')
+  [ -n "$card_status" ] && [ "$card_status" != closed ] || return 1
+  CARD="$latest_card"
+  CARD_REUSED=1
+  return 0
+}
+
+tracker_worktree_path_note() {
+  local path="${REUSED_TERMINAL_WORKTREE_PATH:-}"
+  if [ -z "$path" ]; then
+    case "$WORKTREE" in
+      path:*) path="${WORKTREE#path:}";;
+    esac
+  fi
+  if [ -z "$path" ] && [ -n "$WORKTREE" ]; then
+    path=$(resolve_dispatch_worktree_path "$WORKTREE" 2>/dev/null || true)
+  fi
+  printf '%s\n' "${path:-${WORKTREE:-unmeasured}}"
+}
+
+append_tracker_task_note() {
+  [ -n "$CARD" ] || return 0
+  if ! tracker_write update "$CARD" --append-notes "orchestration_task=$TASK" >/dev/null 2>&1; then
+    echo "⚠ tracker card $CARD task note append failed; continuing dispatch" >&2
+  fi
+  return 0
+}
+
+tracker_actor_from_config() {
+  python3 - "$INSTANCE_RUNTIME_CONFIG" <<'PY'
+import json
+import re
+import sys
+
+path = sys.argv[1]
+actor = "dispatch"
+aliases = []
+try:
+    with open(path, encoding="utf-8") as stream:
+        data = json.load(stream)
+except FileNotFoundError:
+    data = {}
+except (OSError, json.JSONDecodeError) as exc:
+    print(f"cannot read tracker actor config: {exc}", file=sys.stderr)
+    raise SystemExit(2)
+if not isinstance(data, dict):
+    print("tracker actor config root is not an object", file=sys.stderr)
+    raise SystemExit(2)
+if "tracker_dispatch_actor" in data:
+    value = data["tracker_dispatch_actor"]
+    if not isinstance(value, str) or not value.strip():
+        print("tracker_dispatch_actor must be a non-empty string", file=sys.stderr)
+        raise SystemExit(2)
+    actor = value.strip()
+if "tracker_dispatch_actor_aliases" in data:
+    value = data["tracker_dispatch_actor_aliases"]
+    if not isinstance(value, list):
+        print("tracker_dispatch_actor_aliases must be an array", file=sys.stderr)
+        raise SystemExit(2)
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            print("tracker_dispatch_actor_aliases entries must be non-empty strings", file=sys.stderr)
+            raise SystemExit(2)
+        aliases.append(item.strip())
+pattern = re.compile(r"[A-Za-z0-9._-]+")
+if pattern.fullmatch(actor) is None:
+    print("tracker_dispatch_actor must match [A-Za-z0-9._-]+", file=sys.stderr)
+    raise SystemExit(2)
+for alias in aliases:
+    if pattern.fullmatch(alias) is None:
+        print("tracker_dispatch_actor_aliases entries must match [A-Za-z0-9._-]+", file=sys.stderr)
+        raise SystemExit(2)
+print(actor)
+for alias in aliases:
+    print(alias)
+PY
+}
+
+resolve_dispatch_actor() {
+  local actor_config actor_config_rc alias
+  actor_config=$(tracker_actor_from_config)
+  actor_config_rc=$?
+  if [ "$actor_config_rc" -ne 0 ]; then
+    echo "✗ invalid tracker dispatch actor configuration in $INSTANCE_RUNTIME_CONFIG" >&2
+    return 2
+  fi
+  DISPATCH_ACTOR=$(printf '%s\n' "$actor_config" | sed -n '1p')
+  DISPATCH_ACTOR_ALIASES=()
+  while IFS= read -r alias; do
+    [ -n "$alias" ] && DISPATCH_ACTOR_ALIASES+=("$alias")
+  done < <(printf '%s\n' "$actor_config" | sed '1d')
+  DISPATCH_GIT_USER_ACTOR=$(git config --get user.name 2>/dev/null || true)
+  return 0
+}
+
+tracker_holder_from_card() {
+  local card="$1" card_out holder
+  [ -n "$card" ] || return 1
+  card_out=$(bd show "$card" --json 2>&1) || return 1
+  holder=$(printf '%s' "$card_out" | tracker_json_object | python3 -c '
+import json
+import sys
+
+try:
+    payload = json.load(sys.stdin)
+except (TypeError, ValueError, json.JSONDecodeError):
+    payload = {}
+holder = payload.get("assignee") if isinstance(payload, dict) else None
+if isinstance(holder, str) and holder.strip():
+    print(holder.strip())
+')
+  [ -n "$holder" ] || return 1
+  printf '%s' "$holder"
+}
+
+tracker_holder_is_migration_alias() {
+  local holder="$1" alias
+  [ -n "$holder" ] || return 1
+  [ "$holder" != "$DISPATCH_ACTOR" ] || return 1
+  if [ -n "$DISPATCH_GIT_USER_ACTOR" ] && [ "$holder" = "$DISPATCH_GIT_USER_ACTOR" ]; then
+    return 0
+  fi
+  for alias in "${DISPATCH_ACTOR_ALIASES[@]}"; do
+    [ "$holder" = "$alias" ] && return 0
+  done
+  return 1
+}
+
+tracker_write() {
+  local output retry_output rc holder retry_rc card=""
+  case "${1:-}" in
+    update|unclaim|close) card="${2:-}";;
+  esac
+  output=$(bd "$@" --actor "$DISPATCH_ACTOR" 2>&1)
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
+    printf '%s' "$output"
+    return 0
+  fi
+  holder=$(tracker_holder_from_card "$card" || true)
+  if tracker_holder_is_migration_alias "$holder"; then
+    retry_output=$(bd "$@" --actor "$holder" 2>&1)
+    retry_rc=$?
+    printf '%s' "$retry_output"
+    return "$retry_rc"
+  fi
+  printf '%s' "$output"
+  return "$rc"
+}
+
 resolve_tracker_card() {
+  if [ "$PARENT_ARG_SET" = 1 ] && [ "$PARENT_VALIDATED" != 1 ]; then
+    validate_tracker_parent || return 2
+  fi
   if [ "$CARD_ARG_SET" = 1 ]; then
     if [ -z "${CARD//[[:space:]]/}" ]; then
       echo "✗ --card requires a non-empty tracker id" >&2
@@ -608,41 +885,62 @@ resolve_tracker_card() {
       return 2
     fi
     CARD_REASON="$NO_CARD_REASON"
-  else
+  elif [ "$CARD_REUSED" = 1 ]; then
+    return 0
+  elif [ "$PARENT_ARG_SET" = 1 ]; then
     CARD_REASON=""
-    if command -v bd >/dev/null 2>&1 && bd where >/dev/null 2>&1; then
-      CARD_TITLE=$(contract_h1_title "$CONTRACT")
-      CREATE_OUT=$(bd create "$CARD_TITLE" -t task -p 2 --json 2>&1)
-      CREATE_RC=$?
-      if [ "$CREATE_RC" = 0 ]; then
-        CARD=$(printf '%s' "$CREATE_OUT" | tracker_card_id)
-      fi
-      if [ -n "$CARD" ]; then
-        if ! bd update "$CARD" --claim >/dev/null 2>&1; then
-          echo "⚠ tracker card claim failed · card=$CARD" >&2
-          CARD_REASON="claim failed"
-        else
-          CARD_CLAIMED=1
-        fi
-      elif [ "$CREATE_RC" != 0 ]; then
-        DISPLAY_ID=$(printf '%s' "$CREATE_OUT" | tracker_card_display)
-        echo "⚠ tracker card creation failed${DISPLAY_ID:+ · id=$DISPLAY_ID}; dispatch has no card" >&2
-        CARD_REASON="tracker create failed"
-      else
-        echo "⚠ tracker card id was not returned; dispatch has no card" >&2
-        CARD_REASON="tracker create returned no id"
-      fi
-    else
-      CARD_REASON="tracker unavailable"
-      echo "⚠ tracker unavailable; dispatch has no card" >&2
+    CARD_TITLE=$(contract_h1_title "$CONTRACT")
+    CARD_NOTES="contract_sha=$SHA; worktree_path=$(tracker_worktree_path_note)"
+    CREATE_OUT=$(tracker_write create "$CARD_TITLE" -t task -p 2 --parent "$PARENT" --notes "$CARD_NOTES" --json)
+    CREATE_RC=$?
+    if [ "$CREATE_RC" = 0 ]; then
+      CARD=$(printf '%s' "$CREATE_OUT" | tracker_card_id)
     fi
+    if [ -n "$CARD" ]; then
+      if ! tracker_write update "$CARD" --claim >/dev/null 2>&1; then
+        echo "⚠ tracker card claim failed · card=$CARD" >&2
+        CARD_REASON="claim failed"
+      else
+        CARD_CLAIMED=1
+      fi
+    elif [ "$CREATE_RC" != 0 ]; then
+      DISPLAY_ID=$(printf '%s' "$CREATE_OUT" | tracker_card_display)
+      echo "⚠ tracker card creation failed${DISPLAY_ID:+ · id=$DISPLAY_ID}; dispatch has no card" >&2
+      CARD_REASON="tracker create failed"
+    else
+      echo "⚠ tracker card id was not returned; dispatch has no card" >&2
+      CARD_REASON="tracker create returned no id"
+    fi
+  else
+    echo "$TRACKER_PARENT_REQUIRED_ERROR" >&2
+    return 2
   fi
   return 0
 }
 
+validate_tracker_selection() {
+  if [ "$PARENT_ARG_SET" = 1 ]; then
+    validate_tracker_parent || return 2
+  fi
+  if [ "$CHECK_ONLY" = 1 ]; then
+    return 0
+  fi
+  if [ "$PARENT_ARG_SET" = 1 ]; then
+    return 0
+  fi
+  if [ "$CARD_ARG_SET" = 1 ] || [ "$NO_CARD_ARG_SET" = 1 ]; then
+    return 0
+  fi
+  if [ -n "$TERMINAL" ] && reuse_tracker_card_from_pane; then
+    return 0
+  fi
+  echo "$TRACKER_PARENT_REQUIRED_ERROR" >&2
+  return 2
+}
+
 release_tracker_claim() {
   [ "$CARD_CLAIMED" = 1 ] || return 0
-  if command -v bd >/dev/null 2>&1 && bd unclaim "$CARD" >/dev/null 2>&1; then
+  if command -v bd >/dev/null 2>&1 && tracker_write unclaim "$CARD" >/dev/null 2>&1; then
     CARD_CLAIMED=0
     return 0
   fi
@@ -1995,8 +2293,14 @@ EOF
 }
 
 runtime_command() {
-  local model_arg codex_shared_arg
+  local model_arg codex_shared_arg worker_actor_prefix codex_actor_arg
   model_arg=$(shell_quote "$MODEL")
+  worker_actor_prefix=""
+  codex_actor_arg=""
+  if [ -n "${WORKER_ACTOR:-}" ]; then
+    worker_actor_prefix="BEADS_ACTOR=$(shell_quote "$WORKER_ACTOR") "
+    codex_actor_arg=" -c $(shell_quote "shell_environment_policy.set.BEADS_ACTOR=\"$WORKER_ACTOR\"")"
+  fi
   case "$1" in
     # Pass the model id through unchanged. This line used to strip a trailing
     # -<digits> with ${MODEL%-[0-9]*}, which turns claude-sonnet-5 into
@@ -2030,7 +2334,7 @@ runtime_command() {
       else
         echo "WARNING: MCP_SERVERS_CONFIG not readable at $MCP_SERVERS_CONFIG; this claude worker launches without the required-infra server(s)" >&2
       fi
-      echo "claude --model $model_arg --dangerously-skip-permissions${claude_mcp_config_arg}${CLAUDE_SETTINGS_FLAG:-}"
+      echo "${worker_actor_prefix}claude --model $model_arg --dangerously-skip-permissions${claude_mcp_config_arg}${CLAUDE_SETTINGS_FLAG:-}"
       ;;
     # Non-interactive approval flags, so a first visit to a worktree cannot stop
     # a worker on a trust prompt. Every flag below was measured from that CLI's
@@ -2043,8 +2347,8 @@ runtime_command() {
     # that found codex launching without one. gemini and opencode are absent
     # from PATH here, so their flags stay unmeasured and their lines unchanged:
     # an unmeasured flag is a guess, and the registry rule forbids guessing one.
-    grok) echo "grok --model $model_arg --always-approve";;
-    cursor) echo "cursor-agent --model $model_arg --force --trust";;
+    grok) echo "${worker_actor_prefix}grok --model $model_arg --always-approve";;
+    cursor) echo "${worker_actor_prefix}cursor-agent --model $model_arg --force --trust";;
     # Codex uses `--approve-for-me`, measured from `codex --help` on 2026-11-11,
     # by default. The `--dangerously-bypass-approvals-and-sandbox` flag disables
     # the sandbox as well as approvals and remains opt-in through the instance
@@ -2082,14 +2386,14 @@ runtime_command() {
       if [ -n "${CODEX_SHARED_GIT_DIR:-}" ]; then
         codex_shared_arg=" --add-dir $(shell_quote "$CODEX_SHARED_GIT_DIR")"
       fi
-      echo "codex --model $model_arg -c $(shell_quote "model_reasoning_effort=\"$CODEX_REASONING_EFFORT\"") -c check_for_update_on_startup=false -c $(shell_quote "$CODEX_MIGRATION_ACK")$(codex_mcp_servers_args)$codex_shared_arg${CODEX_BYPASS_FLAG:- --approve-for-me -c sandbox_workspace_write.network_access=true}";;
-    gemini) echo "gemini";;
-    opencode) echo "opencode";;
+      echo "${worker_actor_prefix}codex --model $model_arg -c $(shell_quote "model_reasoning_effort=\"$CODEX_REASONING_EFFORT\"") -c check_for_update_on_startup=false -c $(shell_quote "$CODEX_MIGRATION_ACK")${codex_actor_arg}$(codex_mcp_servers_args)$codex_shared_arg${CODEX_BYPASS_FLAG:- --approve-for-me -c sandbox_workspace_write.network_access=true}";;
+    gemini) echo "${worker_actor_prefix}gemini";;
+    opencode) echo "${worker_actor_prefix}opencode";;
     # agy is the Gemini host; `agy models` reports gemini-* ids. Its approval flag
     # does not clear Antigravity's folder-trust gate, so the marker above remains
     # required after launch.
-    agy) echo "agy --model $model_arg --dangerously-skip-permissions";;
-    *) echo "$1";;
+    agy) echo "${worker_actor_prefix}agy --model $model_arg --dangerously-skip-permissions";;
+    *) echo "${worker_actor_prefix}$1";;
   esac
 }
 
@@ -2647,6 +2951,7 @@ EOF
 # Called bare, not through $(...): see unavailable_runtimes_guard's own
 # comment for why that is the only way its exit can reach this process.
 unavailable_runtimes_guard
+resolve_dispatch_actor || exit $?
 
 if [ -z "$RUNTIME" ]; then
   RUNTIME=$(choose_default_runtime)
@@ -2673,6 +2978,10 @@ if [ "$RUNTIME_EXPLICIT" = 1 ]; then
 fi
 refuse_unavailable_runtime "$RUNTIME" "$ALTERNATIVE_RUNTIMES" || exit 2
 resolve_shared_paths
+if [ -n "$TERMINAL" ] && [ -z "$WORKTREE" ]; then
+  resolve_reused_terminal_worktree
+fi
+validate_tracker_selection || exit 2
 
 # The release response belongs before the first worker-side mutation. A stale
 # Orca version is allowed to reach the gate only after this check has written
@@ -2949,10 +3258,14 @@ fi
 
 # Resolve the tracker card before creating the Orca Task. An explicit card or
 # no-card reason is carried through unchanged; with neither, create and claim
-# one only when bd resolves to an active tracker. Missing tracker state is a
-# visible, ledger-recorded gap rather than a reason to invent an id.
+# a child only under a validated open epic. A follow-up pane may reuse its
+# newest ledger card, while a pane without one must state the parent or gap.
 resolve_tracker_card || exit 2
-echo "tracker card · ${CARD:-none}${CARD_REASON:+ · reason:$CARD_REASON}"
+if [ "$CARD_REUSED" = 1 ]; then
+  echo "tracker card · $CARD (reused from the pane's last dispatch)"
+else
+  echo "tracker card · ${CARD:-none}${CARD_REASON:+ · reason:$CARD_REASON}"
+fi
 
 # The reason prints into this script's stdout, which is the run log by design.
 # The gate's register subcommand has no field for it, so it does not reach the
@@ -3134,7 +3447,6 @@ $MERGE_READY_BEFORE_DONE_BLOCK"
     ;;
 esac
 
-resolve_reused_terminal_worktree
 validate_reused_worktree_alignment
 append_codex_authorized_egress
 
@@ -3142,7 +3454,9 @@ append_codex_authorized_egress
 # context compaction. `none` is deliberate for an explicit or measured gap.
 SPEC="$SPEC
 
-Tracker card: ${CARD:-none}"
+Tracker card: ${CARD:-none}
+
+Export BEADS_ACTOR=worker-<your runtime>-<your Task ID from the preamble> in your shell before running bd."
 if [ -n "$TOKEN_BUDGET" ]; then
   SPEC="$SPEC
 
@@ -3183,6 +3497,19 @@ if [ -z "$TASK" ]; then
   echo "task-create raw response (first 200 chars): ${TASK_RAW:0:200}" >&2
   fail_after_tracker_claim "task-create failed" 3
 fi
+WORKER_ACTOR="worker-$RUNTIME-$TASK"
+validate_worker_actor() {
+  case "${WORKER_ACTOR:-}" in
+    ""|*[!A-Za-z0-9._-]*)
+      echo "✗ invalid worker actor: $WORKER_ACTOR" >&2
+      return 1
+      ;;
+  esac
+}
+if ! validate_worker_actor; then
+  fail_after_tracker_claim "worker actor validation failed" 3
+fi
+append_tracker_task_note
 
 # 2b. codex fresh worktree Git root and index preflight
 # A linked worktree keeps its index and shared object database under Git
@@ -3462,6 +3789,7 @@ record_dispatch_placement() {
 import fcntl
 import json
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -3488,6 +3816,36 @@ selector = measured_id or requested_selector.strip()
 if selector and not selector.startswith(("id:", "path:", "folder:")):
     selector = "id:" + selector
 worktree_path = str(target.get("worktreePath") or target.get("worktree_path") or "")
+if not worktree_path and requested_selector.startswith("path:"):
+    worktree_path = requested_selector[5:]
+branch = ""
+git_common_dir = ""
+if worktree_path:
+    for command, target_name in (
+        (["git", "-C", worktree_path, "branch", "--show-current"], "branch"),
+        (
+            [
+                "git",
+                "-C",
+                worktree_path,
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-common-dir",
+            ],
+            "git_common_dir",
+        ),
+    ):
+        try:
+            measured = subprocess.run(
+                command, capture_output=True, text=True, check=False
+            )
+        except OSError:
+            continue
+        if measured.returncode == 0:
+            if target_name == "branch":
+                branch = measured.stdout.strip()
+            else:
+                git_common_dir = measured.stdout.strip()
 session_id = str(
     target.get("agentSessionId")
     or target.get("sessionId")
@@ -3575,6 +3933,10 @@ with open(lock_path, "a", encoding="utf-8") as lock:
                 entry["worktree_selector"] = selector
             if worktree_path:
                 entry["worktree_path"] = worktree_path
+            if branch:
+                entry["worktree_branch"] = branch
+            if git_common_dir:
+                entry["git_common_dir"] = git_common_dir
             if session_id:
                 entry["agent_session_id"] = session_id
             updated = True
@@ -3586,9 +3948,13 @@ with open(lock_path, "a", encoding="utf-8") as lock:
                 "ts": time.time(),
                 "kind": "dispatch_placement",
                 "job_id": dispatch_id,
-                "placement_measured": bool(selector or worktree_path or session_id),
+                "placement_measured": bool(
+                    selector or worktree_path or branch or git_common_dir or session_id
+                ),
                 **({"worktree_selector": selector} if selector else {}),
                 **({"worktree_path": worktree_path} if worktree_path else {}),
+                **({"worktree_branch": branch} if branch else {}),
+                **({"git_common_dir": git_common_dir} if git_common_dir else {}),
                 **({"agent_session_id": session_id} if session_id else {}),
             }
         )

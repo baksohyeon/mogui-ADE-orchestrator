@@ -6,6 +6,9 @@ S="$(cd "$(dirname "$0")" && pwd)"
 DISPATCH="$S/dispatch"
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
+CFG="$T/instance-runtime.json"
+ACTOR_JSON='{"tracker_dispatch_actor":"fixed-dispatch","tracker_dispatch_actor_aliases":["old-dispatch"]}'
+BD_LOG="$T/bd.log"
 F=0
 
 ok() { echo "  ok:   $*"; }
@@ -19,13 +22,24 @@ make_harness() {
   {
     printf 'set -u\n'
     printf 'CONTRACT="%s"\n' "$T/contract.md"
-    printf 'CARD="" CARD_REASON="" CARD_CLAIMED=0 CARD_ARG_SET=0 NO_CARD_REASON="" NO_CARD_ARG_SET=0\n'
-    printf 'CARD_LOG="%s"; export CARD_LOG\n' "$T/bd.log"
+    printf 'CHECK_ONLY=0 CARD="" CARD_REASON="" CARD_CLAIMED=0 CARD_REUSED=0 CARD_ARG_SET=0 NO_CARD_REASON="" NO_CARD_ARG_SET=0 PARENT="" PARENT_ARG_SET=0 PARENT_VALIDATED=0 TRACKER_PARENT_REQUIRED_ERROR="✗ --parent is required when neither --card nor --no-card is supplied" SHA=contract-sha TASK=task-test TERMINAL="" WORKTREE=path:%s LEDGER="%s" DISPATCH_ACTOR=dispatch DISPATCH_ACTOR_ALIASES=() DISPATCH_GIT_USER_ACTOR=""\n' "$T/dispatch-worktree" "$T/dispatch-ledger.jsonl"
+    printf 'CARD_LOG="%s"; export CARD_LOG\n' "$BD_LOG"
     printf 'PATH="%s:$PATH"\n' "$T/bin"
     printf 'CONTRACT="%s"\n' "$T/contract.md"
     extract_function contract_h1_title
     extract_function tracker_card_id
     extract_function tracker_card_display
+    extract_function tracker_json_object
+    extract_function validate_tracker_parent
+    extract_function reuse_tracker_card_from_pane
+    extract_function validate_tracker_selection
+    extract_function tracker_worktree_path_note
+    extract_function tracker_actor_from_config
+    extract_function resolve_dispatch_actor
+    extract_function tracker_holder_from_card
+    extract_function tracker_holder_is_migration_alias
+    extract_function tracker_write
+    extract_function append_tracker_task_note
     extract_function resolve_tracker_card
     extract_function release_tracker_claim
     extract_function fail_after_tracker_claim
@@ -39,11 +53,56 @@ make_harness() {
       auto)
         printf 'resolve_tracker_card\nprintf "CARD=%%s REASON=%%s\\n" "$CARD" "$CARD_REASON"\n';;
       auto-trim)
-        printf 'BD_ID_MODE=whitespace; export BD_ID_MODE\nresolve_tracker_card\nprintf "CARD=%%s REASON=%%s\\n" "$CARD" "$CARD_REASON"\n';;
+        printf 'PARENT="epic-1"; PARENT_ARG_SET=1; BD_ID_MODE=whitespace; export BD_ID_MODE\nresolve_tracker_card\nprintf "CARD=%%s REASON=%%s\\n" "$CARD" "$CARD_REASON"\n';;
       auto-invalid)
-        printf 'BD_ID_MODE=invalid; export BD_ID_MODE\nresolve_tracker_card\nprintf "CARD=%%s REASON=%%s\\n" "$CARD" "$CARD_REASON"\n';;
+        printf 'PARENT="epic-1"; PARENT_ARG_SET=1; BD_ID_MODE=invalid; export BD_ID_MODE\nresolve_tracker_card\nprintf "CARD=%%s REASON=%%s\\n" "$CARD" "$CARD_REASON"\n';;
       claim-fail)
-        printf 'BD_CLAIM_MODE=fail; export BD_CLAIM_MODE\nresolve_tracker_card\nprintf "CARD=%%s REASON=%%s\\n" "$CARD" "$CARD_REASON"\n';;
+        printf 'PARENT="epic-1"; PARENT_ARG_SET=1; BD_CLAIM_MODE=fail; export BD_CLAIM_MODE\nresolve_tracker_card\nprintf "CARD=%%s REASON=%%s\\n" "$CARD" "$CARD_REASON"\n';;
+      parent-valid)
+        printf 'PARENT="epic-1"; PARENT_ARG_SET=1\nresolve_tracker_card\nprintf "CARD=%%s REASON=%%s\\n" "$CARD" "$CARD_REASON"\n';;
+      terminal-parent)
+        printf 'PARENT="epic-1"; PARENT_ARG_SET=1; TERMINAL="term-parent"; WORKTREE=""; REUSED_TERMINAL_WORKTREE_PATH="%s"\nresolve_tracker_card\nprintf "CARD=%%s REASON=%%s\\n" "$CARD" "$CARD_REASON"\n' "$T/terminal-worktree";;
+      parent-non-epic)
+        printf 'PARENT="task-1"; PARENT_ARG_SET=1; BD_SHOW_MODE=task; export BD_SHOW_MODE\nresolve_tracker_card\n';;
+      parent-closed)
+        printf 'PARENT="epic-closed"; PARENT_ARG_SET=1; BD_SHOW_MODE=closed; export BD_SHOW_MODE\nresolve_tracker_card\n';;
+      missing-parent)
+        printf 'resolve_tracker_card || exit $?\n';;
+      follow-up)
+        printf 'TERMINAL="term-followup"; printf '\''{"decision":"ALLOW","pane":"term-followup","card":"tk-followup"}\\n'\'' > "$LEDGER"\nvalidate_tracker_selection\nresolve_tracker_card\nprintf "CARD=%%s REUSED=%%s\\n" "$CARD" "$CARD_REUSED"\n';;
+      follow-up-latest-no-card)
+        printf 'TERMINAL="term-followup"; printf '\''{"decision":"ALLOW","pane":"term-followup","card":"tk-old"}\\n{"decision":"ALLOW","pane":"term-followup","card_reason":"planned gap"}\\n'\'' > "$LEDGER"\nvalidate_tracker_selection\n';;
+      follow-up-closed)
+        printf 'TERMINAL="term-followup"; printf '\''{"decision":"ALLOW","pane":"term-followup","card":"tk-closed"}\\n'\'' > "$LEDGER"\nBD_SHOW_MODE=closed; export BD_SHOW_MODE\nvalidate_tracker_selection\n';;
+      worker-actor)
+        extract_function shell_quote
+        extract_function codex_mcp_servers_args
+        extract_function runtime_command
+        printf 'MODEL=gpt-5.5 CODEX_REASONING_EFFORT=xhigh CODEX_MIGRATION_ACK=notice.model_migrations=ack CODEX_BYPASS_FLAG= CODEX_SHARED_GIT_DIR= MCP_SERVERS_CONFIG=/dev/null WORKER_ACTOR=worker-codex-task-test\nprintf "%%s\\n" "$(runtime_command codex)"\n';;
+      actor-flow)
+        printf 'printf '\''%%s\\n'\'' %q > %q\n' "$ACTOR_JSON" "$CFG"
+        printf 'INSTANCE_RUNTIME_CONFIG=%q; resolve_dispatch_actor\n' "$CFG"
+        printf 'BEADS_ACTOR=master-gen42; PARENT="epic-1"; PARENT_ARG_SET=1; resolve_tracker_card\n'
+        printf 'BEADS_ACTOR=master-gen43; TERMINAL=term-followup; printf '\''{"pane":"term-followup","card":"tk-auto1"}\\n'\'' > "$LEDGER"; validate_tracker_selection; resolve_tracker_card; TASK=followup; append_tracker_task_note\n'
+        printf 'printf "CARD=%%s ACTOR=%%s\\n" "$CARD" "$DISPATCH_ACTOR"\n';;
+      actor-migration)
+        printf 'printf '\''%%s\\n'\'' %q > %q\n' "$ACTOR_JSON" "$CFG"
+        printf 'INSTANCE_RUNTIME_CONFIG=%q; resolve_dispatch_actor; DISPATCH_GIT_USER_ACTOR=git-user; BD_HOLDER=git-user; export BD_HOLDER\n' "$CFG"
+        printf 'tracker_write update tk-auto1 --claim\n';;
+      actor-unrelated)
+        printf 'printf '\''%%s\\n'\'' %q > %q\n' "$ACTOR_JSON" "$CFG"
+        printf 'INSTANCE_RUNTIME_CONFIG=%q; resolve_dispatch_actor; DISPATCH_GIT_USER_ACTOR=git-user; BD_HOLDER=unrelated; export BD_HOLDER\n' "$CFG"
+        printf 'tracker_write update tk-auto1 --claim\n';;
+      actor-show-fail)
+        printf 'printf '\''%%s\\n'\'' %q > %q\n' "$ACTOR_JSON" "$CFG"
+        printf 'INSTANCE_RUNTIME_CONFIG=%q; resolve_dispatch_actor; DISPATCH_GIT_USER_ACTOR=git-user; BD_HOLDER=git-user; BD_SHOW_FAIL=1; export BD_HOLDER BD_SHOW_FAIL\n' "$CFG"
+        printf 'tracker_write update tk-auto1 --claim\n';;
+      task-note)
+        printf 'CARD="tk-note"\nappend_tracker_task_note\nprintf "CARD=%%s\\n" "$CARD"\n';;
+      task-note-fail)
+        printf 'CARD="tk-note"; BD_NOTE_MODE=fail; export BD_NOTE_MODE\nappend_tracker_task_note\nprintf "CARD=%%s\\n" "$CARD"\n';;
+      task-note-no-bd)
+        printf 'CARD="tk-note"; PATH="%s"; export PATH\nappend_tracker_task_note\nprintf "CARD=%%s\\n" "$CARD"\n' "$T/no-bd-bin";;
       release)
         printf 'CARD="tk-auto1"; CARD_CLAIMED=1\nfail_after_tracker_claim "task-create failed" 3\n';;
       record-reason)
@@ -65,6 +124,8 @@ make_harness() {
         printf 'mkdir -p "%s/rollouts"\nprintf '"'"'%%s\\n'"'"' '"'"'{"type":"session_meta","payload":{"id":"old","cwd":"%s/wt-target"}}'"'"' > "%s/rollouts/old.jsonl"\nbefore=$(snapshot_codex_rollouts "%s/rollouts/*.jsonl")\nprintf '"'"'%%s\\n'"'"' '"'"'{"type":"session_meta","payload":{"id":"target-session","cwd":"%s/wt-target"}}'"'"' > "%s/rollouts/new-target.jsonl"\nprintf '"'"'%%s\\n'"'"' '"'"'{"type":"session_meta","payload":{"id":"other-session","cwd":"%s/wt-other"}}'"'"' > "%s/rollouts/new-other.jsonl"\nnew_rollout_since "$before" "%s/rollouts/*.jsonl" "%s/wt-target"\nprintf '"'"'rollout=%%s session=%%s reason=%%s\\n'"'"' "$CODEX_ROLLOUT" "$CODEX_ROLLOUT_SESSION_ID" "$CODEX_ROLLOUT_REASON"\n' "$T" "$T" "$T" "$T" "$T" "$T" "$T" "$T" "$T" "$T";;
       check-only)
         printf 'CHECK_ONLY=1\n';;
+      check-only-parent)
+        printf 'CHECK_ONLY=1; PARENT="epic-1"; PARENT_ARG_SET=1\nvalidate_tracker_selection\nprintf "PARENT_VALIDATED=%%s\\n" "$PARENT_VALIDATED"\n';;
     esac
   } > "$T/harness-$mode.sh"
   chmod +x "$T/harness-$mode.sh"
@@ -76,23 +137,82 @@ cat > "$T/contract.md" <<'EOF'
 Body.
 EOF
 mkdir -p "$T/bin"
+mkdir -p "$T/no-bd-bin"
 cat > "$T/bin/bd" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CARD_LOG"
+stub_actor=""
+stub_previous=""
+for stub_arg in "$@"; do
+  if [ "$stub_previous" = "--actor" ]; then
+    stub_actor="$stub_arg"
+  fi
+  stub_previous="$stub_arg"
+done
 case "$1" in
   where) exit 0;;
+  recall)
+    if [ "${2:-}" = "${BD_SHAPE_PRESENT_KEY:-}" ]; then
+      printf '%s\n' "${BD_SHAPE_VALUE:-shape-value}"
+      exit 0
+    fi
+    printf 'No memory with key "%s"\n' "$2" >&2
+    exit 1;;
+  memories)
+    if [ "${2:-}" = --json ]; then
+      printf '{\n  "memories": {\n    "%s": "%s"\n  }\n}\n' "${BD_SHAPE_PRESENT_KEY:-shape-key}" "${BD_SHAPE_VALUE:-shape-value}"
+      exit 0
+    fi
+    exit 1;;
+  kv)
+    if [ "${2:-}" = get ] && [ "${3:-}" = "${BD_SHAPE_ABSENT_KEY:-}" ]; then
+      printf '%s (not set)\n' "$3" >&2
+      exit 1
+    fi
+    exit 1;;
+  show)
+    if [ "${BD_SHOW_FAIL:-}" = 1 ]; then
+      printf 'bd show failed for %s\n' "$2" >&2
+      exit 1
+    fi
+    case "${BD_SHOW_MODE:-}" in
+      task) printf '[\n  {"id":"%s","issue_type":"task","status":"open"}\n]\n' "$2";;
+      closed) printf '[\n  {"id":"%s","issue_type":"epic","status":"closed"}\n]\n' "$2";;
+      *)
+        if [ "$2" = epic-1 ]; then
+          printf '[\n  {"id":"epic-1","issue_type":"epic","status":"open"}\n]\n'
+        elif [ -n "${BD_HOLDER:-}" ]; then
+          printf '[\n  {"id":"%s","issue_type":"task","status":"open","assignee":"%s"}\n]\n' "$2" "$BD_HOLDER"
+        else
+          printf '[\n  {"id":"%s","issue_type":"task","status":"open","notes":"existing note"}\n]\n' "$2"
+        fi
+        ;;
+    esac
+    exit 0;;
   create)
     if [ "${BD_ID_MODE:-}" = invalid ]; then
-      printf '{"id":"not a card"}\n'
+      printf '[\n  {"id":"not a card"}\n]\n'
     elif [ "${BD_ID_MODE:-}" = whitespace ]; then
-      printf '{"id":"  tk-auto1  "}\n'
+      printf '[\n  {"id":"  tk-auto1  "}\n]\n'
     else
-      printf '{"id":"tk-auto1"}\n'
+      printf '[\n  {"id":"tk-auto1"}\n]\n'
     fi
     exit 0;;
-  unclaim) exit 0;;
+  unclaim)
+    if [ -n "${BD_HOLDER:-}" ] && [ "$stub_actor" != "$BD_HOLDER" ]; then
+      printf 'issue claimed by a different actor: %s is held by %s\n' "$2" "$BD_HOLDER" >&2
+      exit 1
+    fi
+    exit 0;;
   update)
+    if [ -n "${BD_HOLDER:-}" ] && [ "$stub_actor" != "$BD_HOLDER" ]; then
+      printf 'issue claimed by a different actor: %s is held by %s\n' "$2" "$BD_HOLDER" >&2
+      exit 1
+    fi
     if [ "$3" = "--claim" ] && [ "${BD_CLAIM_MODE:-}" = fail ]; then
+      exit 1
+    fi
+    if [ "$3" = "--append-notes" ] && [ "${BD_NOTE_MODE:-}" = fail ]; then
       exit 1
     fi
     exit 0;;
@@ -106,58 +226,253 @@ if [ "$1:$2:$3" = "terminal:list:--json" ]; then
   printf '{"result":{"terminals":[{"handle":"term-placement","worktreePath":"%s"}]}}\n' "$PLACEMENT_WORKTREE"
   exit 0
 fi
+if [ "$1:$2" = "terminal:send" ]; then
+  exit 0
+fi
 printf '{}\n'
 EOF
 chmod +x "$T/bin/orca"
 
 make_harness card
 out=$(bash "$T/harness-card.sh")
-[ "$out" = "CARD=existing-1 REASON=" ] && [ ! -s "$T/bd.log" ] \
+[ "$out" = "CARD=existing-1 REASON=" ] && [ ! -s "$BD_LOG" ] \
   && ok "--card uses the supplied id without tracker calls" \
   || fail "--card case: $out"
 
-: > "$T/bd.log"
+: > "$BD_LOG"
 make_harness no-card
 out=$(bash "$T/harness-no-card.sh")
-[ "$out" = "CARD= REASON=owner-approved-gap" ] && [ ! -s "$T/bd.log" ] \
+[ "$out" = "CARD= REASON=owner-approved-gap" ] && [ ! -s "$BD_LOG" ] \
   && ok "--no-card records the supplied reason without tracker calls" \
   || fail "--no-card case: $out"
 
-: > "$T/bd.log"
-make_harness auto
-out=$(CARD_LOG="$T/bd.log" bash "$T/harness-auto.sh")
-if [ "$out" = "CARD=tk-auto1 REASON=" ] \
-    && grep -Fxq 'where' "$T/bd.log" \
-    && grep -Fxq 'create feat: card-backed dispatch -t task -p 2 --json' "$T/bd.log" \
-    && grep -Fxq 'update tk-auto1 --claim' "$T/bd.log"; then
-  ok "default path creates and claims a card from the contract H1"
+: > "$BD_LOG"
+make_harness missing-parent
+status=0
+out=$(CARD_LOG="$BD_LOG" bash "$T/harness-missing-parent.sh" 2>&1) || status=$?
+if [ "$status" -eq 2 ] && printf '%s' "$out" | grep -q -- '--parent is required' \
+    && [ ! -s "$BD_LOG" ]; then
+  ok "missing parent refuses before tracker creation"
 else
-  fail "auto-create case: $out; calls=$(tr '\n' ';' < "$T/bd.log")"
+  fail "missing-parent case: $out; calls=$(tr '\n' ';' < "$BD_LOG")"
 fi
 
-: > "$T/bd.log"
+: > "$BD_LOG"
+make_harness parent-valid
+status=0
+out=$(CARD_LOG="$BD_LOG" bash "$T/harness-parent-valid.sh") || status=$?
+if [ "$status" -eq 0 ] && [ "$out" = "CARD=tk-auto1 REASON=" ] \
+    && grep -Fxq 'show epic-1 --json' "$BD_LOG" \
+    && grep -Fq "create feat: card-backed dispatch -t task -p 2 --parent epic-1 --notes contract_sha=contract-sha; worktree_path=$T/dispatch-worktree --json --actor dispatch" "$BD_LOG" \
+    && grep -Fxq 'update tk-auto1 --claim --actor dispatch' "$BD_LOG"; then
+  ok "valid epic parent creates and claims a child card with metadata"
+else
+  fail "parent-create case: $out; calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+: > "$BD_LOG"
+make_harness terminal-parent
+out=$(CARD_LOG="$BD_LOG" bash "$T/harness-terminal-parent.sh")
+if [ "$out" = "CARD=tk-auto1 REASON=" ] \
+    && grep -Fq "create feat: card-backed dispatch -t task -p 2 --parent epic-1 --notes contract_sha=contract-sha; worktree_path=$T/terminal-worktree --json --actor dispatch" "$BD_LOG"; then
+  ok "terminal-only dispatch records the measured pane worktree in card notes"
+else
+  fail "terminal worktree note case: $out; calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+: > "$BD_LOG"
+make_harness parent-non-epic
+status=0
+out=$(CARD_LOG="$BD_LOG" bash "$T/harness-parent-non-epic.sh" 2>&1) || status=$?
+if [ "$status" -eq 2 ] && printf '%s' "$out" | grep -q 'must be an epic' && ! grep -q 'create ' "$BD_LOG"; then
+  ok "non-epic parent refuses before card creation"
+else
+  fail "non-epic parent case: $out; calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+: > "$BD_LOG"
+make_harness parent-closed
+status=0
+out=$(CARD_LOG="$BD_LOG" bash "$T/harness-parent-closed.sh" 2>&1) || status=$?
+if [ "$status" -eq 2 ] && printf '%s' "$out" | grep -q 'is closed' && ! grep -q 'create ' "$BD_LOG"; then
+  ok "closed epic parent refuses before card creation"
+else
+  fail "closed parent case: $out; calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+: > "$BD_LOG"
+make_harness follow-up
+out=$(CARD_LOG="$BD_LOG" bash "$T/harness-follow-up.sh")
+if [ "$out" = "CARD=tk-followup REUSED=1" ] && grep -Fxq 'show tk-followup --json' "$BD_LOG"; then
+  ok "follow-up dispatch reuses the pane's newest ledger card"
+else
+  fail "follow-up case: $out; calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+: > "$BD_LOG"
+make_harness follow-up-latest-no-card
+status=0
+out=$(CARD_LOG="$BD_LOG" bash "$T/harness-follow-up-latest-no-card.sh" 2>&1) || status=$?
+if [ "$status" -eq 2 ] && printf '%s' "$out" | grep -q -- '--parent is required' && [ ! -s "$BD_LOG" ]; then
+  ok "follow-up uses the newest no-card ledger record"
+else
+  fail "follow-up latest no-card case: rc=$status out=$out calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+: > "$BD_LOG"
+make_harness follow-up-closed
+status=0
+out=$(CARD_LOG="$BD_LOG" bash "$T/harness-follow-up-closed.sh" 2>&1) || status=$?
+if [ "$status" -eq 2 ] && printf '%s' "$out" | grep -q -- '--parent is required' \
+    && grep -Fq 'show tk-closed --json' "$BD_LOG"; then
+  ok "follow-up refuses a closed newest card"
+else
+  fail "follow-up closed case: rc=$status out=$out calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+set +e
+out=$(bash "$DISPATCH" --contract "$T/contract.md" --spec parser --worktree "path:$T/unused" \
+  --parent epic-1 --card card-1 2>&1)
+status=$?
+set -u
+if [ "$status" -eq 2 ] && printf '%s' "$out" | grep -q -- '--parent cannot be combined'; then
+  ok "--parent with --card refuses before dispatch side effects"
+else
+  fail "parent-plus-card case: rc=$status out=$out"
+fi
+
+make_harness worker-actor
+out=$(bash "$T/harness-worker-actor.sh")
+if printf '%s' "$out" | grep -q 'shell_environment_policy.set.BEADS_ACTOR' \
+    && printf '%s' "$out" | grep -q 'worker-codex-task-test'; then
+  ok "codex launch carries the measured worker Beads actor"
+else
+  fail "worker actor case: $out"
+fi
+
+actor_prompt='Export BEADS_ACTOR=worker-<your runtime>-<your Task ID from the preamble> in your shell before running bd.'
+if grep -Fq "$actor_prompt" "$DISPATCH"; then
+  ok "worker prompt always assigns the task-scoped Beads actor"
+else
+  fail "worker prompt does not require assigning the task-scoped Beads actor"
+fi
+mutant_prompt=${actor_prompt/Export BEADS_ACTOR=/If BEADS_ACTOR is unset, export BEADS_ACTOR=}
+if grep -Fq "$mutant_prompt" "$DISPATCH"; then
+  fail "worker actor prompt mutant survived"
+else
+  ok "worker actor prompt rejects the unset-only wording mutant"
+fi
+
+: > "$BD_LOG"
+make_harness actor-flow
+out=$(BEADS_ACTOR=master-gen42 bash "$T/harness-actor-flow.sh")
+if [ "$out" = "CARD=tk-auto1 ACTOR=fixed-dispatch" ] \
+    && grep -Fxq 'create feat: card-backed dispatch -t task -p 2 --parent epic-1 --notes contract_sha=contract-sha; worktree_path='$T'/dispatch-worktree --json --actor fixed-dispatch' "$BD_LOG" \
+    && grep -Fxq 'update tk-auto1 --claim --actor fixed-dispatch' "$BD_LOG" \
+    && grep -Fxq 'update tk-auto1 --append-notes orchestration_task=followup --actor fixed-dispatch' "$BD_LOG" \
+    && ! grep -q 'master-gen4' "$BD_LOG"; then
+  ok "dispatch uses one configured actor across successive caller actors"
+else
+  fail "fixed dispatch actor case: $out; calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+: > "$BD_LOG"
+make_harness actor-migration
+out=$(bash "$T/harness-actor-migration.sh")
+if [ "$out" = "" ] \
+    && grep -Fxq 'update tk-auto1 --claim --actor fixed-dispatch' "$BD_LOG" \
+    && grep -Fxq 'update tk-auto1 --claim --actor git-user' "$BD_LOG"; then
+  ok "git-user holder is retried once through the migration alias"
+else
+  fail "git-user migration case: $out; calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+: > "$BD_LOG"
+make_harness actor-unrelated
+status=0
+out=$(bash "$T/harness-actor-unrelated.sh" 2>&1) || status=$?
+if [ "$status" -ne 0 ] \
+    && grep -Fxq 'update tk-auto1 --claim --actor fixed-dispatch' "$BD_LOG" \
+    && [ "$(grep -c '^update tk-auto1 --claim ' "$BD_LOG")" -eq 1 ]; then
+  ok "unrelated holder is not retried"
+else
+  fail "unrelated holder case: rc=$status out=$out calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+: > "$BD_LOG"
+make_harness actor-show-fail
+status=0
+out=$(bash "$T/harness-actor-show-fail.sh" 2>&1) || status=$?
+if [ "$status" -ne 0 ] \
+    && printf '%s' "$out" | grep -q 'issue claimed by a different actor: tk-auto1 is held by git-user' \
+    && [ "$(grep -c '^update tk-auto1 --claim ' "$BD_LOG")" -eq 1 ]; then
+  ok "bd show failure preserves the original refusal and skips retry"
+else
+  fail "bd show failure case: rc=$status out=$out calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+: > "$BD_LOG"
+make_harness task-note
+out=$(CARD_LOG="$BD_LOG" bash "$T/harness-task-note.sh")
+if [ "$out" = "CARD=tk-note" ] \
+    && grep -Fq 'update tk-note --append-notes orchestration_task=task-test --actor dispatch' "$BD_LOG"; then
+  ok "task-create appends the orchestration task to the card notes"
+else
+  fail "task-note case: $out; calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+: > "$BD_LOG"
+make_harness task-note-fail
+out=$(CARD_LOG="$BD_LOG" bash "$T/harness-task-note-fail.sh" 2>&1)
+if printf '%s' "$out" | grep -q '^CARD=tk-note$' \
+    && printf '%s' "$out" | grep -q 'task note append failed; continuing dispatch'; then
+  ok "task-note failure warns without aborting the task"
+else
+  fail "task-note failure case: $out; calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+: > "$BD_LOG"
+make_harness task-note-no-bd
+out=$(CARD_LOG="$BD_LOG" bash "$T/harness-task-note-no-bd.sh" 2>&1)
+if printf '%s' "$out" | grep -q '^CARD=tk-note$' \
+    && printf '%s' "$out" | grep -q 'task note append failed; continuing dispatch'; then
+  ok "a --card dispatch continues when bd is unavailable after task creation"
+else
+  fail "task-note no-bd case: $out; calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+: > "$BD_LOG"
+make_harness check-only-parent
+out=$(CARD_LOG="$BD_LOG" bash "$T/harness-check-only-parent.sh")
+if [ "$out" = "PARENT_VALIDATED=1" ] && grep -Fxq 'show epic-1 --json' "$BD_LOG"; then
+  ok "check-only validates an explicit parent"
+else
+  fail "check-only parent case: $out; calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+: > "$BD_LOG"
 make_harness auto-trim
-out=$(CARD_LOG="$T/bd.log" bash "$T/harness-auto-trim.sh")
+out=$(CARD_LOG="$BD_LOG" bash "$T/harness-auto-trim.sh")
 [ "$out" = "CARD=tk-auto1 REASON=" ] \
-  && grep -Fxq 'update tk-auto1 --claim' "$T/bd.log" \
+  && grep -Fxq 'update tk-auto1 --claim --actor dispatch' "$BD_LOG" \
   && ok "auto-create trims a valid tracker id before claiming" \
-  || fail "trimmed-id case: $out; calls=$(tr '\n' ';' < "$T/bd.log")"
+  || fail "trimmed-id case: $out; calls=$(tr '\n' ';' < "$BD_LOG")"
 
-: > "$T/bd.log"
+: > "$BD_LOG"
 make_harness auto-invalid
-out=$(CARD_LOG="$T/bd.log" bash "$T/harness-auto-invalid.sh")
+out=$(CARD_LOG="$BD_LOG" bash "$T/harness-auto-invalid.sh")
 [ "$out" = "CARD= REASON=tracker create returned no id" ] \
-  && ! grep -Fq ' --claim' "$T/bd.log" \
+  && ! grep -Fq ' --claim' "$BD_LOG" \
   && ok "auto-create rejects an unusable tracker id before claiming" \
-  || fail "invalid-id case: $out; calls=$(tr '\n' ';' < "$T/bd.log")"
+  || fail "invalid-id case: $out; calls=$(tr '\n' ';' < "$BD_LOG")"
 
-: > "$T/bd.log"
+: > "$BD_LOG"
 make_harness claim-fail
-out=$(BD_CALL_LOG="$T/bd.log" bash "$T/harness-claim-fail.sh")
+out=$(BD_CALL_LOG="$BD_LOG" bash "$T/harness-claim-fail.sh")
 [ "$out" = "CARD=tk-auto1 REASON=claim failed" ] \
-  && grep -Fxq 'update tk-auto1 --claim' "$T/bd.log" \
+  && grep -Fxq 'update tk-auto1 --claim --actor dispatch' "$BD_LOG" \
   && ok "claim failure keeps the created id and records the failure" \
-  || fail "claim-fail case: $out; calls=$(tr '\n' ';' < "$T/bd.log")"
+  || fail "claim-fail case: $out; calls=$(tr '\n' ';' < "$BD_LOG")"
 
 : > "$T/reason-ledger.jsonl"
 printf '{"decision":"ALLOW","job_id":"disp-test","card":"tk-auto1"}\n' > "$T/reason-ledger.jsonl"
@@ -206,11 +521,15 @@ printf '%s' "$register_out" | grep -q '"allow":true' \
 
 make_harness placement
 : > "$T/placement-ledger.jsonl"
+git init --quiet --initial-branch=placement-branch "$T/placement-worktree"
+placement_git_common_dir=$(git -C "$T/placement-worktree" rev-parse --path-format=absolute --git-common-dir)
 placement_out=$(PLACEMENT_WORKTREE="$T/placement-worktree" bash "$T/harness-placement.sh")
 if printf '%s' "$placement_out" | grep -q '"worktree_selector":"folder:folder-placement"' \
     && printf '%s' "$placement_out" | grep -Fq '"worktree_path":"'$T'/placement-worktree"' \
+    && printf '%s' "$placement_out" | grep -q '"worktree_branch":"placement-branch"' \
+    && printf '%s' "$placement_out" | grep -Fq '"git_common_dir":"'$placement_git_common_dir'"' \
     && ! printf '%s' "$placement_out" | grep -q 'id:folder:folder-placement'; then
-  ok "record_dispatch_placement preserves the folder selector"
+  ok "record_dispatch_placement preserves the selector and Git placement"
 else
   fail "placement selector case: $placement_out"
 fi
@@ -233,19 +552,19 @@ else
   fail "codex rollout scope case: $codex_rollout_out"
 fi
 
-: > "$T/bd.log"
+: > "$BD_LOG"
 make_harness release
-out=$(BD_CALL_LOG="$T/bd.log" bash "$T/harness-release.sh" 2>&1 || true)
+out=$(BD_CALL_LOG="$BD_LOG" bash "$T/harness-release.sh" 2>&1 || true)
 printf '%s' "$out" | grep -q 'task-create failed · tracker claim released · card=tk-auto1' \
-  && grep -Fxq 'unclaim tk-auto1' "$T/bd.log" \
+  && grep -Fxq 'unclaim tk-auto1 --actor dispatch' "$BD_LOG" \
   && ok "post-claim failure releases the tracker claim" \
-  || fail "release case: $out; calls=$(tr '\n' ';' < "$T/bd.log")"
+  || fail "release case: $out; calls=$(tr '\n' ';' < "$BD_LOG")"
 
-: > "$T/bd.log"
+: > "$BD_LOG"
 make_harness check-only
 bash "$T/harness-check-only.sh"
-[ ! -s "$T/bd.log" ] && ok "helper harness check-only does not create or claim a card" \
-  || fail "helper check-only called bd: $(tr '\n' ';' < "$T/bd.log")"
+[ ! -s "$BD_LOG" ] && ok "helper harness check-only does not create or claim a card" \
+  || fail "helper check-only called bd: $(tr '\n' ';' < "$BD_LOG")"
 
 # Exercise the production wrapper's own --check-only branch. This renders the
 # template placeholders and replaces only its external gate with a deterministic
@@ -259,13 +578,13 @@ printf '{"tiers":{"efficient":["claude-haiku-4-5-20251001"],"top":[]}}\n' > "$T/
 printf '# production check-only fixture\n' > "$T/contract-production.md"
 cat > "$T/runtime/scripts/dispatch-gate" <<'EOF'
 #!/usr/bin/env bash
+printf '%s\n' "$*" >> "${GATE_CALLS:-/dev/null}"
 for arg in "$@"; do
   if [ "$arg" = lock-path ]; then
     printf '%s\n' "${MOGUI_STATE_DIR:?}/dispatch-ledger.lock"
     exit 0
   fi
 done
-printf '%s\n' "$*" >> "${GATE_CALLS:-/dev/null}"
 if [ "${GATE_SETTLE_FAIL:-}" = 1 ]; then
   for arg in "$@"; do
     if [ "$arg" = settle ]; then
@@ -288,21 +607,24 @@ cp "$S/approval-prompt-markers.txt" "$T/harness/approval-prompt-markers.txt"
 sed -e "s|{{OPS_REPO}}|$T/ops|g" -e "s|{{RUNTIME_ROOT}}|$T/runtime|g" \
   "$DISPATCH" > "$T/harness/dispatch-production"
 chmod +x "$T/harness/dispatch-production"
-: > "$T/bd.log"
-out=$(MOGUI_STATE_DIR="$T/state" CARD_LOG="$T/bd.log" GATE_CALLS="$T/unused-gate-calls" \
+: > "$BD_LOG"
+out=$(MOGUI_OPS_REPO="$T/ops" MOGUI_RUNTIME_ROOT="$T/runtime" \
+  MOGUI_STATE_DIR="$T/state" CARD_LOG="$BD_LOG" \
+  GATE_CALLS="$T/unused-gate-calls" \
   DISPATCH_STANDING_RULES="$S/../rules/standing-rules.md" PATH="$T/bin:$PATH" \
   bash "$T/harness/dispatch-production" \
     --contract "$T/contract-production.md" --spec production-check-only \
     --runtime claude --model claude-haiku-4-5-20251001 \
     --tier-policy "$T/ops/model-tier-policy.json" \
-    --worktree "path:$T/unused" --check-only 2>&1)
+    --worktree "path:$T/unused" --parent epic-1 --check-only 2>&1)
 status=$?
 if [ "$status" -eq 0 ] \
     && printf '%s\n' "$out" | grep -q 'card=not-created(check-only)' \
-    && [ ! -s "$T/bd.log" ]; then
+    && grep -Fxq 'show epic-1 --json' "$BD_LOG" \
+    && ! grep -Eq '^(create|update|unclaim) ' "$BD_LOG"; then
   ok "production --check-only skips tracker-card creation"
 else
-  fail "production --check-only case: rc=$status out=$out calls=$(tr '\n' ';' < "$T/bd.log")"
+  fail "production --check-only case: rc=$status out=$out calls=$(tr '\n' ';' < "$BD_LOG")"
 fi
 
 event_ledger="$T/state/dispatch-ledger.jsonl"
@@ -326,7 +648,8 @@ fi
 gate_calls="$T/gate-calls"
 done_status=0
 settle_call=""
-done_out=$(MOGUI_STATE_DIR="$T/state" GATE_CALLS="$gate_calls" DISPATCH_STANDING_RULES="$S/../rules/standing-rules.md" \
+done_out=$(MOGUI_OPS_REPO="$T/ops" MOGUI_RUNTIME_ROOT="$T/runtime" \
+  MOGUI_STATE_DIR="$T/state" GATE_CALLS="$gate_calls" DISPATCH_STANDING_RULES="$S/../rules/standing-rules.md" \
   PATH="$T/bin:$PATH" bash "$T/harness/dispatch-production" \
   --ledger-event worker_done --dispatch-id disp-no-runtime 2>&1) || done_status=$?
 settle_call=$(grep ' settle --dispatch-id disp-no-runtime' "$gate_calls" 2>/dev/null || true)
@@ -339,7 +662,8 @@ else
 fi
 failure_ledger="$T/state/dispatch-ledger.jsonl"
 failure_status=0
-failure_out=$(MOGUI_STATE_DIR="$T/state" GATE_CALLS="$gate_calls" GATE_SETTLE_FAIL=1 \
+failure_out=$(MOGUI_OPS_REPO="$T/ops" MOGUI_RUNTIME_ROOT="$T/runtime" \
+  MOGUI_STATE_DIR="$T/state" GATE_CALLS="$gate_calls" GATE_SETTLE_FAIL=1 \
   DISPATCH_STANDING_RULES="$S/../rules/standing-rules.md" PATH="$T/bin:$PATH" \
   bash "$T/harness/dispatch-production" \
   --ledger-event worker_done --dispatch-id unknown-settlement 2>&1) || failure_status=$?
@@ -353,7 +677,8 @@ else
 fi
 printf '{}\n' > "$T/session-record.jsonl"
 record_status=0
-record_out=$(MOGUI_STATE_DIR="$T/state" DISPATCH_STANDING_RULES="$S/../rules/standing-rules.md" \
+record_out=$(MOGUI_OPS_REPO="$T/ops" MOGUI_RUNTIME_ROOT="$T/runtime" \
+  MOGUI_STATE_DIR="$T/state" DISPATCH_STANDING_RULES="$S/../rules/standing-rules.md" \
   PATH="$T/bin:$PATH" bash "$T/harness/dispatch-production" \
   --ledger-event worker_done --dispatch-id disp-record-without-runtime \
   --session-record "$T/session-record.jsonl" 2>&1) || record_status=$?
@@ -363,7 +688,8 @@ else
   fail "worker_done accepted a session record without runtime: rc=$record_status out=$record_out"
 fi
 set +e
-MOGUI_STATE_DIR="$T/state" DISPATCH_STANDING_RULES="$S/../rules/standing-rules.md" \
+MOGUI_OPS_REPO="$T/ops" MOGUI_RUNTIME_ROOT="$T/runtime" \
+  MOGUI_STATE_DIR="$T/state" DISPATCH_STANDING_RULES="$S/../rules/standing-rules.md" \
   PATH="$T/bin:$PATH" bash "$T/harness/dispatch-production" \
   --ledger-event resume_attempt --dispatch-id disp-event --result failed >/dev/null 2>&1
 event_failed_status=$?
@@ -372,7 +698,8 @@ set -u
   && ok "--ledger-event refuses a failed resume without a reason" \
   || fail "ledger-event accepted a failed resume without a reason"
 set +e
-MOGUI_STATE_DIR="$T/state" DISPATCH_STANDING_RULES="$S/../rules/standing-rules.md" \
+MOGUI_OPS_REPO="$T/ops" MOGUI_RUNTIME_ROOT="$T/runtime" \
+  MOGUI_STATE_DIR="$T/state" DISPATCH_STANDING_RULES="$S/../rules/standing-rules.md" \
   PATH="$T/bin:$PATH" bash "$T/harness/dispatch-production" \
   --ledger-event redispatched_after_resume_failure --dispatch-id disp-event --reason "   " >/dev/null 2>&1
 event_blank_status=$?
@@ -390,14 +717,12 @@ production_failure_case() {
   printf '# production failure fixture\n' > "$work/contract.md"
   cat > "$work/runtime/scripts/dispatch-gate" <<'EOF'
 #!/usr/bin/env bash
+register=0
 for arg in "$@"; do
   if [ "$arg" = lock-path ]; then
     printf '%s\n' "${MOGUI_STATE_DIR:?}/dispatch-ledger.lock"
     exit 0
   fi
-done
-register=0
-for arg in "$@"; do
   [ "$arg" = register ] && register=1
 done
 if [ "$GATE_MODE" = gate-failure ] && [ "$register" = 1 ]; then
@@ -435,6 +760,9 @@ if [ "$1" = terminal ] && [ "$2" = list ]; then
   printf '{"result":{"terminals":[{"handle":"term_test","worktreeId":"repo:test"}]}}\n'
   exit 0
 fi
+if [ "$1" = terminal ] && [ "$2" = send ]; then
+  exit 0
+fi
 if [ "$1" = terminal ] && [ "$2" = read ]; then
   count=0
   [ -f "$ORCA_READ_COUNT" ] && count=$(<"$ORCA_READ_COUNT")
@@ -467,13 +795,14 @@ EOF
   : > "$work/state/dispatch-ledger.jsonl"
   set +e
   out=$(ORCA_MODE="$mode" GATE_MODE="$mode" ORCA_READ_COUNT="$work/read-count" \
+    MOGUI_OPS_REPO="$work/ops" MOGUI_RUNTIME_ROOT="$work/runtime" \
     MOGUI_STATE_DIR="$work/state" CARD_LOG="$work/bd.log" \
     DISPATCH_STANDING_RULES="$S/../rules/standing-rules.md" \
     PATH="$work:$T/bin:$PATH" bash "$work/harness/dispatch" \
       --contract "$work/contract.md" --spec "$mode" \
       --runtime claude --model claude-haiku-4-5-20251001 \
       --tier-policy "$work/ops/model-tier-policy.json" \
-      --terminal term_test 2>&1)
+      --terminal term_test --parent epic-1 2>&1)
   status=$?
   set -u
   if [ "$mode" = task-failure ]; then
@@ -485,7 +814,7 @@ EOF
   fi
   if [ "$status" -eq "$expected" ] \
       && printf '%s\n' "$out" | grep -q 'tracker claim released · card=tk-auto1' \
-      && grep -Fxq 'unclaim tk-auto1' "$work/bd.log"; then
+      && grep -Fxq 'unclaim tk-auto1 --actor dispatch' "$work/bd.log"; then
     ok "$mode releases the claimed tracker card"
   else
     fail "$mode release case: rc=$status out=$out calls=$(tr '\n' ';' < "$work/bd.log")"

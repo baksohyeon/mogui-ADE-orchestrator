@@ -83,6 +83,14 @@ def resolve_path(value, base):
     return safe_realpath(os.path.join(base, value))
 
 
+def root_spellings():
+    spellings = set(roots)
+    for root in roots:
+        if root.startswith("/private/"):
+            spellings.add(root[len("/private"):])
+    return spellings
+
+
 def unquote_word(value):
     try:
         parts = shlex.split(value, posix=True)
@@ -321,10 +329,7 @@ def dynamic_word_is_unsafe(word, base, variables):
     if resolved is None:
         if WORKER_MODE:
             return True
-        spellings = set(roots)
-        for root in roots:
-            if root.startswith("/private/"):
-                spellings.add(root[len("/private"):])
+        spellings = root_spellings()
         if any(root and root in word for root in spellings):
             return True
         for match in SIMPLE_VARIABLE_RE.finditer(word):
@@ -600,11 +605,8 @@ def check_write_expansions(segment, variables):
 
 
 def command_mentions_guarded_path(text, base, variables):
-    root_spellings = set(roots)
-    for root in roots:
-        if root.startswith("/private/"):
-            root_spellings.add(root[len("/private"):])
-    if not WORKER_MODE and any(root and root in text for root in root_spellings):
+    spellings = root_spellings()
+    if not WORKER_MODE and any(root and root in text for root in spellings):
         return True
     for word in scan_words(text):
         if word in SHELL_OPERATORS or word.startswith("-"):

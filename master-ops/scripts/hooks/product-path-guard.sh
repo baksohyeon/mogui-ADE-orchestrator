@@ -41,6 +41,7 @@ fi
 HOOK_DIR=$(cd "$(dirname "$HOOK_PATH")" && pwd)
 PY_GUARD="$HOOK_DIR/product_path_guard.py"
 PY_EXTRA="$HOOK_DIR/product_path_guard_extra.py"
+DISPATCH_WRAPPER="$HOOK_DIR/../dispatch"
 ALLOWLIST="${MOGUI_PRODUCT_GUARD_ALLOWLIST:-$HOOK_DIR/product-path-guard-readonly-allowlist.txt}"
 FIRE_LOG="${MOGUI_HOOK_FIRE_LOG:-${HOME:-$(cd ~ && pwd)}/.mogui/hook-fire-log.jsonl}"
 FAIL_CLOSED="${MOGUI_PRODUCT_GUARD_FAIL_CLOSED:-0}"
@@ -220,7 +221,7 @@ try:
         input=payload,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        timeout=0.8 if os.path.basename(parser) == os.environ["EXTRA_PARSER_NAME"] else 6.3,
+        timeout=0.8 if os.path.basename(parser) == os.environ["EXTRA_PARSER_NAME"] else 6.0,
         check=False,
     )
 except subprocess.TimeoutExpired:
@@ -284,21 +285,31 @@ if [ ! -f "$PY_EXTRA" ] || [ ! -r "$PY_EXTRA" ]; then
   blocked "extra parser file missing or unreadable: $PY_EXTRA" "extra" parser_startup
 fi
 
-extra_result=$(PRODUCT_ROOTS="$repos" WORKER_MODE="${WORKER_ROOT:+1}" MOGUI_EXTRA_SKIP_CD=1 ALLOWLIST="$ALLOWLIST" FAIL_CLOSED="$FAIL_CLOSED" DISPATCH_WRAPPER="$HOOK_DIR/../dispatch" run_parser_with_timeout "$PY_EXTRA" <<<"$input")
-extra_status=$?
-if [ "$extra_status" -ne 0 ]; then
-  blocked "cannot safely run extra guard pass" "extra" unresolved_target
-fi
-if [[ "$extra_result" == *$'\n'* ]] || { [ "$extra_result" != "ABSTAIN" ] && [[ "$extra_result" != DENY\ * ]]; }; then
-  blocked "extra guard pass did not return exactly one verdict" "extra" unresolved_target
-fi
-if [[ "$extra_result" == DENY\ * ]]; then
-  extra_reason=${extra_result#DENY }
-  [ -n "$extra_reason" ] || blocked "extra guard pass returned an incomplete verdict" "extra" unresolved_target
-  blocked "$extra_reason" "extra" guarded_target
-fi
+check_extra_verdict() {
+  local extra_result="$1" extra_status="$2" extra_reason
+  if [ "$extra_status" -ne 0 ]; then
+    blocked "cannot safely run extra guard pass" "extra" unresolved_target
+  fi
+  if [[ "$extra_result" == *$'\n'* ]] || { [ "$extra_result" != "ABSTAIN" ] && [[ "$extra_result" != DENY\ * ]]; }; then
+    blocked "extra guard pass did not return exactly one verdict" "extra" unresolved_target
+  fi
+  if [[ "$extra_result" == DENY\ * ]]; then
+    extra_reason=${extra_result#DENY }
+    [ -n "$extra_reason" ] || blocked "extra guard pass returned an incomplete verdict" "extra" unresolved_target
+    blocked "$extra_reason" "extra" guarded_target
+  fi
+}
 
-result=$(PRODUCT_ROOTS="$repos" WORKER_MODE="${WORKER_ROOT:+1}" ALLOWLIST="$ALLOWLIST" FAIL_CLOSED="$FAIL_CLOSED" DISPATCH_WRAPPER="$HOOK_DIR/../dispatch" run_parser_with_timeout "$PY_GUARD" <<<"$input")
+run_extra_pass() {
+  local skip_cd="$1" extra_result extra_status
+  extra_result=$(PRODUCT_ROOTS="$repos" WORKER_MODE="${WORKER_ROOT:+1}" MOGUI_EXTRA_SKIP_CD="$skip_cd" ALLOWLIST="$ALLOWLIST" FAIL_CLOSED="$FAIL_CLOSED" DISPATCH_WRAPPER="$DISPATCH_WRAPPER" run_parser_with_timeout "$PY_EXTRA" <<<"$input")
+  extra_status=$?
+  check_extra_verdict "$extra_result" "$extra_status"
+}
+
+run_extra_pass 1
+
+result=$(PRODUCT_ROOTS="$repos" WORKER_MODE="${WORKER_ROOT:+1}" ALLOWLIST="$ALLOWLIST" FAIL_CLOSED="$FAIL_CLOSED" DISPATCH_WRAPPER="$DISPATCH_WRAPPER" run_parser_with_timeout "$PY_GUARD" <<<"$input")
 parser_status=$?
 if [ "$parser_status" -ne 0 ]; then
   blocked "cannot safely parse Bash command" "" unresolved_target
@@ -323,19 +334,7 @@ if [ "$command_class" = "$result" ] || [ "$reason" = "$result" ] || [ -z "$comma
   blocked "parser returned an incomplete verdict" "$command_class" unresolved_target
 fi
 if [ "$decision" = ALLOW ]; then
-  extra_result=$(PRODUCT_ROOTS="$repos" WORKER_MODE="${WORKER_ROOT:+1}" MOGUI_EXTRA_SKIP_CD=0 ALLOWLIST="$ALLOWLIST" FAIL_CLOSED="$FAIL_CLOSED" DISPATCH_WRAPPER="$HOOK_DIR/../dispatch" run_parser_with_timeout "$PY_EXTRA" <<<"$input")
-  extra_status=$?
-  if [ "$extra_status" -ne 0 ]; then
-    blocked "cannot safely run extra guard pass" "extra" unresolved_target
-  fi
-  if [[ "$extra_result" == *$'\n'* ]] || { [ "$extra_result" != "ABSTAIN" ] && [[ "$extra_result" != DENY\ * ]]; }; then
-    blocked "extra guard pass did not return exactly one verdict" "extra" unresolved_target
-  fi
-  if [[ "$extra_result" == DENY\ * ]]; then
-    extra_reason=${extra_result#DENY }
-    [ -n "$extra_reason" ] || blocked "extra guard pass returned an incomplete verdict" "extra" unresolved_target
-    blocked "$extra_reason" "extra" guarded_target
-  fi
+  run_extra_pass 0
 fi
 if [ "$decision" = DENY ]; then
   if [ "$reason" = "unparseable command" ] || [ "$reason" = "cd target cannot be resolved" ] || [ "$reason" = "heredoc body expansion" ] || [ "$reason" = "ansi-c quote" ]; then

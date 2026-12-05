@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: parser-failopen.sh HOOKS_DIR WORKDIR   (WORKDIR: the matrix fixture, see README.md)
+# Usage: parser-failopen.sh HOOKS_DIR WORKDIR   (WORKDIR: see scripts/guard-probes/README.md lines 30-32)
 # Copies the hook + parser into temp dirs, mutates the parser, and runs `touch P/x` in both modes. Expect rc 2 everywhere.
 set -u
 SRC="$1"

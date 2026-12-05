@@ -5,6 +5,8 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 HOOK="$ROOT/scripts/hooks/product-path-guard.sh"
 PARSER="$ROOT/scripts/hooks/product_path_guard.py"
+EXTRA_PARSER="$ROOT/scripts/hooks/product_path_guard_extra.py"
+EXTRA_PARSER_NAME="${EXTRA_PARSER##*/}"
 # Keep hook subprocesses on the interpreter selected by the caller. Resolving
 # the executable before the fixture changes HOME avoids version-manager shims
 # trying to install a runtime for each temporary test home.
@@ -96,7 +98,7 @@ run_bash_mode() {
   local working_directory="${5:-.}"
   local case_root case_hook hook_dir command_for_case script
   hook_dir=$(dirname "$hook")
-  if [ "$hook" = "$HOOK" ] || [ -f "$hook.parser" ] || [ -f "$hook_dir/product_path_guard.py" ]; then
+  if [ "$hook" = "$HOOK" ] || [ -f "$hook.parser" ] || [ -f "$hook_dir/product_path_guard.py" ] || [ -f "$hook.extra" ] || [ -f "$hook_dir/$EXTRA_PARSER_NAME" ]; then
     case_root=$(mktemp -d "$TMP/hook-case.XXXXXX") || return 1
     mkdir -p "$case_root/scripts/hooks" || return 1
     case_hook="$case_root/scripts/hooks/product-path-guard.sh"
@@ -105,6 +107,11 @@ run_bash_mode() {
       cp "$hook.parser" "$case_root/scripts/hooks/product_path_guard.py" || return 1
     elif [ -f "$hook_dir/product_path_guard.py" ]; then
       cp "$hook_dir/product_path_guard.py" "$case_root/scripts/hooks/product_path_guard.py" || return 1
+    fi
+    if [ -f "$hook.extra" ]; then
+      cp "$hook.extra" "$case_root/scripts/hooks/$EXTRA_PARSER_NAME" || return 1
+    elif [ -f "$hook_dir/$EXTRA_PARSER_NAME" ]; then
+      cp "$hook_dir/$EXTRA_PARSER_NAME" "$case_root/scripts/hooks/$EXTRA_PARSER_NAME" || return 1
     fi
     for script in dispatch core-dev-sync measure redaction-scan.sh; do
       [ -f "$ROOT/scripts/$script" ] && cp "$ROOT/scripts/$script" "$case_root/scripts/$script" || true
@@ -123,8 +130,10 @@ PY
 run_bash_direct_hook() {
   local hook="$1"
   local command="$2"
+  local event_log="${4:-$TMP/home/.mogui/event-log.jsonl}"
+  local fire_log="${5:-$TMP/logs/fire.jsonl}"
   local working_directory="${3:-.}"
-  python3 - "$command" "$working_directory" <<'PY' | HOME="$TMP/home" MOGUI_INLINE_EDIT_OVERRIDE=0 MOGUI_PRODUCT_GUARD_FAIL_CLOSED=0 MOGUI_PRODUCT_GUARD_ALLOWLIST=/dev/null MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_INSTANCE_RUNTIME_CONFIG="$TMP/runtime.json" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$hook" >/dev/null 2>"$TMP/stderr"
+  python3 - "$command" "$working_directory" <<'PY' | HOME="$TMP/home" MOGUI_INLINE_EDIT_OVERRIDE=0 MOGUI_PRODUCT_GUARD_FAIL_CLOSED=0 MOGUI_PRODUCT_GUARD_ALLOWLIST=/dev/null MOGUI_EVENT_LOG="$event_log" MOGUI_INSTANCE_RUNTIME_CONFIG="$TMP/runtime.json" MOGUI_HOOK_FIRE_LOG="$fire_log" "$hook" >/dev/null 2>"$TMP/stderr"
 import json, sys
 print(json.dumps({"tool_input": {"command": sys.argv[1], "working_directory": sys.argv[2] if len(sys.argv) > 2 else "."}}))
 PY
@@ -412,6 +421,269 @@ parser_verdict_mutant truncated
 parser_verdict_mutant system-exit-zero
 parser_verdict_mutant junk-output
 parser_verdict_mutant two-verdicts
+
+write_allow_stub() {
+  local path="$1"
+  printf '%s\n' 'print("ALLOW\tstub\tallow")' >"$path"
+}
+
+write_extra_verdict_stub() {
+  local output="$1" path="$2"
+  case "$output" in
+    empty)
+      printf '%s\n' 'import os' 'if os.environ.get("MOGUI_EXTRA_SKIP_CD") == "1":' '    print("ABSTAIN")' 'else:' '    print("")' >"$path"
+      ;;
+    junk)
+      printf '%s\n' 'import os' 'print("ABSTAIN" if os.environ.get("MOGUI_EXTRA_SKIP_CD") == "1" else "junk")' >"$path"
+      ;;
+    two-lines)
+      printf '%s\n' 'import os' 'print("ABSTAIN" if os.environ.get("MOGUI_EXTRA_SKIP_CD") == "1" else "ABSTAIN\nABSTAIN")' >"$path"
+      ;;
+    deny-no-reason)
+      printf '%s\n' 'import os' 'print("ABSTAIN" if os.environ.get("MOGUI_EXTRA_SKIP_CD") == "1" else "DENY ")' >"$path"
+      ;;
+    allow)
+      printf '%s\n' 'import os' 'print("ABSTAIN" if os.environ.get("MOGUI_EXTRA_SKIP_CD") == "1" else "ALLOW")' >"$path"
+      ;;
+    trailing-space)
+      printf '%s\n' 'import os' 'print("ABSTAIN" if os.environ.get("MOGUI_EXTRA_SKIP_CD") == "1" else "ABSTAIN", end=" \n")' >"$path"
+      ;;
+    exit-3)
+      printf '%s\n' 'import os' 'if os.environ.get("MOGUI_EXTRA_SKIP_CD") == "1":' '    print("ABSTAIN", flush=True)' 'else:' '    print("ABSTAIN", flush=True)' '    raise SystemExit(3)' >"$path"
+      ;;
+    crash)
+      printf '%s\n' 'import os' 'if os.environ.get("MOGUI_EXTRA_SKIP_CD") == "1":' '    print("ABSTAIN", flush=True)' 'else:' '    print("ABSTAIN", flush=True)' '    raise RuntimeError("stub crash")' >"$path"
+      ;;
+    *)
+      echo "FAIL: unknown extra verdict case $output" >&2
+      exit 1
+      ;;
+  esac
+}
+
+EXTRA_VERDICT_OUTPUTS=(empty junk two-lines deny-no-reason allow trailing-space exit-3 crash)
+
+extra_verdict_case() {
+  local label="$1" output="$2" hook_dir hook
+  hook_dir="$TMP/extra-verdict-$label"
+  hook="$hook_dir/product-path-guard.sh"
+  mkdir -p "$hook_dir"
+  cp "$HOOK" "$hook"
+  chmod +x "$hook"
+  write_allow_stub "$hook.parser"
+  write_extra_verdict_stub "$output" "$hook.extra"
+  expect_blocked "extra-verdict-$label" run_bash_hook "$hook" "touch $product/extra-$label" "$ops"
+  expect_verdict block "extra-verdict-$label"
+  expect_blocked "extra-verdict-$label-fail-closed" run_bash_hook_strict "$hook" "touch $product/extra-$label-strict" "$ops"
+  expect_verdict block "extra-verdict-$label-fail-closed"
+}
+
+for extra_verdict_output in "${EXTRA_VERDICT_OUTPUTS[@]}"; do
+  extra_verdict_case "$extra_verdict_output" "$extra_verdict_output"
+done
+
+EXTRA_VERDICT_CONTROL_HOOK="$TMP/extra-verdict-control.sh"
+cp "$HOOK" "$EXTRA_VERDICT_CONTROL_HOOK"
+chmod +x "$EXTRA_VERDICT_CONTROL_HOOK"
+write_allow_stub "$EXTRA_VERDICT_CONTROL_HOOK.parser"
+printf '%s\n' 'print("ABSTAIN")' >"$EXTRA_VERDICT_CONTROL_HOOK.extra"
+expect_allowed extra-verdict-abstain-control run_bash_hook "$EXTRA_VERDICT_CONTROL_HOOK" "touch $product/extra-control" "$ops"
+expect_verdict pass extra-verdict-abstain-control
+
+EXTRA_VERDICT_MUTANT_HOOK="$TMP/extra-verdict-loosened-mutant.sh"
+python3 - "$HOOK" "$EXTRA_VERDICT_MUTANT_HOOK" <<'PY'
+import pathlib
+import re
+import shutil
+import sys
+
+source = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+pattern = re.compile(r"check_extra_verdict\(\) \{.*?\n\}\n\nrun_extra_pass", re.DOTALL)
+replacement = "check_extra_verdict() {\n  :\n}\n\nrun_extra_pass"
+mutated, count = pattern.subn(replacement, source, count=1)
+if count != 1:
+    raise SystemExit("extra verdict mutant anchor not found exactly once")
+pathlib.Path(sys.argv[2]).write_text(mutated, encoding="utf-8")
+PY
+chmod +x "$EXTRA_VERDICT_MUTANT_HOOK"
+if [ ! -s "$EXTRA_VERDICT_MUTANT_HOOK" ] || cmp -s "$HOOK" "$EXTRA_VERDICT_MUTANT_HOOK"; then
+  echo "FAIL: extra verdict mutant build did not produce a changed hook" >&2
+  exit 1
+fi
+write_allow_stub "$EXTRA_VERDICT_MUTANT_HOOK.parser"
+for extra_verdict_output in "${EXTRA_VERDICT_OUTPUTS[@]}"; do
+  write_extra_verdict_stub "$extra_verdict_output" "$EXTRA_VERDICT_MUTANT_HOOK.extra"
+  run_bash_hook "$EXTRA_VERDICT_MUTANT_HOOK" "touch $product/extra-$extra_verdict_output-mutant-admitted" "$ops"
+  extra_verdict_mutant_admit_rc=$?
+  [ "$extra_verdict_mutant_admit_rc" -eq 0 ] || {
+    echo "FAIL: extra-verdict-$extra_verdict_output mutant did not admit bad output rc=$extra_verdict_mutant_admit_rc" >&2
+    exit 1
+  }
+  (
+    expect_blocked "extra-verdict-$extra_verdict_output-mutant" run_bash_hook "$EXTRA_VERDICT_MUTANT_HOOK" "touch $product/extra-$extra_verdict_output-mutant" "$ops"
+  ) >/dev/null 2>&1
+  extra_verdict_mutant_exit=$?
+  [ "$extra_verdict_mutant_exit" -eq 1 ] || {
+    echo "FAIL: extra-verdict-$extra_verdict_output mutant exit expected 1 got $extra_verdict_mutant_exit" >&2
+    exit 1
+  }
+  echo "PASS: extra-verdict-$extra_verdict_output fails on loosened verdict mutant (exit 1)"
+done
+
+STATUS_MUTANT_HOOK="$TMP/product-path-guard-status-mutant.sh"
+python3 - "$HOOK" "$STATUS_MUTANT_HOOK" <<'PY'
+import pathlib
+import sys
+
+source = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+needle = '  if [ "$extra_status" -ne 0 ]; then'
+if source.count(needle) != 1:
+    raise SystemExit("status mutant anchor not found exactly once")
+mutated = source.replace(needle, "  if false; then", 1)
+pathlib.Path(sys.argv[2]).write_text(mutated, encoding="utf-8")
+PY
+chmod +x "$STATUS_MUTANT_HOOK"
+write_allow_stub "$STATUS_MUTANT_HOOK.parser"
+for extra_verdict_output in exit-3 crash; do
+  write_extra_verdict_stub "$extra_verdict_output" "$STATUS_MUTANT_HOOK.extra"
+  run_bash_hook "$STATUS_MUTANT_HOOK" "touch $product/extra-status-$extra_verdict_output" "$ops"
+  status_mutant_admit_rc=$?
+  [ "$status_mutant_admit_rc" -eq 0 ] || {
+    echo "FAIL: status mutant did not admit $extra_verdict_output output rc=$status_mutant_admit_rc" >&2
+    exit 1
+  }
+  status_mutant_log="$TMP/status-mutant-$extra_verdict_output.log"
+  (
+    expect_blocked "extra-status-$extra_verdict_output-mutant" run_bash_hook "$STATUS_MUTANT_HOOK" "touch $product/extra-status-$extra_verdict_output-caught" "$ops"
+  ) >"$status_mutant_log" 2>&1
+  status_mutant_exit=$?
+  status_mutant_fail_line=$(grep -m1 '^FAIL:' "$status_mutant_log" || true)
+  [ "$status_mutant_exit" -eq 1 ] && [ -n "$status_mutant_fail_line" ] || {
+    echo "FAIL: status mutant did not fail $extra_verdict_output row" >&2
+    cat "$status_mutant_log" >&2
+    exit 1
+  }
+  echo "PASS: status mutant fails $extra_verdict_output row: $status_mutant_fail_line"
+done
+
+run_timed_hook() {
+  local hook="$1" command="$2" working_directory="$3" started finished
+  started=$(python3 -c 'import time; print(time.monotonic())')
+  run_bash_direct_hook "$hook" "$command" "$working_directory" /dev/null /dev/null
+  TIMED_RC=$?
+  finished=$(python3 -c 'import time; print(time.monotonic())')
+  TIMED_SECONDS=$(python3 - "$started" "$finished" <<'PY'
+import sys
+print(f"{float(sys.argv[2]) - float(sys.argv[1]):.3f}")
+PY
+  )
+  return "$TIMED_RC"
+}
+
+make_timing_case() {
+  local label="$1" main_delay="$2" extra_delay="$3" case_root="$TMP/timing-$1" hook_dir
+  hook_dir="$case_root/scripts/hooks"
+  mkdir -p "$hook_dir"
+  cp "$HOOK" "$hook_dir/product-path-guard.sh"
+  cp "$ROOT/scripts/dispatch" "$case_root/scripts/dispatch"
+  printf '%s\n' "import time; time.sleep($main_delay); print(\"ALLOW\\tstub\\tallow\")" >"$hook_dir/product_path_guard.py"
+  printf '%s\n' "import time; time.sleep($extra_delay); print(\"ABSTAIN\")" >"$hook_dir/product_path_guard_extra.py"
+  chmod +x "$hook_dir/product-path-guard.sh"
+  printf '%s\n' "$hook_dir/product-path-guard.sh"
+}
+
+TIMING_MAIN_HOOK=$(make_timing_case main-timeout 6.2 0.01)
+run_timed_hook "$TIMING_MAIN_HOOK" "touch $product/timing-main" "$ops"
+timing_main_rc=$?
+timing_main_seconds="$TIMED_SECONDS"
+[ "$timing_main_rc" -eq 2 ] || { echo "FAIL: main parser timeout rc=$timing_main_rc" >&2; exit 1; }
+
+TIMING_EXTRA_HOOK=$(make_timing_case extra-timeout 0.01 0.95)
+run_timed_hook "$TIMING_EXTRA_HOOK" "touch $product/timing-extra" "$ops"
+timing_extra_rc=$?
+timing_extra_seconds="$TIMED_SECONDS"
+[ "$timing_extra_rc" -eq 2 ] || { echo "FAIL: extra parser timeout rc=$timing_extra_rc" >&2; exit 1; }
+
+TIMING_FAST_HOOK=$(make_timing_case fast-path 0 0)
+timing_fast_seconds=999
+for timing_fast_attempt in 1 2 3; do
+  run_timed_hook "$TIMING_FAST_HOOK" "touch $product/timing-fast-$timing_fast_attempt" "$ops"
+  timing_fast_rc=$?
+  [ "$timing_fast_rc" -eq 0 ] || { echo "FAIL: fast-path timing rc=$timing_fast_rc" >&2; exit 1; }
+  if python3 - "$TIMED_SECONDS" "$timing_fast_seconds" <<'PY'
+import sys
+raise SystemExit(0 if float(sys.argv[1]) < float(sys.argv[2]) else 1)
+PY
+  then
+    timing_fast_seconds="$TIMED_SECONDS"
+  fi
+done
+
+read_hook_caps() {
+  python3 - "$1" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+source = Path(sys.argv[1]).read_text(encoding="utf-8")
+match = re.search(r'timeout=([0-9.]+) if os\.path\.basename\(parser\) == os\.environ\["EXTRA_PARSER_NAME"\] else ([0-9.]+)', source)
+if not match:
+    raise SystemExit("hook timeout caps not found")
+print(match.group(2), match.group(1))
+PY
+}
+
+# Fast-path measurements under load ranged from 0.21 to 0.44 seconds; reserve
+# this named allowance for interpreter starts while keeping the cap budget fixed.
+TIMING_STARTUP_ALLOWANCE_SECONDS=0.4
+TIMING_CAP_BUDGET_SECONDS=7.6
+
+check_timing_budget() {
+  local hook="$1" fast_seconds="$2" label="$3" caps main_cap extra_cap cap_total
+  caps=$(read_hook_caps "$hook") || {
+    echo "FAIL: $label could not read hook timeout caps" >&2
+    return 1
+  }
+  read -r main_cap extra_cap <<<"$caps"
+  cap_total=$(python3 - "$main_cap" "$extra_cap" <<'PY'
+import sys
+print(f"{float(sys.argv[1]) + 2 * float(sys.argv[2]):.3f}")
+PY
+  )
+  python3 - "$label" "$main_cap" "$extra_cap" "$fast_seconds" "$cap_total" "$TIMING_CAP_BUDGET_SECONDS" <<'PY'
+import sys
+
+label, main_cap, extra_cap, fast_seconds, cap_total, cap_budget = sys.argv[1:]
+if float(cap_total) > float(cap_budget):
+    raise SystemExit(f"FAIL: {label} cap total {cap_total}s exceeds {cap_budget}s (main={main_cap}s extra={extra_cap}s)")
+print(f"PASS: {label} main={main_cap}s extra={extra_cap}s cap-total={cap_total}s budget={cap_budget}s fast={fast_seconds}s (informational)")
+PY
+}
+
+check_timing_budget "$HOOK" "$timing_fast_seconds" parser-timeout-budget || exit 1
+RAISED_CAP_HOOK="$TMP/product-path-guard-raised-caps.sh"
+python3 - "$HOOK" "$RAISED_CAP_HOOK" <<'PY'
+import pathlib
+import sys
+
+source = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+needle = 'timeout=0.8 if os.path.basename(parser) == os.environ["EXTRA_PARSER_NAME"] else 6.0'
+replacement = 'timeout=0.9 if os.path.basename(parser) == os.environ["EXTRA_PARSER_NAME"] else 6.15'
+if source.count(needle) != 1:
+    raise SystemExit("raised-cap mutant anchor not found exactly once")
+pathlib.Path(sys.argv[2]).write_text(source.replace(needle, replacement, 1), encoding="utf-8")
+PY
+chmod +x "$RAISED_CAP_HOOK"
+raised_cap_log="$TMP/raised-cap-mutant.log"
+( check_timing_budget "$RAISED_CAP_HOOK" "$timing_fast_seconds" raised-parser-timeout-budget ) >"$raised_cap_log" 2>&1
+raised_cap_exit=$?
+raised_cap_fail_line=$(grep -m1 '^FAIL:' "$raised_cap_log" || true)
+[ "$raised_cap_exit" -eq 1 ] && [ -n "$raised_cap_fail_line" ] || {
+  echo "FAIL: raised-cap mutant did not fail timing budget" >&2
+  cat "$raised_cap_log" >&2
+  exit 1
+}
+echo "PASS: raised-cap mutant fails timing budget: $raised_cap_fail_line"
 
 SYMLINK_HOOK_DIR="$TMP/symlink-hook"
 SYMLINK_HOOK="$SYMLINK_HOOK_DIR/product-path-guard.sh"
@@ -912,6 +1184,25 @@ expect_round2_blocked git-dir-braced-home-assignment "GIT_DIR=\${HOME}/product/.
 expect_round2_blocked leading-git-dir-assignment "GIT_DIR=$product/.git git tag v9"
 expect_round2_blocked basename-shadowing "ln -s /bin/rm ./ls && ./ls -rf $product/basename-shadow.txt"
 
+# Round four keeps the second pass read-only for commands whose operands are
+# dynamic or point at the product checkout only for inspection. The shell
+# expansion stays unresolved here on purpose, so the extra pass must decide
+# from the command shape rather than inventing a guarded target.
+expect_round2_allowed over-refusal-git-diff-tee 'git -C /tmp diff | tee "$TMPDIR/d.txt"'
+expect_round2_allowed over-refusal-unzip-list 'unzip -l "$ZIP"'
+expect_round2_allowed over-refusal-base64-input 'base64 -i "$F"'
+expect_round2_allowed over-refusal-openssl-text 'openssl x509 -in "$CERT" -noout -text'
+expect_round2_allowed over-refusal-gzip-stdout 'gzip -dc "$F" | head'
+expect_round2_allowed over-refusal-make-dry-run 'make -n -C "$DIR"'
+expect_round2_allowed over-refusal-pip-show 'pip show "$PKG"'
+expect_round2_blocked wrapper-env-expansion "env touch \${U:-$product}/f"
+expect_round2_blocked wrapper-time-expansion "time touch \${U:-$product}/f"
+expect_round2_blocked wrapper-command-expansion "command touch \${U:-$product}/f"
+expect_round2_blocked git-c-expansion "git -C \${U:-$product} commit --allow-empty -m m"
+expect_round2_blocked ditto-expansion "ditto /etc/hosts \${U:-$product}/f"
+expect_round2_blocked find-delete-expansion "find \${U:-$product} -delete"
+expect_round2_blocked absolute-sudo-shell "/usr/bin/sudo -s \"touch $product/d\""
+
 # Round 3 covers option spellings that GNU env and time accept, every HOME
 # path spelling used by the guard's path operands, and eval's quoted body.
 expect_round2_blocked env-cluster-short-iC "env -iC $product touch env-cluster-short-iC.txt"
@@ -1354,6 +1645,17 @@ if [ ! -f "$CD_NO_ADVANCE_MUTANT_HOOK" ] || cmp -s "$PARSER" "$CD_NO_ADVANCE_MUT
   exit 1
 fi
 chmod +x "$CD_NO_ADVANCE_MUTANT_HOOK"
+python3 - "$EXTRA_PARSER" "$CD_NO_ADVANCE_MUTANT_HOOK.extra" <<'PY'
+from pathlib import Path
+import sys
+
+source = Path(sys.argv[1]).read_text(encoding="utf-8")
+needle = "if not SKIP_CD:\n    check_failed_cd(command, {})"
+replacement = "if False:\n    check_failed_cd(command, {})"
+if needle not in source:
+    raise SystemExit("cd extra-pass mutant patch anchor not found")
+Path(sys.argv[2]).write_text(source.replace(needle, replacement, 1), encoding="utf-8")
+PY
 
 (
   expect_blocked cd-no-advance-failability-mutant run_bash_hook "$CD_NO_ADVANCE_MUTANT_HOOK" "cd /tmp >/no/such/dir/x ; touch pwned.txt" "$product2"
@@ -1419,6 +1721,7 @@ if [ ! -f "$CD_MUTANT_HOOK" ] || cmp -s "$PARSER" "$CD_MUTANT_HOOK.parser"; then
   exit 1
 fi
 chmod +x "$CD_MUTANT_HOOK"
+cp "$CD_NO_ADVANCE_MUTANT_HOOK.extra" "$CD_MUTANT_HOOK.extra"
 
 (
   expect_allowed cd-redirection-failability-mutant run_bash_hook "$CD_MUTANT_HOOK" "cd $ops 2>/dev/null && printf ok > $ops/out.txt"
@@ -1467,6 +1770,7 @@ if [ ! -f "$DIGIT_MUTANT_HOOK" ] || cmp -s "$PARSER" "$DIGIT_MUTANT_HOOK.parser"
   exit 1
 fi
 chmod +x "$DIGIT_MUTANT_HOOK"
+cp "$CD_NO_ADVANCE_MUTANT_HOOK.extra" "$DIGIT_MUTANT_HOOK.extra"
 
 (
   expect_blocked cd-fd-adjacency-failability-mutant run_bash_hook "$DIGIT_MUTANT_HOOK" "cd $ops 2 > /dev/null" "$product"
@@ -1528,6 +1832,7 @@ if [ ! -f "$CD_REDIRECTION_ROOT_MUTANT_HOOK" ] || cmp -s "$PARSER" "$CD_REDIRECT
   exit 1
 fi
 chmod +x "$CD_REDIRECTION_ROOT_MUTANT_HOOK"
+cp "$CD_NO_ADVANCE_MUTANT_HOOK.extra" "$CD_REDIRECTION_ROOT_MUTANT_HOOK.extra"
 
 (
   expect_blocked cd-redirection-root-failability-mutant run_bash_hook_strict "$CD_REDIRECTION_ROOT_MUTANT_HOOK" "cd $product >/dev/null ; touch pwned.txt" "$ops"
@@ -1565,17 +1870,16 @@ pathlib.Path(str(mutant_hook) + ".parser").write_text(source, encoding="utf-8")
 PY
   chmod +x "$out"
 }
-# Mutant: the pre-fix lexer, where every newline token separates.
+# Mutant: an unquoted newline is treated as whitespace, so only newline
+# handling changes and the separated write disappears from classification.
 NL_TOKEN_MUTANT_HOOK="$TMP/product-path-guard-newline-token-mutant.sh"
 make_newline_mutant "$NL_TOKEN_MUTANT_HOOK" \
-  '            out.append(" ; ")' '            out.append(ch)' \
-  'segments=[]; current=[]
-for token in tokens:
-    if token in {";","&&","||","|","&"}:' 'segments=[]; current=[]
-for token in tokens:
-    if token in {";","&&","||","|","&","\n"}:' \
-  '    lexer.commenters=""' '    lexer.commenters=""
-    lexer.whitespace=lexer.whitespace.replace("\n", "")'
+  '            out.append(" ; ")' '            out.append(" ")'
+# Mutant: quoted newline tokens are changed into separators. This admits both
+# quoted rows while leaving unquoted separators and ordinary writes unchanged.
+NL_QUOTED_MUTANT_HOOK="$TMP/product-path-guard-newline-quoted-mutant.sh"
+make_newline_mutant "$NL_QUOTED_MUTANT_HOOK" \
+  '    tokens=join_home_expansion_tokens(list(lexer))' '    tokens=[";" if "\n" in t else t for t in join_home_expansion_tokens(list(lexer))]'
 # Mutant: a backslash newline is kept instead of removed as a continuation.
 NL_CONT_MUTANT_HOOK="$TMP/product-path-guard-newline-continuation-mutant.sh"
 make_newline_mutant "$NL_CONT_MUTANT_HOOK" 'if i + 1 < n and text[i + 1] == "\n":' 'if False:'
@@ -1593,6 +1897,9 @@ def has_ansi_c_quote_opener' '        if ch == "\n":
         i += 1
     return "".join(out)
 def mark_attached_cd_fds'
+for newline_mutant in "$NL_TOKEN_MUTANT_HOOK" "$NL_QUOTED_MUTANT_HOOK" "$NL_CONT_MUTANT_HOOK" "$NL_SEP_MUTANT_HOOK" "$NL_DENY_MUTANT_HOOK"; do
+  printf '%s\n' 'print("ABSTAIN")' >"$newline_mutant.extra"
+done
 
 expect_newline_case() {
   local want="$1" label="$2" command="$3" mutant="$4" mutant_exit
@@ -1614,11 +1921,45 @@ expect_newline_case() {
   [ "$mutant_exit" -eq 1 ] || { echo "FAIL: $label mutant exit expected 1 got $mutant_exit" >&2; exit 1; }
   echo "PASS: $label failability mutant exit code $mutant_exit"
 }
-expect_newline_case block single-quoted-newline-then-product-write "touch '$NL' $product/nl-single" "$NL_TOKEN_MUTANT_HOOK"
-expect_newline_case block double-quoted-newline-then-product-write "touch \"$NL\" $product/nl-double" "$NL_TOKEN_MUTANT_HOOK"
+expect_newline_real_case() {
+  local label="$1" command="$2"
+  expect_blocked "$label" run_bash "$command" "$ops"
+  expect_verdict block "$label"
+  expect_blocked "$label-fail-closed" run_bash_strict "$command" "$ops"
+  expect_verdict block "$label-fail-closed"
+}
+expect_quoted_newline_case() {
+  local label="$1" command="$2" mutant_log mutant_exit mutant_fail_line
+  expect_newline_real_case "$label" "$command"
+  mutant_log="$TMP/$label-mutant.log"
+  (
+    expect_blocked "$label-mutant" run_bash_hook "$NL_QUOTED_MUTANT_HOOK" "$command" "$ops"
+  ) >"$mutant_log" 2>&1
+  mutant_exit=$?
+  mutant_fail_line=$(grep -m1 '^FAIL:' "$mutant_log" || true)
+  [ "$mutant_exit" -eq 1 ] && [ -n "$mutant_fail_line" ] || {
+    echo "FAIL: $label quoted-newline mutant did not admit the row" >&2
+    cat "$mutant_log" >&2
+    exit 1
+  }
+  echo "PASS: $label fails on quoted-newline mutant: $mutant_fail_line"
+}
+expect_quoted_newline_case single-quoted-newline-then-product-write "touch '$NL' $product/nl-single"
+expect_quoted_newline_case double-quoted-newline-then-product-write "touch \"$NL\" $product/nl-double"
 expect_newline_case block backslash-newline-continuation-product-write "touch \\$NL$product/nl-continued" "$NL_CONT_MUTANT_HOOK"
 expect_newline_case block unquoted-newline-then-product-write "true${NL}touch $product/nl-separate" "$NL_SEP_MUTANT_HOOK"
 expect_newline_case allow quoted-newline-harmless-argument "echo '$NL' done" "$NL_DENY_MUTANT_HOOK"
+expect_blocked newline-token-ordinary-product-write run_bash "touch $product/nl-plain" "$ops"
+expect_verdict block newline-token-ordinary-product-write
+(
+  expect_blocked newline-token-ordinary-product-write-mutant run_bash_hook "$NL_TOKEN_MUTANT_HOOK" "touch $product/nl-plain" "$ops"
+)
+ordinary_newline_mutant_exit=$?
+[ "$ordinary_newline_mutant_exit" -eq 0 ] || {
+  echo "FAIL: newline-token mutant changed ordinary product-write handling" >&2
+  exit 1
+}
+echo "PASS: newline-token mutant preserves ordinary product-write refusal"
 
 if [ ! -s "$TMP/logs/fire.jsonl" ]; then
   echo "FAIL: MOGUI_HOOK_FIRE_LOG was ignored" >&2
@@ -1737,6 +2078,7 @@ if cmp -s "$HOOK" "$stamped_hook"; then
 fi
 chmod +x "$stamped_hook"
 cp "$PARSER" "$(dirname "$stamped_hook")/product_path_guard.py"
+cp "$EXTRA_PARSER" "$(dirname "$stamped_hook")/$EXTRA_PARSER_NAME"
 expect_allowed stamped-ops-root-default-config run_bash_default_config "ls" "$ops" "$stamped_hook"
 expect_verdict pass stamped-ops-root-default-config
 
@@ -1849,7 +2191,8 @@ INSTALL_RUNTIME="$INSTALL_OPS/config/instance-runtime.json"
 mkdir -p "$INSTALL_TEMPLATE/scripts/hooks" "$INSTALL_OPS/config" "$INSTALL_HOME"
 cp "$HOOK" "$INSTALL_TEMPLATE/scripts/hooks/product-path-guard.sh"
 cp "$PARSER" "$INSTALL_TEMPLATE/scripts/hooks/product_path_guard.py"
-printf '%s\n' '{"template_version":"v0.0.0","files":["scripts/hooks/product-path-guard.sh","scripts/hooks/product_path_guard.py"]}' >"$INSTALL_TEMPLATE/MANIFEST.json"
+cp "$EXTRA_PARSER" "$INSTALL_TEMPLATE/scripts/hooks/$EXTRA_PARSER_NAME"
+printf '%s\n' '{"template_version":"v0.0.0","files":["scripts/hooks/product-path-guard.sh","scripts/hooks/product_path_guard.py","scripts/hooks/product_path_guard_extra.py"]}' >"$INSTALL_TEMPLATE/MANIFEST.json"
 template_apply_output="$TMP/template-apply-parser-install.json"
 if ! python3 "$ROOT/scripts/template-apply" \
   --ops "$INSTALL_OPS" \

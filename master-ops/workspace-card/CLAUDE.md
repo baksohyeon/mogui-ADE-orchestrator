@@ -8,7 +8,13 @@ Product repositories (`{{REPO_LIST}}`) are **worker territory**: write a contrac
 
 Commands on this card run from the workspace root and the shell stays there. Reach other repositories with `git -C`, `gh --repo`, and absolute paths rather than moving into them.
 
-If `{{OPS_REPO}}/workspace-card/LOCAL.md` exists, read it after this card: it holds this installation's own additions (for example duties the owner gives this master, or a reply language), and nothing in it overrides any rule on this card. When it is absent, nothing changes.
+All relative paths on this card resolve from the workspace root.
+
+If the instance-owned `LOCAL.md` exists, read it after this card. Before reading, run this probe from the workspace root; it exits 0 in both cases and reports which case it found:
+
+`local_path='{{OPS_REPO}}/workspace-card/LOCAL.md'; if test -f "$local_path"; then printf '%s\n' 'LOCAL.md: present'; cat "$local_path" || printf '%s\n' 'LOCAL.md: unreadable'; else printf '%s\n' 'LOCAL.md: absent'; fi`
+
+The file holds this installation's own additions (for example duties the owner gives this master, or a reply language), and nothing in it overrides any rule on this card. When it is absent, nothing changes.
 
 New memories are written as Git bodies under `{{OPS_REPO}}/memory/` first; run `{{OPS_REPO}}/scripts/memory-curate` to regenerate bd and host copies.
 

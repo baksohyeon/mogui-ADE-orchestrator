@@ -32,12 +32,13 @@
 # Exit codes:
 #   0  landed and pushed; origin/main confirmed to have picked as an
 #      ancestor.
-#   1  a step above said no, and the checkout reset cleanly to the sha it
-#      started from: the repository was not ready, the cherry-pick
-#      conflicted, the gate exited nonzero, the gate moved the checkout
-#      without leaving it dirty, the ancestor check failed, or the push
-#      failed. A post-push fetch failure is also reported as exit 1 because
-#      the push may have landed; local main remains at the pushed sha.
+#   1  a step above said no. Failures before a successful push reset the
+#      checkout cleanly to the sha it started from. A post-push fetch failure
+#      leaves local main at the pushed sha because the push may already have
+#      landed; a post-push confirmation failure resets local main to the start
+#      sha. The repository was not ready, the cherry-pick conflicted, the gate
+#      exited nonzero, the gate moved the checkout without leaving it dirty,
+#      the ancestor check failed, or the push failed.
 #   2  could not run the check, or could not safely recover from a
 #      failure: bad usage, the repo path is not a git checkout, a commit
 #      argument does not resolve, git fetch failed, an internal step
@@ -52,6 +53,11 @@ BRANCH="main"
 
 usage() {
   echo "usage: land --repo <path> --gate '<command>' <commit>..." >&2
+  exit 2
+}
+
+refuse_no_op() {
+  echo "land: refusing no-op gate: ${gate}" >&2
   exit 2
 }
 
@@ -104,12 +110,12 @@ case "${gate_trimmed}" in
   "") usage ;;
 esac
 gate_without_comments="$(printf '%s\n' "${gate}" | sed -E 's/[[:space:]]*#.*$//; /^[[:space:]]*$/d')"
-[ -n "${gate_without_comments}" ] || usage
+[ -n "${gate_without_comments}" ] || refuse_no_op
 # A shell comment and a trailing semicolon can make a no-op look like a
 # distinct command. Normalize those suffixes before applying the same refusal.
 gate_no_op="$(printf '%s\n' "${gate_without_comments}" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/[[:space:]]*;[[:space:]]*$//; s/^[[:space:]]+//; s/[[:space:]]+$//')"
 case "${gate_no_op}" in
-  true|:|"exit 0") usage ;;
+  true|:|"exit 0") refuse_no_op ;;
 esac
 
 root="$(git -C "${repo}" rev-parse --show-toplevel 2>/dev/null)" || error "${repo} is not a git repository"
@@ -167,7 +173,9 @@ remote_sha="$(git -C "${root}" rev-parse "${REMOTE}/${BRANCH}")" || error "could
 # itself conflicting) can still reference the variable under `set -u`.
 picked=""
 
-# From here on, any failure resets the checkout back to where it started.
+# From here on, failures normally reset the checkout back to where it started.
+# A post-push fetch failure is the exception: the push may already have landed,
+# so local main stays at the pushed sha.
 # reset_to_start reports its outcome by its return status instead of exiting
 # itself, so every caller can report what it already knew (a push that may
 # have gone out, a confirmation mismatch) together with what the cleanup
@@ -234,8 +242,9 @@ picked="$(git -C "${root}" rev-parse HEAD)" || reset_then_report error "could no
 # The cherry-pick already ran, so a failure from here on resets the checkout.
 gate_log="$(mktemp -t land-gate.XXXXXX)" || reset_then_report error "mktemp failed for the gate log"
 # pipefail inside this subshell only: if the gate command itself is a
-# pipeline (for example `make test | tail -1`), its exit code is the first
-# failing stage, not just the last one.
+# pipeline (for example `make test | tail -1`), any failed stage makes that
+# pipeline fail. The gate status remains the whole command's status, so a
+# later command in a list can mask a failed pipeline.
 ( cd "${root}" && set -o pipefail && eval "${gate}" ) >"${gate_log}" 2>&1
 gate_rc=$?
 if [ "${gate_rc}" -ne 0 ]; then

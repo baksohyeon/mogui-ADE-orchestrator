@@ -9,7 +9,8 @@
 # change, and the dirty content survives; (g) a checkout on a branch other
 # than main; (h) local main diverged from origin/main; (e) no arguments;
 # (f) a commit that does not resolve. (e) and (f) are could-not-run
-# failures, exit 2, not the exit-1 shape of the others.
+# failures, exit 2, not the exit-1 shape of the others. Refused no-op gates
+# name the refused form in their diagnostic.
 #
 # (i) a gate that commits an extra change, moving HEAD past the sha the
 # cherry-picks produced: nothing pushed; (j) a gate that checks out a
@@ -533,10 +534,11 @@ for no_op_case in r s t; do
   rc_no_op=$?
   head_no_op="$(git -C "${clone_no_op}" rev-parse HEAD)"
   remote_no_op="$(remote_sha "${bare_no_op}")"
-  if [ "${rc_no_op}" -eq 2 ] && [ "${head_no_op}" = "${start_no_op}" ] && [ "${remote_no_op}" = "${start_no_op}" ]; then
+  if [ "${rc_no_op}" -eq 2 ] && [ "${head_no_op}" = "${start_no_op}" ] && [ "${remote_no_op}" = "${start_no_op}" ] \
+    && { [ "${no_op_case}" != r ] || printf '%s' "${out_no_op}" | rg -Fq "land: refusing no-op gate: true"; }; then
     ok "a no-op gate (${no_op_gate}) is rejected: exits 2, nothing pushed"
   else
-    fail "no-op gate (${no_op_gate}) was accepted: rc=${rc_no_op} head=${head_no_op} remote=${remote_no_op} want=${start_no_op}"
+    fail "no-op gate (${no_op_gate}) was accepted or diagnostic changed: rc=${rc_no_op} head=${head_no_op} remote=${remote_no_op} want=${start_no_op}"
     echo "       output: ${out_no_op}"
   fi
 done

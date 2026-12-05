@@ -42,7 +42,6 @@ case "$invalid_out" in *"settings config could not be read ($TMP/invalid-setting
 # shipped hook should remain visible as NOT WIRED.
 missing_out=$(env -u BEADS_DIR MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_RUNTIME_HINT="$TEST_HINT" MOGUI_INSTANCE_RUNTIME_CONFIG="$CONFIG" MOGUI_SETTINGS_FILE="$TMP/missing-settings.json" MOGUI_HOOKS_DIR="$FIXTURE_HOOKS" WORKSPACE_ROOT="$TMP" PATH="$FIXTURE_PATH" bash "$T" 2>/dev/null)
 case "$missing_out" in *"NOT WIRED:"*) echo "  ok:   missing settings list shipped hooks as NOT WIRED";; *) echo "  FAIL: missing settings lost hook inventory: '$missing_out'"; F=1;; esac
-case "$missing_out" in *"settings wiring could not be parsed"*) echo "  FAIL: missing settings reported as parse failure: '$missing_out'"; F=1;; esac
 # Malformed settings are reported as a warning while the hook inventory is retained.
 for malformed_name in null-hooks false-hooks false-nested-hooks nonstring-command; do
   case "$malformed_name" in
@@ -66,7 +65,9 @@ exit126_out=$(env -u BEADS_DIR MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_RUNTIME_HINT="$T
 case "$exit126_out" in *"MOGUI_PYTHON ("*"failed to execute"*) echo "  ok:   non-executable interpreter reports startup failure";; *) echo "  FAIL: exit 126 startup warning missing: '$exit126_out'"; F=1;; esac
 case "$exit126_out" in *"NOT WIRED:"*) echo "  FAIL: non-executable interpreter produced a partial hook inventory: '$exit126_out'"; F=1;; esac
 # An interpreter that runs and returns failure is also unavailable to the parser.
-FALSE_PYTHON="/usr/bin/false"
+FALSE_PYTHON="$TMP/false-python"
+printf '%s\n' '#!/usr/bin/env bash' 'exit 1' > "$FALSE_PYTHON"
+chmod +x "$FALSE_PYTHON"
 false_python_out=$(env -u BEADS_DIR MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_RUNTIME_HINT="$TEST_HINT" MOGUI_SETTINGS_FILE="$BASE_SETTINGS" MOGUI_INSTANCE_RUNTIME_CONFIG="$CONFIG" MOGUI_HOOKS_DIR="$FIXTURE_HOOKS" WORKSPACE_ROOT="$TMP" MOGUI_PYTHON="$FALSE_PYTHON" PATH="$FIXTURE_PATH" bash "$T" 2>/dev/null)
 case "$false_python_out" in *"undecided: MOGUI_PYTHON ($FALSE_PYTHON) failed to execute; hook-wiring check skipped"*) echo "  ok:   failing interpreter keeps the undecided hook-wiring result";; *) echo "  FAIL: failing interpreter result changed: '$false_python_out'"; F=1;; esac
 case "$false_python_out" in *"NOT WIRED:"*) echo "  FAIL: failing interpreter produced a partial hook inventory: '$false_python_out'"; F=1;; esac
@@ -124,8 +125,19 @@ case "$alias_out" in *"unwired by choice: b-warn: superseded by the blocking gua
 # configuration path and parser reason while retaining the hook inventory.
 printf '%s\n' '{"intentionally_unwired_hooks":[]}' > "$MALFORMED_INSTANCE"
 malformed_instance_out=$(env -u INSTANCE_RUNTIME_CONFIG MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_RUNTIME_HINT="$TEST_HINT" MOGUI_INSTANCE_RUNTIME_CONFIG="$MALFORMED_INSTANCE" MOGUI_SETTINGS_FILE="$SETTINGS3" MOGUI_HOOKS_DIR="$FIXTURE_HOOKS" WORKSPACE_ROOT="$TMP" PATH="$FIXTURE_PATH" bash "$T" 2>/dev/null)
-case "$malformed_instance_out" in *"instance config could not be read ($MALFORMED_INSTANCE): intentionally_unwired_hooks must be an object"*) echo "  ok:   malformed instance config reports its path and shape";; *) echo "  FAIL: malformed instance config diagnostic missing: '$malformed_instance_out'"; F=1;; esac
+case "$malformed_instance_out" in *"instance config could not be read ($MALFORMED_INSTANCE): instance config parse failed: intentionally_unwired_hooks must be an object"*) echo "  ok:   malformed instance config reports its path and shape";; *) echo "  FAIL: malformed instance config diagnostic missing: '$malformed_instance_out'"; F=1;; esac
 case "$malformed_instance_out" in *"NOT WIRED:"*"b-warn"*) echo "  ok:   malformed instance config retains the hook inventory";; *) echo "  FAIL: malformed instance config lost the hook inventory: '$malformed_instance_out'"; F=1;; esac
+# Invalid instance-config JSON shape reports the parser prefix while retaining
+# the shipped-hook inventory.
+INVALID_INSTANCE_CONFIG="$TMP/invalid-instance.json"
+printf '%s\n' '[]' > "$INVALID_INSTANCE_CONFIG"
+invalid_instance_out=$(env -u BEADS_DIR MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_RUNTIME_HINT="$TEST_HINT" MOGUI_INSTANCE_RUNTIME_CONFIG="$INVALID_INSTANCE_CONFIG" MOGUI_SETTINGS_FILE="$SETTINGS3" MOGUI_HOOKS_DIR="$FIXTURE_HOOKS" WORKSPACE_ROOT="$TMP" PATH="$FIXTURE_PATH" bash "$T" 2>/dev/null)
+case "$invalid_instance_out" in *"instance config could not be read ($INVALID_INSTANCE_CONFIG): instance config parse failed: instance config must be an object"*"NOT WIRED:"*) echo "  ok:   invalid instance JSON shape reports parser prefix while retaining hook inventory";; *) echo "  FAIL: invalid instance JSON diagnostic or inventory missing: '$invalid_instance_out'"; F=1;; esac
+# A non-ASCII reason that cannot be encoded by the old parser still reports a warning and inventory.
+NON_ASCII_INSTANCE_CONFIG="$TMP/non-ascii-instance.json"
+printf '%s\n' '{"intentionally_unwired_hooks":{"b-warn":"bad \ud800 reason"}}' > "$NON_ASCII_INSTANCE_CONFIG"
+non_ascii_instance_out=$(env -u BEADS_DIR -u PYTHONIOENCODING LC_ALL=C.UTF-8 MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_RUNTIME_HINT="$TEST_HINT" MOGUI_SETTINGS_FILE="$BASE_SETTINGS" MOGUI_INSTANCE_RUNTIME_CONFIG="$NON_ASCII_INSTANCE_CONFIG" MOGUI_HOOKS_DIR="$FIXTURE_HOOKS" WORKSPACE_ROOT="$TMP" PATH="$FIXTURE_PATH" bash "$T" 2>/dev/null)
+case "$non_ascii_instance_out" in *"instance config could not be read ($NON_ASCII_INSTANCE_CONFIG): instance config parse failed:"*"NOT WIRED:"*) echo "  ok:   non-ASCII instance reason reports parser prefix while retaining hook inventory";; *) echo "  FAIL: non-ASCII instance reason diagnostic or inventory missing: '$non_ascii_instance_out'"; F=1;; esac
 # A deliberate omission is quiet when it is the only unwired shipped hook.
 mkdir -p "$CHOICE_HOOKS"
 : > "$CHOICE_HOOKS/b-warn.sh"

@@ -51,6 +51,36 @@ fail() { echo "  FAIL: $*"; F=1; }
 
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "${WORK_DIR:?}"' EXIT
+RUNTIME_CONFIG="${WORK_DIR}/instance-runtime.json"
+
+write_runtime_config() {
+  local config_path="$1" gate="$2"
+  python3 - "${config_path}" "${gate}" <<'PY'
+import json
+import sys
+
+config_path, gate = sys.argv[1:]
+try:
+    with open(config_path, encoding="utf-8") as stream:
+        config = json.load(stream)
+except (OSError, UnicodeError, ValueError, TypeError):
+    config = {}
+if not isinstance(config, dict):
+    config = {}
+gates = config.get("land_allowed_gates")
+if not isinstance(gates, list):
+    gates = []
+if gate not in gates:
+    gates.append(gate)
+config["land_allowed_gates"] = gates
+with open(config_path, "w", encoding="utf-8") as stream:
+    json.dump(config, stream)
+    stream.write("\n")
+PY
+}
+
+printf '{"land_allowed_gates": []}\n' >"${RUNTIME_CONFIG}"
+export MOGUI_INSTANCE_RUNTIME_CONFIG="${RUNTIME_CONFIG}"
 
 # Isolate git from the operator's own global config (signing, default
 # branch, aliases) so the fixture behaves the same on every machine.
@@ -108,6 +138,7 @@ echo "${3}"
 exit ${2}
 EOF
   chmod +x "$1"
+  write_runtime_config "${RUNTIME_CONFIG}" "$1"
 }
 
 # --- Case (a): gate exits 0 -------------------------------------------------
@@ -290,6 +321,7 @@ git commit --allow-empty -q -m sneaky
 exit 0
 EOF
 chmod +x "${WORK_DIR}/gate-sneaky-commit.sh"
+write_runtime_config "${RUNTIME_CONFIG}" "${WORK_DIR}/gate-sneaky-commit.sh"
 
 out_i=$(cd "${clone_i}" && "${LAND}" --repo "${clone_i}" --gate "${WORK_DIR}/gate-sneaky-commit.sh" "${sha_i}" 2>&1)
 rc_i=$?
@@ -319,6 +351,7 @@ git -C "${clone_j}" checkout --quiet other
 exit 0
 EOF
 chmod +x "${WORK_DIR}/gate-checkout-other.sh"
+write_runtime_config "${RUNTIME_CONFIG}" "${WORK_DIR}/gate-checkout-other.sh"
 
 out_j=$(cd "${clone_j}" && "${LAND}" --repo "${clone_j}" --gate "${WORK_DIR}/gate-checkout-other.sh" "${sha_j}" 2>&1)
 rc_j=$?
@@ -346,6 +379,7 @@ echo "edited-by-gate" > file.txt
 exit 1
 EOF
 chmod +x "${WORK_DIR}/gate-dirty-edit.sh"
+write_runtime_config "${RUNTIME_CONFIG}" "${WORK_DIR}/gate-dirty-edit.sh"
 
 out_k=$(cd "${clone_k}" && "${LAND}" --repo "${clone_k}" --gate "${WORK_DIR}/gate-dirty-edit.sh" "${sha_k}" 2>&1)
 rc_k=$?
@@ -380,6 +414,7 @@ git -C "${clone_m}" cherry-pick "${conflict_sha_m}" >/dev/null 2>&1
 exit 1
 EOF
 chmod +x "${WORK_DIR}/gate-leave-conflict.sh"
+write_runtime_config "${RUNTIME_CONFIG}" "${WORK_DIR}/gate-leave-conflict.sh"
 
 out_m=$(cd "${clone_m}" && "${LAND}" --repo "${clone_m}" --gate "${WORK_DIR}/gate-leave-conflict.sh" "${sha_m}" 2>&1)
 rc_m=$?
@@ -417,6 +452,7 @@ git -C "${clone_n}" add file.txt
 exit 0
 EOF
 chmod +x "${WORK_DIR}/gate-resolve-to-ours.sh"
+write_runtime_config "${RUNTIME_CONFIG}" "${WORK_DIR}/gate-resolve-to-ours.sh"
 
 out_n=$(cd "${clone_n}" && "${LAND}" --repo "${clone_n}" --gate "${WORK_DIR}/gate-resolve-to-ours.sh" "${sha_n}" 2>&1)
 rc_n=$?
@@ -446,6 +482,7 @@ echo "edited-by-gate" > file.txt
 exit 0
 EOF
 chmod +x "${WORK_DIR}/gate-dirty-pass.sh"
+write_runtime_config "${RUNTIME_CONFIG}" "${WORK_DIR}/gate-dirty-pass.sh"
 
 out_o=$(cd "${clone_o}" && "${LAND}" --repo "${clone_o}" --gate "${WORK_DIR}/gate-dirty-pass.sh" "${sha_o}" 2>&1)
 rc_o=$?
@@ -486,6 +523,7 @@ start_q="$(git -C "${clone_q}" rev-parse HEAD)"
 git -C "${clone_q}" checkout --quiet -b work
 sha_q="$(make_commit "${clone_q}" change-q.txt one "commit q")"
 git -C "${clone_q}" checkout --quiet main
+write_runtime_config "${RUNTIME_CONFIG}" "false | cat"
 
 out_q=$(cd "${clone_q}" && "${LAND}" --repo "${clone_q}" --gate "false | cat" "${sha_q}" 2>&1)
 rc_q=$?
@@ -505,6 +543,7 @@ start_l="$(git -C "${clone_l}" rev-parse HEAD)"
 git -C "${clone_l}" checkout --quiet -b work
 sha_l="$(make_commit "${clone_l}" change-l.txt one "commit l")"
 git -C "${clone_l}" checkout --quiet main
+write_runtime_config "${RUNTIME_CONFIG}" "   "
 
 out_l=$(cd "${clone_l}" && "${LAND}" --repo "${clone_l}" --gate "   " "${sha_l}" 2>&1)
 rc_l=$?
@@ -530,6 +569,7 @@ for no_op_case in r s t; do
     s) no_op_gate=":" ;;
     t) no_op_gate="# no-op" ;;
   esac
+  write_runtime_config "${RUNTIME_CONFIG}" "${no_op_gate}"
   out_no_op=$(cd "${clone_no_op}" && "${LAND}" --repo "${clone_no_op}" --gate "${no_op_gate}" "${sha_no_op}" 2>&1)
   rc_no_op=$?
   head_no_op="$(git -C "${clone_no_op}" rev-parse HEAD)"
@@ -555,6 +595,7 @@ run_no_op_case() {
   no_op_file="change-${case_name}.txt"
   sha_no_op="$(make_commit "${clone_no_op}" "${no_op_file}" one "commit ${case_name}")"
   git -C "${clone_no_op}" checkout --quiet main
+  write_runtime_config "${RUNTIME_CONFIG}" "${no_op_gate}"
 
   out_no_op="$(cd "${clone_no_op}" && "${LAND}" --repo "${clone_no_op}" --gate "${no_op_gate}" "${sha_no_op}" 2>&1)"
   rc_no_op=$?
@@ -575,6 +616,57 @@ run_no_op_case "y" "exit 0"
 run_no_op_case "z" $'\ntrue'
 run_no_op_case "aa" $'true #\tc'
 run_no_op_case "ab" $'# c\ntrue'
+
+# --- Cases (ac) through (af): the allowed-gate config fails closed ---------
+run_config_failure_case() {
+  local case_name="$1" config_body="$2"
+  local config_path="${WORK_DIR}/${case_name}-instance-runtime.json"
+  local clone_config bare_config start_config out_config rc_config
+  local head_config remote_config
+  if [ "${config_body}" != "__missing__" ]; then
+    printf '%s\n' "${config_body}" >"${config_path}"
+  fi
+  clone_config="$(new_fixture "${case_name}")"
+  bare_config="${WORK_DIR}/${case_name}-origin.git"
+  start_config="$(git -C "${clone_config}" rev-parse HEAD)"
+  out_config="$(MOGUI_INSTANCE_RUNTIME_CONFIG="${config_path}" "${LAND}" --repo "${clone_config}" --gate "${WORK_DIR}/gate-pass.sh" "${start_config}" 2>&1)"
+  rc_config=$?
+  head_config="$(git -C "${clone_config}" rev-parse HEAD)"
+  remote_config="$(remote_sha "${bare_config}")"
+  if [ "${rc_config}" -eq 2 ] && [ "${head_config}" = "${start_config}" ] \
+    && [ "${remote_config}" = "${start_config}" ] \
+    && printf '%s' "${out_config}" | rg -Fq "land_allowed_gates"; then
+    ok "${case_name} config: exits 2, explains how to register gates, nothing pushed"
+  else
+    fail "${case_name} config did not fail closed: rc=${rc_config} head=${head_config} remote=${remote_config} want=${start_config}"
+    echo "       output: ${out_config}"
+  fi
+}
+
+run_config_failure_case "ac-missing" "__missing__"
+run_config_failure_case "ad-missing-key" '{}'
+run_config_failure_case "ae-empty" '{"land_allowed_gates": []}'
+run_config_failure_case "af-malformed" '{'
+
+# --- Case (ag): an unlisted gate is refused before any fetch or cherry-pick
+clone_unlisted="$(new_fixture ag)"
+bare_unlisted="${WORK_DIR}/ag-origin.git"
+start_unlisted="$(git -C "${clone_unlisted}" rev-parse HEAD)"
+unlisted_config="${WORK_DIR}/ag-instance-runtime.json"
+printf '{"land_allowed_gates": ["echo registered"]}\n' >"${unlisted_config}"
+out_unlisted="$(MOGUI_INSTANCE_RUNTIME_CONFIG="${unlisted_config}" "${LAND}" --repo "${clone_unlisted}" --gate "true&&true" "${start_unlisted}" 2>&1)"
+rc_unlisted=$?
+head_unlisted="$(git -C "${clone_unlisted}" rev-parse HEAD)"
+remote_unlisted="$(remote_sha "${bare_unlisted}")"
+if [ "${rc_unlisted}" -eq 2 ] && [ "${head_unlisted}" = "${start_unlisted}" ] \
+  && [ "${remote_unlisted}" = "${start_unlisted}" ] \
+  && printf '%s' "${out_unlisted}" | rg -Fq "true&&true" \
+  && printf '%s' "${out_unlisted}" | rg -Fq "land_allowed_gates"; then
+  ok "unlisted gate is refused before fetch or cherry-pick: exits 2, nothing pushed"
+else
+  fail "unlisted gate was accepted or changed the fixture: rc=${rc_unlisted} head=${head_unlisted} remote=${remote_unlisted} want=${start_unlisted}"
+  echo "       output: ${out_unlisted}"
+fi
 
 # --- Case (u): post-push fetch failure preserves local main ----------------
 clone_u="$(new_fixture u)"

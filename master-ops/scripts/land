@@ -103,6 +103,57 @@ done
 
 [ -n "${repo}" ] || usage
 [ "${#commits[@]}" -ge 1 ] || usage
+
+# Each installation owns the exact gate commands it permits. Resolve the
+# config with the same override order as tracker-check.sh, and fail closed
+# before fetching or changing the checkout when the declaration is absent.
+INSTANCE_CONFIG="${MOGUI_INSTANCE_RUNTIME_CONFIG:-${INSTANCE_RUNTIME_CONFIG:-$(cd "$(dirname "$0")/.." && pwd)/config/instance-runtime.json}}"
+LAND_ALLOWED_GATES_KEY="land_allowed_gates"
+allowed_gate_info="$(
+  python3 - "${INSTANCE_CONFIG}" "${gate}" <<'PY' 2>/dev/null
+import json
+import sys
+
+config_path, gate = sys.argv[1:]
+try:
+    with open(config_path, encoding="utf-8") as stream:
+        config = json.load(stream)
+except (OSError, UnicodeError, ValueError, TypeError):
+    print("config_error")
+    sys.exit(2)
+
+allowed = config.get("land_allowed_gates") if isinstance(config, dict) else None
+if (
+    not isinstance(allowed, list)
+    or not allowed
+    or any(not isinstance(item, str) or not item for item in allowed)
+):
+    print("config_error")
+    sys.exit(2)
+
+if gate in allowed:
+    print("allowed")
+    sys.exit(0)
+
+print("unlisted\t" + json.dumps(gate, ensure_ascii=True))
+sys.exit(1)
+PY
+)"
+allowed_gate_rc=$?
+case "${allowed_gate_rc}" in
+  0)
+    ;;
+  1)
+    gate_label="${allowed_gate_info#unlisted	}"
+    echo "land: refusing gate ${gate_label}; register it in instance config key ${LAND_ALLOWED_GATES_KEY}" >&2
+    exit 2
+    ;;
+  *)
+    echo "land: register allowed gates in instance config key ${LAND_ALLOWED_GATES_KEY} as a non-empty array of exact command strings" >&2
+    exit 2
+    ;;
+esac
+
 # A gate string of only whitespace is still non-empty, and `eval` of one
 # returns 0, so the gate would never run but still read as having passed.
 gate_trimmed="$(printf '%s' "${gate}" | tr -d '[:space:]')"

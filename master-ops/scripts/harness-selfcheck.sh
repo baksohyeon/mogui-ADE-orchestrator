@@ -513,11 +513,13 @@ fi
 
 # --- Memory curator check ---
 # Git bodies are optional until an installation has migrated. Once the memory
-# directory exists, the curator's WARN findings are reported without stopping
-# boot; an unmeasurable curator run is a blocking warning so it cannot look
-# like a clean measurement.
+# directory exists, ordinary curator WARN findings are reported without
+# stopping boot; an unmeasurable curator run or an injection-cap violation is
+# a blocking warning so it cannot look like a clean measurement.
 MEMORY_DIR="${MEMORY_DIR:-$OPS_DIR/memory}"
 MEMORY_CURATE="$OPS_DIR/scripts/memory-curate"
+INSTANCE_RUNTIME_CONFIG="${MOGUI_INSTANCE_RUNTIME_CONFIG:-${INSTANCE_RUNTIME_CONFIG:-$OPS_DIR/config/instance-runtime.json}}"
+MEMORY_RUNTIME_CONFIG="$INSTANCE_RUNTIME_CONFIG"
 if [ ! -d "$MEMORY_DIR" ]; then
   echo "Memory: not migrated (INFO)"
   informational_warnings=$((informational_warnings + 1))
@@ -526,13 +528,16 @@ elif [ ! -x "$MEMORY_CURATE" ]; then
   blocking_warnings=$((blocking_warnings + 1))
 else
   memory_rc=0
-  memory_output=$("$MEMORY_CURATE" --check --memory-dir "$MEMORY_DIR" --config "$OPS_DIR/config/instance-runtime.json" 2>&1) || memory_rc=$?
+  memory_output=$("$MEMORY_CURATE" --check --memory-dir "$MEMORY_DIR" --config "$MEMORY_RUNTIME_CONFIG" 2>&1) || memory_rc=$?
   printf '%s\n' "$memory_output"
   if [ "$memory_rc" -eq 2 ]; then
     echo "BLOCK: Memory: curator could not measure its input"
     blocking_warnings=$((blocking_warnings + 1))
   elif [ "$memory_rc" -eq 1 ]; then
-    if printf '%s\n' "$memory_output" | grep -qE '^Summary: [1-9][0-9]* violation\(s\)$'; then
+    if printf '%s\n' "$memory_output" | grep -qE '^WARN I4 '; then
+      echo "BLOCK: Memory: curator found an injection-budget violation"
+      blocking_warnings=$((blocking_warnings + 1))
+    elif printf '%s\n' "$memory_output" | grep -qE '^Summary: [1-9][0-9]* violation\(s\)$'; then
       echo "Memory: WARN curator found invariant drift; boot continues for owner review"
       informational_warnings=$((informational_warnings + 1))
     else
@@ -1153,13 +1158,7 @@ if [ -z "$crg_warn" ]; then
   if [ "$crg_version_rc" -ne 0 ]; then
     case "$crg_version_rc" in
       124 | 137 | 143)
-        # #328 follow-up: this launcher is almost always uvx, and a cold uv
-        # cache makes its first run download the package and write that
-        # cache -- real filesystem writes a "read-only check" otherwise
-        # claims not to make, and real network time that can outrun this
-        # bound on a slow link even though the command would have succeeded.
-        # Name that as the likely cause rather than a bare "timed out".
-        crg_warn="timed out after ${INFRA_TIMEOUT_SECONDS}s (likely cause: a first run of '$crg_launcher_cmd $crg_launcher_spec' downloads the package and populates its cache on a cold host/network; rerun once that cache is warm)"
+        crg_warn="timed out after ${INFRA_TIMEOUT_SECONDS}s"
         ;;
       *)
         crg_warn=$(printf '%s\n' "$crg_version_out" | head -1)
@@ -1170,12 +1169,16 @@ if [ -z "$crg_warn" ]; then
     crg_warn="runs, but $crg_mcp_reason"
   elif [ ! -f "$CODE_REVIEW_GRAPH_REGISTRY" ]; then
     crg_warn="runs and registered, but no multi-repo registry at $CODE_REVIEW_GRAPH_REGISTRY"
+  elif [ ! -f "$INSTANCE_RUNTIME_CONFIG" ]; then
+    crg_warn="workspace repository inventory unavailable (instance runtime config missing: $INSTANCE_RUNTIME_CONFIG)"
   else
-    crg_warn=$(CODE_REVIEW_GRAPH_REGISTRY="$CODE_REVIEW_GRAPH_REGISTRY" CODE_REVIEW_GRAPH_STALE_DAYS="$CODE_REVIEW_GRAPH_STALE_DAYS" python3 << 'EOFCRG'
-import json, math, os, time
+    crg_warn=$(CODE_REVIEW_GRAPH_REGISTRY="$CODE_REVIEW_GRAPH_REGISTRY" CODE_REVIEW_GRAPH_STALE_DAYS="$CODE_REVIEW_GRAPH_STALE_DAYS" INSTANCE_RUNTIME_CONFIG="$INSTANCE_RUNTIME_CONFIG" OPS_DIR="$OPS_DIR" python3 << 'EOFCRG'
+import json, math, os, sys, time
 
 def main():
     registry_path = os.environ["CODE_REVIEW_GRAPH_REGISTRY"]
+    runtime_path = os.environ["INSTANCE_RUNTIME_CONFIG"]
+    ops_dir = os.path.realpath(os.environ["OPS_DIR"])
     raw_threshold = os.environ["CODE_REVIEW_GRAPH_STALE_DAYS"]
     threshold_days = 7.0
     parts = []
@@ -1191,7 +1194,38 @@ def main():
         threshold_days = parsed
 
     try:
-        repos = json.load(open(registry_path)).get("repos") or []
+        runtime = json.load(open(runtime_path))
+    except Exception as exc:
+        parts.append(f"workspace repository inventory unreadable ({exc})")
+        print("; ".join(parts))
+        return
+
+    product_repositories = runtime.get("product_repositories")
+    if product_repositories is None:
+        product_repo = runtime.get("product_repo")
+        product_repositories = [product_repo] if isinstance(product_repo, str) and product_repo.strip() else []
+    if not isinstance(product_repositories, list) or any(
+        not isinstance(path, str) or not path.strip() for path in product_repositories
+    ):
+        parts.append("workspace repository inventory invalid (product_repositories must be an array of non-empty paths)")
+        print("; ".join(parts))
+        return
+
+    expected = [("ops", ops_dir)]
+    expected.extend((path.rstrip("/").rsplit("/", 1)[-1] or path, os.path.realpath(path)) for path in product_repositories)
+    unique_expected = []
+    expected_paths = set()
+    for alias, path in expected:
+        if path not in expected_paths:
+            unique_expected.append((alias, path))
+            expected_paths.add(path)
+    expected = unique_expected
+    if not expected:
+        parts.append("workspace repository inventory is empty")
+
+    try:
+        registry_data = json.load(open(registry_path))
+        repos = registry_data.get("repos") or []
     except Exception as exc:
         parts.append(f"registry unreadable ({exc})")
         print("; ".join(parts))
@@ -1199,21 +1233,33 @@ def main():
 
     if not repos:
         parts.append("no repository registered")
-        print("; ".join(parts))
-        return
-
-    missing_paths = []
-    stale = []
+    registered = {}
+    invalid_entries = []
+    foreign_invalid_entries = []
     for repo in repos:
         if not isinstance(repo, dict):
-            missing_paths.append("invalid registry entry")
+            foreign_invalid_entries.append("invalid registry entry")
             continue
         path = repo.get("path") or ""
         alias = repo.get("alias") or path or "?"
         if not path or not os.path.isdir(path):
-            missing_paths.append(alias)
+            candidate_path = os.path.realpath(path) if path else ""
+            if candidate_path in expected_paths:
+                invalid_entries.append(alias)
+            else:
+                foreign_invalid_entries.append(alias)
             continue
-        graph_db = os.path.join(path, ".code-review-graph", "graph.db")
+        registered.setdefault(os.path.realpath(path), []).append((alias, path))
+
+    missing_registration = []
+    missing_paths = list(invalid_entries)
+    stale = []
+    for alias, expected_path in expected:
+        matching = registered.get(expected_path)
+        if not matching:
+            missing_registration.append(alias)
+            continue
+        graph_db = os.path.join(expected_path, ".code-review-graph", "graph.db")
         try:
             mtime = os.path.getmtime(graph_db)
         except OSError:
@@ -1223,10 +1269,18 @@ def main():
         if age_days > threshold_days:
             stale.append(f"{alias} ({age_days:.0f}d)")
 
-    if stale:
-        parts.append("stale: " + ", ".join(stale))
     if missing_paths:
         parts.append("missing path: " + ", ".join(missing_paths))
+    if missing_registration:
+        parts.append("missing registration: " + ", ".join(missing_registration))
+    if stale:
+        parts.append("stale: " + ", ".join(stale))
+    if foreign_invalid_entries:
+        print(
+            "INFO: Infra: code-review-graph foreign registry entries ignored: "
+            + ", ".join(foreign_invalid_entries),
+            file=sys.stderr,
+        )
     print("; ".join(parts))
 
 try:
@@ -1237,16 +1291,11 @@ EOFCRG
     ) || crg_warn="registry check failed to run"
   fi
 fi
-# Blocking (#336 item 2), every reason: a launcher/version-probe failure is
-# unmeasurable, an empty or unreadable registry is an empty probe result, a
-# registration gap is required infra not actually reachable, and a stale or
-# missing-path repo is literally the "a stale source" example this grading
-# is built for.
 if [ -n "$crg_warn" ]; then
   blocking_warnings=$((blocking_warnings + 1))
   echo "BLOCK: Infra: code-review-graph WARN $crg_warn"
 else
-  echo "Infra: code-review-graph OK runs, registered, every registered repo's graph fresh (<= ${CODE_REVIEW_GRAPH_STALE_DAYS}d)"
+  echo "Infra: code-review-graph OK runs, expected workspace repositories registered and fresh (<= ${CODE_REVIEW_GRAPH_STALE_DAYS}d); foreign registry entries ignored"
 fi
 
 # --- Template currency check ---
@@ -1258,15 +1307,23 @@ fi
 # Turns a template-check JSON report + its exit code into the boot-time
 # "Template:" line. Isolated as a function (like template_adoption_probe and
 # twins_probe above) so a test can feed it a synthetic report instead of
-# standing up a real ops install. Uses env: TEMPLATE_JSON, TEMPLATE_RC.
+# standing up a real ops install. TEMPLATE_JSON remains accepted for direct
+# unit tests, while the report is read from stdin during the real check so a
+# large JSON report never becomes a process argument or environment value.
 # unknown_present is reported but never turns this line into a failing one —
 # installs add files by design; drift the template cares about is a required
 # file missing, not a file the install wrote. A retired path (declared in the
 # install's own config/template-retirements.json) is likewise not absence.
 format_template_currency_line() {
-  python3 - <<'EOF'
-import json, os
-data = json.loads(os.environ["TEMPLATE_JSON"])
+  local report=""
+  if [ "${TEMPLATE_JSON+x}" = x ]; then
+    report="$TEMPLATE_JSON"
+  else
+    report=$(cat)
+  fi
+  printf '%s' "$report" | TEMPLATE_JSON= TEMPLATE_RC="${TEMPLATE_RC:-0}" python3 -c '
+import json, os, sys
+data = json.load(sys.stdin)
 rc = int(os.environ["TEMPLATE_RC"])
 ver = data.get("installed_version") or "undeterminable"
 absent = len(data.get("absent_required") or [])
@@ -1292,7 +1349,7 @@ if rc == 0 and status == "ok" and absent == 0:
 extra = f", template={tver}" if tver else ""
 print(f"Template: {ver} (manifest={status}, absent={absent}, retired={retired}, unknown={unknown}{extra}) — run Upgrade mode")
 raise SystemExit(1)
-EOF
+'
 }
 
 if [ -x "$TEMPLATE_CHECK" ]; then
@@ -1316,8 +1373,14 @@ if [ -x "$TEMPLATE_CHECK" ]; then
     # existing template_rc (from the real template-check invocation above)
     # stays the sole arbiter of exit_code, so the substitution's own status is
     # deliberately discarded here.
-    template_line=$(TEMPLATE_JSON="$template_json" TEMPLATE_RC="$template_rc" format_template_currency_line) || true
+    # A formatter failure is still a measured blocking warning when it
+    # produces no Template line.
+    template_line=$(printf '%s' "$template_json" | TEMPLATE_RC="$template_rc" format_template_currency_line) || true
     echo "$template_line"
+    if ! printf '%s\n' "$template_line" | grep -q '^Template:'; then
+      echo "BLOCK: Template: formatter produced no Template line"
+      blocking_warnings=$((blocking_warnings + 1))
+    fi
     if [ "$template_rc" -ne 0 ]; then
       exit_code=1
     fi

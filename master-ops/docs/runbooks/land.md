@@ -21,6 +21,18 @@ scripts/land --repo <path> --gate '<command>' <commit>...
 example `PYTHONPATH=src python -m pytest tests -q`); `<commit>...` are one or more commit-ishes,
 in the order they should land.
 
+## Allowed gates
+
+Each installation owns its permitted gate commands in `config/instance-runtime.json` under
+`land_allowed_gates`. The value is a non-empty JSON array of exact command strings. `land` honors
+`MOGUI_INSTANCE_RUNTIME_CONFIG`, then `INSTANCE_RUNTIME_CONFIG`, then this default path, matching
+the instance-config override order used by `scripts/hooks/tracker-check.sh`.
+The gate must be listed exactly before `land` fetches or cherry-picks anything. An unlisted command
+exits 2 and names the command and `land_allowed_gates`. A missing or malformed config, a missing
+key, or an empty list fails closed with an onboarding message that tells the operator to register
+a non-empty array of exact command strings. A listed command still passes through the no-op refusal
+check below.
+
 `land` rejects exact `true`, exact `:`, `true # comment`, `true #<TAB>c`, `true;`, `: # x`, `exit 0`, blank lines before a no-op, and comment-only lines before a no-op or by themselves before fetching or changing the checkout. Each refused no-op reports `land: refusing no-op gate: <form>` and exits 2.
 
 The checkout must not be edited while `land` runs, by anything other than the gate itself: `land`
@@ -86,10 +98,17 @@ message names the relevant sha and recovery state.
 
 ## Honest Limit
 
-The gate is whatever command the caller passes; `land` only trusts its exit code. With `set -o
-pipefail`, a pipeline in the gate fails when any of its stages fails. The gate's status is still
-that of the whole command, so a later command in a list can mask it. A gate that itself exits `0`
-without actually testing anything will still land.
+The allowed-gate list identifies the commands an installation has chosen to run; it does not prove
+that every command performs a meaningful check. `land` still trusts the listed command's exit code.
+With `set -o pipefail`, a pipeline in the gate fails when any of its stages fails. The gate's status
+is still that of the whole command, so a later command in a list can mask it. A listed command that
+exits `0` without testing anything can still land unless it matches the no-op refusal check.
+
+The allowed-gate list identifies the commands an installation has chosen to run; it does not prove
+that every command performs a meaningful check. `land` still trusts the listed command's exit code.
+With `set -o pipefail`, a pipeline in the gate fails when any of its stages fails. The gate's status
+is still that of the whole command, so a later command in a list can mask it. A listed command that
+exits `0` without testing anything can still land unless it matches the no-op refusal check.
 
 Step 4's clean check does not distinguish a tracked-file edit from an untracked build artifact;
 anything a gate's own run leaves behind that is not already gitignored reads as the gate having

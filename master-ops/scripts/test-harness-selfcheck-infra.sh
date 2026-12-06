@@ -83,6 +83,7 @@ CRG_REGISTRY="$TMP/registry.json"
 CRG_MCP_CONFIG="$TMP/mcp-servers.json"
 REPO_A="$TMP/repo-a"
 CTX_SOURCES_FILE="$TMP/ctx-sources.txt"
+INSTANCE_RUNTIME_CONFIG="$TMP/instance-runtime.json"
 
 # $1 = orca stub's claude-session count, $2 = its codex-session count.
 write_stub_orca() {
@@ -158,9 +159,12 @@ reset_fixture() {
   rm -rf "${WORKSPACE_ROOT:?}/.claude" "${WORKSPACE_ROOT:?}/.mcp.json"
   mkdir -p "$WORKSPACE_ROOT/.claude"
   rm -rf "${REPO_A:?}"
+  mkdir -p "$OPS_DIR/.code-review-graph"
+  touch "$OPS_DIR/.code-review-graph/graph.db"
   mkdir -p "$REPO_A/.code-review-graph"
   touch "$REPO_A/.code-review-graph/graph.db"
-  printf '{"repos": [{"path": "%s", "alias": "repo-a"}]}\n' "$REPO_A" > "$CRG_REGISTRY"
+  printf '{"product_repositories": ["%s"]}\n' "$REPO_A" > "$INSTANCE_RUNTIME_CONFIG"
+  printf '{"repos": [{"path": "%s", "alias": "ops"}, {"path": "%s", "alias": "repo-a"}]}\n' "$OPS_DIR" "$REPO_A" > "$CRG_REGISTRY"
 }
 
 # #328 follow-up: the Infra block now judges MCP registration against this
@@ -178,8 +182,9 @@ run_infra() {
     CODE_REVIEW_GRAPH_STALE_DAYS="${CODE_REVIEW_GRAPH_STALE_DAYS:-7}" \
     INFRA_TIMEOUT_SECONDS="${INFRA_TIMEOUT_SECONDS:-10}" \
     MCP_SERVERS_CONFIG="$CRG_MCP_CONFIG" \
+    MOGUI_INSTANCE_RUNTIME_CONFIG="$INSTANCE_RUNTIME_CONFIG" \
     MOGUI_MASTER_HOST_RUNTIME="${MOGUI_MASTER_HOST_RUNTIME-claude}" \
-    bash "$INFRA_BLOCK"
+    bash "$INFRA_BLOCK" 2>&1
 }
 
 # $1 = case name, $2 = substring expected present, $3 = substring expected
@@ -333,11 +338,44 @@ touch -t "$(python3 -c "import datetime; print(datetime.datetime.fromtimestamp($
 check "(c) a 30-day-old graph is named with its day count" "Infra: code-review-graph WARN stale: repo-a (30d)" "" 0
 exit_codes+=("$(run_infra >/dev/null 2>&1; echo $?)")
 
-# A malformed registry entry (not an object) is named, not silently
-# skipped: {"repos":[null]} must not iterate to zero findings and pass.
+# A malformed foreign registry entry (not an object) is informational, not
+# silently promoted to a blocking warning for this installation.
 reset_fixture
-printf '{"repos": [null]}\n' > "$CRG_REGISTRY"
-check "a non-dict registry entry is named, not silently skipped" "Infra: code-review-graph WARN missing path: invalid registry entry" "" 0
+printf '{"repos": [{"path": "%s", "alias": "ops"}, {"path": "%s", "alias": "repo-a"}, null]}\n' \
+  "$OPS_DIR" "$REPO_A" > "$CRG_REGISTRY"
+check "a non-dict foreign registry entry is informational" \
+  "INFO: Infra: code-review-graph foreign registry entries ignored: invalid registry entry" \
+  "BLOCK: Infra: code-review-graph" 0
+
+# #376: the machine-wide registry may contain another workspace. A missing
+# product repository must be named even when a foreign entry is fresh.
+reset_fixture
+printf '{"repos": [{"path": "%s", "alias": "ops"}]}\n' "$OPS_DIR" > "$CRG_REGISTRY"
+check "workspace repository missing from registry is named" \
+  "Infra: code-review-graph WARN missing registration: repo-a" "" 0
+
+# #376: a stale foreign graph is ignored while the installation's operations
+# and product graphs are measured.
+reset_fixture
+FOREIGN_REPO="$TMP/foreign-repo"
+mkdir -p "$FOREIGN_REPO/.code-review-graph"
+touch "$FOREIGN_REPO/.code-review-graph/graph.db"
+old_ts=$(python3 -c "import time; print(int(time.time() - 30 * 86400))")
+touch -t "$(python3 -c "import datetime; print(datetime.datetime.fromtimestamp($old_ts).strftime('%Y%m%d%H%M'))")" "$FOREIGN_REPO/.code-review-graph/graph.db"
+printf '{"repos": [{"path": "%s", "alias": "ops"}, {"path": "%s", "alias": "repo-a"}, {"path": "%s", "alias": "foreign"}]}\n' \
+  "$OPS_DIR" "$REPO_A" "$FOREIGN_REPO" > "$CRG_REGISTRY"
+check "foreign stale registry entry is ignored" \
+  "Infra: code-review-graph OK" "stale: foreign" 0
+
+# #376 verification finding: a foreign entry whose checkout disappeared is
+# informational and must not become this installation's blocking warning.
+reset_fixture
+FOREIGN_MISSING="$TMP/foreign-missing"
+printf '{"repos": [{"path": "%s", "alias": "ops"}, {"path": "%s", "alias": "repo-a"}, {"path": "%s", "alias": "foreign-missing"}]}\n' \
+  "$OPS_DIR" "$REPO_A" "$FOREIGN_MISSING" > "$CRG_REGISTRY"
+check "foreign missing registry path is informational" \
+  "INFO: Infra: code-review-graph foreign registry entries ignored: foreign-missing" \
+  "BLOCK: Infra: code-review-graph" 0
 
 # Round 2, Important #2: an empty registry (repos absent or an empty list)
 # warns that nothing is registered, rather than iterating zero times and
@@ -564,11 +602,10 @@ MOGUI_MASTER_HOST_RUNTIME=claude
 reset_fixture
 MOGUI_MASTER_HOST_RUNTIME=""
 mkdir -p "$OPS_DIR/config"
-printf '{"master_host_runtime": "codex"}\n' > "$OPS_DIR/config/instance-runtime.json"
+printf '{"master_host_runtime": "codex", "product_repositories": ["%s"]}\n' "$REPO_A" > "$INSTANCE_RUNTIME_CONFIG"
 printf '{"mcpServers": {"ctx": {}}}\n' > "$CLAUDE_MCP_CONFIG"
 printf '[mcp_servers.code-review-graph]\ncommand = "uvx"\n' > "$CODEX_MCP_CONFIG"
 check "a host read from config/instance-runtime.json is honored" "Infra: code-review-graph OK" "code-review-graph WARN" 0
-rm -rf "${OPS_DIR:?}/config"
 MOGUI_MASTER_HOST_RUNTIME=claude
 
 # Round 2, Minor: a timeout kill (124 from a real `timeout`/`gtimeout`, or

@@ -809,6 +809,9 @@ if isinstance(worktrees, list):
 PY
 }
 
+# The card records a measured path or nothing; never an unverified selector.
+# With --terminal the pane's own worktree is the measurement, even when a
+# --worktree selector was also given (their alignment is checked later).
 tracker_worktree_path_note() {
   local path="${REUSED_TERMINAL_WORKTREE_PATH:-}" pane_path
   if [ -z "$path" ] && [ -n "$TERMINAL" ]; then

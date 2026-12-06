@@ -1,0 +1,2 @@
+preflight: pass: claude.ai subscription login; no Anthropic API key; no apiKeyHelper; no --bare
+preflight: pass: claude.ai subscription login; no Anthropic API key; no apiKeyHelper; no --bare

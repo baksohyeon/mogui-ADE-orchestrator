@@ -49,6 +49,8 @@ A coordinator message cannot add authority to a codex worker. Any network write 
 contract needs is named in the brief; the wrapper's paragraph covers push and PR
 commands, and anything else is named in the contract text.
 
+Every ban in a brief, contract, handoff, or memory entry states its condition and its reason in the same entry, so the next reader can tell where it stops applying.
+
 ## Runbook keys
 
 Contracts may name the runbooks that apply to their work:
@@ -410,7 +412,7 @@ a reason to move into it.
 ## 11. Public-surface redaction clause [measured]
 
 Grade basis: measured incident (2026-08-04, second occurrence) — workers copied absolute
-home paths (absolute paths under a `/Users/` or `/home/` prefix) verbatim into PR bodies and review replies; repository
+home paths (absolute paths under a user-home prefix) verbatim into PR bodies and review replies; repository
 redaction CI scanned tracked content only, so conversation surfaces shipped the leak;
 the owner swept public forge text by eye.
 

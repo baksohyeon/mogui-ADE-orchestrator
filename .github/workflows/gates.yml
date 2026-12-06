@@ -96,6 +96,17 @@ jobs:
           python-version: "3.13.17"
       - name: Print interpreter
         run: python -VV
+      - name: Install ripgrep
+        shell: bash
+        run: |
+          if ! command -v rg >/dev/null 2>&1; then
+            case "$RUNNER_OS" in
+              Linux) sudo apt-get update && sudo apt-get install -y ripgrep ;;
+              macOS) brew install ripgrep ;;
+              *) echo "unsupported runner: $RUNNER_OS" >&2; exit 1 ;;
+            esac
+          fi
+          rg --version
       - name: Install gitleaks (pinned, checksum verified)
         shell: bash
         run: |
@@ -163,6 +174,17 @@ jobs:
           python-version: "3.13.17"
       - name: Print interpreter
         run: python -VV
+      - name: Install ripgrep
+        shell: bash
+        run: |
+          if ! command -v rg >/dev/null 2>&1; then
+            case "$RUNNER_OS" in
+              Linux) sudo apt-get update && sudo apt-get install -y ripgrep ;;
+              macOS) brew install ripgrep ;;
+              *) echo "unsupported runner: $RUNNER_OS" >&2; exit 1 ;;
+            esac
+          fi
+          rg --version
       - name: Install gitleaks (pinned, checksum verified)
         shell: bash
         run: |

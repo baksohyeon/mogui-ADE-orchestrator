@@ -41,6 +41,10 @@ Do not derive or reuse a fingerprint from another plugin version, file set or ca
 The plugin CLI help and authoring reference state that the fingerprint is bound to those values;
 an approval change produces `approval_stale` and a new command.
 
+Before relying on an installation, confirm the plugin system is on (`orca plugin --help` names the
+command that reports and sets it). An install that finishes while the system is off leaves the
+plugin present but inert, and the activation check below fails until the system is turned on.
+
 The installed plugin record and its approval are the permanent state. With the plugin system on,
 an installed and approved plugin is eligible to start again after an Orca restart. If the plugin
 system is off, the installation remains present but no plugin runs until the system is turned on.
@@ -82,15 +86,23 @@ When the install response is `approval_required`, the installer follows its retu
 orca plugin install "$PLUGIN_DIR" --approve <fingerprint> --json
 ```
 
-If the installed record is present but disabled, the installer enables the key as a separate
-step:
+If the installed record is present but disabled, run the enable command once without
+`--approve`, read the `approval_required` response, and replay its returned
+`error.data.command` unchanged. That is the only source of the fingerprint:
 
 ```sh
 orca plugin enable local.launch-env --approve <fingerprint> --json
 ```
 
-The installer proves activation with a throwaway worktree and a normal agent launch. It must
-check both the agent shell and the plugin log:
+The installer proves activation with a throwaway worktree and a normal agent launch. Create the
+worktree with `orca worktree create --name <throwaway-name> --json` and take `<worktree-id>` from
+its response. The launch response carries `<terminal-handle>`. Read the terminal and the plugin
+log before cleanup, then remove the terminal (`orca terminal close --terminal <terminal-handle>`)
+and the worktree (`orca worktree rm --worktree <worktree-id>`); check each command's `--help`
+for the exact flags on this Orca version. Because a host can already export
+`XERJ_DISABLE_FEEDBACK=true`, first run `printenv XERJ_DISABLE_FEEDBACK` in a plain terminal of
+that host: if it prints `true`, the shell value proves nothing and only the plugin log line
+counts. Check both the agent shell and the plugin log:
 
 ```sh
 orca agent launch --agent codex --surface terminal --worktree <worktree-id> \
@@ -105,6 +117,10 @@ The activation check passes only when the agent shell shows
 ```text
 agent.launch.before agent=codex workspace=<workspace-id> workspace_found=yes env_added=yes
 ```
+
+A lookup failure or timeout still injects the variable and logs `workspace_found=no`; that is a
+failed proof, not a pass, because the plugin keeps the launch moving rather than blocking it.
+Retry the launch once the host answers `workspace.list`.
 
 `orca terminal create --command` is not an activation check for this plugin because that API did
 not fire `agent.launch.before` in the live probe. The installer should use `orca agent launch` for

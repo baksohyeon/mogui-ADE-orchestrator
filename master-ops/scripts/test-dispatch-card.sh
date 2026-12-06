@@ -34,8 +34,10 @@ make_harness() {
     extract_function validate_tracker_parent
     extract_function reuse_tracker_card_from_pane
     extract_function validate_tracker_selection
+    extract_function terminal_worktree_path
     extract_function resolve_dispatch_worktree_path
     extract_function tracker_worktree_path_note
+    extract_function bd_show_split
     extract_function tracker_actor_from_config
     extract_function resolve_dispatch_actor
     extract_function tracker_holder_from_card
@@ -64,6 +66,16 @@ make_harness() {
         printf 'PARENT="epic-1"; PARENT_ARG_SET=1\nresolve_tracker_card\nprintf "CARD=%%s REASON=%%s\\n" "$CARD" "$CARD_REASON"\n';;
       terminal-parent)
         printf 'PARENT="epic-1"; PARENT_ARG_SET=1; TERMINAL="term-parent"; WORKTREE=""; REUSED_TERMINAL_WORKTREE_PATH="%s"\nresolve_tracker_card\nprintf "CARD=%%s REASON=%%s\\n" "$CARD" "$CARD_REASON"\n' "$T/terminal-worktree";;
+      parent-null-status)
+        printf 'PARENT="epic-null"; PARENT_ARG_SET=1; BD_SHOW_MODE=null-status; export BD_SHOW_MODE\nresolve_tracker_card\n';;
+      parent-warning)
+        printf 'PARENT="epic-warn"; PARENT_ARG_SET=1; BD_SHOW_MODE=epic-warning; export BD_SHOW_MODE\nresolve_tracker_card\nprintf "CARD=%%s REASON=%%s\\n" "$CARD" "$CARD_REASON"\n';;
+      terminal-selector-conflict)
+        printf 'PARENT="epic-1"; PARENT_ARG_SET=1; TERMINAL="pane-a"; WORKTREE="path:%s/selected-worktree"; PANE_WORKTREE="%s/pane-worktree"; export PANE_WORKTREE\nresolve_tracker_card\n' "$T" "$T";;
+      terminal-unmeasured)
+        printf 'PARENT="epic-1"; PARENT_ARG_SET=1; TERMINAL="pane-a"; WORKTREE="path:%s/selected-worktree"; PANE_WORKTREE=""; export PANE_WORKTREE\nresolve_tracker_card\n' "$T";;
+      selector-unresolved)
+        printf 'PARENT="epic-1"; PARENT_ARG_SET=1; WORKTREE="id:wt-unknown"\nresolve_tracker_card\n';;
       parent-non-epic)
         printf 'PARENT="task-1"; PARENT_ARG_SET=1; BD_SHOW_MODE=task; export BD_SHOW_MODE\nresolve_tracker_card\n';;
       parent-closed)
@@ -78,6 +90,8 @@ make_harness() {
         printf 'TERMINAL="term-followup"; printf '\''{"decision":"ALLOW","pane":"term-followup","card":"tk-closed"}\\n'\'' > "$LEDGER"\nBD_SHOW_MODE=closed; export BD_SHOW_MODE\nvalidate_tracker_selection\n';;
       follow-up-no-status)
         printf 'TERMINAL="term-followup"; printf '\''{"decision":"ALLOW","pane":"term-followup","card":"tk-no-status"}\\n'\'' > "$LEDGER"\nBD_SHOW_MODE=no-status; export BD_SHOW_MODE\nvalidate_tracker_selection\n';;
+      follow-up-open-warning)
+        printf 'TERMINAL="term-followup"; printf '\''{"decision":"ALLOW","pane":"term-followup","card":"tk-open-warning"}\\n'\'' > "$LEDGER"\nBD_SHOW_MODE=open-warning; export BD_SHOW_MODE\nvalidate_tracker_selection\nresolve_tracker_card\nprintf "CARD=%%s REUSED=%%s\\n" "$CARD" "$CARD_REUSED"\n';;
       follow-up-closed-warning)
         printf 'TERMINAL="term-followup"; printf '\''{"decision":"ALLOW","pane":"term-followup","card":"tk-closed-warning"}\\n'\'' > "$LEDGER"\nBD_SHOW_MODE=closed-warning; export BD_SHOW_MODE\nvalidate_tracker_selection\n';;
       no-alias-failure)
@@ -93,11 +107,16 @@ make_harness() {
         printf 'printf '\''%%s\\n'\'' %q > %q\n' "$ACTOR_JSON" "$CFG"
         printf 'INSTANCE_RUNTIME_CONFIG=%q; resolve_dispatch_actor\n' "$CFG"
         printf 'BEADS_ACTOR=master-gen42; PARENT="epic-1"; PARENT_ARG_SET=1; resolve_tracker_card\n'
+        printf 'PARENT=""; PARENT_ARG_SET=0; PARENT_VALIDATED=0; CARD=""\n'
         printf 'BEADS_ACTOR=master-gen43; TERMINAL=term-followup; printf '\''{"pane":"term-followup","card":"tk-auto1"}\\n'\'' > "$LEDGER"; validate_tracker_selection; resolve_tracker_card; TASK=followup; append_tracker_task_note\n'
-        printf 'printf "CARD=%%s ACTOR=%%s\\n" "$CARD" "$DISPATCH_ACTOR"\n';;
+        printf 'printf "CARD=%%s ACTOR=%%s REUSED=%%s\\n" "$CARD" "$DISPATCH_ACTOR" "$CARD_REUSED"\n';;
       actor-migration)
         printf 'printf '\''%%s\\n'\'' %q > %q\n' "$ACTOR_JSON" "$CFG"
         printf 'INSTANCE_RUNTIME_CONFIG=%q; resolve_dispatch_actor; DISPATCH_GIT_USER_ACTOR=git-user; BD_HOLDER=git-user; export BD_HOLDER\n' "$CFG"
+        printf 'tracker_write update tk-auto1 --claim\n';;
+      actor-migration-warning)
+        printf 'printf '\''%%s\\n'\'' %q > %q\n' "$ACTOR_JSON" "$CFG"
+        printf 'INSTANCE_RUNTIME_CONFIG=%q; resolve_dispatch_actor; DISPATCH_GIT_USER_ACTOR=git-user; BD_HOLDER=git-user; BD_SHOW_WARN=1; export BD_HOLDER BD_SHOW_WARN\n' "$CFG"
         printf 'tracker_write update tk-auto1 --claim\n';;
       actor-unrelated)
         printf 'printf '\''%%s\\n'\'' %q > %q\n' "$ACTOR_JSON" "$CFG"
@@ -181,6 +200,9 @@ case "$1" in
     fi
     exit 1;;
   show)
+    if [ "${BD_SHOW_WARN:-}" = 1 ]; then
+      printf 'warning: informational stderr from bd show\n' >&2
+    fi
     if [ "${BD_SHOW_FAIL:-}" = 1 ]; then
       printf 'bd show failed for %s\n' "$2" >&2
       exit 1
@@ -188,6 +210,13 @@ case "$1" in
     case "${BD_SHOW_MODE:-}" in
       task) printf '[\n  {"id":"%s","issue_type":"task","status":"open"}\n]\n' "$2";;
       closed) printf '[\n  {"id":"%s","issue_type":"epic","status":"closed"}\n]\n' "$2";;
+      null-status) printf '[\n  {"id":"%s","issue_type":"epic","status":null}\n]\n' "$2";;
+      epic-warning)
+        printf 'warning: informational stderr from bd show\n' >&2
+        printf '[\n  {"id":"%s","issue_type":"epic","status":"open"}\n]\n' "$2";;
+      open-warning)
+        printf 'warning: informational stderr from bd show\n' >&2
+        printf '[\n  {"id":"%s","issue_type":"task","status":"open"}\n]\n' "$2";;
       no-status) printf '[\n  {"id":"%s","issue_type":"task"}\n]\n' "$2";;
       closed-warning)
         printf 'warning: informational stderr from bd show\n' >&2
@@ -237,7 +266,11 @@ chmod +x "$T/bin/bd"
 cat > "$T/bin/orca" <<'EOF'
 #!/usr/bin/env bash
 if [ "$1:$2:$3" = "terminal:list:--json" ]; then
-  printf '{"result":{"terminals":[{"handle":"term-placement","worktreePath":"%s"}]}}\n' "$PLACEMENT_WORKTREE"
+  if [ -n "${PANE_WORKTREE:-}" ]; then
+    printf '{"result":{"terminals":[{"handle":"pane-a","worktreePath":"%s"}]}}\n' "$PANE_WORKTREE"
+  else
+    printf '{"result":{"terminals":[{"handle":"term-placement","worktreePath":"%s"}]}}\n' "$PLACEMENT_WORKTREE"
+  fi
   exit 0
 fi
 if [ "$1:$2" = "terminal:list" ] && [ "$3" = "--worktree" ]; then
@@ -246,6 +279,10 @@ if [ "$1:$2" = "terminal:list" ] && [ "$3" = "--worktree" ]; then
 fi
 if [ "$1:$2:$3" = "worktree:list:--json" ]; then
   printf '{"result":{"worktrees":[{"id":"worktree-id","path":"%s"}]}}\n' "$ID_SELECTOR_WORKTREE"
+  exit 0
+fi
+if [ "$1:$2" = "terminal:show" ]; then
+  printf '{"result":{"terminal":{"worktreePath":"%s"}}}\n' "${PANE_WORKTREE:-}"
   exit 0
 fi
 if [ "$1:$2" = "terminal:send" ]; then
@@ -323,6 +360,56 @@ else
 fi
 
 : > "$BD_LOG"
+make_harness parent-null-status
+status=0
+out=$(CARD_LOG="$BD_LOG" bash "$T/harness-parent-null-status.sh" 2>&1) || status=$?
+if [ "$status" -eq 2 ] && printf '%s' "$out" | grep -q 'has no status' && ! grep -q 'create ' "$BD_LOG"; then
+  ok "epic parent with a null status refuses before card creation"
+else
+  fail "null-status parent case: rc=$status out=$out calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+: > "$BD_LOG"
+make_harness parent-warning
+status=0
+out=$(CARD_LOG="$BD_LOG" bash "$T/harness-parent-warning.sh" 2>/dev/null) || status=$?
+if [ "$status" -eq 0 ] && [ "$out" = "CARD=tk-auto1 REASON=" ] && grep -Fq 'create ' "$BD_LOG"; then
+  ok "parent lookup reads JSON from stdout when bd warns on stderr"
+else
+  fail "parent warning case: rc=$status out=$out calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+mkdir -p "$T/pane-worktree" "$T/selected-worktree"
+: > "$BD_LOG"
+make_harness terminal-selector-conflict
+CARD_LOG="$BD_LOG" bash "$T/harness-terminal-selector-conflict.sh" >/dev/null 2>&1
+if grep -Fq "worktree_path=$T/pane-worktree --json" "$BD_LOG" \
+    && ! grep -Fq "$T/selected-worktree" "$BD_LOG"; then
+  ok "card notes record the measured pane worktree, not a conflicting path selector"
+else
+  fail "terminal-selector conflict case: calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+: > "$BD_LOG"
+make_harness terminal-unmeasured
+CARD_LOG="$BD_LOG" bash "$T/harness-terminal-unmeasured.sh" >/dev/null 2>&1
+if grep -Fq -e "contract_sha=contract-sha; worktree_path= --json" "$BD_LOG"; then
+  ok "card notes leave the worktree path empty when the pane cannot be measured"
+else
+  fail "terminal-unmeasured case: calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+: > "$BD_LOG"
+make_harness selector-unresolved
+CARD_LOG="$BD_LOG" bash "$T/harness-selector-unresolved.sh" >/dev/null 2>&1
+if grep -Fq -e "contract_sha=contract-sha; worktree_path= --json" "$BD_LOG" \
+    && ! grep -Fq 'id:wt-unknown' "$BD_LOG"; then
+  ok "card notes never record an unresolved worktree selector"
+else
+  fail "selector-unresolved case: calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+: > "$BD_LOG"
 make_harness follow-up
 out=$(CARD_LOG="$BD_LOG" bash "$T/harness-follow-up.sh")
 if [ "$out" = "CARD=tk-followup REUSED=1" ] && grep -Fxq 'show tk-followup --json' "$BD_LOG"; then
@@ -373,6 +460,17 @@ if [ "$status" -eq 2 ] && printf '%s' "$out" | grep -q -- '--parent is required'
   ok "follow-up parses tracker JSON from stdout when bd warns on stderr"
 else
   fail "follow-up closed-warning case: rc=$status out=$out calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+: > "$BD_LOG"
+make_harness follow-up-open-warning
+status=0
+out=$(bash "$T/harness-follow-up-open-warning.sh" 2>/dev/null) || status=$?
+if [ "$status" -eq 0 ] && [ "$out" = "CARD=tk-open-warning REUSED=1" ] \
+    && grep -Fxq 'show tk-open-warning --json' "$BD_LOG"; then
+  ok "follow-up reuses an open card when bd warns on stderr (stdout is read)"
+else
+  fail "follow-up open-warning case: rc=$status out=$out calls=$(tr '\n' ';' < "$BD_LOG")"
 fi
 
 : > "$BD_LOG"
@@ -435,25 +533,40 @@ fi
 : > "$BD_LOG"
 make_harness actor-flow
 out=$(BEADS_ACTOR=master-gen42 bash "$T/harness-actor-flow.sh")
-if [ "$out" = "CARD=tk-auto1 ACTOR=fixed-dispatch" ] \
+if [ "$out" = "CARD=tk-auto1 ACTOR=fixed-dispatch REUSED=1" ] \
+    && [ "$(grep -c '^create ' "$BD_LOG")" -eq 1 ] \
+    && grep -Fxq 'show tk-auto1 --json' "$BD_LOG" \
     && grep -Fxq 'create feat: card-backed dispatch -t task -p 2 --parent epic-1 --notes contract_sha=contract-sha; worktree_path='$T'/dispatch-worktree --json --actor fixed-dispatch' "$BD_LOG" \
     && grep -Fxq 'update tk-auto1 --claim --actor fixed-dispatch' "$BD_LOG" \
     && grep -Fxq 'update tk-auto1 --append-notes orchestration_task=followup --actor fixed-dispatch' "$BD_LOG" \
     && ! grep -q 'master-gen4' "$BD_LOG"; then
-  ok "dispatch uses one configured actor across successive caller actors"
+  ok "dispatch uses one configured actor across successive caller actors, and the follow-up reuses the pane card"
 else
   fail "fixed dispatch actor case: $out; calls=$(tr '\n' ';' < "$BD_LOG")"
 fi
 
 : > "$BD_LOG"
 make_harness actor-migration
-out=$(bash "$T/harness-actor-migration.sh")
-if [ "$out" = "" ] \
+status=0
+out=$(bash "$T/harness-actor-migration.sh") || status=$?
+if [ "$status" -eq 0 ] && [ "$out" = "" ] \
     && grep -Fxq 'update tk-auto1 --claim --actor fixed-dispatch' "$BD_LOG" \
     && grep -Fxq 'update tk-auto1 --claim --actor git-user' "$BD_LOG"; then
   ok "git-user holder is retried once through the migration alias"
 else
-  fail "git-user migration case: $out; calls=$(tr '\n' ';' < "$BD_LOG")"
+  fail "git-user migration case: rc=$status out=$out; calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+: > "$BD_LOG"
+make_harness actor-migration-warning
+status=0
+out=$(bash "$T/harness-actor-migration-warning.sh" 2>/dev/null) || status=$?
+if [ "$status" -eq 0 ] \
+    && grep -Fxq 'update tk-auto1 --claim --actor fixed-dispatch' "$BD_LOG" \
+    && grep -Fxq 'update tk-auto1 --claim --actor git-user' "$BD_LOG"; then
+  ok "a bd show warning on stderr does not skip the holder migration retry"
+else
+  fail "migration warning case: rc=$status out=$out; calls=$(tr '\n' ';' < "$BD_LOG")"
 fi
 
 : > "$BD_LOG"

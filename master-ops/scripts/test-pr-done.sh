@@ -15,6 +15,10 @@ TEST_GIT_EMAIL="pr-done-test@example.invalid"
 TEST_GIT_NAME="pr-done test"
 CFG="$T/instance-runtime.json"
 ACTOR_JSON='{"tracker_dispatch_actor":"fixed-dispatch","tracker_dispatch_actor_aliases":["old-dispatch"]}'
+CARD_OK="mg""m-okp1"
+CARD_FOLLOWUP="mg""m-followup"
+CARD_MIGRATION="mg""m-migration"
+CARD_LEDGER_A="mg""m-ledger-a"
 
 F=0
 ok() { echo "ok: $*"; }
@@ -155,16 +159,16 @@ grep -q '^orca worktree rm ' "$TEST_LOG" || fail "clean path did not remove the 
 terminal_line="$(grep -n '^orca terminal close ' "$TEST_LOG" | cut -d: -f1)"
 remove_line="$(grep -n '^orca worktree rm ' "$TEST_LOG" | cut -d: -f1)"
 [ -n "$terminal_line" ] && [ -n "$remove_line" ] && [ "$terminal_line" -lt "$remove_line" ] || fail "clean path closed terminals after removal"
-grep -q "bd close mgm-okp1 --reason ${TEST_REPOSITORY}#7 merged " "$TEST_LOG" || fail "first card was not closed with the merge sha"
-grep -q "bd close mgm-followup --reason ${TEST_REPOSITORY}#7 merged " "$TEST_LOG" || fail "second card was not closed with the merge sha"
+grep -Fq "bd close $CARD_OK --reason ${TEST_REPOSITORY}#7 merged $TEST_MERGE_SHA" "$TEST_LOG" || fail "first card was not closed with the merge sha"
+grep -Fq "bd close $CARD_FOLLOWUP --reason ${TEST_REPOSITORY}#7 merged $TEST_MERGE_SHA" "$TEST_LOG" || fail "second card was not closed with the merge sha"
 
 make_repo migration
 printf '%s\n' "$ACTOR_JSON" >"$CFG"
 export MOGUI_INSTANCE_RUNTIME_CONFIG="$CFG"
 BD_HOLDER=old-dispatch BEADS_ACTOR=master-gen44 GH_STATE=MERGED run_done migration 0 "--card mgm-migration"
-grep -q "bd close mgm-migration --reason ${TEST_REPOSITORY}#7 merged .*--actor fixed-dispatch" "$TEST_LOG" \
+grep -q "bd close $CARD_MIGRATION --reason ${TEST_REPOSITORY}#7 merged $TEST_MERGE_SHA .*--actor fixed-dispatch" "$TEST_LOG" \
   || fail "migration did not try the configured dispatcher actor"
-grep -q "bd close mgm-migration --reason ${TEST_REPOSITORY}#7 merged .*--actor old-dispatch" "$TEST_LOG" \
+grep -q "bd close $CARD_MIGRATION --reason ${TEST_REPOSITORY}#7 merged $TEST_MERGE_SHA .*--actor old-dispatch" "$TEST_LOG" \
   || fail "migration did not retry through the configured alias holder"
 unset BD_HOLDER MOGUI_INSTANCE_RUNTIME_CONFIG
 
@@ -200,7 +204,7 @@ printf '%s\n' \
 BD_CLOSED_CARD=mgm-closed
 export BD_CLOSED_CARD
 GH_STATE=MERGED run_done ledger-cards 0
-grep -q "bd close mgm-ledger-a --reason ${TEST_REPOSITORY}#7 merged " "$TEST_LOG" || fail "ledger card A was not closed"
+grep -Fq "bd close $CARD_LEDGER_A --reason ${TEST_REPOSITORY}#7 merged $TEST_MERGE_SHA" "$TEST_LOG" || fail "ledger card A was not closed"
 [ "$(grep -c 'bd close mgm-ledger-a ' "$TEST_LOG")" -eq 1 ] || fail "duplicate ledger card A was closed more than once"
 if grep -q 'bd close mgm-ledger-b ' "$TEST_LOG"; then fail "ledger card from another branch was closed"; fi
 if grep -q 'bd close mgm-other ' "$TEST_LOG"; then fail "ledger card from another repository was closed"; fi

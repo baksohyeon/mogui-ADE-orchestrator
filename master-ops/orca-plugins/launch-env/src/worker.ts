@@ -2,6 +2,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 
 const ENV_NAME = 'XERJ_DISABLE_FEEDBACK'
 const ENV_VALUE = 'true'
+const LOOKUP_TIMEOUT_MS = 500
 
 type Workspace = {
   id: string
@@ -32,8 +33,12 @@ export default function activate(orca: OrcaWorkerApi): void {
 
     if (event.workspaceId) {
       try {
-        const { workspaces } = await orca.host.call('workspace.list')
-        workspace = workspaces.find((candidate) => matchesWorkspace(candidate, event.workspaceId!))
+        // The lookup only feeds the log line, so a slow host must not hold the launch: give up
+        // after LOOKUP_TIMEOUT_MS and continue with workspace_found=no.
+        const lookup = orca.host.call('workspace.list')
+        const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), LOOKUP_TIMEOUT_MS))
+        const listed = await Promise.race([lookup, timeout])
+        workspace = listed?.workspaces.find((candidate) => matchesWorkspace(candidate, event.workspaceId!))
       } catch {
         workspace = undefined
       }

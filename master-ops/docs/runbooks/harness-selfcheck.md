@@ -181,9 +181,7 @@ A missing servers file or one with no `code-review-graph` entry each get their o
 `Infra: ctx-upgrade` is covered separately: a reported `State error`, a version numerically behind the
 latest one `ctx upgrade check` last recorded, a timeout, unparseable output, and ctx absent from `PATH`.
 
-The check is read-only and does not modify any files. The memory curator's I4 injection-budget violation,
-including a `bd prime` budget overflow or an oversized `MEMORY.md` index, is a blocking warning because the
-host would inject incomplete memory; other curator invariant findings remain informational for owner review.
+The check does not modify the operations repository or the installation's own files. It can still write outside them: the template release-state cache and the `uv` cache when a probe runs through `uv`. The memory curator's I4 injection-budget violation, including a `bd prime` budget overflow or an oversized `MEMORY.md` index, is a blocking warning because the host would inject incomplete memory; other curator invariant findings remain informational for owner review.
 
 Scope boundary for #349 and the sleeping-tab part of #336: this operations checkout has no instruction-path or sleeping-tab probe to change. The root `AGENTS.md` deployment failure named by #336 is covered by the existing `Twins:` check and its seat-check regression rows.
 

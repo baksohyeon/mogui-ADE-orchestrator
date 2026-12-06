@@ -73,14 +73,14 @@ expect "idle prompt" '❯ ' idle 0
 CODEX_FINISHED_FRAME='• Round-two worker finished, tested, committed, and pushed.
   Worked for 1h 27m 24s • 4:49 PM
 › Ask Codex to do anything
-  GPT-5.6-Luna xhigh · ~/dev/work/ops-template/.orca/worktrees/guard-refuse-only-pass · You are working inside Orca, a multi-agent IDE.
+  GPT-5.6-Luna xhigh · ~/repo/.orca/worktrees/guard-refuse-only-pass · You are working inside Orca, a multi-agent IDE.
   You are a dispatched worker.
   ← for agents · ? for shortcuts                                                                                           ⚠ 37 warnings · f2 to view'
 expect "finished Codex pane with status line containing working (#441)" "$CODEX_FINISHED_FRAME" idle 0
 CODEX_LIVE_FRAME='• Working (13m 48s • esc to interrupt)
   └ Tip: Type / to open the command popup; Tab autocompletes slash commands.
 › Ask Codex to do anything
-  GPT-5.6-Luna xhigh · ~/dev/work/ops-template/.orca/worktrees/search-eval-v2-s0 · You are working inside Orca, a multi-agent IDE. You
+  GPT-5.6-Luna xhigh · ~/repo/.orca/worktrees/search-eval-v2-s0 · You are working inside Orca, a multi-agent IDE. You
   are a dispatched worker.
   ← for agents · ? for shortcuts                                                                                           ⚠ 37 warnings · f2 to view'
 expect "live Codex pane with status line and tip (#441)" "$CODEX_LIVE_FRAME" working 0

@@ -71,8 +71,10 @@ workspace lookup is retained only for the log's `workspace_found` field, so loca
 does not prevent injection. Unit tests cover local, WSL, SSH, runtime, unknown and null workspace
 IDs while preserving an existing environment entry.
 
-The `orca terminal create --command` path remains outside `agent.launch.before`. `scripts/dispatch`
-therefore keeps its launch-command prefix until the harness moves that path to `orca agent launch`.
+The `orca terminal create --command` path remains outside `agent.launch.before`. In the template,
+`scripts/dispatch:3208-3209` passes `runtime_command` directly to terminal creation, so
+this round leaves that integration unchanged. A future dispatch change can use the concrete
+environment-prefixed command shown above while preserving the runtime-specific quoting.
 No live plugin load was performed for this round; the table above records the round 1 live probe,
 and the round 2 change is covered by the unit tests and validation command.
 

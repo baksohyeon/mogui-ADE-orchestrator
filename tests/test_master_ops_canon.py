@@ -28,7 +28,7 @@ def test_instruction_stacking_countermeasure_is_in_constitution_and_execution():
     assert "A hard stop overrides the class: do not act, even at G0; ask the owner." in execution
     assert "A team-surface post is a message to a shared channel other people read" in execution
     assert "Where an installation has no `Execution rule:` line, the default class paragraph above applies." in execution
-    assert "An `Execution rule:` line in the installation's role-state file replaces that default class rule for that installation." in execution
+    assert "An `Execution rule:` line in the installation's role-state file replaces that default class rule for that installation only on the owner's explicit instruction." in execution
     assert "The workspace card instructs the master to read the role-state file at session start and, if it has an `Execution rule:` line, follow that line in place of the class rule; the per-turn hook does not carry the installation rule." in execution
     read_instruction = "At session start, the master reads the role-state file and, if it has an `Execution rule:` line, follows that line in place of the class rule."
     for card in ("master-ops/workspace-card/AGENTS.md", "master-ops/workspace-card/CLAUDE.md"):

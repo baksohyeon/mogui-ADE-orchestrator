@@ -4,8 +4,15 @@ set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PR_DONE="${PR_DONE_OVERRIDE:-$SCRIPT_DIR/pr-done}"
-T="$(mktemp -d)"
-trap 'rm -rf "$T"' EXIT
+if ! T="$(mktemp -d)"; then
+  echo "test-pr-done: failed to create temporary directory" >&2
+  exit 2
+fi
+trap 'rm -rf "${T:?}"' EXIT
+TEST_BIN="$T/bin"
+TEST_REPOSITORY="owner/repo"
+TEST_GIT_EMAIL="pr-done-test@example.invalid"
+TEST_GIT_NAME="pr-done test"
 CFG="$T/instance-runtime.json"
 ACTOR_JSON='{"tracker_dispatch_actor":"fixed-dispatch","tracker_dispatch_actor_aliases":["old-dispatch"]}'
 
@@ -13,14 +20,14 @@ F=0
 ok() { echo "ok: $*"; }
 fail() { echo "FAIL: $*" >&2; F=1; }
 
-mkdir -p "$T/bin"
-cat >"$T/bin/gh" <<'EOF'
+mkdir -p "$TEST_BIN"
+cat >"$TEST_BIN/gh" <<'EOF'
 #!/usr/bin/env bash
 set -u
 printf 'gh %s\n' "$*" >>"$TEST_LOG"
 printf '%s\n' '{"state":"'"${GH_STATE:-MERGED}"'","headRefOid":"'"${TEST_PR_HEAD}"'","headRefName":"'"${TEST_PR_HEAD_NAME}"'","mergeCommit":{"oid":"'"${TEST_MERGE_SHA}"'"}}'
 EOF
-cat >"$T/bin/orca" <<'EOF'
+cat >"$TEST_BIN/orca" <<'EOF'
 #!/usr/bin/env bash
 set -u
 printf 'orca %s\n' "$*" >>"$TEST_LOG"
@@ -36,7 +43,7 @@ if [ "${1:-}" = "worktree" ] && [ "${2:-}" = "rm" ]; then
   fi
 fi
 EOF
-cat >"$T/bin/bd" <<'EOF'
+cat >"$TEST_BIN/bd" <<'EOF'
 #!/usr/bin/env bash
 set -u
 printf 'bd %s\n' "$*" >>"$TEST_LOG"
@@ -84,16 +91,16 @@ if [ "${1:-}" = close ] && [ -n "${BD_HOLDER:-}" ] && [ "$stub_actor" != "$BD_HO
   exit 1
 fi
 EOF
-chmod +x "$T/bin/gh" "$T/bin/orca" "$T/bin/bd"
-export PATH="$T/bin:$PATH"
+chmod +x "$TEST_BIN/gh" "$TEST_BIN/orca" "$TEST_BIN/bd"
+export PATH="$TEST_BIN:$PATH"
 
 make_repo() {
   local name="$1"
   local origin="$T/$name-origin.git" repo="$T/$name-repo" wt="$T/$name-wt"
   git init --quiet --bare --initial-branch=main "$origin"
 git clone --quiet "$origin" "$repo" 2>/dev/null
-  git -C "$repo" config user.email "pr-done-test@example.invalid"
-  git -C "$repo" config user.name "pr-done test"
+  git -C "$repo" config user.email "$TEST_GIT_EMAIL"
+  git -C "$repo" config user.name "$TEST_GIT_NAME"
   printf 'base\n' >"$repo/README.md"
   git -C "$repo" add README.md
   git -C "$repo" commit --quiet -m base
@@ -126,7 +133,7 @@ add_ignored_fixture() {
 
 run_done() {
   local name="$1" expected_rc="$2" card_args="${3:-}"
-  GH_STATE="${GH_STATE:-MERGED}" "$PR_DONE" --repo owner/repo --pr 7 --worktree "$TEST_WORKTREE" --checkout "$TEST_CHECKOUT" --ledger "$TEST_LEDGER" $card_args >"$T/$name.out" 2>&1
+  GH_STATE="${GH_STATE:-MERGED}" "$PR_DONE" --repo "$TEST_REPOSITORY" --pr 7 --worktree "$TEST_WORKTREE" --checkout "$TEST_CHECKOUT" --ledger "$TEST_LEDGER" $card_args >"$T/$name.out" 2>&1
   local rc=$?
   if [ "$rc" -eq "$expected_rc" ]; then
     ok "$name exits $expected_rc"
@@ -148,16 +155,16 @@ grep -q '^orca worktree rm ' "$TEST_LOG" || fail "clean path did not remove the 
 terminal_line="$(grep -n '^orca terminal close ' "$TEST_LOG" | cut -d: -f1)"
 remove_line="$(grep -n '^orca worktree rm ' "$TEST_LOG" | cut -d: -f1)"
 [ -n "$terminal_line" ] && [ -n "$remove_line" ] && [ "$terminal_line" -lt "$remove_line" ] || fail "clean path closed terminals after removal"
-grep -q 'bd close mgm-okp1 --reason owner/repo#7 merged ' "$TEST_LOG" || fail "first card was not closed with the merge sha"
-grep -q 'bd close mgm-followup --reason owner/repo#7 merged ' "$TEST_LOG" || fail "second card was not closed with the merge sha"
+grep -q "bd close mgm-okp1 --reason ${TEST_REPOSITORY}#7 merged " "$TEST_LOG" || fail "first card was not closed with the merge sha"
+grep -q "bd close mgm-followup --reason ${TEST_REPOSITORY}#7 merged " "$TEST_LOG" || fail "second card was not closed with the merge sha"
 
 make_repo migration
 printf '%s\n' "$ACTOR_JSON" >"$CFG"
 export MOGUI_INSTANCE_RUNTIME_CONFIG="$CFG"
 BD_HOLDER=old-dispatch BEADS_ACTOR=master-gen44 GH_STATE=MERGED run_done migration 0 "--card mgm-migration"
-grep -q 'bd close mgm-migration --reason owner/repo#7 merged .*--actor fixed-dispatch' "$TEST_LOG" \
+grep -q "bd close mgm-migration --reason ${TEST_REPOSITORY}#7 merged .*--actor fixed-dispatch" "$TEST_LOG" \
   || fail "migration did not try the configured dispatcher actor"
-grep -q 'bd close mgm-migration --reason owner/repo#7 merged .*--actor old-dispatch' "$TEST_LOG" \
+grep -q "bd close mgm-migration --reason ${TEST_REPOSITORY}#7 merged .*--actor old-dispatch" "$TEST_LOG" \
   || fail "migration did not retry through the configured alias holder"
 unset BD_HOLDER MOGUI_INSTANCE_RUNTIME_CONFIG
 
@@ -193,7 +200,7 @@ printf '%s\n' \
 BD_CLOSED_CARD=mgm-closed
 export BD_CLOSED_CARD
 GH_STATE=MERGED run_done ledger-cards 0
-grep -q 'bd close mgm-ledger-a --reason owner/repo#7 merged ' "$TEST_LOG" || fail "ledger card A was not closed"
+grep -q "bd close mgm-ledger-a --reason ${TEST_REPOSITORY}#7 merged " "$TEST_LOG" || fail "ledger card A was not closed"
 [ "$(grep -c 'bd close mgm-ledger-a ' "$TEST_LOG")" -eq 1 ] || fail "duplicate ledger card A was closed more than once"
 if grep -q 'bd close mgm-ledger-b ' "$TEST_LOG"; then fail "ledger card from another branch was closed"; fi
 if grep -q 'bd close mgm-other ' "$TEST_LOG"; then fail "ledger card from another repository was closed"; fi
@@ -289,8 +296,8 @@ unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
 make_repo checkout-mismatch
 foreign="$T/foreign-checkout"
 git init --quiet --initial-branch=main "$foreign"
-git -C "$foreign" config user.email "pr-done-test@example.invalid"
-git -C "$foreign" config user.name "pr-done test"
+git -C "$foreign" config user.email "$TEST_GIT_EMAIL"
+git -C "$foreign" config user.name "$TEST_GIT_NAME"
 printf 'foreign\n' >"$foreign/README.md"
 git -C "$foreign" add README.md
 git -C "$foreign" commit --quiet -m foreign
@@ -338,7 +345,7 @@ if [ -z "${REAL_GIT_BIN:-}" ]; then
   REAL_GIT_BIN="$(command -v git)"
   export REAL_GIT_BIN
 fi
-cat >"$T/bin/git" <<'EOF'
+cat >"$TEST_BIN/git" <<'EOF'
 #!/usr/bin/env bash
 set -u
 if [ "${MOVE_BRANCH_ON_UPDATE_REF:-}" = 1 ] && [ "${1:-}" = "-C" ] && [ "${3:-}" = "update-ref" ]; then
@@ -348,7 +355,7 @@ if [ "${MOVE_BRANCH_ON_UPDATE_REF:-}" = 1 ] && [ "${1:-}" = "-C" ] && [ "${3:-}"
 fi
 exec "$REAL_GIT_BIN" "$@"
 EOF
-chmod +x "$T/bin/git"
+chmod +x "$TEST_BIN/git"
 MOVE_BRANCH_ON_UPDATE_REF=1 GH_STATE=MERGED run_done branch-race-update-ref 2
 [ ! -d "$TEST_WORKTREE" ] || fail "update-ref branch race did not remove the worktree"
 grep -q '^FAIL delete branch:' "$T/branch-race-update-ref.out" \

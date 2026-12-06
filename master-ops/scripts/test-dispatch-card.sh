@@ -22,7 +22,8 @@ make_harness() {
   {
     printf 'set -u\n'
     printf 'CONTRACT="%s"\n' "$T/contract.md"
-    printf 'CHECK_ONLY=0 CARD="" CARD_REASON="" CARD_CLAIMED=0 CARD_REUSED=0 CARD_ARG_SET=0 NO_CARD_REASON="" NO_CARD_ARG_SET=0 PARENT="" PARENT_ARG_SET=0 PARENT_VALIDATED=0 TRACKER_PARENT_REQUIRED_ERROR="✗ --parent is required when neither --card nor --no-card is supplied" SHA=contract-sha TASK=task-test TERMINAL="" WORKTREE=path:%s LEDGER="%s" DISPATCH_ACTOR=dispatch DISPATCH_ACTOR_ALIASES=() DISPATCH_GIT_USER_ACTOR=""\n' "$T/dispatch-worktree" "$T/dispatch-ledger.jsonl"
+    printf 'DEFAULT_DISPATCH_ACTOR=dispatch\nDISPATCH_ACTOR=$DEFAULT_DISPATCH_ACTOR\n'
+    printf 'CHECK_ONLY=0 CARD="" CARD_REASON="" CARD_CLAIMED=0 CARD_REUSED=0 CARD_ARG_SET=0 NO_CARD_REASON="" NO_CARD_ARG_SET=0 PARENT="" PARENT_ARG_SET=0 PARENT_VALIDATED=0 TRACKER_PARENT_REQUIRED_ERROR="✗ --parent is required when neither --card nor --no-card is supplied" SHA=contract-sha TASK=task-test TERMINAL="" WORKTREE=path:%s LEDGER="%s" DISPATCH_ACTOR_ALIASES=() DISPATCH_GIT_USER_ACTOR=""\n' "$T/dispatch-worktree" "$T/dispatch-ledger.jsonl"
     printf 'CARD_LOG="%s"; export CARD_LOG\n' "$BD_LOG"
     printf 'PATH="%s:$PATH"\n' "$T/bin"
     printf 'CONTRACT="%s"\n' "$T/contract.md"
@@ -33,6 +34,7 @@ make_harness() {
     extract_function validate_tracker_parent
     extract_function reuse_tracker_card_from_pane
     extract_function validate_tracker_selection
+    extract_function resolve_dispatch_worktree_path
     extract_function tracker_worktree_path_note
     extract_function tracker_actor_from_config
     extract_function resolve_dispatch_actor
@@ -74,6 +76,14 @@ make_harness() {
         printf 'TERMINAL="term-followup"; printf '\''{"decision":"ALLOW","pane":"term-followup","card":"tk-old"}\\n{"decision":"ALLOW","pane":"term-followup","card_reason":"planned gap"}\\n'\'' > "$LEDGER"\nvalidate_tracker_selection\n';;
       follow-up-closed)
         printf 'TERMINAL="term-followup"; printf '\''{"decision":"ALLOW","pane":"term-followup","card":"tk-closed"}\\n'\'' > "$LEDGER"\nBD_SHOW_MODE=closed; export BD_SHOW_MODE\nvalidate_tracker_selection\n';;
+      follow-up-no-status)
+        printf 'TERMINAL="term-followup"; printf '\''{"decision":"ALLOW","pane":"term-followup","card":"tk-no-status"}\\n'\'' > "$LEDGER"\nBD_SHOW_MODE=no-status; export BD_SHOW_MODE\nvalidate_tracker_selection\n';;
+      follow-up-closed-warning)
+        printf 'TERMINAL="term-followup"; printf '\''{"decision":"ALLOW","pane":"term-followup","card":"tk-closed-warning"}\\n'\'' > "$LEDGER"\nBD_SHOW_MODE=closed-warning; export BD_SHOW_MODE\nvalidate_tracker_selection\n';;
+      no-alias-failure)
+        printf 'CARD="tk-auto1"; CARD_CLAIMED=1; BD_HOLDER=unrelated; export BD_HOLDER\ntracker_write update "$CARD" --claim >/dev/null 2>&1 || fail_after_tracker_claim "task-create failed" 3\n';;
+      id-selector)
+        printf 'WORKTREE="id:worktree-id"; ORCA_BIN=orca; export WORKTREE ORCA_BIN\nprintf "PATH=%%s\\n" "$(tracker_worktree_path_note)"\n';;
       worker-actor)
         extract_function shell_quote
         extract_function codex_mcp_servers_args
@@ -178,6 +188,10 @@ case "$1" in
     case "${BD_SHOW_MODE:-}" in
       task) printf '[\n  {"id":"%s","issue_type":"task","status":"open"}\n]\n' "$2";;
       closed) printf '[\n  {"id":"%s","issue_type":"epic","status":"closed"}\n]\n' "$2";;
+      no-status) printf '[\n  {"id":"%s","issue_type":"task"}\n]\n' "$2";;
+      closed-warning)
+        printf 'warning: informational stderr from bd show\n' >&2
+        printf '[\n  {"id":"%s","issue_type":"task","status":"closed"}\n]\n' "$2";;
       *)
         if [ "$2" = epic-1 ]; then
           printf '[\n  {"id":"epic-1","issue_type":"epic","status":"open"}\n]\n'
@@ -224,6 +238,14 @@ cat > "$T/bin/orca" <<'EOF'
 #!/usr/bin/env bash
 if [ "$1:$2:$3" = "terminal:list:--json" ]; then
   printf '{"result":{"terminals":[{"handle":"term-placement","worktreePath":"%s"}]}}\n' "$PLACEMENT_WORKTREE"
+  exit 0
+fi
+if [ "$1:$2" = "terminal:list" ] && [ "$3" = "--worktree" ]; then
+  printf '{"result":{"terminals":[]}}\n'
+  exit 0
+fi
+if [ "$1:$2:$3" = "worktree:list:--json" ]; then
+  printf '{"result":{"worktrees":[{"id":"worktree-id","path":"%s"}]}}\n' "$ID_SELECTOR_WORKTREE"
   exit 0
 fi
 if [ "$1:$2" = "terminal:send" ]; then
@@ -328,6 +350,53 @@ if [ "$status" -eq 2 ] && printf '%s' "$out" | grep -q -- '--parent is required'
   ok "follow-up refuses a closed newest card"
 else
   fail "follow-up closed case: rc=$status out=$out calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+: > "$BD_LOG"
+make_harness follow-up-no-status
+status=0
+out=$(CARD_LOG="$BD_LOG" bash "$T/harness-follow-up-no-status.sh" 2>&1) || status=$?
+if [ "$status" -eq 2 ] && printf '%s' "$out" | grep -q -- '--parent is required' \
+    && grep -Fq 'show tk-no-status --json' "$BD_LOG"; then
+  ok "follow-up refuses a card with no readable status"
+else
+  fail "follow-up no-status case: rc=$status out=$out calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+: > "$BD_LOG"
+make_harness follow-up-closed-warning
+status=0
+out=$(CARD_LOG="$BD_LOG" bash "$T/harness-follow-up-closed-warning.sh" 2>&1) || status=$?
+if [ "$status" -eq 2 ] && printf '%s' "$out" | grep -q -- '--parent is required' \
+    && printf '%s' "$out" | grep -q 'warning: informational stderr from bd show' \
+    && grep -Fq 'show tk-closed-warning --json' "$BD_LOG"; then
+  ok "follow-up parses tracker JSON from stdout when bd warns on stderr"
+else
+  fail "follow-up closed-warning case: rc=$status out=$out calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+: > "$BD_LOG"
+make_harness no-alias-failure
+status=0
+out=$(CARD_LOG="$BD_LOG" bash "$T/harness-no-alias-failure.sh" 2>&1) || status=$?
+if [ "$status" -eq 3 ] \
+    && printf '%s' "$out" | grep -q 'task-create failed · tracker claim release failed · card=tk-auto1' \
+    && grep -Fxq 'unclaim tk-auto1 --actor dispatch' "$BD_LOG"; then
+  ok "no-alias tracker failure reaches the claim-release handler under /bin/bash"
+else
+  fail "no-alias failure case: rc=$status out=$out calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+: > "$BD_LOG"
+make_harness id-selector
+status=0
+out=$(ID_SELECTOR_WORKTREE="$T/id-selector-worktree" bash "$T/harness-id-selector.sh" 2>&1) || status=$?
+if [ "$status" -eq 0 ] \
+    && printf '%s' "$out" | grep -Fq "PATH=$T/id-selector-worktree" \
+    && ! printf '%s' "$out" | grep -q 'id:worktree-id'; then
+  ok "id worktree selector resolves to a path for card notes"
+else
+  fail "id selector case: rc=$status out=$out"
 fi
 
 set +e

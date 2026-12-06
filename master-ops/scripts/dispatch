@@ -37,7 +37,8 @@ fi
 # even though onboarding step 01 verifies its existence.
 DEFAULT_MASTER_HOST_RUNTIME=codex
 INSTANCE_RUNTIME_CONFIG=${MOGUI_INSTANCE_RUNTIME_CONFIG:-$SCRIPTS_DIR/../config/instance-runtime.json}
-DISPATCH_ACTOR=dispatch
+DEFAULT_DISPATCH_ACTOR=dispatch
+DISPATCH_ACTOR=$DEFAULT_DISPATCH_ACTOR
 DISPATCH_ACTOR_ALIASES=()
 DISPATCH_GIT_USER_ACTOR=""
 # Required infra (#317 stage 2): the one pinned source for the MCP servers a
@@ -709,7 +710,7 @@ PY
   )
   [ -n "$latest_card" ] || return 1
   command -v bd >/dev/null 2>&1 || return 1
-  card_out=$(bd show "$latest_card" --json 2>&1) || return 1
+  card_out=$(bd show "$latest_card" --json) || return 1
   card_status=$(printf '%s' "$card_out" | tracker_json_object | python3 -c '
 import json
 import sys
@@ -718,13 +719,72 @@ try:
     payload = json.load(sys.stdin)
 except (TypeError, ValueError, json.JSONDecodeError):
     payload = {}
-status = payload.get("status") if isinstance(payload, dict) else ""
-print(str(status).strip().lower())
+status = payload.get("status") if isinstance(payload, dict) else None
+if isinstance(status, str) and status.strip():
+    print(status.strip().lower())
 ')
   [ -n "$card_status" ] && [ "$card_status" != closed ] || return 1
   CARD="$latest_card"
   CARD_REUSED=1
   return 0
+}
+
+resolve_dispatch_worktree_path() {
+  local selector="$1" placement_raw worktree_raw terminal_path
+  placement_raw=$("${ORCA_BIN:-orca}" terminal list --worktree "$selector" --limit 1 --json 2>/dev/null || true)
+  terminal_path=$(PLACEMENT_JSON="$placement_raw" python3 - <<'PY'
+import json
+import os
+
+try:
+    payload = json.loads(os.environ.get("PLACEMENT_JSON", ""))
+except json.JSONDecodeError:
+    payload = {}
+result = payload.get("result") if isinstance(payload, dict) else None
+terminals = result.get("terminals") if isinstance(result, dict) else None
+if isinstance(terminals, list):
+    for item in terminals:
+        if not isinstance(item, dict):
+            continue
+        path = str(item.get("worktreePath") or item.get("worktree_path") or "")
+        if path:
+            print(path)
+PY
+  )
+  if [ -n "$terminal_path" ]; then
+    printf '%s\n' "$terminal_path"
+    return 0
+  fi
+  worktree_raw=$("${ORCA_BIN:-orca}" worktree list --json 2>/dev/null || true)
+  WORKTREE_JSON="$worktree_raw" python3 - "$selector" <<'PY'
+import json
+import os
+import sys
+
+selector = sys.argv[1]
+selected = selector[3:] if selector.startswith("id:") else selector
+try:
+    payload = json.loads(os.environ.get("WORKTREE_JSON", ""))
+except json.JSONDecodeError:
+    payload = {}
+result = payload.get("result") if isinstance(payload, dict) else None
+worktrees = result.get("worktrees") if isinstance(result, dict) else None
+if isinstance(worktrees, list):
+    for item in worktrees:
+        if not isinstance(item, dict):
+            continue
+        identity = item.get("identity")
+        candidates = {
+            str(item.get("id") or ""),
+            str(item.get("instanceId") or ""),
+            str(identity.get("key") or "") if isinstance(identity, dict) else "",
+        }
+        if selected in candidates:
+            path = str(item.get("path") or "")
+            if path:
+                print(path)
+                break
+PY
 }
 
 tracker_worktree_path_note() {
@@ -749,13 +809,14 @@ append_tracker_task_note() {
 }
 
 tracker_actor_from_config() {
-  python3 - "$INSTANCE_RUNTIME_CONFIG" <<'PY'
+  DEFAULT_DISPATCH_ACTOR="$DEFAULT_DISPATCH_ACTOR" python3 - "$INSTANCE_RUNTIME_CONFIG" <<'PY'
 import json
+import os
 import re
 import sys
 
 path = sys.argv[1]
-actor = "dispatch"
+actor = os.environ["DEFAULT_DISPATCH_ACTOR"]
 aliases = []
 try:
     with open(path, encoding="utf-8") as stream:
@@ -842,7 +903,7 @@ tracker_holder_is_migration_alias() {
   if [ -n "$DISPATCH_GIT_USER_ACTOR" ] && [ "$holder" = "$DISPATCH_GIT_USER_ACTOR" ]; then
     return 0
   fi
-  for alias in "${DISPATCH_ACTOR_ALIASES[@]}"; do
+  for alias in ${DISPATCH_ACTOR_ALIASES[@]+"${DISPATCH_ACTOR_ALIASES[@]}"}; do
     [ "$holder" = "$alias" ] && return 0
   done
   return 1

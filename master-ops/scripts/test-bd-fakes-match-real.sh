@@ -5,7 +5,11 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 2
 T="$(mktemp -d)" || exit 2
-trap 'rm -rf "$T"' EXIT
+trap 'rm -rf "${T:?}"' EXIT
+DISPATCH_CARD_TEST="scripts/test-dispatch-card.sh"
+PR_DONE_TEST="scripts/test-pr-done.sh"
+BD_FAKES_TEST="scripts/test-bd-fakes-match-real.sh"
+FAKE_BD_FIXTURE="scripts/fixtures/fake_bd.py"
 F=0
 
 ok() { printf '  ok:   %s\n' "$*"; }
@@ -147,7 +151,7 @@ fi
 
 extract_bd_stub() {
   local source="$1" destination="$2"
-  awk '/cat >.*bin\/bd.*EOF/ { capture=1; next } capture && $0 == "EOF" { exit } capture { print }' \
+  awk '/cat >.*(bin\/bd|TEST_BIN\/bd).*EOF/ { capture=1; next } capture && $0 == "EOF" { exit } capture { print }' \
     "$source" >"$destination"
   chmod +x "$destination"
   [ -s "$destination" ]
@@ -182,7 +186,7 @@ PY
 
 PRE_UNKNOWN_CARD="mgm-bd-fakes-pre-skip-missing-${BASHPID:-$$}"
 pre_missing_status=0
-env FAKE_BD_STATE="$PRE_FAKE_STATE" python3 scripts/fixtures/fake_bd.py show "$PRE_UNKNOWN_CARD" --json \
+env FAKE_BD_STATE="$PRE_FAKE_STATE" python3 "$FAKE_BD_FIXTURE" show "$PRE_UNKNOWN_CARD" --json \
   >"$T/pre-fake-missing-show.out" 2>"$T/pre-fake-missing-show.err" || pre_missing_status=$?
 if [ "$pre_missing_status" -eq 1 ] && [ ! -s "$T/pre-fake-missing-show.out" ]; then
   ok "pre-skip fake_bd.py rejects an unknown card"
@@ -192,12 +196,12 @@ fi
 
 DISPATCH_STUB="$T/dispatch-bd"
 PR_DONE_STUB="$T/pr-done-bd"
-if ! extract_bd_stub scripts/test-dispatch-card.sh "$DISPATCH_STUB"; then
+if ! extract_bd_stub "$DISPATCH_CARD_TEST" "$DISPATCH_STUB"; then
   fail "could not extract the dispatch-card bd stub before the real bd probe"
 else
   ok "dispatch-card bd stub extracted before the real bd probe"
 fi
-if ! extract_bd_stub scripts/test-pr-done.sh "$PR_DONE_STUB"; then
+if ! extract_bd_stub "$PR_DONE_TEST" "$PR_DONE_STUB"; then
   fail "could not extract the pr-done bd stub before the real bd probe"
 else
   ok "pr-done bd stub extracted before the real bd probe"
@@ -223,14 +227,14 @@ elif ! pre_stub_candidates="$(rg -l --glob '*.sh' --glob '*.py' 'cat >.*bin/bd|B
   fail "stub scan failed"
   pre_stub_candidates=""
 fi
-if ! printf '%s\n' "$pre_stub_candidates" | grep -Fxq 'scripts/test-bd-fakes-match-real.sh'; then
+if ! printf '%s\n' "$pre_stub_candidates" | grep -Fxq "$BD_FAKES_TEST"; then
   fail "stub scan sentinel missing: scanner returned no self-match"
 fi
 for candidate in $pre_stub_candidates; do
   case "$candidate" in
-    scripts/test-dispatch-card.sh|scripts/test-pr-done.sh) ;;
-    scripts/fixtures/fake_bd.py) ;;
-    scripts/test-bd-fakes-match-real.sh) ;;
+    "$DISPATCH_CARD_TEST"|"$PR_DONE_TEST") ;;
+    "$FAKE_BD_FIXTURE") ;;
+    "$BD_FAKES_TEST") ;;
     scripts/test-compact-rehydration-hook.sh|scripts/test-harness-selfcheck-grading.sh|scripts/test-hook-verdict.sh) ;;
     *) fail "unlisted bd stub $candidate is not checked against real bd output shapes" ;;
   esac
@@ -311,15 +315,15 @@ with open(state_path, "w", encoding="utf-8") as stream:
 PY
 
 compare_shape fixture-fake_bd.py show "$T/real-show.shape" "" "$T/fake-show.out" "$T/fake-show.err" \
-  env FAKE_BD_STATE="$FAKE_STATE" python3 scripts/fixtures/fake_bd.py show "$CARD" --json
+  env FAKE_BD_STATE="$FAKE_STATE" python3 "$FAKE_BD_FIXTURE" show "$CARD" --json
 compare_shape fixture-fake_bd.py recall-present "$T/real-recall-present.shape" "$PRESENT_KEY" "$T/fake-recall-present.out" "$T/fake-recall-present.err" \
-  env FAKE_BD_STATE="$FAKE_STATE" python3 scripts/fixtures/fake_bd.py recall "$PRESENT_KEY"
+  env FAKE_BD_STATE="$FAKE_STATE" python3 "$FAKE_BD_FIXTURE" recall "$PRESENT_KEY"
 compare_shape fixture-fake_bd.py recall-absent "$T/real-recall-absent.shape" "$ABSENT_KEY" "$T/fake-recall-absent.out" "$T/fake-recall-absent.err" \
-  env FAKE_BD_STATE="$FAKE_STATE" python3 scripts/fixtures/fake_bd.py recall "$ABSENT_KEY"
+  env FAKE_BD_STATE="$FAKE_STATE" python3 "$FAKE_BD_FIXTURE" recall "$ABSENT_KEY"
 compare_shape fixture-fake_bd.py memories "$T/real-memories.shape" "" "$T/fake-memories.out" "$T/fake-memories.err" \
-  env FAKE_BD_STATE="$FAKE_STATE" python3 scripts/fixtures/fake_bd.py memories --json
+  env FAKE_BD_STATE="$FAKE_STATE" python3 "$FAKE_BD_FIXTURE" memories --json
 compare_shape fixture-fake_bd.py kv-absent "$T/real-kv-absent.shape" "$ABSENT_KEY" "$T/fake-kv.out" "$T/fake-kv.err" \
-  env FAKE_BD_STATE="$FAKE_STATE" python3 scripts/fixtures/fake_bd.py kv get "$ABSENT_KEY"
+  env FAKE_BD_STATE="$FAKE_STATE" python3 "$FAKE_BD_FIXTURE" kv get "$ABSENT_KEY"
 
 export BD_SHAPE_PRESENT_KEY="$PRESENT_KEY" BD_SHAPE_VALUE="$PRESENT_VALUE" BD_SHAPE_ABSENT_KEY="$ABSENT_KEY"
 export CARD_LOG="$T/dispatch-card.log" TEST_LOG="$T/pr-done.log"

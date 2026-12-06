@@ -17,8 +17,26 @@ alignment_fn=$(awk '$0=="validate_reused_worktree_alignment() {"{f=1} f{print} f
 [ -n "$alignment_fn" ] || { echo "FAIL: could not extract reused-terminal alignment helper" >&2; exit 1; }
 resolve_reused_fn=$(awk '$0=="resolve_reused_terminal_worktree() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
 [ -n "$resolve_reused_fn" ] || { echo "FAIL: could not extract reused-terminal resolver" >&2; exit 1; }
-call_site=$(awk '$0=="resolve_reused_terminal_worktree"{f=1} f&&$0=="append_codex_authorized_egress"{exit} f{print}' "$dispatch")
+call_site=$(awk '
+  $0=="validate_reused_worktree_alignment"{f=1}
+  f{print}
+  $0=="append_codex_authorized_egress"{exit}
+' "$dispatch")
 [ -n "$call_site" ] || { echo "FAIL: could not extract reused-terminal alignment call site" >&2; exit 1; }
+reused_guard=$(awk '
+  $0=="if [ -n \"$TERMINAL\" ] && [ -z \"$WORKTREE\" ]; then"{f=1}
+  f{print}
+  f && $0=="validate_tracker_selection || exit 2"{exit}
+' "$dispatch")
+[ -n "$reused_guard" ] || { echo "FAIL: could not extract reused-terminal resolver guard" >&2; exit 1; }
+printf '%s\n' "$reused_guard" | grep -Fxq '  resolve_reused_terminal_worktree' || {
+  echo "FAIL: reused-terminal resolver guard is missing" >&2
+  exit 1
+}
+printf '%s\n' "$reused_guard" | grep -Fxq 'validate_tracker_selection || exit 2' || {
+  echo "FAIL: reused-terminal resolver guard does not reach tracker selection" >&2
+  exit 1
+}
 resolve_fn=$(awk '$0=="resolve_product_repo_arg() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
 [ -n "$resolve_fn" ] || { echo "FAIL: could not extract product-repository resolver" >&2; exit 1; }
 
@@ -59,12 +77,9 @@ run_call_site() {
     printf 'terminal_worktree_identity() { printf "%%s\\n" %q; }\n' "$terminal_identity"
     printf '%s\n' "$remote_fn"
     printf '%s\n' "$markdown_fn"
-    printf '%s\n' "$resolve_reused_fn"
-    echo 'resolve_reused_terminal_worktree'
     printf '%s\n' "$alignment_fn"
-    printf '%s\n' "$call_site"
     printf '%s\n' "$egress_fn"
-    echo 'append_codex_authorized_egress'
+    printf '%s\n' "$call_site"
     printf 'printf "SPEC=<%%s>\\n" "$SPEC"\n'
   } > "$script_file"
   bash "$script_file" 2>"$stderr_file"

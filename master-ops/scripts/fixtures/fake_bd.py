@@ -31,9 +31,16 @@ def main(argv: list[str]) -> int:
     if not argv:
         return 2
     command = argv[0]
+    if command == "show" and len(argv) >= 2 and "--json" in argv:
+        issue = state.get("issues", {}).get(argv[1])
+        if not isinstance(issue, dict):
+            print(f'issue {argv[1]} not found', file=sys.stderr)
+            return 1
+        print(json.dumps([issue], ensure_ascii=False, indent=2))
+        return 0
     if command == "memories":
         if "--json" in argv:
-            print(json.dumps({"memories": state.get("memories", {})}, ensure_ascii=False))
+            print(json.dumps({"memories": state.get("memories", {})}, ensure_ascii=False, indent=2))
         else:
             for key in sorted(state.get("memories", {})):
                 print(key)
@@ -41,9 +48,9 @@ def main(argv: list[str]) -> int:
     if command == "recall" and len(argv) >= 2:
         value = state.get("memories", {}).get(argv[1])
         if value is None:
-            print("memory not found", file=sys.stderr)
+            print(f'No memory with key "{argv[1]}"', file=sys.stderr)
             return 1
-        print(value, end="")
+        print(value)
         return 0
     if command == "remember":
         key = None

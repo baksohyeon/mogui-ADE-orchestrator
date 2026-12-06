@@ -14,7 +14,7 @@ dispatch=${1:-$dispatch}
 for pattern in \
   'agy:gemini' \
   "if runtime == 'agy': runtime = 'gemini'" \
-  'agy) echo "agy --model $model_arg --dangerously-skip-permissions"'; do
+  'agy) echo "${worker_actor_prefix}agy --model $model_arg --dangerously-skip-permissions"'; do
   grep -Fq "$pattern" "$dispatch" || { echo "FAIL: missing dispatch pattern: $pattern" >&2; exit 1; }
 done
 
@@ -949,7 +949,8 @@ pretrust_pane_reuse_skip_test() (
   fn_cursor=$(awk '$0=="ensure_cursor_pretrust() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   fn_claude=$(awk '$0=="ensure_claude_pretrust() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   guard=$(awk '
-    /^if \[ -n "\$TERMINAL" \] && \[ -z "\$WORKTREE" \]; then$/{f=1}
+    /^# A concurrent dispatch can spend the budget after this preflight\./ {anchor=1}
+    anchor && /^if \[ -n "\$TERMINAL" \] && \[ -z "\$WORKTREE" \]; then$/{f=1}
     f{print}
     f && /^fi$/{exit}
   ' "$dispatch")

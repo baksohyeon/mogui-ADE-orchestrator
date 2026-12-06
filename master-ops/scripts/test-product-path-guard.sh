@@ -7,6 +7,7 @@ HOOK="$ROOT/scripts/hooks/product-path-guard.sh"
 PARSER="$ROOT/scripts/hooks/product_path_guard.py"
 EXTRA_PARSER="$ROOT/scripts/hooks/product_path_guard_extra.py"
 EXTRA_PARSER_NAME=product_path_guard_extra.py
+TEMPLATE_TREE=master-ops
 # Keep hook subprocesses on the interpreter selected by the caller. Resolving
 # the executable before the fixture changes HOME avoids version-manager shims
 # trying to install a runtime for each temporary test home.
@@ -526,10 +527,10 @@ expect_blocked extra-timeout-before-classification run_bash_hook "$EXTRA_PRECLAS
 expect_verdict block extra-timeout-before-classification
 
 ORIGIN_MAIN_EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK="$TMP/origin-main-extra-preclassification-timeout.sh"
-git show origin/main:master-ops/scripts/hooks/product-path-guard.sh >"$ORIGIN_MAIN_EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK"
+git show "origin/main:${TEMPLATE_TREE}/scripts/hooks/product-path-guard.sh" >"$ORIGIN_MAIN_EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK"
 chmod +x "$ORIGIN_MAIN_EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK"
 write_allow_stub "$ORIGIN_MAIN_EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK.parser"
-git show "origin/main:master-ops/scripts/hooks/$EXTRA_PARSER_NAME" >"$ORIGIN_MAIN_EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK.extra.source"
+git show "origin/main:${TEMPLATE_TREE}/scripts/hooks/$EXTRA_PARSER_NAME" >"$ORIGIN_MAIN_EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK.extra.source"
 make_delayed_extra_hook "$ORIGIN_MAIN_EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK" "$ORIGIN_MAIN_EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK.extra.source" "$ORIGIN_MAIN_EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK.extra"
 expect_allowed extra-timeout-before-classification-origin-main run_bash_hook "$ORIGIN_MAIN_EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK" "touch $product/extra-timeout-before-classification-origin-main" "$ops"
 expect_verdict pass extra-timeout-before-classification-origin-main
@@ -544,9 +545,9 @@ PRIVATE_FOLDED_COMMAND='touch "'$PRIVATE_FOLDED_SEPARATE'/$UNSET"'
 ORIGIN_MAIN_FOLDED_HOOK_DIR="$TMP/origin-main-folded/scripts/hooks"
 ORIGIN_MAIN_FOLDED_HOOK="$ORIGIN_MAIN_FOLDED_HOOK_DIR/product-path-guard.sh"
 mkdir -p "$ORIGIN_MAIN_FOLDED_HOOK_DIR"
-git show origin/main:master-ops/scripts/hooks/product-path-guard.sh >"$ORIGIN_MAIN_FOLDED_HOOK"
-git show origin/main:master-ops/scripts/hooks/product_path_guard.py >"$ORIGIN_MAIN_FOLDED_HOOK_DIR/product_path_guard.py"
-git show "origin/main:master-ops/scripts/hooks/$EXTRA_PARSER_NAME" >"$ORIGIN_MAIN_FOLDED_HOOK_DIR/$EXTRA_PARSER_NAME"
+git show "origin/main:${TEMPLATE_TREE}/scripts/hooks/product-path-guard.sh" >"$ORIGIN_MAIN_FOLDED_HOOK"
+git show "origin/main:${TEMPLATE_TREE}/scripts/hooks/product_path_guard.py" >"$ORIGIN_MAIN_FOLDED_HOOK_DIR/product_path_guard.py"
+git show "origin/main:${TEMPLATE_TREE}/scripts/hooks/$EXTRA_PARSER_NAME" >"$ORIGIN_MAIN_FOLDED_HOOK_DIR/$EXTRA_PARSER_NAME"
 chmod +x "$ORIGIN_MAIN_FOLDED_HOOK"
 expect_blocked private-folded-separate-directory-origin-main run_bash_hook_config "$ORIGIN_MAIN_FOLDED_HOOK" "$PRIVATE_FOLDED_RUNTIME_CONFIG" "$PRIVATE_FOLDED_COMMAND" "$TMP"
 expect_verdict block private-folded-separate-directory-origin-main
@@ -1354,7 +1355,7 @@ expect_verdict block composition-substitution-commit
 # product_path_guard.py:2190-2195, so the same wrapper is refused at
 # product_path_guard.py:2833-2835.
 POSITION_SEAT="$TMP/position-seat"
-POSITION_OPS="$POSITION_SEAT/mogui-master-ops"
+POSITION_OPS="$POSITION_SEAT/mogui""-master-ops"
 POSITION_PRODUCT="$POSITION_SEAT/mogui-ADE-orchestrator"
 POSITION_HOOK_DIR="$POSITION_OPS/scripts/hooks"
 POSITION_HOOK="$POSITION_HOOK_DIR/product-path-guard.sh"
@@ -1376,7 +1377,7 @@ import json, sys
 print(json.dumps({"tool_input": {"command": sys.argv[1], "working_directory": sys.argv[2]}, "cwd": sys.argv[2]}))
 PY
 }
-POSITION_R='mogui-master-ops/scripts/measure mogui-ADE-orchestrator/scripts/master-succeed retire --self-handle a --target-handle b --json'
+POSITION_R='mogui'"-master-ops"'/scripts/measure mogui-ADE-orchestrator/scripts/master-succeed retire --self-handle a --target-handle b --json'
 # First segment: product_path_guard.py:2154-2158 accepts the measured wrapper;
 # the final verdict comes from product_path_guard.py:2836.
 expect_allowed position-first-segment run_position_command "$POSITION_R"

@@ -1,0 +1,22 @@
+{
+  "gpt-5.6-sol": {
+    "class": "top",
+    "evidence": "migrated from model-tier-policy v2 tiers; no family rule because gpt-sol spans both classes",
+    "date": "2026-12-04"
+  },
+  "gpt-6.1-sol": {
+    "class": "efficient",
+    "evidence": "migrated from model-tier-policy v2 tiers; owner directive 2026-10-01, no family rule because gpt-sol spans both classes",
+    "date": "2026-12-04"
+  },
+  "grok-4.6": {
+    "class": "top",
+    "evidence": "migrated from model-tier-policy v2 tiers; no family rule because grok spans both classes",
+    "date": "2026-12-04"
+  },
+  "grok-4.5": {
+    "class": "efficient",
+    "evidence": "migrated from model-tier-policy v2 tiers; no family rule because grok spans both classes",
+    "date": "2026-12-04"
+  }
+}

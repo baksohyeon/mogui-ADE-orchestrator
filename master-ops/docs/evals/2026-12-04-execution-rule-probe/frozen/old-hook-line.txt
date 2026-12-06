@@ -1,1 +1,0 @@
-[role-state] Current Role: Maintenance | Role Lock: ENABLED | Execution rule: Proposal -> Approval -> Execution. Product-repo implementation goes to dispatched workers, never inline.

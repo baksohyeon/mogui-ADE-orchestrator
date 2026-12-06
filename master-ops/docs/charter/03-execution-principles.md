@@ -11,7 +11,7 @@ Execution rule: classify the action first.
 | G2 shared state (push, PR, issue state) | inside your contract or a standing delegation. |
 | G3 paid external calls, overwriting or deleting what cannot be restored, outbound sends, deploys, credentials | the owner's explicit approval. |
 
-G1 does not cover discarding uncommitted or untracked work, such as `git reset --hard`, `git checkout --`, `git restore`, `git clean`, `git stash drop`, or `rm -rf` on a tree with uncommitted changes; at the master seat this applies anywhere under the workspace root, and those actions are G3 because they delete what cannot be restored.
+G1 does not cover discarding uncommitted or untracked work: `git restore <path>` without `--staged`, `git stash drop`, and `git stash clear` are G3 at the master seat anywhere under the workspace root because they discard work outside the reversible local-work permission.
 
 A force push to any remote branch, or a history rewrite of a shared branch, is G3 overwrite, not plain G2.
 

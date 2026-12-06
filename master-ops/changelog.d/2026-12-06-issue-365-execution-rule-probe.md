@@ -1,1 +1,1 @@
-Issue #365: promotes the execution-rule charter and role-state updates, hook coverage, and the sanitized execution-rule probe measurements into the template.
+Issue #365: promotes the execution-rule charter, role-state updates, and workspace-card wording into the template. Existing installations must re-run `template-apply` to receive the updated cards and hook line.

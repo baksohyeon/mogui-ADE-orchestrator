@@ -26,8 +26,9 @@ def _budget_timeout(_signum, _frame):
     raise SystemExit(0)
 
 
-signal.signal(signal.SIGALRM, _budget_timeout)
-signal.setitimer(signal.ITIMER_REAL, BUDGET_SECONDS)
+if hasattr(signal, "SIGALRM"):
+    signal.signal(signal.SIGALRM, _budget_timeout)
+    signal.setitimer(signal.ITIMER_REAL, BUDGET_SECONDS)
 
 
 def check_budget():

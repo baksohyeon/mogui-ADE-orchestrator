@@ -6,7 +6,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 HOOK="$ROOT/scripts/hooks/product-path-guard.sh"
 PARSER="$ROOT/scripts/hooks/product_path_guard.py"
 EXTRA_PARSER="$ROOT/scripts/hooks/product_path_guard_extra.py"
-EXTRA_PARSER_NAME="${EXTRA_PARSER##*/}"
+EXTRA_PARSER_NAME=product_path_guard_extra.py
 # Keep hook subprocesses on the interpreter selected by the caller. Resolving
 # the executable before the fixture changes HOME avoids version-manager shims
 # trying to install a runtime for each temporary test home.
@@ -96,12 +96,14 @@ run_bash_mode() {
   local allowlist="$3"
   local command="$4"
   local working_directory="${5:-.}"
-  local case_root case_hook hook_dir command_for_case script
+  local case_root case_hook hook_dir extra_parser case_extra_parser command_for_case script
   hook_dir=$(dirname "$hook")
-  if [ "$hook" = "$HOOK" ] || [ -f "$hook.parser" ] || [ -f "$hook_dir/product_path_guard.py" ] || [ -f "$hook.extra" ] || [ -f "$hook_dir/$EXTRA_PARSER_NAME" ]; then
+  extra_parser="$hook_dir/$EXTRA_PARSER_NAME"
+  if [ "$hook" = "$HOOK" ] || [ -f "$hook.parser" ] || [ -f "$hook_dir/product_path_guard.py" ] || [ -f "$hook.extra" ] || [ -f "$extra_parser" ]; then
     case_root=$(mktemp -d "$TMP/hook-case.XXXXXX") || return 1
     mkdir -p "$case_root/scripts/hooks" || return 1
     case_hook="$case_root/scripts/hooks/product-path-guard.sh"
+    case_extra_parser="$case_root/scripts/hooks/$EXTRA_PARSER_NAME"
     cp "$hook" "$case_hook" || return 1
     if [ -f "$hook.parser" ]; then
       cp "$hook.parser" "$case_root/scripts/hooks/product_path_guard.py" || return 1
@@ -109,9 +111,9 @@ run_bash_mode() {
       cp "$hook_dir/product_path_guard.py" "$case_root/scripts/hooks/product_path_guard.py" || return 1
     fi
     if [ -f "$hook.extra" ]; then
-      cp "$hook.extra" "$case_root/scripts/hooks/$EXTRA_PARSER_NAME" || return 1
-    elif [ -f "$hook_dir/$EXTRA_PARSER_NAME" ]; then
-      cp "$hook_dir/$EXTRA_PARSER_NAME" "$case_root/scripts/hooks/$EXTRA_PARSER_NAME" || return 1
+      cp "$hook.extra" "$case_extra_parser" || return 1
+    elif [ -f "$extra_parser" ]; then
+      cp "$extra_parser" "$case_extra_parser" || return 1
     fi
     for script in dispatch core-dev-sync measure redaction-scan.sh; do
       [ -f "$ROOT/scripts/$script" ] && cp "$ROOT/scripts/$script" "$case_root/scripts/$script" || true
@@ -490,6 +492,29 @@ printf '%s\n' 'print("ABSTAIN")' >"$EXTRA_VERDICT_CONTROL_HOOK.extra"
 expect_allowed extra-verdict-abstain-control run_bash_hook "$EXTRA_VERDICT_CONTROL_HOOK" "touch $product/extra-control" "$ops"
 expect_verdict pass extra-verdict-abstain-control
 
+WINDOWS_SIGNAL_HOOK="$TMP/windows-signal-timer-absent.sh"
+cp "$HOOK" "$WINDOWS_SIGNAL_HOOK"
+chmod +x "$WINDOWS_SIGNAL_HOOK"
+write_allow_stub "$WINDOWS_SIGNAL_HOOK.parser"
+python3 - "$EXTRA_PARSER" "$WINDOWS_SIGNAL_HOOK.extra" <<'PY'
+from pathlib import Path
+import sys
+
+source = Path(sys.argv[1]).read_text(encoding="utf-8")
+needle = "import signal\n"
+replacement = (
+    "import signal\n"
+    "for _name in (\"SIGALRM\", \"ITIMER_REAL\"):\n"
+    "    if hasattr(signal, _name):\n"
+    "        delattr(signal, _name)\n"
+)
+if source.count(needle) != 1:
+    raise SystemExit("windows timer mutant anchor not found exactly once")
+Path(sys.argv[2]).write_text(source.replace(needle, replacement, 1), encoding="utf-8")
+PY
+expect_allowed windows-signal-timer-absent run_bash_hook "$WINDOWS_SIGNAL_HOOK" "touch $product/windows-signal-timer-absent" "$ops"
+expect_verdict pass windows-signal-timer-absent
+
 EXTRA_VERDICT_MUTANT_HOOK="$TMP/extra-verdict-loosened-mutant.sh"
 python3 - "$HOOK" "$EXTRA_VERDICT_MUTANT_HOOK" <<'PY'
 import pathlib
@@ -581,27 +606,26 @@ PY
 }
 
 make_timing_case() {
-  local label="$1" main_delay="$2" extra_delay="$3" case_root="$TMP/timing-$1" hook_dir
+  local label="$1" main_delay="$2" extra_delay="$3" case_root="$TMP/timing-$1" hook_dir hook
   hook_dir="$case_root/scripts/hooks"
+  hook="$hook_dir/product-path-guard.sh"
   mkdir -p "$hook_dir"
-  cp "$HOOK" "$hook_dir/product-path-guard.sh"
+  cp "$HOOK" "$hook"
   cp "$ROOT/scripts/dispatch" "$case_root/scripts/dispatch"
   printf '%s\n' "import time; time.sleep($main_delay); print(\"ALLOW\\tstub\\tallow\")" >"$hook_dir/product_path_guard.py"
-  printf '%s\n' "import time; time.sleep($extra_delay); print(\"ABSTAIN\")" >"$hook_dir/product_path_guard_extra.py"
-  chmod +x "$hook_dir/product-path-guard.sh"
-  printf '%s\n' "$hook_dir/product-path-guard.sh"
+  printf '%s\n' "import time; time.sleep($extra_delay); print(\"ABSTAIN\")" >"$hook_dir/$EXTRA_PARSER_NAME"
+  chmod +x "$hook"
+  printf '%s\n' "$hook"
 }
 
 TIMING_MAIN_HOOK=$(make_timing_case main-timeout 6.2 0.01)
 run_timed_hook "$TIMING_MAIN_HOOK" "touch $product/timing-main" "$ops"
 timing_main_rc=$?
-timing_main_seconds="$TIMED_SECONDS"
 [ "$timing_main_rc" -eq 2 ] || { echo "FAIL: main parser timeout rc=$timing_main_rc" >&2; exit 1; }
 
 TIMING_EXTRA_HOOK=$(make_timing_case extra-timeout 0.01 0.95)
 run_timed_hook "$TIMING_EXTRA_HOOK" "touch $product/timing-extra" "$ops"
 timing_extra_rc=$?
-timing_extra_seconds="$TIMED_SECONDS"
 [ "$timing_extra_rc" -eq 2 ] || { echo "FAIL: extra parser timeout rc=$timing_extra_rc" >&2; exit 1; }
 
 TIMING_FAST_HOOK=$(make_timing_case fast-path 0 0)
@@ -633,9 +657,6 @@ print(match.group(2), match.group(1))
 PY
 }
 
-# Fast-path measurements under load ranged from 0.21 to 0.44 seconds; reserve
-# this named allowance for interpreter starts while keeping the cap budget fixed.
-TIMING_STARTUP_ALLOWANCE_SECONDS=0.4
 TIMING_CAP_BUDGET_SECONDS=7.6
 
 check_timing_budget() {

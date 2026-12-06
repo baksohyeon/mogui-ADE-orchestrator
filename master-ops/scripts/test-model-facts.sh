@@ -15,7 +15,7 @@ from pathlib import Path
 
 root = Path(sys.argv[1])
 sys.path.insert(0, str(root / "scripts" / "lib"))
-from model_facts import classify, family, load_facts, worker_default
+from model_facts import ModelFactsConfigError, classify, family, load_facts
 
 
 def check(condition, message):
@@ -47,8 +47,10 @@ with tempfile.TemporaryDirectory(prefix="model-facts-test-") as temp:
     fixture = root / "scripts" / "fixtures" / "orca-agent-models" / "codex.json"
     fake_orca.write_text(
         "#!/bin/sh\n"
-        "if [ \"$1\" = --version ]; then printf 'orca 1.4.test\\n'; exit 0; fi\n"
+        "if [ \"$1\" = --version ]; then exit 2; fi\n"
         "if [ \"${MOGUI_FAKE_ORCA_FAIL:-0}\" = 1 ]; then exit 1; fi\n"
+        "if [ \"$1\" = status ]; then printf '{\"result\":{\"runtime\":{\"appVersion\":\"%s\"}}}\\n' \"${MOGUI_FAKE_ORCA_VERSION:-1.4.test}\"; exit 0; fi\n"
+        "if [ \"${MOGUI_FAKE_ORCA_MODELS_FAIL:-0}\" = 1 ]; then exit 1; fi\n"
         "cat \"$MOGUI_MODEL_FIXTURE\"\n",
         encoding="utf-8",
     )
@@ -59,7 +61,6 @@ with tempfile.TemporaryDirectory(prefix="model-facts-test-") as temp:
 
     live = load_facts("codex", cache_path=cache, window_seconds=3600, now=1000)
     check(live["source"] == "live", "live facts source")
-    check(live["default"] == "gpt-6-astra", "live default")
     check(cache.exists(), "live facts cache")
 
     os.environ["MOGUI_FAKE_ORCA_FAIL"] = "1"
@@ -86,44 +87,111 @@ with tempfile.TemporaryDirectory(prefix="model-facts-test-") as temp:
     no_facts = load_facts("codex", cache_path=cache, window_seconds=3600, now=1003)
     check(no_facts["source"] == "none", "corrupt cache with no live facts")
 
-facts = {"ids": ["gpt-6-astra", "gpt-6.2-sol", "gpt-6-luna"], "default": "gpt-6-astra"}
-choice, reason = worker_default("codex", facts, policy, {})
-check(choice == "gpt-6-luna", "first efficient fallback")
-check("efficient" in reason, "fallback reason")
-choice, reason = worker_default(
-    "codex",
-    facts,
-    policy,
-    {"gpt-6-astra": {"class": "efficient"}},
-)
-check(choice == "gpt-6-astra", "efficient Orca default")
-check("default" in reason.lower(), "default reason")
+    # finding 3: a non-UTF-8 cache falls back like a corrupt one
+    cache.write_bytes(b"\xff\xfe{\x00")
+    warning = io.StringIO()
+    with contextlib.redirect_stderr(warning):
+        undecodable = load_facts("codex", cache_path=cache, window_seconds=3600, now=1004)
+    check(undecodable["source"] == "none", "non-UTF-8 cache with no live facts")
+    check("corrupt" in warning.getvalue().lower(), "non-UTF-8 cache warning")
+    os.environ.pop("MOGUI_FAKE_ORCA_FAIL")
+    cache.write_bytes(b"\xff\xfe{\x00")
+    with contextlib.redirect_stderr(io.StringIO()):
+        recovered = load_facts("codex", cache_path=cache, window_seconds=3600, now=1005)
+    check(recovered["source"] == "live", "non-UTF-8 cache retries live")
 
-bad_env = os.environ.copy()
-bad_env["MOGUI_MODEL_CLASSES"] = str(temp_path / "missing-model-classes.json")
-bad_cli = subprocess.run(
-    [sys.executable, str(root / "scripts" / "lib" / "model_facts.py"), "classify", "gpt-5.6-sol"],
-    env=bad_env,
-    capture_output=True,
-    text=True,
-    check=False,
-)
-check(bad_cli.returncode == 2, "unreadable overrides exit 2")
-check("overrides" in bad_cli.stderr, "unreadable overrides warning")
+    # finding 4: the cache is tied to the version `orca status --json` reports
+    # (the fake exits 2 on --version, so a --version call would skip validation)
+    load_facts("codex", cache_path=cache, window_seconds=3600, now=1006)
+    os.environ["MOGUI_FAKE_ORCA_MODELS_FAIL"] = "1"
+    same_version = load_facts("codex", cache_path=cache, window_seconds=3600, now=1007)
+    check(same_version["source"] == "cache", "cache accepted at the same Orca version")
+    os.environ["MOGUI_FAKE_ORCA_VERSION"] = "9.9.test"
+    other_version = load_facts("codex", cache_path=cache, window_seconds=3600, now=1008)
+    check(other_version["source"] == "none", "cache rejected after an Orca version change")
+    os.environ.pop("MOGUI_FAKE_ORCA_MODELS_FAIL")
+    os.environ.pop("MOGUI_FAKE_ORCA_VERSION")
+
+cli = [sys.executable, str(root / "scripts" / "lib" / "model_facts.py")]
+
+
+def run_cli(*args, classes=None):
+    env = os.environ.copy()
+    env["MOGUI_MODEL_POLICY"] = str(root / "model-tier-policy.json")
+    if classes is not None:
+        env["MOGUI_MODEL_CLASSES"] = str(classes)
+    return subprocess.run([*cli, *args], env=env, capture_output=True, text=True, check=False)
+
+
+with tempfile.TemporaryDirectory(prefix="model-facts-cfg-") as cfg:
+    cfg_path = Path(cfg)
+
+    # finding 1: an absent overrides file means "no overrides", not exit 2
+    absent = run_cli("classify", "claude-opus-5-5", classes=cfg_path / "absent.json")
+    check(absent.returncode == 0, f"absent overrides file keeps facts path (rc={absent.returncode})")
+    check(absent.stdout.strip() == "top family:claude-opus", "absent overrides fall to family rule")
+
+    # an unreadable (malformed) overrides file is still a config error
+    malformed = cfg_path / "malformed.json"
+    malformed.write_text("{broken", encoding="utf-8")
+    bad_cli = run_cli("classify", "gpt-5.6-sol", classes=malformed)
+    check(bad_cli.returncode == 2, "malformed overrides exit 2")
+    check("overrides" in bad_cli.stderr, "malformed overrides warning")
+
+    # finding 2: an unrecognized class is a config error, never a silent skip
+    typo = cfg_path / "typo.json"
+    typo.write_text(json.dumps({"claude-opus-5-5": {"class": "topp"}}), encoding="utf-8")
+    typo_cli = run_cli("classify", "claude-opus-5-5", classes=typo)
+    check(typo_cli.returncode == 2, "override with unknown class exits 2")
+    check("topp" in typo_cli.stderr, "override typo is named in the warning")
+    try:
+        classify("claude-opus-5-5", {"family_rules": {"claude-opus": "top"}}, {"claude-opus-5-5": {"class": "topp"}})
+    except ModelFactsConfigError:
+        pass
+    else:
+        raise AssertionError("classify must raise on an unrecognized override class")
+
+# finding 5: the unused `default` path is gone from the helper CLI
+removed = run_cli("default", "codex")
+check(removed.returncode == 2, "default subcommand is removed")
 
 ops_policy = json.loads((root / "model-tier-policy.json").read_text(encoding="utf-8"))
 classes_path = root / "config" / "model-classes.json"
 if classes_path.exists():
     ops_overrides = json.loads(classes_path.read_text(encoding="utf-8"))
+    # finding 9: fixtures ship to the public template, so no live capture identity
+    for fixture_file in sorted((root / "scripts" / "fixtures" / "orca-agent-models").glob("*.json")):
+        fixture_doc = json.loads(fixture_file.read_text(encoding="utf-8"))
+        check(fixture_doc["id"] == "fixture", f"{fixture_file.name} request id is neutral")
+        check(fixture_doc["_meta"]["runtimeId"] == "fixture-runtime", f"{fixture_file.name} runtime id is neutral")
+        check(fixture_doc["result"]["fetchedAt"] == 0, f"{fixture_file.name} fetchedAt is neutral")
     check(ops_policy["version"] == 2, "policy v2 compatibility shape")
     check(ops_policy["top_requires_reason"] is True, "top reason intent")
-    check(ops_policy["worker_default_class"] == "efficient", "worker default intent")
+    check("worker_default_class" not in ops_policy, "unused worker_default_class is dropped")
     for expected_class, model_ids in ops_policy["tiers"].items():
         for model_id in model_ids:
-            check(
-                classify(model_id, ops_policy, ops_overrides) == (expected_class, "override"),
-                f"v2 override preserves {model_id}",
-            )
+            klass, basis = classify(model_id, ops_policy, ops_overrides)
+            check(klass == expected_class, f"v2 tiers preserve {model_id}")
+            check(basis == "override" or basis.startswith("family:"), f"basis for {model_id}")
+    # finding 10: an override that repeats what a family rule already says is noise
+    for override_model, override in ops_overrides.items():
+        check(
+            classify(override_model, ops_policy, {}) != (override["class"], f"family:{family(override_model)}"),
+            f"override duplicates a family rule: {override_model}",
+        )
+    # finding 7: sol and grok versions differ in class inside one family, so only
+    # exact overrides can hold them; the policy notes record that reason
+    for model_id, expected_class in {
+        "gpt-5.6-sol": "top",
+        "gpt-6.1-sol": "efficient",
+        "grok-4.6": "top",
+        "grok-4.5": "efficient",
+    }.items():
+        check(classify(model_id, ops_policy, ops_overrides) == (expected_class, "override"), f"{model_id} stays pinned")
+        check(model_id in ops_overrides, f"{model_id} is an exact override")
+    check("gpt-sol" not in ops_policy["family_rules"], "no gpt-sol family rule")
+    check("grok" not in ops_policy["family_rules"], "no grok family rule")
+    check("gpt-sol" in ops_policy["_notes"] and "grok" in ops_policy["_notes"], "notes say why sol and grok have no rule")
     for rule_family, expected_class in ops_policy["family_rules"].items():
         parts = rule_family.split("-")
         candidate = f"{rule_family}-9" if len(parts) == 1 else "-".join(parts[:-1] + ["9", parts[-1]])
@@ -223,6 +291,19 @@ set -e
 printf '%s\n' "$out" | grep -q 'model class: top (family:claude-opus)' || { echo "FAIL top family class output" >&2; printf '%s\n' "$out" >&2; exit 1; }
 printf '%s\n' "$out" | grep -q 'top tier needs owner approval' || { echo "FAIL top approval refusal" >&2; printf '%s\n' "$out" >&2; exit 1; }
 echo "PASS dispatch top family requires approval"
+
+# finding 6: the gate reads top_requires_reason from the tier policy
+sed 's/"top_requires_reason": true/"top_requires_reason": false/' "$ROOT/model-tier-policy.json" > "$work/policy-no-reason.json"
+grep -q '"top_requires_reason": false' "$work/policy-no-reason.json" || { echo "FAIL policy copy did not flip top_requires_reason" >&2; exit 1; }
+set +e
+out=$(run_dispatch --runtime claude --model claude-opus-9 --tier-policy "$work/policy-no-reason.json")
+rc=$?
+set -e
+if printf '%s\n' "$out" | grep -q 'top tier needs owner approval'; then
+  echo "FAIL top_requires_reason=false should not demand a reason (rc=$rc)" >&2; printf '%s\n' "$out" >&2; exit 1
+fi
+printf '%s\n' "$out" | grep -q 'model class: top (family:claude-opus)' || { echo "FAIL top class output without reason gate" >&2; printf '%s\n' "$out" >&2; exit 1; }
+echo "PASS dispatch top tier skips the reason when the policy says so"
 
 out=$(run_dispatch --runtime codex --model gpt-7-luna)
 printf '%s\n' "$out" | grep -q 'model class: efficient (family:gpt-luna)' || { echo "FAIL efficient family class output" >&2; printf '%s\n' "$out" >&2; exit 1; }

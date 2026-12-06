@@ -1,5 +1,5 @@
 {
-  "id": "e54a20f1-6cfc-4aa4-9c70-68a26d520261",
+  "id": "fixture",
   "ok": true,
   "result": {
     "agent": "codex",
@@ -380,11 +380,11 @@
         "declaredDefaultEffort": "medium"
       }
     ],
-    "fetchedAt": 1796364258367,
+    "fetchedAt": 0,
     "listingNamesConfiguredModel": true,
     "modelsDifferByWorkspace": true
   },
   "_meta": {
-    "runtimeId": "70dd598f-24c2-4456-a4b3-44abc434fb9d"
+    "runtimeId": "fixture-runtime"
   }
 }

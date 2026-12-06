@@ -1,5 +1,5 @@
 {
-  "id": "81582f96-8fe7-4a5e-8fa0-43905632526e",
+  "id": "fixture",
   "ok": true,
   "result": {
     "agent": "claude",
@@ -584,11 +584,11 @@
     "fastModeSupport": {
       "supported": true
     },
-    "fetchedAt": 1796359287624,
+    "fetchedAt": 0,
     "listingNamesConfiguredModel": true,
     "modelsDifferByWorkspace": true
   },
   "_meta": {
-    "runtimeId": "70dd598f-24c2-4456-a4b3-44abc434fb9d"
+    "runtimeId": "fixture-runtime"
   }
 }

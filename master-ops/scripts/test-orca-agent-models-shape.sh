@@ -8,12 +8,15 @@ failed=0
 
 for agent in claude codex grok cursor; do
   fixture="$FIXTURES/$agent.json"
-  python3 -I - "$fixture" "$agent" "$ORCA_BIN" <<'PY'
+  python3 -I - "$fixture" "$agent" "$ORCA_BIN" "${MOGUI_ORCA_SHAPE_SKIP_OK:-0}" <<'PY'
 import json
 import subprocess
 import sys
 
-fixture_path, agent, orca_bin = sys.argv[1:]
+fixture_path, agent, orca_bin, skip_ok = sys.argv[1:]
+# A skip is not a pass: it exits nonzero unless MOGUI_ORCA_SHAPE_SKIP_OK=1 says
+# the run is meant to go without a live Orca.
+SKIP_EXIT = 0 if skip_ok == "1" else 3
 try:
     fixture = json.load(open(fixture_path, encoding="utf-8"))
 except (OSError, json.JSONDecodeError) as exc:
@@ -29,12 +32,12 @@ try:
         check=False,
     )
 except (FileNotFoundError, subprocess.TimeoutExpired):
-    print("SKIP: orca unreachable")
-    raise SystemExit(0)
+    print(f"SKIP {agent}: orca unreachable")
+    raise SystemExit(SKIP_EXIT)
 
 if live.returncode != 0:
-    print("SKIP: orca unreachable")
-    raise SystemExit(0)
+    print(f"SKIP {agent}: orca unreachable")
+    raise SystemExit(SKIP_EXIT)
 
 try:
     actual = json.loads(live.stdout)

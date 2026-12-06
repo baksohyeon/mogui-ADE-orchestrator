@@ -1,5 +1,5 @@
 {
-  "id": "26bb5e23-d822-4b2f-bc80-1d20fa52f4af",
+  "id": "fixture",
   "ok": true,
   "result": {
     "agent": "cursor",
@@ -1355,10 +1355,10 @@
     "fastModeSupport": {
       "supported": true
     },
-    "fetchedAt": 1796345400642,
+    "fetchedAt": 0,
     "listingNamesConfiguredModel": false
   },
   "_meta": {
-    "runtimeId": "70dd598f-24c2-4456-a4b3-44abc434fb9d"
+    "runtimeId": "fixture-runtime"
   }
 }

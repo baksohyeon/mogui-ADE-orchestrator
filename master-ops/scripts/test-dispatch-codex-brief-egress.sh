@@ -486,7 +486,7 @@ echo "ok   : failability: restoring the non-codex guard leaves the codex brief u
 worker_xerj_feedback_test() (
   set +e
   set -u
-  local dispatch="$1" work shell_quote_fn runtime_command_fn mcp_args_fn vars codex_launch claude_launch status
+  local dispatch="$1" work shell_quote_fn runtime_command_fn mcp_args_fn vars launch status
   shell_quote_fn=$(awk '$0=="shell_quote() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   runtime_command_fn=$(awk '$0=="runtime_command() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   mcp_args_fn=$(awk '$0=="codex_mcp_servers_args() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
@@ -497,35 +497,30 @@ worker_xerj_feedback_test() (
   work="${TMPDIR:-/tmp}/mogui-dispatch-xerj-feedback-test.$$"
   mkdir -p "$work"
   trap 'rm -rf "${work:?}"' EXIT
-  {
-    echo 'set -u'
-    printf 'MODEL=gpt-5.5 CODEX_REASONING_EFFORT=xhigh CODEX_MIGRATION_ACK=notice.model_migrations=ack CODEX_SHARED_GIT_DIR= MCP_SERVERS_CONFIG=/dev/null WORKER_ACTOR=worker-codex-task-test\n'
-    printf '%s\n' "$vars" "$shell_quote_fn" "$mcp_args_fn" "$runtime_command_fn"
-    echo 'runtime_command codex'
-  } > "$work/codex.sh"
-  codex_launch=$(bash "$work/codex.sh" 2>&1)
-  status=$?
-  if [ "$status" -ne 0 ] || ! printf '%s\n' "$codex_launch" | grep -Fq 'BEADS_ACTOR=worker-codex-task-test XERJ_DISABLE_FEEDBACK=true codex'; then
-    echo "FAIL: codex launch does not carry the XERJ_DISABLE_FEEDBACK prefix (status=$status)" >&2
-    printf '%s\n' "$codex_launch" >&2
-    return 1
-  fi
-  echo "ok   : codex worker launch carries the XERJ_DISABLE_FEEDBACK prefix"
-
-  {
-    echo 'set -u'
-    printf 'MODEL=claude-opus-5-5 MCP_SERVERS_CONFIG=/dev/null WORKER_ACTOR=worker-claude-task-test\n'
-    printf '%s\n' "$shell_quote_fn" "$runtime_command_fn"
-    echo 'runtime_command claude'
-  } > "$work/claude.sh"
-  claude_launch=$(bash "$work/claude.sh" 2>&1)
-  status=$?
-  if [ "$status" -ne 0 ] || ! printf '%s\n' "$claude_launch" | grep -Fq 'BEADS_ACTOR=worker-claude-task-test XERJ_DISABLE_FEEDBACK=true claude'; then
-    echo "FAIL: claude launch does not carry the XERJ_DISABLE_FEEDBACK prefix (status=$status)" >&2
-    printf '%s\n' "$claude_launch" >&2
-    return 1
-  fi
-  echo "ok   : claude worker launch carries the XERJ_DISABLE_FEEDBACK prefix"
+  # Every runtime_command branch, the `*` fallback included: a branch that
+  # drops the prefix lets that runtime's workers send field reports. Each case
+  # is "<runtime> <expected launch binary>"; the fallback runs its own name.
+  local case_line runtime binary
+  for case_line in \
+    "claude claude" "grok grok" "cursor cursor-agent" "codex codex" \
+    "gemini gemini" "opencode opencode" "agy agy" "some-future-runtime some-future-runtime"; do
+    runtime=${case_line%% *}
+    binary=${case_line#* }
+    {
+      echo 'set -u'
+      printf 'MODEL=gpt-5.5 CODEX_REASONING_EFFORT=xhigh CODEX_MIGRATION_ACK=notice.model_migrations=ack CODEX_SHARED_GIT_DIR= MCP_SERVERS_CONFIG=/dev/null WORKER_ACTOR=worker-%s-task-test\n' "$runtime"
+      printf '%s\n' "$vars" "$shell_quote_fn" "$mcp_args_fn" "$runtime_command_fn"
+      printf 'runtime_command %s\n' "$runtime"
+    } > "$work/$runtime.sh"
+    launch=$(bash "$work/$runtime.sh" 2>&1)
+    status=$?
+    if [ "$status" -ne 0 ] || ! printf '%s\n' "$launch" | grep -Fq "BEADS_ACTOR=worker-$runtime-task-test XERJ_DISABLE_FEEDBACK=true $binary"; then
+      echo "FAIL: $runtime launch does not carry the XERJ_DISABLE_FEEDBACK prefix (status=$status)" >&2
+      printf '%s\n' "$launch" >&2
+      return 1
+    fi
+    echo "ok   : $runtime worker launch carries the XERJ_DISABLE_FEEDBACK prefix"
+  done
 )
 worker_xerj_feedback_test "$dispatch" || exit 1
 

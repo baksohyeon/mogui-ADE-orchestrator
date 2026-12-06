@@ -1,5 +1,5 @@
 {
-  "id": "b4cd85ed-cd16-4b41-9033-e1bb71c355fa",
+  "id": "fixture",
   "ok": true,
   "result": {
     "agent": "grok",
@@ -59,10 +59,10 @@
         "declaredDefaultEffort": "high"
       }
     ],
-    "fetchedAt": 1796345394929,
+    "fetchedAt": 0,
     "listingNamesConfiguredModel": false
   },
   "_meta": {
-    "runtimeId": "70dd598f-24c2-4456-a4b3-44abc434fb9d"
+    "runtimeId": "fixture-runtime"
   }
 }

@@ -45,6 +45,18 @@ def _normalise_class(value: Any) -> str | None:
     return value if value in _CLASSES else None
 
 
+def _override_class(model: str, override: Any) -> str:
+    """Return an override's class, or raise: a typo must not move a pinned model."""
+
+    override_class = _normalise_class(override)
+    if override_class is None:
+        raw = override.get("class") if isinstance(override, dict) else override
+        raise ModelFactsConfigError(
+            f"model facts override for {model} has unrecognized class {raw!r}; use one of {sorted(_CLASSES)}"
+        )
+    return override_class
+
+
 def classify(model: str, policy: dict, overrides: dict) -> tuple[str, str]:
     """Classify a model by exact master override, then family rule."""
 
@@ -52,9 +64,7 @@ def classify(model: str, policy: dict, overrides: dict) -> tuple[str, str]:
     for override_model, override in (overrides or {}).items():
         if str(override_model).casefold() != model_key:
             continue
-        override_class = _normalise_class(override)
-        if override_class is not None:
-            return override_class, "override"
+        return _override_class(override_model, override), "override"
 
     model_family = family(model)
     for rule_family, rule_class in (policy.get("family_rules") or {}).items():
@@ -84,17 +94,26 @@ def _read_required_json(path: Path, label: str) -> dict:
     try:
         with path.open(encoding="utf-8") as stream:
             value = json.load(stream)
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         raise ModelFactsConfigError(f"{label} is unreadable at {path}: {exc}") from exc
     if not isinstance(value, dict):
         raise ModelFactsConfigError(f"{label} must be a JSON object at {path}")
     return value
 
 
+def _load_overrides(path: Path) -> dict:
+    """Read the master overrides; an absent file means no overrides."""
+
+    if not path.exists():
+        return {}
+    overrides = _read_required_json(path, "model facts overrides")
+    for override_model, override in overrides.items():
+        _override_class(override_model, override)
+    return overrides
+
+
 def _load_policy_and_overrides() -> tuple[dict, dict]:
-    return _read_required_json(_policy_path(), "model facts policy"), _read_required_json(
-        _classes_path(), "model facts overrides"
-    )
+    return _read_required_json(_policy_path(), "model facts policy"), _load_overrides(_classes_path())
 
 
 def _orca_binary() -> str:
@@ -102,19 +121,26 @@ def _orca_binary() -> str:
 
 
 def _orca_version(binary: str) -> str:
+    """Return the running Orca's app version from `orca status --json`, or "".
+
+    `orca status --json` is the documented readiness command (`orca status --help`);
+    it carries the version at result.runtime.appVersion.
+    """
+
     try:
         completed = subprocess.run(
-            [binary, "--version"],
+            [binary, "status", "--json"],
             capture_output=True,
             text=True,
             timeout=10,
             check=False,
         )
-    except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
+        if completed.returncode != 0:
+            return ""
+        version = json.loads(completed.stdout)["result"]["runtime"]["appVersion"]
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
         return ""
-    if completed.returncode != 0:
-        return ""
-    return completed.stdout.strip().splitlines()[0] if completed.stdout.strip() else ""
+    return version if isinstance(version, str) else ""
 
 
 def _models_from_payload(payload: Any, runtime: str) -> tuple[list[str], str | None] | None:
@@ -185,7 +211,7 @@ def _read_cache_document(cache_path: Path) -> Any:
             return json.load(stream)
     except FileNotFoundError:
         return None
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:  # ValueError covers JSONDecodeError and UnicodeDecodeError
         print(f"WARNING: model facts cache corrupt at {cache_path}: {exc}", file=sys.stderr)
         return None
 
@@ -197,7 +223,7 @@ def _write_cache(cache_path: Path, runtime: str, facts: dict, orca_version: str)
             try:
                 with cache_path.open(encoding="utf-8") as stream:
                     existing = json.load(stream)
-            except (OSError, json.JSONDecodeError):
+            except (OSError, ValueError):
                 existing = {}
         if not isinstance(existing, dict) or existing.get("version") != _CACHE_VERSION:
             existing = {"version": _CACHE_VERSION, "runtimes": {}}
@@ -215,7 +241,7 @@ def _write_cache(cache_path: Path, runtime: str, facts: dict, orca_version: str)
             stream.write("\n")
             replacement = Path(stream.name)
         replacement.replace(cache_path)
-    except (OSError, json.JSONDecodeError, TypeError) as exc:
+    except (OSError, ValueError, TypeError) as exc:
         print(f"WARNING: could not write model facts cache at {cache_path}: {exc}", file=sys.stderr)
 
 
@@ -269,24 +295,6 @@ def load_facts(runtime: str, *, cache_path: Path, window_seconds: int, now: floa
     return {"ids": [], "default": None, "source": "none", "captured_at": None}
 
 
-def worker_default(runtime: str, facts: dict, policy: dict, overrides: dict) -> tuple[str | None, str]:
-    """Choose Orca's efficient default, then the first efficient model."""
-
-    desired = policy.get("worker_default_class", "efficient")
-    ids = facts.get("ids") if isinstance(facts, dict) else []
-    ids = ids if isinstance(ids, list) else []
-    default = facts.get("default") if isinstance(facts, dict) else None
-    if isinstance(default, str) and default in ids:
-        klass, basis = classify(default, policy, overrides)
-        if klass == desired:
-            return default, f"Orca default is {desired} ({basis})"
-    for model_id in ids:
-        klass, basis = classify(model_id, policy, overrides)
-        if klass == desired:
-            return model_id, f"first {desired} model in Orca order ({basis})"
-    return None, f"no {desired} model is available in Orca facts"
-
-
 def _cache_path() -> Path:
     configured = os.environ.get("MOGUI_MODEL_FACTS_CACHE")
     return Path(configured) if configured else Path.home() / ".mogui" / "model-facts.json"
@@ -301,7 +309,7 @@ def _window_seconds() -> int:
 
 def _cli() -> int:
     if len(sys.argv) < 3:
-        print("usage: model_facts.py classify <model> | default <runtime> | accepts <runtime> <model>", file=sys.stderr)
+        print("usage: model_facts.py classify <model> | accepts <runtime> <model>", file=sys.stderr)
         return 2
     command = sys.argv[1]
     try:
@@ -312,14 +320,6 @@ def _cli() -> int:
     if command == "classify" and len(sys.argv) == 3:
         klass, basis = classify(sys.argv[2], policy, overrides)
         print(f"{klass} {basis}")
-        return 0
-    if command == "default" and len(sys.argv) == 3:
-        runtime = sys.argv[2]
-        facts = load_facts(runtime, cache_path=_cache_path(), window_seconds=_window_seconds(), now=time.time())
-        model_id, reason = worker_default(runtime, facts, policy, overrides)
-        if model_id is None:
-            return 1
-        print(f"{model_id} {reason}")
         return 0
     if command == "accepts" and len(sys.argv) == 4:
         runtime, model_id = sys.argv[2:]

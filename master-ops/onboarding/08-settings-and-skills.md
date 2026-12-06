@@ -91,7 +91,7 @@ sessions and their tools, including `master-succeed`, `model-identity-probe`,
 and the product-path hooks. Codex workers do not need this variable: `dispatch`
 exports `INSTANCE_RUNTIME_CONFIG` itself when it launches them.
 
-Set `XERJ_DISABLE_FEEDBACK=true` in the user's own shell environment file for the shell they use so the master seat inherits the field-report opt-out; this seat uses `~/.zshenv`.
+Set `XERJ_DISABLE_FEEDBACK=true` in the user's own shell environment file for the shell they use so the master seat inherits the field-report opt-out.
 
 Keep `CLAUDE_CODE_AUTO_COMPACT_WINDOW` as an installer-editable value. Claude
 Code v2.1.334 defaults native 1M-context models to a 400K auto-compact window;

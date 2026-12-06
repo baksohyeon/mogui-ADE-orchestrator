@@ -13,6 +13,7 @@ ROLLOUT_PROBE_BIN={{RUNTIME_ROOT}}/scripts/model-probe-rollout
 SCRIPTS_DIR=$(cd "$(dirname "$0")" && pwd)
 export DISPATCH_RUNBOOKS_DIR="${DISPATCH_RUNBOOKS_DIR:-$SCRIPTS_DIR/../docs/runbooks}"
 MODEL_FACTS_HELPER="$SCRIPTS_DIR/lib/model_facts.py"
+MODEL_CLASSES="$OPS/config/model-classes.json"
 COLLISION_CHECK="$SCRIPTS_DIR/dispatch-collision-check"
 HOOKS_ANSWER_BIN="$SCRIPTS_DIR/codex-hooks-review-answer"
 # pane_classify_text reads this file on every pane read. A missing, unreadable,
@@ -3159,7 +3160,7 @@ tier_for_model() {
   local model="$1" helper_output
   if [ -f "${MODEL_FACTS_HELPER:-}" ]; then
     helper_output=$(MOGUI_MODEL_POLICY="$POLICY" \
-      MOGUI_MODEL_CLASSES="$OPS/config/model-classes.json" \
+      MOGUI_MODEL_CLASSES="$MODEL_CLASSES" \
       python3 "$MODEL_FACTS_HELPER" classify "$model" 2>&9) && {
       printf '%s\n' "${helper_output%% *}"
       return 0
@@ -3185,7 +3186,7 @@ model_class_basis() {
   local model="$1" helper_output
   if [ -f "${MODEL_FACTS_HELPER:-}" ]; then
     helper_output=$(MOGUI_MODEL_POLICY="$POLICY" \
-      MOGUI_MODEL_CLASSES="$OPS/config/model-classes.json" \
+      MOGUI_MODEL_CLASSES="$MODEL_CLASSES" \
       python3 "$MODEL_FACTS_HELPER" classify "$model" 2>&9) && {
       printf '%s\n' "${helper_output#* }"
       return 0
@@ -3198,7 +3199,7 @@ model_facts_source() {
   local runtime="$1" model="$2" helper_output rc
   [ -f "${MODEL_FACTS_HELPER:-}" ] || { printf 'none\n'; return 0; }
   helper_output=$(MOGUI_MODEL_POLICY="$POLICY" \
-    MOGUI_MODEL_CLASSES="$OPS/config/model-classes.json" \
+    MOGUI_MODEL_CLASSES="$MODEL_CLASSES" \
     MOGUI_MODEL_FACTS_CACHE="${MOGUI_MODEL_FACTS_CACHE:-$STATE_DIR/model-facts.json}" \
     MOGUI_MODEL_FACTS_WINDOW_SECONDS="${MOGUI_MODEL_FACTS_WINDOW_SECONDS:-86400}" \
     python3 "$MODEL_FACTS_HELPER" accepts "$runtime" "$model" 2>&9)
@@ -3224,7 +3225,7 @@ runtime_accepts_vendor() {
   local runtime="$1" model="$2" vendor_name="${3:-$2}" helper_output rc
   if [ -f "${MODEL_FACTS_HELPER:-}" ]; then
     helper_output=$(MOGUI_MODEL_POLICY="$POLICY" \
-      MOGUI_MODEL_CLASSES="$OPS/config/model-classes.json" \
+      MOGUI_MODEL_CLASSES="$MODEL_CLASSES" \
       MOGUI_MODEL_FACTS_CACHE="${MOGUI_MODEL_FACTS_CACHE:-$STATE_DIR/model-facts.json}" \
       MOGUI_MODEL_FACTS_WINDOW_SECONDS="${MOGUI_MODEL_FACTS_WINDOW_SECONDS:-86400}" \
       python3 "$MODEL_FACTS_HELPER" accepts "$runtime" "$model" 2>&9)
@@ -3290,7 +3291,20 @@ fi
 # before gate check so an unapproved top-tier request writes no ledger row and
 # issues no dispatch ticket.
 TOP_APPROVED_TEXT=${TOP_APPROVED//[[:space:]]/}
-if [ "$TIER" = "top" ] && [ -z "$TOP_APPROVED_TEXT" ]; then
+# The policy's top_requires_reason switches the question off only when it is
+# the JSON value false; a missing key or an unreadable policy keeps it on.
+top_requires_reason() {
+  python3 - "$POLICY" <<'EOF' 2>/dev/null || echo true
+import json
+import sys
+
+try:
+    print("false" if json.load(open(sys.argv[1], encoding="utf-8")).get("top_requires_reason") is False else "true")
+except Exception:
+    print("true")
+EOF
+}
+if [ "$TIER" = "top" ] && [ -z "$TOP_APPROVED_TEXT" ] && [ "$(top_requires_reason)" = true ]; then
   echo "✗ top tier needs owner approval · model=$MODEL"
   echo "  Ask the owner, then pass the answer: --top-approved \"<reason>\""
   exit 2

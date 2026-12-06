@@ -19,21 +19,28 @@ import time
 BUDGET_SECONDS = 0.7
 _started = time.monotonic()
 _budget_candidate = False
+_classification_complete = False
+
+
+def _budget_verdict():
+    if not _classification_complete or _budget_candidate:
+        return "DENY extra pass exceeded its time budget"
+    return "ABSTAIN"
 
 
 def _budget_timeout(_signum, _frame):
-    print("DENY extra pass exceeded its time budget" if _budget_candidate else "ABSTAIN")
+    print(_budget_verdict())
     raise SystemExit(0)
 
 
-if hasattr(signal, "SIGALRM"):
+if all(hasattr(signal, name) for name in ("SIGALRM", "ITIMER_REAL", "setitimer")):
     signal.signal(signal.SIGALRM, _budget_timeout)
     signal.setitimer(signal.ITIMER_REAL, BUDGET_SECONDS)
 
 
 def check_budget():
     if time.monotonic() - _started >= BUDGET_SECONDS:
-        print("DENY extra pass exceeded its time budget" if _budget_candidate else "ABSTAIN")
+        print(_budget_verdict())
         raise SystemExit(0)
 
 
@@ -88,8 +95,17 @@ def root_spellings():
     spellings = set(roots)
     for root in roots:
         if root.startswith("/private/"):
-            spellings.add(root[len("/private"):])
+            folded = root[len("/private"):]
+            if safe_realpath(folded) == root:
+                spellings.add(folded)
     return spellings
+
+
+def contains_root_spelling(text):
+    # Plain substring on purpose: any text around the root may come from an
+    # unresolved expansion ("$p" before it, a suffix after it), so no boundary
+    # is safe to assume. The folded /private spelling is gated in root_spellings.
+    return any(root and root in text for root in root_spellings())
 
 
 def unquote_word(value):
@@ -330,8 +346,7 @@ def dynamic_word_is_unsafe(word, base, variables):
     if resolved is None:
         if WORKER_MODE:
             return True
-        spellings = root_spellings()
-        if any(root and root in word for root in spellings):
+        if contains_root_spelling(word):
             return True
         for match in SIMPLE_VARIABLE_RE.finditer(word):
             name = match.group(1) or match.group(2)
@@ -606,8 +621,7 @@ def check_write_expansions(segment, variables):
 
 
 def command_mentions_guarded_path(text, base, variables):
-    spellings = root_spellings()
-    if not WORKER_MODE and any(root and root in text for root in spellings):
+    if not WORKER_MODE and contains_root_spelling(text):
         return True
     for word in scan_words(text):
         if word in SHELL_OPERATORS or word.startswith("-"):
@@ -749,6 +763,7 @@ _budget_candidate = bool(re.search(
     r"(?:cp|mv|rm|rmdir|mkdir|install|ln|touch|truncate|tee|dd|chmod|chown|chgrp|curl|wget|rsync|patch|npm|pnpm|yarn|pip|make|cmake|tar|unzip|zip|split|csplit|mktemp|mkfifo|mknod|shred|base64|gzip|gunzip|openssl|ssh-keygen|script|sudoedit|sudo|doas|sed|ditto|find|git|cd|pushd|>|>>)",
     command,
 ))
+_classification_complete = True
 if len(command) > 100000 and not _budget_candidate:
     print("ABSTAIN")
     raise SystemExit(0)

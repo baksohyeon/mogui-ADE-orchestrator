@@ -3575,7 +3575,7 @@ SPEC="$SPEC
 
 Tracker card: ${CARD:-none}
 
-If BEADS_ACTOR is unset in your shell, export it as worker-<your runtime>-<your Task ID from the preamble>.
+Export BEADS_ACTOR=worker-<your runtime>-<your Task ID from the preamble> in your shell before running bd.
 Run export XERJ_DISABLE_FEEDBACK=true in your shell before doing the task."
 if [ -n "$TOKEN_BUDGET" ]; then
   SPEC="$SPEC

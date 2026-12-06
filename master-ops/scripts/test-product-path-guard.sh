@@ -548,6 +548,13 @@ source, timer_count = source.replace(
     'if hasattr(signal, "SIGALRM"):',
     1,
 ), source.count('if all(hasattr(signal, name) for name in ("SIGALRM", "ITIMER_REAL", "setitimer")):')
+# Keep the shallow-checkout stand-in's alarm well inside the hook's 0.8-second
+# subprocess limit on slower macOS runners.
+source, alarm_count = source.replace(
+    'signal.setitimer(signal.ITIMER_REAL, BUDGET_SECONDS)',
+    'signal.setitimer(signal.ITIMER_REAL, 0.25)',
+    1,
+), source.count('signal.setitimer(signal.ITIMER_REAL, BUDGET_SECONDS)')
 source, complete_count = source.replace("_classification_complete = True\n", "", 1), source.count("_classification_complete = True\n")
 root_new = '''def root_spellings():
     spellings = set(roots)
@@ -587,7 +594,7 @@ source, command_count = source.replace(
     "    spellings = root_spellings()\n    if not WORKER_MODE and any(root and root in text for root in spellings):\n        return True",
     1,
 ), source.count("    if not WORKER_MODE and contains_root_spelling(text):\n        return True")
-if (classification_count != 1 or verdict_count != 2 or timer_count != 1 or complete_count != 1
+if (classification_count != 1 or verdict_count != 2 or timer_count != 1 or alarm_count != 1 or complete_count != 1
         or root_count != 1 or dynamic_count != 1 or command_count != 1):
     raise SystemExit("pre-fix extra source anchors were not found exactly once")
 Path(sys.argv[2]).write_text(source, encoding="utf-8")
@@ -614,7 +621,10 @@ expect_verdict pass extra-timeout-before-classification-origin-main
 
 # The configured root is "/private" + a real directory D, so its folded spelling
 # is D itself: a separate directory that is not the root (template #449 item 2).
-PRIVATE_FOLDED_SEPARATE=$(mktemp -d /private/tmp/product-path-guard-sep.XXXXXX)
+PRIVATE_FOLDED_SEPARATE=$(mktemp -d "$TMP/private-folded.XXXXXX")
+# macOS may report a temporary directory through /var/folders while realpath
+# exposes the canonical /private/var/folders spelling used by the root config.
+PRIVATE_FOLDED_SEPARATE=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$PRIVATE_FOLDED_SEPARATE")
 PRIVATE_ROOT_TARGET="/private$PRIVATE_FOLDED_SEPARATE"
 PRIVATE_FOLDED_RUNTIME_CONFIG="$TMP/runtime-private-folded.json"
 printf '{"product_repositories":["%s"]}\n' "$PRIVATE_ROOT_TARGET" >"$PRIVATE_FOLDED_RUNTIME_CONFIG"

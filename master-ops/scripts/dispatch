@@ -12,6 +12,7 @@ PROBE_BIN={{RUNTIME_ROOT}}/scripts/model-identity-probe
 ROLLOUT_PROBE_BIN={{RUNTIME_ROOT}}/scripts/model-probe-rollout
 SCRIPTS_DIR=$(cd "$(dirname "$0")" && pwd)
 export DISPATCH_RUNBOOKS_DIR="${DISPATCH_RUNBOOKS_DIR:-$SCRIPTS_DIR/../docs/runbooks}"
+MODEL_FACTS_HELPER="$SCRIPTS_DIR/lib/model_facts.py"
 COLLISION_CHECK="$SCRIPTS_DIR/dispatch-collision-check"
 HOOKS_ANSWER_BIN="$SCRIPTS_DIR/codex-hooks-review-answer"
 # pane_classify_text reads this file on every pane read. A missing, unreadable,
@@ -97,6 +98,8 @@ MODEL=claude-haiku-4-5-20251001
 MODEL_EXPLICIT=0
 MODEL_NEEDS_MEASUREMENT=0
 MODEL_WARNING_REASON=""
+MODEL_CLASS_BASIS="unknown"
+FACTS_SOURCE="none"
 TGLOB_EXPLICIT=0
 EST=3000
 TERMINAL="" WORKTREE="" CONTRACT="" SPEC="" RUNTIME="" SAME_HOST_REASON="" CHECK_ONLY=0
@@ -382,6 +385,9 @@ resolve_tier_policy() {
 }
 
 POLICY=$(resolve_tier_policy)
+# Keep a diagnostics descriptor outside command substitutions so helper
+# warnings remain visible even where the existing gate block captures stdout.
+exec 9>&2
 
 # dispatch-gate's contract is one JSON line on stdout with human diagnostics on
 # stderr, but a caller that ever sees a human line land on stdout ahead of the
@@ -2359,7 +2365,7 @@ runtime_command() {
   worker_actor_prefix=""
   codex_actor_arg=""
   if [ -n "${WORKER_ACTOR:-}" ]; then
-    worker_actor_prefix="BEADS_ACTOR=$(shell_quote "$WORKER_ACTOR") "
+    worker_actor_prefix="BEADS_ACTOR=$(shell_quote "$WORKER_ACTOR") XERJ_DISABLE_FEEDBACK=true "
     codex_actor_arg=" -c $(shell_quote "shell_environment_policy.set.BEADS_ACTOR=\"$WORKER_ACTOR\"")"
   fi
   case "$1" in
@@ -3111,14 +3117,8 @@ check_host_model_capability() {
     mark_model_needs_measurement "$runtime does not offer model=$model"
   fi
 }
-# When the caller did not name a model, derive one for the chosen runtime from
-# the tier policy instead of leaving the claude-shaped default in place. No new
-# mapping is invented: the policy already lists the allowed ids, and the vendor
-# prefix already tells us which host can run each one. Prefer the efficient tier,
-# per the charter's lowest-sufficient-tier rule.
-# argv-safe: runtime and the policy path travel as sys.argv, never
-# interpolated into the source (a crafted --runtime value otherwise runs
-# Python here, the same injection class as unavailable_runtime_entry).
+# When the caller did not name a model, derive one from the policy's existing
+# runtime order. Orca facts classify the selected id and do not change routing.
 default_model_for_runtime() {
   python3 - "$1" "$POLICY" <<'EOF' 2>/dev/null
 import json
@@ -3149,14 +3149,23 @@ except Exception:
 for tier in ('efficient', 'top'):
     for m in tiers.get(tier, []):
         if vendor(m) == runtime:
-            print(m)
+            print(f"{m} policy {tier} tier")
             sys.exit(0)
 sys.exit(1)
 EOF
 }
 
 tier_for_model() {
-  python3 - "$POLICY" "$1" <<'EOF'
+  local model="$1" helper_output
+  if [ -f "${MODEL_FACTS_HELPER:-}" ]; then
+    helper_output=$(MOGUI_MODEL_POLICY="$POLICY" \
+      MOGUI_MODEL_CLASSES="$OPS/config/model-classes.json" \
+      python3 "$MODEL_FACTS_HELPER" classify "$model" 2>&9) && {
+      printf '%s\n' "${helper_output%% *}"
+      return 0
+    }
+  fi
+  python3 - "$POLICY" "$model" <<'EOF'
 import json
 import sys
 
@@ -3172,25 +3181,70 @@ print("unknown")
 EOF
 }
 
+model_class_basis() {
+  local model="$1" helper_output
+  if [ -f "${MODEL_FACTS_HELPER:-}" ]; then
+    helper_output=$(MOGUI_MODEL_POLICY="$POLICY" \
+      MOGUI_MODEL_CLASSES="$OPS/config/model-classes.json" \
+      python3 "$MODEL_FACTS_HELPER" classify "$model" 2>&9) && {
+      printf '%s\n' "${helper_output#* }"
+      return 0
+    }
+  fi
+  printf 'legacy-tier-policy\n'
+}
+
+model_facts_source() {
+  local runtime="$1" model="$2" helper_output rc
+  [ -f "${MODEL_FACTS_HELPER:-}" ] || { printf 'none\n'; return 0; }
+  helper_output=$(MOGUI_MODEL_POLICY="$POLICY" \
+    MOGUI_MODEL_CLASSES="$OPS/config/model-classes.json" \
+    MOGUI_MODEL_FACTS_CACHE="${MOGUI_MODEL_FACTS_CACHE:-$STATE_DIR/model-facts.json}" \
+    MOGUI_MODEL_FACTS_WINDOW_SECONDS="${MOGUI_MODEL_FACTS_WINDOW_SECONDS:-86400}" \
+    python3 "$MODEL_FACTS_HELPER" accepts "$runtime" "$model" 2>&9)
+  rc=$?
+  case "$rc" in
+    0|1) printf '%s\n' "${helper_output#source=}";;
+    *) printf 'none\n';;
+  esac
+}
+
 if [ "$MODEL_EXPLICIT" != 1 ]; then
-  if DERIVED=$(default_model_for_runtime "$RUNTIME") && [ -n "$DERIVED" ]; then
-    [ "$DERIVED" != "$MODEL" ] && echo "model derived for runtime $RUNTIME from tier policy: $DERIVED"
+  if DERIVED_INFO=$(default_model_for_runtime "$RUNTIME") && [ -n "$DERIVED_INFO" ]; then
+    DERIVED=${DERIVED_INFO%% *}
+    DERIVED_REASON=${DERIVED_INFO#* }
+    echo "model derived for runtime $RUNTIME from tier policy: $DERIVED"
+    echo "model default: $DERIVED ($DERIVED_REASON)"
     MODEL=$DERIVED
   fi
 fi
 
 MODEL_VENDOR=$(model_vendor "$MODEL")
 runtime_accepts_vendor() {
-  case "$1:$2" in
-    agy:gemini|gemini:gemini|claude:claude|codex:codex|grok:grok) return 0 ;;
-    *) return 1 ;;
+  local runtime="$1" model="$2" vendor_name="${3:-$2}" helper_output rc
+  if [ -f "${MODEL_FACTS_HELPER:-}" ]; then
+    helper_output=$(MOGUI_MODEL_POLICY="$POLICY" \
+      MOGUI_MODEL_CLASSES="$OPS/config/model-classes.json" \
+      MOGUI_MODEL_FACTS_CACHE="${MOGUI_MODEL_FACTS_CACHE:-$STATE_DIR/model-facts.json}" \
+      MOGUI_MODEL_FACTS_WINDOW_SECONDS="${MOGUI_MODEL_FACTS_WINDOW_SECONDS:-86400}" \
+      python3 "$MODEL_FACTS_HELPER" accepts "$runtime" "$model" 2>&9)
+    rc=$?
+    case "$rc" in
+      0) return 0;;
+      1) return 1;;
+      2) ;;
+    esac
+  fi
+  case "$runtime:$vendor_name" in
+    agy:gemini|gemini:gemini|claude:claude|codex:codex|grok:grok) return 0;;
+    *) return 1;;
   esac
 }
 # This is the minimal runtime capability mapping needed for host model probes. A
 # complete capability table is intentionally a separate contract.
 if is_multi_vendor_host "$RUNTIME"; then
   check_host_model_capability "$RUNTIME" "$MODEL"
-elif [ "$MODEL_VENDOR" != unknown ] && ! runtime_accepts_vendor "$RUNTIME" "$MODEL_VENDOR"; then
+elif [ "$MODEL_VENDOR" != unknown ] && ! runtime_accepts_vendor "$RUNTIME" "$MODEL" "$MODEL_VENDOR"; then
   # A cross-vendor declaration is an observation gap, not a dispatch gate:
   # the worker session record is the authority for what actually ran.
   mark_model_needs_measurement "runtime=$RUNTIME does not accept vendor=$MODEL_VENDOR for model=$MODEL"
@@ -3216,6 +3270,10 @@ fi
 # card tells the operator to dry-run first, so following the procedure was what
 # exhausted the cap.
 TIER=$(tier_for_model "$MODEL" 2>/dev/null || echo unknown)
+MODEL_CLASS_BASIS=$(model_class_basis "$MODEL" 2>/dev/null || echo legacy-tier-policy)
+FACTS_SOURCE=$(model_facts_source "$RUNTIME" "$MODEL" 2>/dev/null || echo none)
+echo "model class: $TIER ($MODEL_CLASS_BASIS)"
+echo "source=$FACTS_SOURCE"
 if [ "$TIER" = unknown ]; then
   mark_model_needs_measurement "model is absent from the tier policy"
 fi
@@ -3517,7 +3575,8 @@ SPEC="$SPEC
 
 Tracker card: ${CARD:-none}
 
-Export BEADS_ACTOR=worker-<your runtime>-<your Task ID from the preamble> in your shell before running bd."
+If BEADS_ACTOR is unset in your shell, export it as worker-<your runtime>-<your Task ID from the preamble>.
+Run export XERJ_DISABLE_FEEDBACK=true in your shell before doing the task."
 if [ -n "$TOKEN_BUDGET" ]; then
   SPEC="$SPEC
 
@@ -3836,6 +3895,63 @@ os.replace(replacement, ledger_path)
 EOF
 }
 
+record_model_facts() {
+  [ "$CHECK_ONLY" = 1 ] && return 0
+  ledger_locked_command python3 - "$LEDGER" "$DISP" "$MODEL_CLASS_BASIS" "$FACTS_SOURCE" <<'EOF'
+import json
+import os
+import sys
+import tempfile
+import time
+
+ledger_path, dispatch_id, model_class_basis, facts_source = sys.argv[1:]
+with open(ledger_path, encoding="utf-8") as stream:
+    lines = stream.readlines()
+
+entries = []
+updated = False
+for line in lines:
+    try:
+        entry = json.loads(line)
+    except json.JSONDecodeError:
+        entries.append(line)
+        continue
+    if (
+        isinstance(entry, dict)
+        and entry.get("job_id") == dispatch_id
+        and entry.get("decision") in ("ALLOW", "DENY")
+    ):
+        entry["model_class_basis"] = model_class_basis
+        entry["facts_source"] = facts_source
+        updated = True
+    entries.append(entry)
+
+if not updated:
+    entries.append(
+        {
+            "ts": time.time(),
+            "kind": "model_facts",
+            "job_id": dispatch_id,
+            "model_class_basis": model_class_basis,
+            "facts_source": facts_source,
+        }
+    )
+
+parent = os.path.dirname(os.path.abspath(ledger_path)) or "."
+with tempfile.NamedTemporaryFile(
+    "w", encoding="utf-8", dir=parent, prefix=".dispatch-ledger-", delete=False
+) as stream:
+    replacement = stream.name
+    for entry in entries:
+        if isinstance(entry, dict):
+            stream.write(json.dumps(entry, sort_keys=True, separators=(",", ":")))
+            stream.write("\n")
+        else:
+            stream.write(entry)
+os.replace(replacement, ledger_path)
+EOF
+}
+
 record_dispatch_placement() {
   [ "$CHECK_ONLY" = 1 ] && return 0
   # The Orca terminal list is the dispatch-time source for worktree membership
@@ -4071,6 +4187,9 @@ if [ "$(echo "$REG" | jqf "d['allow']")" != "True" ]; then
     echo "⚠ dispatch placement could not be recorded after register denial · dispatch=$DISP" >&2
   fi
   fail_after_tracker_claim "register $(echo "$REG" | jqf "d['reason']") · dispatch=$DISP (worker IS running — resolve register manually)" 4
+fi
+if ! record_model_facts; then
+  fail_after_tracker_claim "model facts could not be recorded · dispatch=$DISP" 4
 fi
 if ! record_claim_failure_reason; then
   fail_after_tracker_claim "claim-failure reason could not be recorded · dispatch=$DISP" 4

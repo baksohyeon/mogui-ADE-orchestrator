@@ -42,7 +42,7 @@ resolve_fn=$(awk '$0=="resolve_product_repo_arg() {"{f=1} f{print} f&&$0=="}"{ex
 
 work="${TMPDIR:-/tmp}/mogui-dispatch-codex-brief-egress.$$"
 mkdir -p "$work/repo" "$work/other"
-trap 'rm -rf "$work"' EXIT
+trap 'rm -rf "${work:?}"' EXIT
 
 git -C "$work/repo" init -q
 git -C "$work/repo" checkout -q -b worker-push-authorization
@@ -482,3 +482,75 @@ mutant_out=$(bash "$mutant_script")
   exit 1
 }
 echo "ok   : failability: restoring the non-codex guard leaves the codex brief unmodified"
+
+worker_xerj_feedback_test() (
+  set +e
+  set -u
+  local dispatch="$1" work shell_quote_fn runtime_command_fn mcp_args_fn vars codex_launch claude_launch status
+  shell_quote_fn=$(awk '$0=="shell_quote() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  runtime_command_fn=$(awk '$0=="runtime_command() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  mcp_args_fn=$(awk '$0=="codex_mcp_servers_args() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  vars=$(grep -E '^CODEX_(REASONING_EFFORT|MIGRATION_ACK|SHARED_GIT_DIR)=' "$dispatch")
+  [ -n "$shell_quote_fn" ] || { echo "FAIL: could not extract shell_quote" >&2; return 1; }
+  [ -n "$runtime_command_fn" ] || { echo "FAIL: could not extract runtime_command" >&2; return 1; }
+  [ -n "$mcp_args_fn" ] || { echo "FAIL: could not extract codex_mcp_servers_args" >&2; return 1; }
+  work="${TMPDIR:-/tmp}/mogui-dispatch-xerj-feedback-test.$$"
+  mkdir -p "$work"
+  trap 'rm -rf "${work:?}"' EXIT
+  {
+    echo 'set -u'
+    printf 'MODEL=gpt-5.5 CODEX_REASONING_EFFORT=xhigh CODEX_MIGRATION_ACK=notice.model_migrations=ack CODEX_SHARED_GIT_DIR= MCP_SERVERS_CONFIG=/dev/null WORKER_ACTOR=worker-codex-task-test\n'
+    printf '%s\n' "$vars" "$shell_quote_fn" "$mcp_args_fn" "$runtime_command_fn"
+    echo 'runtime_command codex'
+  } > "$work/codex.sh"
+  codex_launch=$(bash "$work/codex.sh" 2>&1)
+  status=$?
+  if [ "$status" -ne 0 ] || ! printf '%s\n' "$codex_launch" | grep -Fq 'BEADS_ACTOR=worker-codex-task-test XERJ_DISABLE_FEEDBACK=true codex'; then
+    echo "FAIL: codex launch does not carry the XERJ_DISABLE_FEEDBACK prefix (status=$status)" >&2
+    printf '%s\n' "$codex_launch" >&2
+    return 1
+  fi
+  echo "ok   : codex worker launch carries the XERJ_DISABLE_FEEDBACK prefix"
+
+  {
+    echo 'set -u'
+    printf 'MODEL=claude-opus-5-5 MCP_SERVERS_CONFIG=/dev/null WORKER_ACTOR=worker-claude-task-test\n'
+    printf '%s\n' "$shell_quote_fn" "$runtime_command_fn"
+    echo 'runtime_command claude'
+  } > "$work/claude.sh"
+  claude_launch=$(bash "$work/claude.sh" 2>&1)
+  status=$?
+  if [ "$status" -ne 0 ] || ! printf '%s\n' "$claude_launch" | grep -Fq 'BEADS_ACTOR=worker-claude-task-test XERJ_DISABLE_FEEDBACK=true claude'; then
+    echo "FAIL: claude launch does not carry the XERJ_DISABLE_FEEDBACK prefix (status=$status)" >&2
+    printf '%s\n' "$claude_launch" >&2
+    return 1
+  fi
+  echo "ok   : claude worker launch carries the XERJ_DISABLE_FEEDBACK prefix"
+)
+worker_xerj_feedback_test "$dispatch" || exit 1
+
+worker_xerj_feedback_prompt_test() (
+  set +e
+  set -u
+  local dispatch="$1" work prompt_block prompt status
+  prompt_block=$(sed -n '/^# Keep this line in the prepared worker prompt/,/^if \[ -n "\$TOKEN_BUDGET" \]/p' "$dispatch" | sed '$d')
+  [ -n "$prompt_block" ] || { echo "FAIL: could not extract the prepared worker prompt" >&2; return 1; }
+  work="${TMPDIR:-/tmp}/mogui-dispatch-xerj-feedback-prompt-test.$$"
+  mkdir -p "$work"
+  trap 'rm -rf "${work:?}"' EXIT
+  {
+    echo 'set -u'
+    echo 'SPEC="base brief" CARD=none'
+    printf '%s\n' "$prompt_block"
+    echo 'printf "%s\\n" "$SPEC"'
+  } > "$work/prompt.sh"
+  prompt=$(bash "$work/prompt.sh" 2>&1)
+  status=$?
+  if [ "$status" -ne 0 ] || ! printf '%s\n' "$prompt" | grep -Fq 'export XERJ_DISABLE_FEEDBACK=true'; then
+    echo "FAIL: reused-pane prompt does not contain the literal XERJ export (status=$status)" >&2
+    printf '%s\n' "$prompt" >&2
+    return 1
+  fi
+  echo "ok   : reused-pane prompt contains the literal XERJ export"
+)
+worker_xerj_feedback_prompt_test "$dispatch" || exit 1

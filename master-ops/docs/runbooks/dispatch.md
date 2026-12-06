@@ -35,6 +35,7 @@ New worker panes launch with `BEADS_ACTOR=worker-<runtime>-<orchestration-task>`
 Codex receives the same value through its measured
 `shell_environment_policy.set.BEADS_ACTOR` configuration. The prepared prompt
 also tells every worker to export the value in each shell before running `bd`.
+`scripts/dispatch` puts `XERJ_DISABLE_FEEDBACK=true` on every worker launch; the machine-wide setting belongs in the user's own shell environment file for whatever shell they use, and an Orca plugin with an `agent.launch.before` hook covers Orca agent launches.
 
 Dispatch and post-merge tracker writes use one dispatcher actor. Set
 `tracker_dispatch_actor` in `config/instance-runtime.json` to a value matching

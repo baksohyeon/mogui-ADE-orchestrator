@@ -18,7 +18,7 @@ Configure the host to keep repository-level instruction files out of the master'
 
 Update the role-state file only at two moments:
 
-- a role switch, immediately after Proposal -> Approval
+- a role switch, immediately after the proposal has been approved
 - succession boot
 
 Git history is the role-transition audit trail.

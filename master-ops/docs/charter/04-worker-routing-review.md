@@ -47,8 +47,8 @@ Workers launched into isolated worktrees must start with the agent's non-interac
 A mid-run approval prompt records posture drift for that path. The master's authority to
 clear a prompt comes from the dispatch approval already granted: a prompt for an action inside
 the contracted branch and worktree can be cleared, while a prompt for another branch, a
-force-push, an outside write, an outbound send, or a sensitive lane goes to the owner under
-Proposal -> Approval -> Execution. The master checks live worker panes during coordination;
+force-push, an outside write, an outbound send, or a sensitive lane goes to the owner under the charter's
+execution rule (§3): "For actions not covered by a hard stop, ask only when the action is G3, when you cannot tell its class, or when a G2 action falls outside its contract or standing delegation." The master checks live worker panes during coordination;
 a worker waiting on a question the master could answer is a coordination failure.
 
 Coverage registry. A launch flag or pre-trust step covers what was measured and nothing more, so each runtime's row records what its posture covers, what it was measured not to cover, and whether a write-root guard holds, each with the date and the condition of the measurement. A later measurement adds a dated fact to a cell and never turns a column back into a boolean. A runtime with no measurement reads `coverage unmeasured`. The rows match the runtimes `runtime_command()` in `scripts/dispatch` names: claude, codex, cursor, grok, gemini, opencode, agy. Any other runtime name is launched as a bare command of that name with no measured posture, and has no row until it is measured.

@@ -7,7 +7,6 @@ HOOK="$ROOT/scripts/hooks/product-path-guard.sh"
 PARSER="$ROOT/scripts/hooks/product_path_guard.py"
 EXTRA_PARSER="$ROOT/scripts/hooks/product_path_guard_extra.py"
 EXTRA_PARSER_NAME=product_path_guard_extra.py
-TEMPLATE_TREE=master-ops
 # Keep hook subprocesses on the interpreter selected by the caller. Resolving
 # the executable before the fixture changes HOME avoids version-manager shims
 # trying to install a runtime for each temporary test home.
@@ -521,103 +520,10 @@ Path(sys.argv[2]).write_text(source.replace(needle, replacement, 1), encoding="u
 PY
 }
 
-make_pre_fix_extra_source() {
-  local source="$1" target="$2"
-  python3 - "$source" "$target" <<'PY'
-from pathlib import Path
-import sys
-
-source = Path(sys.argv[1]).read_text(encoding="utf-8")
-classification = '''_classification_complete = False
-
-
-def _budget_verdict():
-    if not _classification_complete or _budget_candidate:
-        return "DENY extra pass exceeded its time budget"
-    return "ABSTAIN"
-
-
-'''
-source, classification_count = source.replace(classification, "", 1), source.count(classification)
-source, verdict_count = source.replace(
-    "print(_budget_verdict())",
-    'print("DENY extra pass exceeded its time budget" if _budget_candidate else "ABSTAIN")',
-), source.count("print(_budget_verdict())")
-source, timer_count = source.replace(
-    'if all(hasattr(signal, name) for name in ("SIGALRM", "ITIMER_REAL", "setitimer")):',
-    'if hasattr(signal, "SIGALRM"):',
-    1,
-), source.count('if all(hasattr(signal, name) for name in ("SIGALRM", "ITIMER_REAL", "setitimer")):')
-# Keep the shallow-checkout stand-in's alarm well inside the hook's 0.8-second
-# subprocess limit on slower macOS runners.
-source, alarm_count = source.replace(
-    'signal.setitimer(signal.ITIMER_REAL, BUDGET_SECONDS)',
-    'signal.setitimer(signal.ITIMER_REAL, 0.25)',
-    1,
-), source.count('signal.setitimer(signal.ITIMER_REAL, BUDGET_SECONDS)')
-source, complete_count = source.replace("_classification_complete = True\n", "", 1), source.count("_classification_complete = True\n")
-root_new = '''def root_spellings():
-    spellings = set(roots)
-    for root in roots:
-        if root.startswith("/private/"):
-            folded = root[len("/private"):]
-            if safe_realpath(folded) == root:
-                spellings.add(folded)
-    return spellings
-
-
-def contains_root_spelling(text):
-    # Plain substring on purpose: any text around the root may come from an
-    # unresolved expansion ("$p" before it, a suffix after it), so no boundary
-    # is safe to assume. The folded /private spelling is gated in root_spellings.
-    return any(root and root in text for root in root_spellings())
-
-
-'''
-root_old = '''def root_spellings():
-    spellings = set(roots)
-    for root in roots:
-        if root.startswith("/private/"):
-            spellings.add(root[len("/private"):])
-    return spellings
-
-
-'''
-source, root_count = source.replace(root_new, root_old, 1), source.count(root_new)
-source, dynamic_count = source.replace(
-    "        if contains_root_spelling(word):\n            return True",
-    "        spellings = root_spellings()\n        if any(root and root in word for root in spellings):\n            return True",
-    1,
-), source.count("        if contains_root_spelling(word):\n            return True")
-source, command_count = source.replace(
-    "    if not WORKER_MODE and contains_root_spelling(text):\n        return True",
-    "    spellings = root_spellings()\n    if not WORKER_MODE and any(root and root in text for root in spellings):\n        return True",
-    1,
-), source.count("    if not WORKER_MODE and contains_root_spelling(text):\n        return True")
-if (classification_count != 1 or verdict_count != 2 or timer_count != 1 or alarm_count != 1 or complete_count != 1
-        or root_count != 1 or dynamic_count != 1 or command_count != 1):
-    raise SystemExit("pre-fix extra source anchors were not found exactly once")
-Path(sys.argv[2]).write_text(source, encoding="utf-8")
-PY
-}
-
 EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK="$TMP/extra-preclassification-timeout.sh"
 make_delayed_extra_hook "$EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK" "$ROOT/scripts/hooks/$EXTRA_PARSER_NAME" "$EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK.extra"
 expect_blocked extra-timeout-before-classification run_bash_hook "$EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK" "touch $product/extra-timeout-before-classification" "$ops"
 expect_verdict block extra-timeout-before-classification
-
-ORIGIN_MAIN_EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK="$TMP/origin-main-extra-preclassification-timeout.sh"
-if ! git show "origin/main:${TEMPLATE_TREE}/scripts/hooks/product-path-guard.sh" >"$ORIGIN_MAIN_EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK" 2>/dev/null; then
-  cp "$HOOK" "$ORIGIN_MAIN_EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK"
-fi
-chmod +x "$ORIGIN_MAIN_EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK"
-write_allow_stub "$ORIGIN_MAIN_EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK.parser"
-if ! git show "origin/main:${TEMPLATE_TREE}/scripts/hooks/$EXTRA_PARSER_NAME" >"$ORIGIN_MAIN_EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK.extra.source" 2>/dev/null; then
-  make_pre_fix_extra_source "$EXTRA_PARSER" "$ORIGIN_MAIN_EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK.extra.source"
-fi
-make_delayed_extra_hook "$ORIGIN_MAIN_EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK" "$ORIGIN_MAIN_EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK.extra.source" "$ORIGIN_MAIN_EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK.extra"
-expect_allowed extra-timeout-before-classification-origin-main run_bash_hook "$ORIGIN_MAIN_EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK" "touch $product/extra-timeout-before-classification-origin-main" "$ops"
-expect_verdict pass extra-timeout-before-classification-origin-main
 
 # The configured root is "/private" + a real directory D, so its folded spelling
 # is D itself: a separate directory that is not the root (template #449 item 2).
@@ -629,19 +535,6 @@ PRIVATE_ROOT_TARGET="/private$PRIVATE_FOLDED_SEPARATE"
 PRIVATE_FOLDED_RUNTIME_CONFIG="$TMP/runtime-private-folded.json"
 printf '{"product_repositories":["%s"]}\n' "$PRIVATE_ROOT_TARGET" >"$PRIVATE_FOLDED_RUNTIME_CONFIG"
 PRIVATE_FOLDED_COMMAND='touch "'$PRIVATE_FOLDED_SEPARATE'/$UNSET"'
-ORIGIN_MAIN_FOLDED_HOOK_DIR="$TMP/origin-main-folded/scripts/hooks"
-ORIGIN_MAIN_FOLDED_HOOK="$ORIGIN_MAIN_FOLDED_HOOK_DIR/product-path-guard.sh"
-mkdir -p "$ORIGIN_MAIN_FOLDED_HOOK_DIR"
-if ! git show "origin/main:${TEMPLATE_TREE}/scripts/hooks/product-path-guard.sh" >"$ORIGIN_MAIN_FOLDED_HOOK" 2>/dev/null; then
-  cp "$HOOK" "$ORIGIN_MAIN_FOLDED_HOOK"
-fi
-if ! git show "origin/main:${TEMPLATE_TREE}/scripts/hooks/product_path_guard.py" >"$ORIGIN_MAIN_FOLDED_HOOK_DIR/product_path_guard.py" 2>/dev/null; then
-  cp "$PARSER" "$ORIGIN_MAIN_FOLDED_HOOK_DIR/product_path_guard.py"
-fi
-cp "$ORIGIN_MAIN_EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK.extra.source" "$ORIGIN_MAIN_FOLDED_HOOK_DIR/$EXTRA_PARSER_NAME"
-chmod +x "$ORIGIN_MAIN_FOLDED_HOOK"
-expect_blocked private-folded-separate-directory-origin-main run_bash_hook_config "$ORIGIN_MAIN_FOLDED_HOOK" "$PRIVATE_FOLDED_RUNTIME_CONFIG" "$PRIVATE_FOLDED_COMMAND" "$TMP"
-expect_verdict block private-folded-separate-directory-origin-main
 expect_allowed private-folded-separate-directory run_bash_hook_config "$HOOK" "$PRIVATE_FOLDED_RUNTIME_CONFIG" "$PRIVATE_FOLDED_COMMAND" "$TMP"
 expect_verdict pass private-folded-separate-directory
 expect_blocked leading-expansion-before-root run_bash_hook "$HOOK" 'touch "$p'"$product"'/leading-expansion"' "$ops"

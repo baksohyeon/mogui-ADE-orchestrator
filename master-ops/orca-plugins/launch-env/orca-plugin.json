@@ -1,0 +1,25 @@
+{
+  "manifestVersion": 2,
+  "id": "launch-env",
+  "name": "Launch Environment Probe",
+  "version": "0.1.0",
+  "description": "Measures whether agent.launch.before reaches Orca launch paths.",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    }
+  ],
+  "contributes": {
+    "hooks": [
+      {
+        "event": "agent.launch.before"
+      }
+    ]
+  }
+}

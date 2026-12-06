@@ -528,8 +528,8 @@ expect_verdict block extra-timeout-before-classification
 # The configured root is "/private" + a real directory D, so its folded spelling
 # is D itself: a separate directory that is not the root (template #449 item 2).
 PRIVATE_FOLDED_SEPARATE=$(mktemp -d "$TMP/private-folded.XXXXXX")
-# macOS may report a temporary directory through /var/folders while realpath
-# exposes the canonical /private/var/folders spelling used by the root config.
+# Canonicalize D so the configured root "/private" + D folds back to D;
+# this test directory remains separate from the root and is not its realpath alias.
 PRIVATE_FOLDED_SEPARATE=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$PRIVATE_FOLDED_SEPARATE")
 PRIVATE_ROOT_TARGET="/private$PRIVATE_FOLDED_SEPARATE"
 PRIVATE_FOLDED_RUNTIME_CONFIG="$TMP/runtime-private-folded.json"

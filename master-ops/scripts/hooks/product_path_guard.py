@@ -2279,10 +2279,10 @@ def remote_path_of(word, hosts):
         return None
     if remote_path.startswith("//"):
         authority, _, remote_path=remote_path[2:].partition("/")
-        authority=plain_word(authority).rpartition("@")[2]
-        if authority.startswith("[") or "%" in remote_path or "+" in remote_path:
+        user, at, authority=plain_word(authority).rpartition("@")
+        if ":" in user or authority.startswith("[") or "%" in remote_path or "+" in remote_path:
             raise RemoteShellMismatch
-        host=authority.partition(":")[0]
+        host=user + at + authority.partition(":")[0]
     if "/" in plain_word(host) or remote_path.startswith(":") or word.lower().startswith("rsync://") or not REMOTE_SHELL_PATTERN_VALUE_RE.match(remote_path):
         raise RemoteShellMismatch
     hosts.append(host)
@@ -2326,14 +2326,20 @@ def remote_shell_writes(words, name):
             if not options_done and word == "--":
                 options_done=True
             elif not options_done and name == "rsync" and word.startswith("--"):
-                transport_given |= word.partition("=")[0] == "--rsh"
+                if word.partition("=")[0] == "--rsh":
+                    if transport_given:
+                        raise RemoteShellMismatch
+                    transport_given=True
                 links_kept |= word in ("--archive", "--links")
                 index=take_rsync_long_option(words, index, ssh_args)
                 continue
             elif not options_done and word.startswith("-"):
                 if name == "scp" and operands:
                     raise RemoteShellMismatch
-                transport_given |= name == "rsync" and "e" in word[1:]
+                if name == "rsync" and "e" in word[1:]:
+                    if transport_given:
+                        raise RemoteShellMismatch
+                    transport_given=True
                 recursive |= "r" in boolean_flags(plain_word(word), name)
                 links_kept |= name == "rsync" and bool(set("al") & set(boolean_flags(plain_word(word), name)))
                 index=take_option(words, index, name, ssh_args)

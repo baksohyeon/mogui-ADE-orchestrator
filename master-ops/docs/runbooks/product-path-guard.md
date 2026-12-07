@@ -264,8 +264,9 @@ The grammar:
   Its long options are the sets `RSYNC_FLAG_LONG_OPTIONS` (such as
   `--archive`, `--delete`, `--links`), `RSYNC_PATTERN_LONG_OPTIONS`
   (`--exclude`, `--include`, `--chmod`), and `RSYNC_PLAIN_LONG_OPTIONS`
-  (`--bwlimit`, `--timeout`) in `product_path_guard.py`, and `-e` or `--rsh`
-  only when the value is `ssh` with options that fit.
+  (`--bwlimit`, `--timeout`) in `product_path_guard.py`, and one `-e` or
+  `--rsh` only when the value is `ssh` with options that fit. A second `-e`
+  or `--rsh` does not fit: rsync runs only the last one.
   The `-i` and `-F` values are files under `~/.ssh/`, spelled with `~/` or
   as the absolute path under the `HOME` the hook runs with, whose real path,
   links and `..` resolved, stays under `~/.ssh/`. OpenSSH expands a
@@ -275,7 +276,8 @@ The grammar:
   `~` directory under the working directory. Forwarding flags
   (`-A`, `-X`, `-Y`, `-g`, `-L`, `-R`, `-D`) do not fit.
 - Operands: `[user@]host:path`, with no `/` in the host part, is remote; an
-  `scp://` path with `%` or `+`, which scp decodes, does not fit; its
+  `scp://` path with `%` or `+`, which scp decodes, or with a `:` in its
+  user, does not fit; its
   path may hold any characters but space and is the server's to expand. An
   rsync daemon operand (`host::module` or `rsync://`) does not fit. Any other
   operand is a local path and holds no `:`. An `rsync` with a remote operand
@@ -291,7 +293,8 @@ The grammar:
   `127.0.0.0/8` address, including short and numeric forms such as `127.1`
   or `2130706433`. IPv6 addresses such as `::1` hold a `:` and do not fit
   either. It then runs `ssh -G` with the segment's own `-F`, `-o`, `-p`
-  (`scp -P`), `-l`, and `-i` values, which reads the ssh configuration
+  (`scp -P`), `-l`, and `-i` values and the operand's user, `scp://` included,
+  which reads the ssh configuration
   without connecting. A host does not fit when `ssh -G` fails or takes more
   than `SSH_LOOKUP_SECONDS`, when the configuration sets `ProxyCommand`,
   `LocalCommand`, or `KnownHostsCommand` (each runs a local command), when the
@@ -302,7 +305,8 @@ The grammar:
   `ssh -G` reports a `ProxyJump` other than `none` does not fit, and neither
   do `-J` and `-o ProxyJump=...`: ssh runs each jump through a shell and
   expands `%` tokens in it.
-  Behavior change: an earlier revision of this change admitted `-J` and checked each jump host; it no longer fits.
+  Behavior change: an earlier revision of this change admitted `-J` and
+  checked each jump host; it no longer fits.
 - `ssh`: the destination holds no `/` or `:`. Options after it are still
   options, as OpenSSH parses them. The first word after them starts the
   remote command, whose words meet the character rule and are otherwise not

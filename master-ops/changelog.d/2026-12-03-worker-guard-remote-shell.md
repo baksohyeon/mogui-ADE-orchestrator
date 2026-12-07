@@ -13,11 +13,13 @@
   path stays under `~/.ssh`. Every word, the `ssh` remote command's too,
   must be one the shell leaves unchanged outside quotes, so zsh `=cmd`,
   `=(...)`, and glob qualifiers do not fit.
-  Behavior change: `-J` and `-o ProxyJump=...` do not fit; an earlier revision of this change admitted `-J`.
+  Behavior change: `-J` and `-o ProxyJump=...` do not fit; an earlier
+  revision of this change admitted `-J`.
   An `scp` copy into a directory also checks the name each source, remote or
   local, gets there, `scp -r` is denied when that name is already a directory
   there, and `rsync -K`, `rsync -R`, `scp -T`, a quoted `>`, a spaced file descriptor
-  number, a carriage return, and an `scp://` path with `%` or `+` do not fit.
+  number, a carriage return, a second `rsync` `-e` or `--rsh`, and an `scp://`
+  path with `%` or `+` or a `:` in its user do not fit.
   An `rsync` into a local destination that keeps links, and an `scp -r` from a
   local source into a local destination, fit only with one plain source, as
   the last segment, and after earlier segments that all end in `;`, `&&`, or

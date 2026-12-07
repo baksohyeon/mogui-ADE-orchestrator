@@ -1,28 +1,19 @@
 from __future__ import annotations
 
+from functools import partial
+
+from pretrust_helpers import git_worktree, run_pretrust as shared_run_pretrust
 from windows_exec_surface import skip_windows_exec_surface
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 
 
-SCRIPT = Path(__file__).parents[1] / "scripts" / "cursor-worker-pretrust"
 
 
-def run_pretrust(
-    worktree_path: str,
-    projects_dir: Path,
-    *,
-    env: dict[str, str] | None = None,
-) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [str(SCRIPT), worktree_path, "--projects-dir", str(projects_dir)],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=env,
-    )
+run_pretrust = partial(shared_run_pretrust, "cursor")
 
 
 def trusted_file(projects_dir: Path, worktree_path: str) -> Path:
@@ -50,7 +41,7 @@ def test_fresh_add_writes_dot_stripped_project_key(tmp_path: Path) -> None:
     tmp_path = resolved_tmp(tmp_path)
     projects_dir = tmp_path / "projects"
     workspace = tmp_path / ".orca" / "worktrees" / "repo" / "feature.with.dot"
-    workspace.mkdir(parents=True)
+    git_worktree(workspace)
 
     result = run_pretrust(str(workspace), projects_dir)
 
@@ -68,7 +59,7 @@ def test_second_run_is_idempotent(tmp_path: Path) -> None:
     tmp_path = resolved_tmp(tmp_path)
     projects_dir = tmp_path / "projects"
     workspace = tmp_path / ".orca" / "worktrees" / "repo" / "branch"
-    workspace.mkdir(parents=True)
+    git_worktree(workspace)
 
     first = run_pretrust(str(workspace), projects_dir)
     trust_path = trusted_file(projects_dir, str(workspace))
@@ -87,7 +78,7 @@ def test_existing_marker_missing_trusted_at_is_updated(tmp_path: Path) -> None:
     tmp_path = resolved_tmp(tmp_path)
     projects_dir = tmp_path / "projects"
     workspace = tmp_path / "worktree"
-    workspace.mkdir()
+    git_worktree(workspace)
     trust_path = trusted_file(projects_dir, str(workspace))
     trust_path.parent.mkdir(parents=True)
     trust_path.write_text(
@@ -114,7 +105,7 @@ def test_missing_worktree_path_is_rejected(tmp_path: Path) -> None:
     result = run_pretrust(str(missing), projects_dir)
 
     assert result.returncode == 2
-    assert "worktree path does not exist" in result.stderr
+    assert "top level of a git work tree" in result.stderr
     assert not trusted_file(projects_dir, str(missing)).exists()
 
 
@@ -132,7 +123,7 @@ def test_malformed_marker_aborts_without_writing(tmp_path: Path) -> None:
     tmp_path = resolved_tmp(tmp_path)
     projects_dir = tmp_path / "projects"
     workspace = tmp_path / "worktree"
-    workspace.mkdir()
+    git_worktree(workspace)
     trust_path = trusted_file(projects_dir, str(workspace))
     trust_path.parent.mkdir(parents=True)
     original = "{\n"
@@ -150,7 +141,7 @@ def test_workspace_path_mismatch_aborts_without_writing(tmp_path: Path) -> None:
     tmp_path = resolved_tmp(tmp_path)
     projects_dir = tmp_path / "projects"
     workspace = tmp_path / "worktree"
-    workspace.mkdir()
+    git_worktree(workspace)
     trust_path = trusted_file(projects_dir, str(workspace))
     trust_path.parent.mkdir(parents=True)
     original = {
@@ -171,7 +162,7 @@ def test_symlinked_project_path_is_rejected(tmp_path: Path) -> None:
     tmp_path = resolved_tmp(tmp_path)
     projects_dir = tmp_path / "projects"
     workspace = tmp_path / ".orca" / "worktrees" / "repo" / "branch"
-    workspace.mkdir(parents=True)
+    git_worktree(workspace)
     key = str(workspace).removeprefix("/").replace("/", "-").replace(".", "")
     target = tmp_path / "outside"
     target.mkdir()
@@ -189,7 +180,7 @@ def test_symlinked_project_path_is_rejected(tmp_path: Path) -> None:
 def test_symlinked_projects_dir_ancestor_is_rejected(tmp_path: Path) -> None:
     tmp_path = resolved_tmp(tmp_path)
     workspace = tmp_path / "worktree"
-    workspace.mkdir()
+    git_worktree(workspace)
     real_root = tmp_path / "real-root"
     real_root.mkdir()
     linked_root = tmp_path / "linked-root"
@@ -207,7 +198,7 @@ def test_symlinked_projects_dir_ancestor_is_rejected(tmp_path: Path) -> None:
 def test_symlinked_projects_dir_with_trailing_slash_is_rejected(tmp_path: Path) -> None:
     tmp_path = resolved_tmp(tmp_path)
     workspace = tmp_path / "worktree"
-    workspace.mkdir()
+    git_worktree(workspace)
     real_root = tmp_path / "real-projects"
     real_root.mkdir()
     linked = tmp_path / "linked-projects"
@@ -226,7 +217,7 @@ def test_non_regular_marker_is_rejected(tmp_path: Path) -> None:
     tmp_path = resolved_tmp(tmp_path)
     projects_dir = tmp_path / "projects"
     workspace = tmp_path / "worktree"
-    workspace.mkdir()
+    git_worktree(workspace)
     trust_path = trusted_file(projects_dir, str(workspace))
     trust_path.parent.mkdir(parents=True)
     trust_path.mkdir()
@@ -245,11 +236,12 @@ def test_versioned_python_candidate_is_accepted(tmp_path: Path) -> None:
     tmp_path = resolved_tmp(tmp_path)
     projects_dir = tmp_path / "projects"
     workspace = tmp_path / "worktree"
-    workspace.mkdir()
+    git_worktree(workspace)
     shim_bin = tmp_path / "bin"
     shim_bin.mkdir()
     probe_log = tmp_path / "probes.log"
     (shim_bin / "bash").symlink_to("/bin/bash")
+    (shim_bin / "git").symlink_to(shutil.which("git") or "/usr/bin/git")
 
     for disqualified in ("python3", "python3.14", "python3.13"):
         failing = shim_bin / disqualified
@@ -285,11 +277,12 @@ def test_only_python310_candidate_is_accepted(tmp_path: Path) -> None:
     tmp_path = resolved_tmp(tmp_path)
     projects_dir = tmp_path / "projects"
     workspace = tmp_path / "worktree"
-    workspace.mkdir()
+    git_worktree(workspace)
     shim_bin = tmp_path / "bin"
     shim_bin.mkdir()
     probe_log = tmp_path / "probes.log"
     (shim_bin / "bash").symlink_to("/bin/bash")
+    (shim_bin / "git").symlink_to(shutil.which("git") or "/usr/bin/git")
 
     for disqualified in (
         "python3",
@@ -329,10 +322,11 @@ def test_no_python_interpreter_skips_without_writing(tmp_path: Path) -> None:
     tmp_path = resolved_tmp(tmp_path)
     projects_dir = tmp_path / "projects"
     workspace = tmp_path / "worktree"
-    workspace.mkdir()
+    git_worktree(workspace)
     shim_bin = tmp_path / "bin"
     shim_bin.mkdir()
     (shim_bin / "bash").symlink_to("/bin/bash")
+    (shim_bin / "git").symlink_to(shutil.which("git") or "/usr/bin/git")
     env = os.environ.copy()
     env["PATH"] = str(shim_bin)
 
@@ -350,10 +344,11 @@ def test_python_candidate_below_minimum_is_rejected(tmp_path: Path) -> None:
     tmp_path = resolved_tmp(tmp_path)
     projects_dir = tmp_path / "projects"
     workspace = tmp_path / "worktree"
-    workspace.mkdir()
+    git_worktree(workspace)
     shim_bin = tmp_path / "bin"
     shim_bin.mkdir()
     (shim_bin / "bash").symlink_to("/bin/bash")
+    (shim_bin / "git").symlink_to(shutil.which("git") or "/usr/bin/git")
     python_shim = shim_bin / "python"
     # Accept major version 3 + json but fail the minimum capability probe.
     python_shim.write_text(

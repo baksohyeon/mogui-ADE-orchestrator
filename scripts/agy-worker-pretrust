@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+pretrust_dir=${BASH_SOURCE[0]%/*}
+[[ "$pretrust_dir" != "${BASH_SOURCE[0]}" ]] || pretrust_dir=.
+source "$pretrust_dir/pretrust-validate-path.sh"
+
 usage() {
   printf 'Usage: %s <worktree-path>\n' "${0##*/}" >&2
 }
@@ -11,44 +15,8 @@ if [[ $# -ne 1 ]]; then
 fi
 
 worktree_path=$1
-if [[ "$worktree_path" != /* ]]; then
-  printf 'ERROR worktree path must be absolute: %s\n' "$worktree_path" >&2
-  usage
-  exit 2
-fi
-if [[ "$worktree_path" == *$'\n'* || "$worktree_path" == *$'\r'* ]]; then
-  printf 'ERROR worktree path must not contain a line break\n' >&2
-  exit 2
-fi
-if [[ "$worktree_path" == */ ]]; then
-  worktree_path=${worktree_path%/}
-fi
-if [[ -z "$worktree_path" || "$worktree_path" =~ ^/+$ ]]; then
-  printf 'ERROR worktree path must not be the filesystem root\n' >&2
-  exit 2
-fi
-case "$worktree_path" in
-  */.|*/..|*/./*|*/../*)
-    printf 'ERROR worktree path must not contain . or .. components\n' >&2
-    exit 2
-    ;;
-  *[\*\?\[\]]*)
-    printf 'ERROR worktree path must not contain glob characters\n' >&2
-    exit 2
-    ;;
-esac
-if [[ ! -d "$worktree_path" ]]; then
-  printf 'ERROR worktree path must be an existing directory: %s\n' "$worktree_path" >&2
-  exit 2
-fi
-home_path=${HOME:-}
-if [[ "$home_path" == */ ]]; then
-  home_path=${home_path%/}
-fi
-if [[ -n "$home_path" && "$worktree_path" == "$home_path" ]]; then
-  printf 'ERROR worktree path must not be the home directory\n' >&2
-  exit 2
-fi
+pretrust_require_worktree_path "$worktree_path"
+worktree_path=$PRETRUST_WORKTREE_PATH
 
 config_home=${AGY_CONFIG_HOME:-${HOME:+$HOME/.gemini}}
 if [[ -n "${AGY_SETTINGS_PATH:-}" ]]; then

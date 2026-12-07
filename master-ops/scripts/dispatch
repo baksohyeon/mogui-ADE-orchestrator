@@ -2731,11 +2731,11 @@ ensure_agy_pretrust() {
   esac
 }
 
-# Mirrors scripts/codex-worker-pretrust's own accounts-directory rule (its
-# lines 20 to 34) exactly: that script is the one place this resolution is
-# allowed to live, and it has no callable surface for just the directory
-# name, so the three lines are duplicated here. This contract leaves that
-# script unchanged.
+# Mirrors scripts/codex-worker-pretrust's own accounts-directory rule (the block
+# that sets accounts_dir when --accounts-dir is not given) exactly: that script
+# is the one place this resolution is allowed to live, and it has no callable
+# surface for just the directory name, so its CODEX_ACCOUNTS_DIR, macOS and
+# default branches are duplicated here. Change the two together.
 codex_accounts_dir() {
   if [ -n "${CODEX_ACCOUNTS_DIR:-}" ]; then
     printf '%s\n' "$CODEX_ACCOUNTS_DIR"

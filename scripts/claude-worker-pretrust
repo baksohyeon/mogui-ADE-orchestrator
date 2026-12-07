@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+pretrust_dir=${BASH_SOURCE[0]%/*}
+[[ "$pretrust_dir" != "${BASH_SOURCE[0]}" ]] || pretrust_dir=.
+source "$pretrust_dir/pretrust-validate-path.sh"
+
 usage() {
   printf 'Usage: %s <worktree-path>\n' "${0##*/}" >&2
 }
@@ -11,11 +15,8 @@ if [[ $# -ne 1 ]]; then
 fi
 
 worktree_path=$1
-if [[ "$worktree_path" != /* ]]; then
-  printf 'ERROR worktree path must be absolute: %s\n' "$worktree_path" >&2
-  usage
-  exit 2
-fi
+pretrust_require_worktree_path "$worktree_path"
+worktree_path=$PRETRUST_WORKTREE_PATH
 
 config_path=${CLAUDE_CONFIG_PATH:-$HOME/.claude.json}
 

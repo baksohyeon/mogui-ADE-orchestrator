@@ -258,9 +258,11 @@ def test_seat_peer_skips_pid_when_cwd_probe_raises(tmp_path: Path) -> None:
     assert warnings == []
 
 
-def test_default_process_probe_raises_probe_failed_on_nonzero_exit(monkeypatch) -> None:
+def test_default_process_probe_raises_on_missing_binary(monkeypatch) -> None:
     def fake_run_process(argv, cwd):
-        return ProcessResult(argv=tuple(argv), returncode=1, stderr="boom")
+        return ProcessResult(
+            argv=tuple(argv), returncode=NOT_FOUND_RETURNCODE, stderr="no ps"
+        )
 
     monkeypatch.setattr("master_runtime.core.bootstrap.run_process", fake_run_process)
 
@@ -268,8 +270,21 @@ def test_default_process_probe_raises_probe_failed_on_nonzero_exit(monkeypatch) 
         _default_process_probe()
 
     assert excinfo.value.probe_name == "ps"
-    assert excinfo.value.returncode == 1
-    assert excinfo.value.alert_line() == "[AUDIT-ALERT] ps: rc=1"
+    assert excinfo.value.returncode == NOT_FOUND_RETURNCODE
+    assert excinfo.value.alert_line() == "[AUDIT-ALERT] ps: rc=127"
+
+
+def test_default_process_probe_tolerates_a_routine_nonzero_exit(monkeypatch) -> None:
+    # A ps found and launched, but exiting with some other code (e.g. a
+    # dialect that rejects this flag combination), is not the same signal as
+    # a missing binary or a hang: nothing to alert on, same as
+    # _default_cwd_probe's routine-no-match tolerance for lsof above.
+    def fake_run_process(argv, cwd):
+        return ProcessResult(argv=tuple(argv), returncode=1, stderr="boom")
+
+    monkeypatch.setattr("master_runtime.core.bootstrap.run_process", fake_run_process)
+
+    assert _default_process_probe() == ""
 
 
 def test_detect_dual_instances_surfaces_ps_probe_failure_as_exact_alert() -> None:

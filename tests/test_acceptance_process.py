@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from windows_exec_surface import skip_windows_exec_surface
+
 from master_runtime.core.acceptance.process import (
     NOT_FOUND_RETURNCODE,
     PERMISSION_DENIED_RETURNCODE,
@@ -37,7 +39,12 @@ def test_run_process_maps_a_missing_binary_onto_an_exit_code(tmp_path: Path) -> 
     assert result.tail()
 
 
+@skip_windows_exec_surface
 def test_run_process_maps_a_permission_error_onto_an_exit_code(tmp_path: Path) -> None:
+    # A shebang script with its executable bit removed only raises Python's
+    # PermissionError on POSIX; win32 has no such bit and instead fails any
+    # shebang script's exec with WinError 193 (not a valid Win32 application),
+    # a different, already-tracked class (see windows_exec_surface.py).
     script = tmp_path / "not-executable.sh"
     script.write_text("#!/bin/sh\necho hi\n")
     script.chmod(0o644)

@@ -2752,8 +2752,17 @@ expect_allowed "worker mode: ssh -i naming the key by its absolute path under ~/
 expect_blocked "worker mode: ssh to a config alias whose HostName is this machine" run_worker bash "ssh -F ~/.ssh/config $this_machine_alias cp ./a $ops/x"
 expect_blocked "worker mode: scp to a config alias whose HostName is this machine" run_worker bash "scp -F ~/.ssh/config ./a $this_machine_alias:$ops/x"
 expect_blocked "worker mode: ssh to a config alias with a ProxyCommand" run_worker bash "ssh -F ~/.ssh/config $proxied_alias true"
-this_machine_address=$(python3 -c 'import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(("192.0.2.1", 9)); print(s.getsockname()[0])')
-expect_blocked "worker mode: ssh to one of this machine's network addresses" run_worker bash "ssh $this_machine_address cp ./a $ops/x"
+expect_blocked "worker mode: ssh through a jump host with a ProxyCommand" run_worker bash "ssh -F ~/.ssh/config -J $proxied_alias $ssh_host true"
+this_machine_address=$(python3 -c 'import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(("192.0.2.1", 9)); print(s.getsockname()[0])' 2>/dev/null || true)
+if [ -n "$this_machine_address" ]; then
+  expect_blocked "worker mode: ssh to one of this machine's network addresses" run_worker bash "ssh $this_machine_address cp ./a $ops/x"
+else
+  echo "SKIP: this-machine-address (no IPv4 route on this runner)"
+fi
+printf 'Host *\n' >"$worker_root/linked-ssh-config"
+ln -s "$worker_root/linked-ssh-config" "$TMP/home/.ssh/linked-config"
+expect_blocked "worker mode: ssh -F through a link in ~/.ssh to a file outside it" run_worker bash "ssh -F ~/.ssh/linked-config $ssh_host true"
+expect_blocked "worker mode: ssh -i ending in .. above ~/.ssh" run_worker bash "ssh -i ~/.ssh/.. $ssh_host true"
 expect_blocked "worker mode: ssh redirected outside the root" run_worker bash "ssh $ssh_key_opts true > $ops/dump.sql"
 grep -q "/dump.sql is outside" "$TMP/stderr" \
   || { echo "FAIL: an ssh redirection denial must name the outside path" >&2; cat "$TMP/stderr" >&2; exit 1; }

@@ -2152,17 +2152,31 @@ def resolves_to_this_machine(host):
     lookup.join(SSH_LOOKUP_SECONDS)
     return any(binds_here(family, address) for family, address in list(addresses))
 @functools.lru_cache(maxsize=None)
-def reaches_this_machine(host, ssh_args):
-    if is_this_machine(host):
-        return True
+def ssh_settings(host, ssh_args):
     try:
-        completed=subprocess.run(["ssh", "-G", *ssh_args, host], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=SSH_LOOKUP_SECONDS, check=False)
+        completed=subprocess.run(["ssh", "-G", *ssh_args, "--", host], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=SSH_LOOKUP_SECONDS, check=False)
     except (OSError, subprocess.TimeoutExpired):
-        return True
+        return None
     settings=dict(line.partition(" ")[::2] for line in completed.stdout.decode("utf-8", "replace").splitlines())
-    if completed.returncode != 0 or SSH_COMMAND_SETTINGS & set(settings) or "hostname" not in settings:
+    return settings if completed.returncode == 0 and "hostname" in settings else None
+def jump_host(jump):
+    authority=jump.removeprefix("ssh://").rpartition("@")[2]
+    return authority[1:].partition("]")[0] if authority.startswith("[") else authority.partition(":")[0]
+def runs_local_command(host, ssh_args, depth=0):
+    settings=ssh_settings(host, ssh_args)
+    if settings is None or depth > 3 or SSH_COMMAND_SETTINGS & set(settings):
         return True
-    return is_this_machine(settings["hostname"]) or resolves_to_this_machine(settings["hostname"])
+    jumps=settings.get("proxyjump", "none")
+    if jumps == "none":
+        return False
+    pairs=zip(ssh_args[::2], ssh_args[1::2])
+    without_jump=tuple(word for flag, value in pairs if flag != "-J" for word in (flag, value))
+    return any(runs_local_command(jump_host(jump), without_jump, depth + 1) for jump in jumps.split(","))
+def reaches_this_machine(host, ssh_args):
+    if is_this_machine(host) or runs_local_command(host, ssh_args):
+        return True
+    hostname=ssh_settings(host, ssh_args)["hostname"]
+    return is_this_machine(hostname) or resolves_to_this_machine(hostname)
 def ssh_lookup_args(name, flag, value):
     if name == "scp" and flag == "l":
         return []
@@ -2185,13 +2199,15 @@ def check_option_value(name, flag, value, ssh_args):
     plain_word(value)
     if flag == "o" and value.partition("=")[0].lower() not in SSH_PLAIN_OPTION_KEYS:
         raise RemoteShellMismatch
-    if flag in "iF" and "/../" in value:
-        raise RemoteShellMismatch
-    ssh_config_dirs=(HOME_TILDE + SSH_CONFIG_DIR, os.path.expanduser("~") + SSH_CONFIG_DIR)
-    if flag == "i" and not value.startswith(("~" + SSH_CONFIG_DIR,) + ssh_config_dirs):
-        raise RemoteShellMismatch
-    if flag == "F" and not value.startswith(ssh_config_dirs):
-        raise RemoteShellMismatch
+    if flag in "iF":
+        home=os.path.expanduser("~")
+        spelled=value.replace(HOME_TILDE, home)
+        if flag == "i" and spelled.startswith("~/"):
+            spelled=home + spelled[1:]
+        if not os.path.realpath(spelled).startswith(os.path.realpath(home + SSH_CONFIG_DIR) + "/"):
+            raise RemoteShellMismatch
+        if flag == "F" and not value.startswith((HOME_TILDE + SSH_CONFIG_DIR, home + SSH_CONFIG_DIR)):
+            raise RemoteShellMismatch
 def boolean_flags(word, name):
     flags=word[1:]
     for position, flag in enumerate(flags):

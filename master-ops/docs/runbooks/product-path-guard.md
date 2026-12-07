@@ -253,7 +253,8 @@ The grammar:
   (`--bwlimit`, `--timeout`) in `product_path_guard.py`, and `-e` or `--rsh`
   only when the value is `ssh` with options that fit.
   The `-i` and `-F` values are files under `~/.ssh/`, spelled with `~/` or
-  as the absolute path under the `HOME` the hook runs with. OpenSSH expands a
+  as the absolute path under the `HOME` the hook runs with, whose real path,
+  links and `..` resolved, stays under `~/.ssh/`. OpenSSH expands a
   leading `~` in `-i` itself but not in `-F`, so a `-F` value fits only as
   its own unquoted word starting with `~/.ssh/`, which the shell expands; a
   quoted, escaped, or attached `~`, or one inside an `-e` value, would name a
@@ -283,7 +284,9 @@ The grammar:
   resolved `HostName` is a name above, or when any address the resolver
   gives for it within `SSH_LOOKUP_SECONDS` is one this machine can bind, which
   covers its network addresses and a DNS name for one of them. A name that
-  does not resolve in time counts as another machine.
+  does not resolve in time counts as another machine. Each `ProxyJump` host
+  that `ssh -G` reports, from `-J` or the configuration, is checked the same
+  way for a local command.
 - `ssh`: the destination holds no `/` or `:`. Options after it are still
   options, as OpenSSH parses them. The first word after them starts the
   remote command, whose words meet the character rule and are otherwise not

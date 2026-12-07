@@ -6,11 +6,11 @@
   name with nothing earlier in the command that could rebind it (such as a `PATH`
   assignment, `hash`, or an expansion like `$((PATH=1))`), a host that is not
   this machine (by name, by the `HostName`, `ProxyCommand`, `LocalCommand`, or
-  `KnownHostsCommand` that `ssh -G` reports, or by an address this machine can
-  bind), and a `-F` file whose `~` the shell expands or that is named by its
-  absolute path under `HOME`. Every
-  word, the `ssh` remote command's too, must be one the shell leaves unchanged
-  outside quotes, so zsh `=cmd`, `=(...)`, and glob qualifiers do not fit. An
+  `KnownHostsCommand` that `ssh -G` reports for it or a `ProxyJump` host, or by
+  an address this machine can bind), and a `-F` file whose `~` the shell
+  expands or that is named by its absolute path under `HOME`, whose real path
+  stays under `~/.ssh`. Every word, the `ssh` remote command's too, must be
+  one the shell leaves unchanged outside quotes, so zsh `=cmd`, `=(...)`, and glob qualifiers do not fit. An
   `scp` copy into a directory also checks the name each source, remote or
   local, gets there, `scp -r` is denied when that name is already a directory
   there, and `rsync -K`, `rsync -R`, `scp -T`, a quoted `>`, a spaced file descriptor

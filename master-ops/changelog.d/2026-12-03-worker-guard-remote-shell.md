@@ -11,9 +11,10 @@
   local, gets there, `scp -r` is denied when that name is already a directory
   there, and `rsync -K`, `scp -T`, a quoted `>`, a spaced file descriptor
   number, a carriage return, and an `scp://` path with `%` or `+` do not fit.
-  An `rsync` download that keeps links fits only as the last segment, and the
-  grammar does not apply after `cd -` or after a command an exported bash
-  function takes.
+  An `rsync` into a local destination that keeps links fits only with one
+  plain source and as the last segment, and the grammar does not apply after a
+  `cd` whose operand bash may look up in `CDPATH`, after `cd -`, or after a
+  command an exported bash function takes.
   Commands outside the grammar get the earlier check unchanged.
   Known limits: an `~/.ssh` config can set `ProxyCommand` or `LocalCommand`, and a
   host name that resolves to this machine only through DNS, a name the system

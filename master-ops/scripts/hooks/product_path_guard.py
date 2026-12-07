@@ -1967,6 +1967,8 @@ HOME_TILDE="MOGUIHOMETILDE"
 RemoteShellWrites=collections.namedtuple("RemoteShellWrites", "paths destination entry_names recursive links_kept")
 def exports_function(name):
     return bool({"BASH_FUNC_" + name + "%%", "BASH_FUNC_" + name + "()"} & set(os.environ))
+def cd_target_unfixed(words):
+    return words[0] == "cd" and any(word not in (".", "..") and not word.startswith(("/", "./", "../", "~", HOME_TILDE)) for word in words[1:])
 def is_loopback_address(address):
     try:
         packed=socket.inet_aton(address)
@@ -2094,7 +2096,7 @@ def remote_shell_segment_words(text, token_segments):
         writes=words and words[0] in REMOTE_SHELL_VALUE_FLAGS and remote_shell_writes(words, words[0])
         if writes and not (writes.links_kept and segment is not token_segments[-1]):
             admitted[segment[4]]=words
-        elif writes or not words or words[0] not in REMOTE_SHELL_PRECEDING_COMMANDS or exports_function(words[0]) or words == ["cd", "-"] or any(is_redirection_word(word) for word in words):
+        elif writes or not words or words[0] not in REMOTE_SHELL_PRECEDING_COMMANDS or exports_function(words[0]) or cd_target_unfixed(words) or any(is_redirection_word(word) for word in words):
             break
     return admitted
 def is_this_machine(host):
@@ -2268,8 +2270,10 @@ def remote_shell_writes(words, name):
         entry_names=[]
         if name == "scp" and local and local[-1] == destination:
             entry_names=[entry_name(source_path) for source_path in source_paths[:-1]]
-        downloads=bool(remote_paths) and remote_path_of(destination) is None
-        return RemoteShellWrites(local + redirections, destination, entry_names, recursive, links_kept and downloads)
+        links_kept=links_kept and remote_path_of(destination) is None
+        if links_kept and (len(operands) != 2 or not all(REMOTE_SHELL_UNQUOTED_RE.match(remote_path) for remote_path in remote_paths)):
+            raise RemoteShellMismatch
+        return RemoteShellWrites(local + redirections, destination, entry_names, recursive, links_kept)
     except RemoteShellMismatch:
         return None
 heredoc_stripped_command, heredoc_forced_deny_name=strip_heredocs(command)

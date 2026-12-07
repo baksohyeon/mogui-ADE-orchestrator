@@ -185,15 +185,19 @@ word fits a narrow grammar. The grammar trusts that name to run the installed
 program, so it applies only while every earlier segment of the command is
 `cat`, `cd`, `echo`, `ls`, `mkdir`, `pwd`, or `true` whose words fit the
 character rule below and hold no redirection (so no expansion such as
-`$((PATH=1))`), that is not `cd -`, and whose name no exported bash function
-takes, or
+`$((PATH=1))`), whose name no exported bash function takes, and, for `cd`,
+whose operands are `.`, `..`, or start with `/`, `./`, `../`, or `~` (bash
+looks up any other name in `CDPATH` first, and `cd -` goes to `OLDPWD`), or
 another `ssh`, `scp`, or `rsync` segment that fits the grammar itself: anything
 else before it, such as a `PATH` assignment, `hash`, `alias`, or `source`,
 could change what the name runs. For the same reason it does not apply while
 the hook's environment exports a bash function of that name
-(`BASH_FUNC_ssh%%`). An `rsync` download that keeps links (`-a`, `-l`,
-`--archive`, `--links`) fits only as the last segment, because a link it
-creates could redirect a later write that was checked before it ran. A segment that does
+(`BASH_FUNC_ssh%%`). An `rsync` into a local destination that keeps links
+(`-a`, `-l`, `--archive`, `--links`) fits only with one source, whose remote
+path holds only the characters listed below, and only as the last segment:
+a link one source creates could redirect a file from another source or a
+later write, both checked before it ran, and the remote shell splits and
+expands a path with spaces, globs, or braces into several sources. A segment that does
 not fit gets the same token-level check as before these rules.
 
 The grammar:
@@ -277,7 +281,7 @@ does not see, as `ssh -F ./cfg` already could before these rules. OpenSSH also r
 host keys in `~/.ssh/known_hosts`. The guard reads `cd -` as a directory
 named `-` and does not follow `CDPATH`, so after such a `cd` a relative path
 in any command is checked against a directory the shell may not be in; the
-grammar does not apply after `cd -`. The grammar applies in worker mode only.
+grammar does not apply after such a `cd`. The grammar applies in worker mode only.
 
 In every mode every Python the hook starts runs with `-I`, so neither the
 working directory nor `PYTHONPATH` nor the user site directory is on its

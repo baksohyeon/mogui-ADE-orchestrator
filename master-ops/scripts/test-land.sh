@@ -100,6 +100,19 @@ else
   fail "a configured interpreter that prints no allow result: rc=${empty_probe_rc} output=${empty_probe_output}"
 fi
 
+set +e
+nonzero_empty_probe_output="$(MOGUI_PYTHON=false "${LAND}" \
+  --repo "${WORK_DIR}" --gate "echo pass" deadbeef 2>&1)"
+nonzero_empty_probe_rc=$?
+set -u
+if [ "${nonzero_empty_probe_rc}" -eq 2 ] \
+  && printf '%s\n' "${nonzero_empty_probe_output}" | grep -qF \
+    "land: configured Python interpreter false did not produce an allowed gate"; then
+  ok "a configured interpreter with a nonzero empty probe names the interpreter"
+else
+  fail "a configured interpreter with a nonzero empty probe: rc=${nonzero_empty_probe_rc} output=${nonzero_empty_probe_output}"
+fi
+
 write_runtime_config() {
   local config_path="$1" gate="$2"
   "$PY" - "${config_path}" "${gate}" <<'PY'

@@ -410,7 +410,7 @@ class BdClient:
         return result.stdout, max_memories, max_memory_chars
 
     def hook_prime(self) -> str:
-        """Output of the SessionStart hook command under bd's default output policy."""
+        """Output of the SessionStart hook command (plain `bd prime`): no cap flags, so the prime.max-* config keys apply."""
         return self._run(["prime"]).stdout
 
     def rules_audit(self, memory_dir: Path) -> Any:

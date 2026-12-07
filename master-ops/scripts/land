@@ -160,6 +160,10 @@ case "${allowed_gate_rc}" in
     ;;
   1)
     gate_label="${allowed_gate_info#unlisted	}"
+    if [ -z "${gate_label}" ]; then
+      echo "land: configured Python interpreter ${PY} did not produce an allowed gate while checking ${LAND_ALLOWED_GATES_KEY}" >&2
+      exit 2
+    fi
     echo "land: refusing gate ${gate_label}; register it in instance config key ${LAND_ALLOWED_GATES_KEY}" >&2
     exit 2
     ;;

@@ -112,7 +112,7 @@ def test_i3_index_line_with_paragraph_is_reported(tmp_path: Path):
     assert "I3" in result.stdout
 
 
-def test_i4_many_bd_entries_are_checked_from_uncapped_hook_output(tmp_path: Path):
+def test_i4_many_bd_entries_are_checked_from_plain_hook_output(tmp_path: Path):
     memory = tmp_path / "memory"
     memory.mkdir()
     state = tmp_path / "bd-state.json"

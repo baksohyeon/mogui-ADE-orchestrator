@@ -8,12 +8,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple, Union
 
-from master_runtime.core.acceptance.process import (
-    NOT_FOUND_RETURNCODE,
-    TIMEOUT_RETURNCODE,
-    ProbeFailed,
-    run_process,
-)
+from master_runtime.core.acceptance.process import ProbeFailed, run_process
 
 
 DEFAULT_BUDGET_CHARS = 24_000
@@ -331,7 +326,10 @@ def _default_ancestor_probe() -> Optional[int]:
     pid = own_pid
     for _ in range(64):
         result = run_process(("ps", "-o", "ppid=,command=", "-p", str(pid)), cwd=".")
-        if result.returncode in (NOT_FOUND_RETURNCODE, TIMEOUT_RETURNCODE):
+        if not result.launched:
+            # A missing binary, a denied permission, or a timeout: a real
+            # launch failure worth an alert, not an ordinary nonzero exit
+            # from a ps that ran (e.g. "no such pid").
             raise ProbeFailed("ps", result.returncode)
         line = result.stdout.strip()
         if not line:

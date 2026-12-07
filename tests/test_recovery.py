@@ -61,7 +61,9 @@ def test_recovery_all_steps_ok_with_active_track_checklist(tmp_path: Path, monke
         # Step 0's bootstrap call has no seam of its own for this monitor
         # process_probe; inject its dual-instance probe directly so this
         # test doesn't depend on the ambient system `ps`.
-        bootstrap_fn=lambda cfg: bootstrap(cfg, process_probe=lambda: ""),
+        bootstrap_fn=lambda cfg: bootstrap(
+            cfg, process_probe=lambda: "", ancestor_probe=lambda: None
+        ),
     )
 
     payload = report.to_dict()

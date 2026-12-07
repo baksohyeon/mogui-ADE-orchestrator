@@ -9,6 +9,7 @@ import pytest
 
 from master_runtime.core.acceptance.process import (
     NOT_FOUND_RETURNCODE,
+    PERMISSION_DENIED_RETURNCODE,
     ProbeFailed,
     ProcessResult,
 )
@@ -41,7 +42,9 @@ def test_parses_role_state_from_handoff(tmp_path: Path, monkeypatch) -> None:
     # Injected so this test exercises role-state parsing, not the ambient
     # system `ps`, whose exact dialect this test has no reason to depend on.
     result = bootstrap(
-        BootstrapConfig(charter_path=charter, handoff_path=handoff), process_probe=lambda: ""
+        BootstrapConfig(charter_path=charter, handoff_path=handoff),
+        process_probe=lambda: "",
+        ancestor_probe=lambda: None,
     )
 
     assert result.role_state is not None
@@ -93,6 +96,7 @@ def test_missing_handoff_warns_and_returns_l0_only(tmp_path: Path, monkeypatch) 
     result = bootstrap(
         BootstrapConfig(charter_path=charter, handoff_path=tmp_path / "missing.md"),
         process_probe=lambda: "",
+        ancestor_probe=lambda: None,
     )
 
     assert result.role_state is None
@@ -329,7 +333,9 @@ def test_default_cwd_probe_raises_on_an_unexpected_nonzero_exit(monkeypatch) -> 
 
 def test_default_ancestor_probe_raises_on_missing_binary(monkeypatch) -> None:
     def fake_run_process(argv, cwd):
-        return ProcessResult(argv=tuple(argv), returncode=NOT_FOUND_RETURNCODE, stderr="no ps")
+        return ProcessResult(
+            argv=tuple(argv), returncode=NOT_FOUND_RETURNCODE, stderr="no ps", launched=False
+        )
 
     monkeypatch.setattr("master_runtime.core.bootstrap.run_process", fake_run_process)
 
@@ -337,6 +343,32 @@ def test_default_ancestor_probe_raises_on_missing_binary(monkeypatch) -> None:
         _default_ancestor_probe()
 
     assert excinfo.value.alert_line() == "[AUDIT-ALERT] ps: rc=127"
+
+
+def test_default_ancestor_probe_raises_when_ps_is_not_executable(monkeypatch) -> None:
+    def fake_run_process(argv, cwd):
+        return ProcessResult(
+            argv=tuple(argv),
+            returncode=PERMISSION_DENIED_RETURNCODE,
+            stderr="not executable",
+            launched=False,
+        )
+
+    monkeypatch.setattr("master_runtime.core.bootstrap.run_process", fake_run_process)
+
+    with pytest.raises(ProbeFailed) as excinfo:
+        _default_ancestor_probe()
+
+    assert excinfo.value.alert_line() == "[AUDIT-ALERT] ps: rc=126"
+
+
+def test_default_ancestor_probe_tolerates_an_ordinary_no_such_pid_exit(monkeypatch) -> None:
+    def fake_run_process(argv, cwd):
+        return ProcessResult(argv=tuple(argv), returncode=1, stderr="no such pid")
+
+    monkeypatch.setattr("master_runtime.core.bootstrap.run_process", fake_run_process)
+
+    assert _default_ancestor_probe() is None
 
 
 def test_detect_dual_instances_surfaces_ancestor_probe_failure_as_exact_alert() -> None:

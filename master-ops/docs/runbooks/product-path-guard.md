@@ -81,7 +81,16 @@ of the command. A `#` right after `;`, `&`, `|`, `(`, or `)` is denied as
 unparseable, in every mode: the shell reads `true;#x` and `(true)#x` as a
 comment, but `x=(a)#x` only in zsh, and `$(( (1)#x ))`, `${x:-a;#b}`, and a
 zsh `(#i)` glob as words, so a guard that guessed could hide a `cd` the
-shell skips or a write the shell runs.
+shell skips or a write the shell runs. A `#` after a blank inside an unquoted
+`${`, counted to its closing `}`, is denied for the same reason
+(`echo ${x:- #}; touch y` runs `touch`). A backslash-newline is removed
+before these checks, as the shell removes it, so `true;\` and a `#` on the
+next line count as `true;#`.
+
+Known limits: a `#` after a blank inside `((`, `$((`, `$[`, or backquotes,
+or inside a `${` that holds nested double quotes (`"${x:-" #"}"`), is read
+as a comment, while the shell reads it as a word. `(( 1 #x )); touch y`
+therefore hides the `touch` from the guard, as it does on `main`.
 
 ## Interpreter arguments
 

@@ -2902,6 +2902,8 @@ expect_blocked "worker mode: a write after a cd commented out right after a subs
 expect_blocked "worker mode: a # right after an array assignment, which zsh reads as a comment" run_worker bash "x=(a)#; cd ./into"$'\n'"touch ../dump.sql"
 expect_blocked "worker mode: a write after ;# inside \${...}, which is not a comment" run_worker bash ": \${x:-a;#b}; touch $ops/y"
 expect_blocked "worker mode: a write in an arithmetic \$(( (1)#... ))" run_worker bash "echo \$(( (1)#\$(touch $ops/y) ))"
+expect_blocked "worker mode: a write after a # inside \${...} that follows a blank" run_worker bash "echo \${x:- #}; touch $ops/a"
+expect_blocked "worker mode: a backslash-newline between ; and #" run_worker bash "true;\\"$'\n'"#; cd ./into"$'\n'"touch ../dump.sql"
 expect_blocked "worker mode: a write after \\\${ that does not open an expansion" run_worker bash "echo \\\${x #; cd ./into"$'\n'"touch ../dump.sql"
 expect_blocked "worker mode: a write after a zsh (#i) glob" run_worker bash "echo (#i)A; touch $ops/y"
 expect_blocked "worker mode: a write after )# that a case pattern inside \$( hides" run_worker bash "echo \$(case a in a) :;; esac)#x; touch $ops/y"

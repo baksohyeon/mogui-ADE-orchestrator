@@ -65,14 +65,6 @@ TAG_VALUE_OPTIONS={"--contains","--no-contains","--points-at","--merged","--no-m
 TAG_OPTION_PREFIXES=("--sort=","--format=","--color","--contains=","--no-contains=","--points-at=")
 HEREDOC_OPERATOR_RE = re.compile(r"<<(?!<)(-)?\s*(?:" + SQ + r"([^" + SQ + r"]*)" + SQ + r"|\"([^\"]*)\"|\\(\S+)|([^\s<>|&;()]+))")
 def unquoted_mask(line):
-    # A comment span resets at each newline (quotes do not: bash lets a quoted
-    # string continue across physical lines), and a newline counts as a
-    # boundary before # the same way a space or tab does, so a later physical
-    # line that opens with # is still recognized on multi-line text. A
-    # boundary character that was itself backslash-escaped (foo\ #) is a
-    # literal part of the word, not a separator, so it cannot start a
-    # comment; prev_escaped carries that state from the character own
-    # escape handling into the next character boundary test.
     mask=[]
     comment_mask=[]
     in_single=False
@@ -81,19 +73,33 @@ def unquoted_mask(line):
     escaped=False
     prev_char=""
     prev_escaped=False
-    hash_touches_operator=False
-    for ch in line:
+    brace_depth=0
+    hash_denied=False
+    index=0
+    while index < len(line):
+        ch=line[index]
+        if ch == "\\" and not in_single and not in_comment and not escaped and line.startswith("\n", index + 1):
+            mask.extend([not in_double] * 2)
+            comment_mask.extend([False] * 2)
+            index+=2
+            continue
         if ch == "\n":
             in_comment=False
         if not in_single and not in_double and not in_comment and ch == "#" and not prev_escaped:
-            if prev_char in ("", " ", "\t", "\n"):
+            if prev_char in (";", "&", "|", "(", ")") or brace_depth and prev_char in ("", " ", "\t", "\n"):
+                hash_denied=True
+            elif prev_char in ("", " ", "\t", "\n"):
                 in_comment=True
-            elif prev_char in (";", "&", "|", "(", ")"):
-                hash_touches_operator=True
         mask.append(not in_single and not in_double and not in_comment)
         comment_mask.append(in_comment)
+        if not in_single and not in_double and not in_comment and not escaped:
+            if ch == "{" and (brace_depth or prev_char == "$" and not prev_escaped):
+                brace_depth+=1
+            elif ch == "}" and brace_depth:
+                brace_depth-=1
         prev_char=ch
         prev_escaped=escaped
+        index+=1
         if in_comment:
             continue
         if escaped:
@@ -105,7 +111,7 @@ def unquoted_mask(line):
             in_single = not in_single
         elif ch == chr(34) and not in_single:
             in_double = not in_double
-    return mask, comment_mask, hash_touches_operator
+    return mask, comment_mask, hash_denied
 def strip_unquoted_comments(text):
     # The default shlex comment handling (commenters="#") discards the
     # newline along with the rest of the commented line, which would merge

@@ -756,10 +756,16 @@ def cd_moves_shell(command_text, segments, position):
     return True
 
 
+COMMAND_POSITION_CHARS = ("", ";", "&", "|", "(", "\n")
+
+
 def drop_continuations_and_comments(text):
     out = []
     single = False
     double = False
+    last_operator = ""
+    paren_opens_command = []
+    closed_paren_opened_command = True
     index = 0
     while index < len(text):
         char = text[index]
@@ -768,16 +774,24 @@ def drop_continuations_and_comments(text):
                 index += 2
                 continue
             out.append(text[index:index + 2])
+            last_operator = "w"
             index += 2
             continue
+        quoted = single or double
         if char == "'" and not double:
             single = not single
         elif char == '"' and not single:
             double = not double
-        elif char == "#" and not single and not double and (not out or out[-1] in (" ", "\t", "\n", ";", "&", "|", "(")):
+        elif char == "#" and not quoted and (not out or out[-1] in COMMAND_POSITION_CHARS + (" ", "\t") or out[-1] == ")" and closed_paren_opened_command):
             end = text.find("\n", index)
             index = len(text) if end < 0 else end
             continue
+        elif char == "(" and not quoted:
+            paren_opens_command.append(last_operator in COMMAND_POSITION_CHARS)
+        elif char == ")" and not quoted:
+            closed_paren_opened_command = paren_opens_command.pop() if paren_opens_command else True
+        if char not in " \t":
+            last_operator = char if not quoted and char in COMMAND_POSITION_CHARS else "w"
         out.append(char)
         index += 1
     return "".join(out)

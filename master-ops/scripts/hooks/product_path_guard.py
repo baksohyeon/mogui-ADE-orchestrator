@@ -64,15 +64,8 @@ TAG_LISTING_FLAGS={"-l","--list","-n","--column","--no-column","--merged","--no-
 TAG_VALUE_OPTIONS={"--contains","--no-contains","--points-at","--merged","--no-merged","--sort","--format"}
 TAG_OPTION_PREFIXES=("--sort=","--format=","--color","--contains=","--no-contains=","--points-at=")
 HEREDOC_OPERATOR_RE = re.compile(r"<<(?!<)(-)?\s*(?:" + SQ + r"([^" + SQ + r"]*)" + SQ + r"|\"([^\"]*)\"|\\(\S+)|([^\s<>|&;()]+))")
+COMMAND_POSITION_CHARS=("", ";", "&", "|", "(", "\n")
 def unquoted_mask(line):
-    # A comment span resets at each newline (quotes do not: bash lets a quoted
-    # string continue across physical lines), and a newline counts as a
-    # boundary before # the same way a space or tab does, so a later physical
-    # line that opens with # is still recognized on multi-line text. A
-    # boundary character that was itself backslash-escaped (foo\ #) is a
-    # literal part of the word, not a separator, so it cannot start a
-    # comment; prev_escaped carries that state from the character own
-    # escape handling into the next character boundary test.
     mask=[]
     comment_mask=[]
     in_single=False
@@ -81,11 +74,20 @@ def unquoted_mask(line):
     escaped=False
     prev_char=""
     prev_escaped=False
+    last_operator_char=""
+    paren_opens_command=[]
+    closed_paren_opened_command=True
+    hash_after_word_paren=False
     for ch in line:
         if ch == "\n":
             in_comment=False
-        if not in_single and not in_double and not in_comment and ch == "#" and prev_char in ("", " ", "\t", "\n") and not prev_escaped:
-            in_comment=True
+        if not in_single and not in_double and not in_comment and ch == "#" and not prev_escaped:
+            if prev_char in COMMAND_POSITION_CHARS or prev_char in " \t":
+                in_comment=True
+            elif prev_char == ")" and closed_paren_opened_command:
+                in_comment=True
+            elif prev_char == ")":
+                hash_after_word_paren=True
         mask.append(not in_single and not in_double and not in_comment)
         comment_mask.append(in_comment)
         prev_char=ch
@@ -94,6 +96,7 @@ def unquoted_mask(line):
             continue
         if escaped:
             escaped=False
+            last_operator_char="w"
             continue
         if ch == "\\" and not in_single:
             escaped=True
@@ -101,16 +104,22 @@ def unquoted_mask(line):
             in_single = not in_single
         elif ch == chr(34) and not in_single:
             in_double = not in_double
-    return mask, comment_mask
+        elif not in_single and not in_double and ch == "(":
+            paren_opens_command.append(last_operator_char in COMMAND_POSITION_CHARS)
+        elif not in_single and not in_double and ch == ")":
+            closed_paren_opened_command=paren_opens_command.pop() if paren_opens_command else True
+        if ch not in " \t":
+            last_operator_char=ch if not in_single and not in_double and ch in "".join(COMMAND_POSITION_CHARS) else "w"
+    return mask, comment_mask, hash_after_word_paren
 def strip_unquoted_comments(text):
     # The default shlex comment handling (commenters="#") discards the
     # newline along with the rest of the commented line, which would merge
     # the next physical line into the same segment; dropping only the
     # comment text here keeps the newline as its own token for the lexer.
-    _, comment_mask=unquoted_mask(text)
+    _, comment_mask, _=unquoted_mask(text)
     return "".join(ch for ch, in_comment in zip(text, comment_mask) if not in_comment)
 def find_heredoc_operators(line):
-    mask, _=unquoted_mask(line)
+    mask, _, _=unquoted_mask(line)
     operators=[]
     for match in HEREDOC_OPERATOR_RE.finditer(line):
         start=match.start()
@@ -1344,7 +1353,7 @@ def mark_attached_cd_fds(text):
     # when it starts at a real word boundary (start of text, unquoted
     # whitespace, or one of ; & | (); a digit stuck to the end of a word
     # (/product2>, file2>out) is part of that word text, never a fd.
-    mask, _=unquoted_mask(text)
+    mask, _, _=unquoted_mask(text)
     out=[]
     i=0
     n=len(text)
@@ -2321,6 +2330,9 @@ if has_ansi_c_quote_opener(heredoc_stripped_command):
     # quote, and an apostrophe there could otherwise open a single-quoted
     # span that hides a later opener on a real command line.
     print("DENY\tunparseable\tansi-c quote")
+    raise SystemExit
+if unquoted_mask(heredoc_stripped_command)[2]:
+    print("DENY\tunparseable\ta # right after a ) that does not close a subshell")
     raise SystemExit
 try:
     # A newline ends a segment the same way ; does, but only an unquoted,

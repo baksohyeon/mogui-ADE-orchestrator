@@ -74,6 +74,17 @@ by a non-interpreter command, or as stdin data alongside an explicit `-c`
 script, is not treated this way — only an interpreter reading its own code
 from the heredoc is.
 
+## Comments
+
+An unquoted `#` starts a comment where a word starts: after a blank, a
+newline, `;`, `&`, `|`, `(`, or a `)` that closes a subshell opened where a
+command starts or that closes nothing, such as a `case` pattern. Both parsers
+drop the comment to the end of the line, so `true;# ; cd ./into` does not
+move the working directory. A `#` right after any other `)`, one that closes
+`$(`, `$((`, `<(`, an array such as `x=(a)`, or a zsh glob group, is denied
+as unparseable: zsh reads `x=(a)#` as a comment and bash does not, and a
+`case` pattern inside `$(` hides which `(` a `)` closes.
+
 ## Interpreter arguments
 
 An interpreter command (`bash`, `sh`, `dash`, `ksh`, `zsh`, `python`,

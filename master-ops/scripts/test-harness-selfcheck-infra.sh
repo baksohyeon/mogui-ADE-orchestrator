@@ -377,9 +377,10 @@ check "omitted product inventory keys increment blocking summary" \
 # Step 2 must explain the same required product inventory that the self-check
 # enforces. The onboarding directory is template-authoring content and is not
 # present in rendered instance copies, so keep this row conditional there.
-if [ -f "./onboarding/02-workspace-facts.md" ]; then
-  if grep -qF "Collect at least one product repository" "./onboarding/02-workspace-facts.md" \
-    && grep -qF "blocks an empty or omitted product inventory" "./onboarding/02-workspace-facts.md"; then
+ONBOARDING_FACTS="./onboarding/02-workspace-facts.md"
+if [ -f "$ONBOARDING_FACTS" ]; then
+  if grep -qF "Collect at least one product repository" "$ONBOARDING_FACTS" \
+    && grep -qF "blocks an empty or omitted product inventory" "$ONBOARDING_FACTS"; then
     echo "ok   - onboarding step 2 requires a product inventory for the blocking self-check"
     pass=$((pass + 1))
   else
@@ -387,7 +388,7 @@ if [ -f "./onboarding/02-workspace-facts.md" ]; then
     fail=$((fail + 1))
   fi
 else
-  echo "SKIP: onboarding step-2 check omitted; onboarding/02-workspace-facts.md is absent from this rendered template copy"
+  echo "SKIP: onboarding step-2 check omitted; $ONBOARDING_FACTS is absent from this rendered template copy"
 fi
 reset_fixture
 OMIT_INSTANCE_RUNTIME_CONFIG=1 check "missing temporary runtime config is named" \

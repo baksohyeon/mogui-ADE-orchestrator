@@ -139,6 +139,10 @@ expect "older indented status-shaped row behind a finished-turn summary stays id
   · Sautéing… (45s · ↓ 1.2k tokens)
   ✻ Baked for 7s
 ❯ ' idle 0
+expect "finished Claude summary with an arbitrary verb stays idle" '⏺ finished the report
+  ✳ Sautéing… (45s · ↓ 1.2k tokens)
+  ✻ Cogitated for 30s · done 11:21 AM
+❯ ' idle 0
 # Plain indented rows between a live status row and the prompt must not hide the live status.
 expect "indented live status behind two plain indented rows reads working (#458)" '  ✳ Crafting… (29m 40s · ↓ 65.6k tokens)
   queued row one

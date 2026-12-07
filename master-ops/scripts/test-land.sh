@@ -72,11 +72,13 @@ fi
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "${WORK_DIR:?}"' EXIT
 RUNTIME_CONFIG="${WORK_DIR}/instance-runtime.json"
+PROBE_GATE="echo pass"
+PROBE_COMMIT="deadbeef"
 
 missing_python="${WORK_DIR}/missing-python"
 set +e
 missing_python_output="$(MOGUI_PYTHON="${missing_python}" "${LAND}" \
-  --repo "${WORK_DIR}" --gate "echo pass" deadbeef 2>&1)"
+  --repo "${WORK_DIR}" --gate "${PROBE_GATE}" "${PROBE_COMMIT}" 2>&1)"
 missing_python_rc=$?
 set -u
 if [ "${missing_python_rc}" -eq 2 ] \
@@ -89,7 +91,7 @@ fi
 
 set +e
 empty_probe_output="$(MOGUI_PYTHON=true "${LAND}" \
-  --repo "${WORK_DIR}" --gate "echo pass" deadbeef 2>&1)"
+  --repo "${WORK_DIR}" --gate "${PROBE_GATE}" "${PROBE_COMMIT}" 2>&1)"
 empty_probe_rc=$?
 set -u
 if [ "${empty_probe_rc}" -eq 2 ] \
@@ -102,7 +104,7 @@ fi
 
 set +e
 nonzero_empty_probe_output="$(MOGUI_PYTHON=false "${LAND}" \
-  --repo "${WORK_DIR}" --gate "echo pass" deadbeef 2>&1)"
+  --repo "${WORK_DIR}" --gate "${PROBE_GATE}" "${PROBE_COMMIT}" 2>&1)"
 nonzero_empty_probe_rc=$?
 set -u
 if [ "${nonzero_empty_probe_rc}" -eq 2 ] \
@@ -111,6 +113,24 @@ if [ "${nonzero_empty_probe_rc}" -eq 2 ] \
   ok "a configured interpreter with a nonzero empty probe names the interpreter"
 else
   fail "a configured interpreter with a nonzero empty probe: rc=${nonzero_empty_probe_rc} output=${nonzero_empty_probe_output}"
+fi
+
+crlf_python="${WORK_DIR}/crlf-python"
+cat >"${crlf_python}" <<'PYTHON'
+#!/usr/bin/env bash
+printf 'allowed\r\n'
+PYTHON
+chmod +x "${crlf_python}"
+set +e
+crlf_probe_output="$(MOGUI_PYTHON="${crlf_python}" "${LAND}" \
+  --repo "${WORK_DIR}" --gate "${PROBE_GATE}" "${PROBE_COMMIT}" 2>&1)"
+crlf_probe_rc=$?
+set -u
+if [ "${crlf_probe_rc}" -eq 2 ] \
+  && ! printf '%s\n' "${crlf_probe_output}" | grep -qF 'did not produce allowed'; then
+  ok "a carriage return after allowed is accepted before repository validation"
+else
+  fail "a carriage return after allowed is rejected: rc=${crlf_probe_rc} output=${crlf_probe_output}"
 fi
 
 write_runtime_config() {

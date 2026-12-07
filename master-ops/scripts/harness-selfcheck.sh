@@ -673,7 +673,7 @@ fi
 codex_mcp_reachable() {
   local tool="$1"
   [ -f "$CODEX_MCP_CONFIG" ] || return 1
-  TOOL="$tool" CONFIG="$CODEX_MCP_CONFIG" "${MOGUI_PYTHON:-python3}" << 'EOFCODEX'
+  TOOL="$tool" CONFIG="$CODEX_MCP_CONFIG" "$PY" << 'EOFCODEX'
 import os, re, sys
 
 tool = os.environ["TOOL"]
@@ -756,7 +756,7 @@ infra_mcp_status() {
     CLAUDE_PROJECT_PATHS="$WORKSPACE_ROOT:$OPS_DIR" \
     CLAUDE_PROJECT_MCP_FILES="$WORKSPACE_ROOT/.mcp.json:$OPS_DIR/.mcp.json" \
     CLAUDE_SETTINGS_FILES="$CLAUDE_USER_SETTINGS:$WORKSPACE_ROOT/.claude/settings.json:$WORKSPACE_ROOT/.claude/settings.local.json:$OPS_DIR/.claude/settings.json:$OPS_DIR/.claude/settings.local.json" \
-    "${MOGUI_PYTHON:-python3}" << 'EOFMCP'
+    "$PY" << 'EOFMCP'
 import json, os
 
 
@@ -910,7 +910,7 @@ else
   else
     orca_status_json=$(infra_with_timeout "$INFRA_TIMEOUT_SECONDS" orca search --index-status --json 2>&1) || orca_status_json=""
     ctx_sources_text=$(infra_with_timeout "$INFRA_TIMEOUT_SECONDS" ctx sources 2>&1) || true
-    ctx_warn=$(CTX_STATUS="$ctx_status_json" ORCA_STATUS="$orca_status_json" CTX_SOURCES="$ctx_sources_text" "${MOGUI_PYTHON:-python3}" << 'EOFCTX'
+    ctx_warn=$(CTX_STATUS="$ctx_status_json" ORCA_STATUS="$orca_status_json" CTX_SOURCES="$ctx_sources_text" "$PY" << 'EOFCTX'
 import json, os
 
 def providers_from_status(raw):
@@ -1020,7 +1020,7 @@ else
         ;;
     esac
   else
-    ctx_upgrade_warn=$(CTX_UPGRADE_STATUS="$ctx_upgrade_status_json" "${MOGUI_PYTHON:-python3}" << 'EOFCTXUP'
+    ctx_upgrade_warn=$(CTX_UPGRADE_STATUS="$ctx_upgrade_status_json" "$PY" << 'EOFCTXUP'
 import json, os, sys
 
 try:
@@ -1111,7 +1111,7 @@ fi
 crg_warn=""
 crg_launcher_cmd=""
 crg_launcher_spec=""
-crg_parse_out=$("${MOGUI_PYTHON:-python3}" - "$MCP_SERVERS_CONFIG" <<'PYEOF'
+crg_parse_out=$("$PY" - "$MCP_SERVERS_CONFIG" <<'PYEOF'
 import json, sys
 
 path = sys.argv[1]
@@ -1173,7 +1173,7 @@ if [ -z "$crg_warn" ]; then
   elif [ ! -f "$INSTANCE_RUNTIME_CONFIG" ]; then
     crg_warn="workspace repository inventory unavailable (instance runtime config missing: $INSTANCE_RUNTIME_CONFIG)"
   else
-    crg_warn=$(CODE_REVIEW_GRAPH_REGISTRY="$CODE_REVIEW_GRAPH_REGISTRY" CODE_REVIEW_GRAPH_STALE_DAYS="$CODE_REVIEW_GRAPH_STALE_DAYS" INSTANCE_RUNTIME_CONFIG="$INSTANCE_RUNTIME_CONFIG" OPS_DIR="$OPS_DIR" "${MOGUI_PYTHON:-python3}" << 'EOFCRG'
+    crg_warn=$(CODE_REVIEW_GRAPH_REGISTRY="$CODE_REVIEW_GRAPH_REGISTRY" CODE_REVIEW_GRAPH_STALE_DAYS="$CODE_REVIEW_GRAPH_STALE_DAYS" INSTANCE_RUNTIME_CONFIG="$INSTANCE_RUNTIME_CONFIG" OPS_DIR="$OPS_DIR" "$PY" << 'EOFCRG'
 import json, math, os, sys, time
 
 def main():

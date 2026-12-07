@@ -79,7 +79,7 @@ names = sorted(state["memories"])
 budget = module.HOST_INLINE_BUDGET_CHARS
 row = os.environ.get("I4_ROW", "complete")
 
-if not sys.argv:
+if len(sys.argv) < 2:
     raise SystemExit(2)
 command = sys.argv[1]
 if command == "memories" and "--json" in sys.argv:
@@ -92,14 +92,17 @@ elif command == "kv" and len(sys.argv) >= 3 and sys.argv[2] == "get":
     print(value, end="")
 elif command == "config" and len(sys.argv) >= 3 and sys.argv[2] == "get":
     print(f"{sys.argv[3]} (not set in config.yaml)")
-elif command == "rules" and len(sys.argv) >= 2 and sys.argv[1] == "audit":
+elif command == "rules" and len(sys.argv) >= 3 and sys.argv[2] == "audit":
     print("{}")
 elif command == "prime":
     selected = names[:15] if "--memories-only" in sys.argv else names
     if row == "missing":
         selected = selected[:-1]
     payload = "x" * budget if row == "over" else "x"
-    if row == "compact":
+    workflow = "bd workflow text\\n" * 500
+    if row == "workflow":
+        output = workflow + "".join(f"### {name}\\n{payload}\\n" for name in selected)
+    elif row == "compact":
         output = "".join(f"- **{name}**: {payload}\\n" for name in selected)
     else:
         output = "".join(f"### {name}\\n{payload}\\n" for name in selected)
@@ -151,7 +154,38 @@ run_row missing 1 "item-24"
 run_row over 1 "measured host inline size"
 run_row exact 0 ""
 
+WORKFLOW_MEMORY_DIR="$WORK/workflow-memory"
+WORKFLOW_STATE="$WORK/workflow-state.json"
+python3 - "$STATE" "$WORKFLOW_STATE" "$MEMORY_DIR" "$WORKFLOW_MEMORY_DIR" <<'PY'
+import json
+import shutil
+import sys
+from pathlib import Path
+
+state_path, workflow_state, source_dir, workflow_dir = map(Path, sys.argv[1:])
+data = json.loads(state_path.read_text(encoding="utf-8"))
+names = sorted(data["memories"])[:12]
+data["memories"] = {name: data["memories"][name] for name in names}
+workflow_state.write_text(json.dumps(data), encoding="utf-8")
+workflow_dir.mkdir(parents=True, exist_ok=True)
+for name in names:
+    shutil.copy2(source_dir / f"{name}.md", workflow_dir / f"{name}.md")
+shutil.copy2(source_dir / "MEMORY.md", workflow_dir / "MEMORY.md")
+PY
+workflow_rc=0
+workflow_output="$(I4_ROW=workflow FAKE_BD_STATE="$WORKFLOW_STATE" "$PY" "$MODULE_PATH" \
+  --check --memory-dir "$WORKFLOW_MEMORY_DIR" --config "$CONFIG" --bd-bin "$FAKE_BD" 2>&1)" || workflow_rc=$?
+if [ "${workflow_rc}" -eq 1 ] \
+  && printf '%s\n' "$workflow_output" | grep -qF 'will be cut by the host' \
+  && printf '%s\n' "$workflow_output" | grep -qF '.beads/PRIME.md' \
+  && ! printf '%s\n' "$workflow_output" | grep -qE '^WARN I4 '; then
+  echo '  ok:   workflow text plus twelve memories is an informational I4 warning'
+else
+  echo "  FAIL: workflow-size row rc=${workflow_rc} output=${workflow_output}"
+  FAILED=1
+fi
+
 if [ "$FAILED" -eq 0 ]; then
-  echo 'test-memory-curate-i4-hook: OK (5 rows through --check)'
+  echo 'test-memory-curate-i4-hook: OK (6 rows through --check)'
 fi
 exit "$FAILED"

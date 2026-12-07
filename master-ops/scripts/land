@@ -49,14 +49,17 @@
 set -u
 PY="${MOGUI_PYTHON:-python3}"
 
-if [[ "${PY}" == */* ]]; then
-  if [ ! -x "${PY}" ]; then
-    echo "land: configured Python interpreter is unavailable or not executable: ${PY}" >&2
-    exit 2
-  fi
-elif ! command -v "${PY}" >/dev/null 2>&1; then
+interpreter_error() {
   echo "land: configured Python interpreter is unavailable or not executable: ${PY}" >&2
   exit 2
+}
+
+if [[ "${PY}" == */* ]]; then
+  if [ ! -x "${PY}" ]; then
+    interpreter_error
+  fi
+elif ! command -v "${PY}" >/dev/null 2>&1; then
+  interpreter_error
 fi
 
 REMOTE="origin"
@@ -151,6 +154,7 @@ sys.exit(1)
 PY
 )"
 allowed_gate_rc=$?
+allowed_gate_info="${allowed_gate_info%$'\r'}"
 case "${allowed_gate_rc}" in
   0)
     if [ "${allowed_gate_info}" != "allowed" ]; then

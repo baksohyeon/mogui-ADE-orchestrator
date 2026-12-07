@@ -648,7 +648,8 @@ def _budget_violations(memories: dict[str, str], bd: BdClient) -> list[Violation
             Violation(
                 "I4",
                 "bd prime",
-                f"SessionStart output is {len(output)} characters; the measured host inline size is {HOST_INLINE_BUDGET_CHARS}",
+                f"SessionStart output is {len(output)} characters and will be cut by the host at the measured host inline size of {HOST_INLINE_BUDGET_CHARS}; use a compact .beads/PRIME.md to reduce workflow text",
+                "INFO",
             )
         )
     return violations
@@ -1004,7 +1005,7 @@ def _proposals(bodies: list[Body], bd: BdClient, memory_dir: Path) -> list[dict[
                 "names": [name],
                 "path": by_name[name].path.name,
                 "updates": {"tier": "L2"},
-                "reason": "the Beads entry is beyond the configured always-loaded count or character budget",
+                "reason": "the Beads entry is beyond bd's configured always-loaded count or character budget; host-size warnings require a compact .beads/PRIME.md",
             })
     today = dt.date.today()
     for body in sorted(by_name.values(), key=lambda item: item.name):

@@ -112,7 +112,7 @@ CURATE
 
   cat >"$fixture_ops/scripts/memory-curate" <<'CURATE'
 #!/bin/bash
-printf '%s\n' 'WARN I4 bd prime: memory budget exceeds 15 entries or 30 characters; items that would be dropped: newest-rule'
+printf '%s\n' 'INFO I4 bd prime: SessionStart output is 7536 characters and will be cut by the host at the measured host inline size of 5897; use a compact .beads/PRIME.md to reduce workflow text'
 printf '%s\n' 'Summary: 1 violation(s)'
 exit 1
 CURATE
@@ -124,10 +124,35 @@ CURATE
     MOGUI_INSTANCE_RUNTIME_CONFIG="$fixture_ops/config/instance-runtime.json" \
     FAKE_BD_STATE="$WORK/harness-state.json" PATH="$fixture_ops/scripts:$PATH" \
     "$fixture_ops/scripts/harness-selfcheck.sh" 2>&1) || harness_rc=$?
-  expect_contains "$harness_out" 'BLOCK: Memory: curator found an injection-budget violation' \
-    'a bd-prime injection-budget violation is blocking'
-  expect_contains "$harness_out" 'Self-check summary: 1 blocking warning(s), 0 informational warning(s)' \
-    'a bd-prime injection-budget violation does not get downgraded to informational'
+expect_contains "$harness_out" 'will be cut by the host' \
+    'a bd-prime size warning names host truncation and the PRIME.md remedy'
+expect_contains "$harness_out" 'Self-check summary: 0 blocking warning(s), 1 informational warning(s)' \
+    'a bd-prime size warning is informational'
+if [ "$harness_rc" -ne 3 ]; then
+  echo "  ok:   a bd-prime size warning does not exit 3 (exit $harness_rc)"
+else
+  echo '  FAIL: a bd-prime size warning exits 3'
+  FAILED=1
+fi
+
+cat >"$fixture_ops/scripts/memory-curate" <<'CURATE'
+#!/bin/bash
+printf '%s\n' 'WARN I4 bd prime: SessionStart output is missing memory headings: newest-rule'
+printf '%s\n' 'Summary: 1 violation(s)'
+exit 1
+CURATE
+chmod +x "$fixture_ops/scripts/memory-curate"
+harness_out=""
+harness_rc=0
+harness_out=$(OPS_DIR="$fixture_ops" OPS_REPO="$fixture_ops" WORKSPACE_ROOT="$fixture_workspace" HOME="$fixture_home" \
+  CLAUDE_MCP_CONFIG="$fixture_home/.claude.json" CODE_REVIEW_GRAPH_REGISTRY="$fixture_home/registry.json" MCP_SERVERS_CONFIG="$fixture_home/mcp-servers.json" \
+  MOGUI_INSTANCE_RUNTIME_CONFIG="$fixture_ops/config/instance-runtime.json" \
+  FAKE_BD_STATE="$WORK/harness-state.json" PATH="$fixture_ops/scripts:$PATH" \
+  "$fixture_ops/scripts/harness-selfcheck.sh" 2>&1) || harness_rc=$?
+expect_contains "$harness_out" 'BLOCK: Memory: curator found an injection-budget violation' \
+  'a missing-heading I4 violation remains blocking'
+expect_contains "$harness_out" 'Self-check summary: 1 blocking warning(s), 0 informational warning(s)' \
+  'a missing-heading I4 violation remains blocking in the summary'
 
   config_override="$WORK/selected-runtime.json"
   printf '%s\n' '{}' >"$config_override"
@@ -174,8 +199,9 @@ with open(path, "w", encoding="utf-8") as handle:
     json.dump(state, handle)
 PY
 out=$(FAKE_BD_STATE="$state" BD_BIN="$FAKE_BD" "$CURATE" --check --memory-dir "$memory" --config "$config" 2>&1)
-expect_contains "$out" 'WARN I4' 'I4 is graded WARN'
-expect_contains "$out" '5897' 'I4 names the host inline budget'
+expect_contains "$out" 'INFO I4' 'I4 size is graded INFO'
+expect_contains "$out" 'will be cut by the host' 'I4 names host truncation'
+expect_contains "$out" '.beads/PRIME.md' 'I4 names the compact PRIME.md remedy'
 
 if ! python3 - "$CURATE" "$FAKE_BD" "$WORK" <<'PY'
 import importlib.util

@@ -73,7 +73,7 @@ When the user names a repository that lives outside the confirmed workspace root
 
 Ask for workspace name (default: confirmed root basename), monitor namespace, and default model identifier to measure at boot, with measured candidates, a recommendation and reason, and a free-form option for each when available; explain why each is needed. Remind once that monitor namespace is not the Beads/issue prefix.
 
-## Carry optional product_repositories and transcript_globs into the instance runtime config
+## Carry the required product_repositories and transcript_globs into the instance runtime config
 
 Collect at least one product repository that the master is for before Step 3 writes the instance runtime (owner-confirmed, not guessed from folder layout alone). Step 3 writes the confirmed absolute paths as the array `product_repositories` in `{{OPS_REPO}}/config/instance-runtime.json` after the ops repository exists. A single product repository may still be written as the one-entry string `product_repo`; a multi-product workspace needs the array. The template self-check blocks an empty or omitted product inventory because product graph checks require a product path. If the owner declines naming any, stop before writing the instance runtime and record that onboarding is deferred; do not invent a product path.
 

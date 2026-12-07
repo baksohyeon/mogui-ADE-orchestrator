@@ -64,12 +64,11 @@ while IFS= read -r h; do
   recent=""
   tip_continuation=""
   live_continuation=""
-  finished_seen=0
   status_line_re='…[[:space:]]*\(([0-9]+[hms][[:space:]]*)+·'
   working_marker_re='(\([^()]*esc to interrupt\)|^esc:cancel|^[[:space:]]*(•|✳)[[:space:]]+working[[:space:]]*\()'
   # A finished turn leaves a past-tense summary ("Baked for 7s", "Worked for 1h 27m"); a live-looking
   # row behind it is scrollback.
-  finished_re='^[[:space:]]*(✻|•)?[[:space:]]*(Worked|Baked|Cooked|Finished)[[:space:]]+for[[:space:]]+[0-9]+[hms]([[:space:]]+[0-9]+[hms])*([[:space:]].*)?$'
+  finished_re='^[[:space:]]*(✻[[:space:]]*[^[:space:]]+|•?[[:space:]]*(Worked|Finished))[[:space:]]+for[[:space:]]+[0-9]+[hms]([[:space:]]+[0-9]+[hms])*([[:space:]].*)?$'
   if [ -n "${last_prompt_line:-}" ]; then
     above_no=$(( last_prompt_line - 1 ))
     while [ "$above_no" -ge 1 ]; do
@@ -84,7 +83,6 @@ while IFS= read -r h; do
         continue
       fi
       if printf '%s\n' "$above" | grep -qE "$finished_re"; then
-        finished_seen=1
         if [ -z "$live_continuation" ]; then
           recent="${tip_continuation:-$above}"
           break
@@ -97,7 +95,7 @@ while IFS= read -r h; do
         # looks like a live status wins over plain wrapped or queued rows between it and the prompt,
         # unless a finished-turn summary sits nearer, which makes it stale.
         [ -z "$tip_continuation" ] && tip_continuation="$above"
-        if [ -z "$live_continuation" ] && [ "$finished_seen" -eq 0 ]; then
+        if [ -z "$live_continuation" ]; then
           if printf '%s\n' "$above" | grep -qiE "$status_line_re|$working_marker_re"; then
             live_continuation="$above"
           fi

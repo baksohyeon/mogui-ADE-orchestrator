@@ -37,13 +37,23 @@ WARN (does not exit 1 alone; still called out when labelled essential):
 | Methodology / restraint skill packs (`superpowers`, `ponytail`) | WARN on `skill-stack` per missing pack; master runs without them but with different behaviour. | Skill directory under a known skills root, or the agent plugin manifest |
 | `gh` authentication | WARN on `gh-auth` when `gh` is present but not logged in, or logged in without `workflow` scope. | `gh auth status`; `gh auth login` or `gh auth refresh -h github.com -s workflow` as the message directs |
 
+From the clone of this repository, one command measures the full set including session state:
+
+```console
+$ bash scripts/onboarding-preflight.sh
+```
+
+Any FAIL exits 1 with `BLOCKED`; if a required check cannot be satisfied, set `PREFLIGHT_WAIVE=<check-label>` to downgrade that named check to a printed, counted waiver. WARNs do not exit 1 by themselves and, when essential, are repeated in the closing summary. The summary says a waiver out loud rather than pretending the tool is present. Onboarding runs this as Step 0, so you do not have to keep the table in your head.
+
+Verified on the authoring host against the preflight script and live checks: `orca status` / `orca status --json`, `bash scripts/onboarding-preflight.sh`, `git --version`, `gh --version`, `python3 --version`, and the agent CLIs that resolve on `PATH`. Platform notes below that this host cannot open (Linux package names, Windows installer UI) are marked as such.
+
 ### Labeler workflow on public repositories
 
 The installed `.github/workflows/labeler.yml` uses `pull_request_target` so it can
 apply labels to pull requests from forks. A public repository needs an Actions
 event policy that allows this event for this workflow; without it, the installer
-sees the labeler run end in `startup_failure` with zero jobs, and pull requests
-receive no size, area, or turn-assignee labels.
+sees the labeler run end in `startup_failure` with zero jobs, pull requests
+receive no size or area labels, and the assignee does not follow the turn.
 
 Create the policy once from the repository root as a repository administrator
 with a token that has `Administration: write` permission. Replace `OWNER/REPO`
@@ -83,16 +93,6 @@ Use this exact `policy.json` content. `enforcement: active` turns the policy on;
 The workflow reads pull-request metadata through GitHub's API and applies labels;
 it does not check out or execute pull-request code. This keeps fork pull requests
 eligible for labels while the policy remains limited to the one labeler workflow.
-
-From the clone of this repository, one command measures the full set including session state:
-
-```console
-$ bash scripts/onboarding-preflight.sh
-```
-
-Any FAIL exits 1 with `BLOCKED`; if a required check cannot be satisfied, set `PREFLIGHT_WAIVE=<check-label>` to downgrade that named check to a printed, counted waiver. WARNs do not exit 1 by themselves and, when essential, are repeated in the closing summary. The summary says a waiver out loud rather than pretending the tool is present. Onboarding runs this as Step 0, so you do not have to keep the table in your head.
-
-Verified on the authoring host against the preflight script and live checks: `orca status` / `orca status --json`, `bash scripts/onboarding-preflight.sh`, `git --version`, `gh --version`, `python3 --version`, and the agent CLIs that resolve on `PATH`. Platform notes below that this host cannot open (Linux package names, Windows installer UI) are marked as such.
 
 ## Installing and opening Orca
 

@@ -127,22 +127,28 @@ complete API flow. It keeps the sync and derivation steps, checks that the
 selected commit is still on `main` before creating the remote ref, and creates
 the Release through the API:
 
+The flow runs `git fetch origin main --tags` because `scripts/next-version`
+reads local tags only. That sync updates local refs and `FETCH_HEAD`; after the
+sync, the API flow writes no additional local refs or fetch state.
+
 ```console
 set -e
 set -o pipefail
+template_changelog="master-ops/CHANGELOG.md"
+root_changelog="CHANGELOG.md"
 git fetch origin main --tags
 version="$(./scripts/next-version)"
 printf '%s\n' "${version}"
-if ! git show "origin/main:master-ops/CHANGELOG.md" |
+if ! git show "origin/main:${template_changelog}" |
      grep -Fx "## v${version}" >/dev/null ||
-   ! git show "origin/main:CHANGELOG.md" |
+   ! git show "origin/main:${root_changelog}" |
      grep -F "## [${version}] - " >/dev/null ||
-   ! git show "origin/main:master-ops/CHANGELOG.md" |
+   ! git show "origin/main:${template_changelog}" |
      awk -v ver="${version}" '
-       $0 == "## v" ver { in_release=1; next }
-       in_release && /^## / { past_release=1 }
-       in_release && !past_release && /^Verified with Orca [0-9]+\.[0-9]+\.[0-9]+\.?$/ { verified=1 }
-       END { exit !(in_release && verified) }
+       $0 == "## v" ver { in_release=1; found=1; next }
+       in_release && /^## / { in_release=0 }
+       in_release && /^Verified with Orca [0-9]+\.[0-9]+\.[0-9]+\.?$/ { verified=1 }
+       END { exit !(found && verified) }
      '; then
   printf '%s\n' 'release metadata does not match derived version; stop for review' >&2
   exit 1
@@ -155,19 +161,19 @@ case "${status}" in
   ahead|identical) ;;
   *) printf '%s\n' "release commit ${commit} is not an ancestor of main; stop for review" >&2; exit 1 ;;
 esac
-gh api "repos/${repo}/git/refs" \
-  -f "ref=refs/tags/${tag}" \
-  -f "sha=${commit}"
-notes_path="$(mktemp "${TMPDIR:-/tmp}/release-notes-${tag}.XXXXXX")"
-if ! git show "${commit}:master-ops/CHANGELOG.md" | awk -v ver="${version}" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' > "${notes_path}"; then
+notes_path="$(mktemp)"
+if ! git show "${commit}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0} $0=="## v"ver{p=1; found=1; print; next} p && /^## /{p=0} p; END{exit !found}' > "${notes_path}"; then
   printf '%s\n' "could not extract release notes for ${tag}; stop for review" >&2
   exit 1
 fi
-if ! git show "${commit}:CHANGELOG.md" | awk -v ver="${version}" 'BEGIN{p=0} $0 ~ "^## \\[" ver "\\] - "{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' >> "${notes_path}"; then
+if ! git show "${commit}:${root_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0} $0 ~ "^## \\[" ver "\\] - "{p=1; found=1; print; next} p && /^## /{p=0} p; END{exit !found}' >> "${notes_path}"; then
   printf '%s\n' "could not extract public release notes for ${tag}; stop for review" >&2
   exit 1
 fi
 body="$(<"${notes_path}")"
+gh api "repos/${repo}/git/refs" \
+  -f "ref=refs/tags/${tag}" \
+  -f "sha=${commit}"
 gh api "repos/${repo}/releases" \
   -f "tag_name=${tag}" \
   -f "target_commitish=${commit}" \
@@ -209,9 +215,11 @@ Create the Release from the pushed tag:
 
 ```console
 set -e
-notes_path="${TMPDIR:-/tmp}/release-notes-v${version}.md"
-git show "v${version}:master-ops/CHANGELOG.md" | awk -v ver="${version}" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' > "${notes_path}" && \
-git show "v${version}:CHANGELOG.md" | awk -v ver="${version}" 'BEGIN{p=0} $0 ~ "^## \\[" ver "\\] - "{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' >> "${notes_path}" && \
+template_changelog="master-ops/CHANGELOG.md"
+root_changelog="CHANGELOG.md"
+notes_path="$(mktemp)"
+git show "v${version}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0} $0=="## v"ver{p=1; found=1; print; next} p && /^## /{p=0} p; END{exit !found}' > "${notes_path}" && \
+git show "v${version}:${root_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0} $0 ~ "^## \\[" ver "\\] - "{p=1; found=1; print; next} p && /^## /{p=0} p; END{exit !found}' >> "${notes_path}" && \
 gh release create "v${version}" --title "v${version}" --notes-file "${notes_path}" --verify-tag --generate-notes
 ```
 
@@ -234,30 +242,39 @@ previous Release is already the latest one.
 ```console
 set -e
 set -o pipefail
-notes_path="${TMPDIR:-/tmp}/release-notes-v0.5.249.md"
-if ! git show "v0.5.249:master-ops/CHANGELOG.md" | awk -v ver="0.5.249" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' > "${notes_path}"; then
-  printf '%s\n' 'could not extract release notes for v0.5.249; stop for review' >&2
+template_changelog="master-ops/CHANGELOG.md"
+version="0.5.249"
+previous_version="0.5.239"
+notes_path="$(mktemp)"
+if ! git show "v${version}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0} $0=="## v"ver{p=1; found=1; print; next} p && /^## /{p=0} p; END{exit !found}' > "${notes_path}"; then
+  printf '%s\n' "could not extract release notes for v${version}; stop for review" >&2
   exit 1
 fi
-gh release create "v0.5.249" --title "v0.5.249" --notes-file "${TMPDIR:-/tmp}/release-notes-v0.5.249.md" --verify-tag --generate-notes --notes-start-tag "v0.5.239"
-notes_path="${TMPDIR:-/tmp}/release-notes-v0.5.254.md"
-if ! git show "v0.5.254:master-ops/CHANGELOG.md" | awk -v ver="0.5.254" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' > "${notes_path}"; then
-  printf '%s\n' 'could not extract release notes for v0.5.254; stop for review' >&2
+gh release create "v${version}" --title "v${version}" --notes-file "${notes_path}" --verify-tag --generate-notes --notes-start-tag "v${previous_version}"
+version="0.5.254"
+previous_version="0.5.249"
+notes_path="$(mktemp)"
+if ! git show "v${version}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0} $0=="## v"ver{p=1; found=1; print; next} p && /^## /{p=0} p; END{exit !found}' > "${notes_path}"; then
+  printf '%s\n' "could not extract release notes for v${version}; stop for review" >&2
   exit 1
 fi
-gh release create "v0.5.254" --title "v0.5.254" --notes-file "${TMPDIR:-/tmp}/release-notes-v0.5.254.md" --verify-tag --generate-notes --notes-start-tag "v0.5.249"
-notes_path="${TMPDIR:-/tmp}/release-notes-v0.5.258.md"
-if ! git show "v0.5.258:master-ops/CHANGELOG.md" | awk -v ver="0.5.258" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' > "${notes_path}"; then
-  printf '%s\n' 'could not extract release notes for v0.5.258; stop for review' >&2
+gh release create "v${version}" --title "v${version}" --notes-file "${notes_path}" --verify-tag --generate-notes --notes-start-tag "v${previous_version}"
+version="0.5.258"
+previous_version="0.5.254"
+notes_path="$(mktemp)"
+if ! git show "v${version}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0} $0=="## v"ver{p=1; found=1; print; next} p && /^## /{p=0} p; END{exit !found}' > "${notes_path}"; then
+  printf '%s\n' "could not extract release notes for v${version}; stop for review" >&2
   exit 1
 fi
-gh release create "v0.5.258" --title "v0.5.258" --notes-file "${TMPDIR:-/tmp}/release-notes-v0.5.258.md" --verify-tag --generate-notes --notes-start-tag "v0.5.254"
-notes_path="${TMPDIR:-/tmp}/release-notes-v0.5.265.md"
-if ! git show "v0.5.265:master-ops/CHANGELOG.md" | awk -v ver="0.5.265" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' > "${notes_path}"; then
-  printf '%s\n' 'could not extract release notes for v0.5.265; stop for review' >&2
+gh release create "v${version}" --title "v${version}" --notes-file "${notes_path}" --verify-tag --generate-notes --notes-start-tag "v${previous_version}"
+version="0.5.265"
+previous_version="0.5.258"
+notes_path="$(mktemp)"
+if ! git show "v${version}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0} $0=="## v"ver{p=1; found=1; print; next} p && /^## /{p=0} p; END{exit !found}' > "${notes_path}"; then
+  printf '%s\n' "could not extract release notes for v${version}; stop for review" >&2
   exit 1
 fi
-gh release create "v0.5.265" --title "v0.5.265" --notes-file "${TMPDIR:-/tmp}/release-notes-v0.5.265.md" --verify-tag --generate-notes --notes-start-tag "v0.5.258"
+gh release create "v${version}" --title "v${version}" --notes-file "${notes_path}" --verify-tag --generate-notes --notes-start-tag "v${previous_version}"
 ```
 
 The `Verified with Orca <version>` line is written in step 4 before the release

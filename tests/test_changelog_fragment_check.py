@@ -80,6 +80,16 @@ def test_fragment_with_deeper_heading_fails(tmp_path: Path) -> None:
     assert "fragment must start with a level-one heading" in result.stderr
 
 
+def test_fragment_with_empty_heading_fails(tmp_path: Path) -> None:
+    root, base = _seed_repo(tmp_path)
+    _add_fragment(root, "#   \n\n- did it\n")
+
+    result = _run(root, base)
+
+    assert result.returncode == 1
+    assert "fragment must start with a level-one heading" in result.stderr
+
+
 @pytest.mark.parametrize("heading", ["# Added", "# Changed", "# Fixed", "# Removed", "# Security"])
 def test_fold_safe_headings_pass(tmp_path: Path, heading: str) -> None:
     root, base = _seed_repo(tmp_path)

@@ -1,3 +1,0 @@
-## release-runbook-fetch-state
-
-At `docs/internal/release-runbook.md:125`, the flow now says that local refs and `FETCH_HEAD` may be updated, matching `git fetch origin main --tags` at line 133. The concrete replacement is the revised paragraph beginning “For a checkout where local refs and `FETCH_HEAD` may be updated,” so the runbook accurately describes the fetch-based sync and does not claim that the checkout remains read-only.

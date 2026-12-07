@@ -1975,14 +1975,13 @@ def nested_command_targets_root(text, base, unknown_variables):
 class RemoteShellMismatch(Exception):
     pass
 REMOTE_SHELL_PLAIN_WORD_RE=re.compile(r"(?:~/)?[A-Za-z0-9_.@:=/-]+\Z")
-SSH_JUMP_SPEC_RE=re.compile(r"(?:ssh://)?(?:[A-Za-z0-9_.-]+@)?(?:[A-Za-z0-9_.][A-Za-z0-9_.-]*|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?\Z")
 REMOTE_SHELL_PATTERN_VALUE_RE=re.compile(r"\S*\Z")
 REMOTE_SHELL_EXPANSION_RE=re.compile(r"[$`]|" + SUBSTITUTION_MARKER)
 REMOTE_SHELL_UNQUOTED_RE=re.compile(r"[A-Za-z0-9_.@:/,+%~=-]*\Z")
 REMOTE_SHELL_ENTRY_NAME_RE=re.compile(r"(?!\.\.?\Z)[A-Za-z0-9_.@:=,+%-]+\Z")
 QUOTED_CHAR="_"
 REMOTE_SHELL_BOOLEAN_FLAGS={"ssh": "46aCfKkNnqsTtvxy", "scp": "346BCOpqRrv", "rsync": "0468aAbcCdDEgHhIiklLmnoOpPqrStuvWxXyz"}
-REMOTE_SHELL_VALUE_FLAGS={"ssh": "iFplJo", "scp": "iFPlJo", "rsync": "e"}
+REMOTE_SHELL_VALUE_FLAGS={"ssh": "iFplo", "scp": "iFPlo", "rsync": "e"}
 SSH_PLAIN_OPTION_KEYS={"batchmode", "compression", "connecttimeout", "connectionattempts", "identitiesonly", "loglevel", "port", "requesttty", "serveralivecountmax", "serveraliveinterval", "stricthostkeychecking", "tcpkeepalive", "user"}
 SSH_CONFIG_DIR="/.ssh/"
 SSH_COMMAND_SETTINGS={"proxycommand", "localcommand", "knownhostscommand"}
@@ -2169,31 +2168,9 @@ def ssh_settings(host, ssh_args):
         return None
     settings=dict(line.partition(" ")[::2] for line in completed.stdout.decode("utf-8", "replace").splitlines())
     return settings if completed.returncode == 0 and "hostname" in settings else None
-def jump_command(jump, earlier_jumps, config_args, settings):
-    user, _, authority=jump.removeprefix("ssh://").rpartition("@")
-    if authority.startswith("["):
-        host, _, port=authority[1:].partition("]")
-        port=port.removeprefix(":")
-    else:
-        host, _, port=authority.partition(":")
-    args=list(config_args)
-    args+=["-l", user] if user else []
-    args+=["-p", port] if port else []
-    args+=["-J", ",".join(earlier_jumps)] if earlier_jumps else []
-    args+=["-W", "[" + settings["hostname"] + "]:" + settings["port"]]
-    return host, tuple(args)
-def runs_local_command(host, ssh_args, depth=0):
+def runs_local_command(host, ssh_args):
     settings=ssh_settings(host, ssh_args)
-    if settings is None or depth > 3 or SSH_COMMAND_SETTINGS & set(settings):
-        return True
-    jumps=settings.get("proxyjump", "none")
-    if jumps == "none":
-        return False
-    *earlier_jumps, last_jump=jumps.split(",")
-    if not all(SSH_JUMP_SPEC_RE.match(jump) for jump in [*earlier_jumps, last_jump]) or any("[" in jump for jump in earlier_jumps):
-        return True
-    config_args=tuple(word for flag, value in zip(ssh_args[::2], ssh_args[1::2]) if flag == "-F" for word in (flag, value))
-    return runs_local_command(*jump_command(last_jump, earlier_jumps, config_args, settings), depth + 1)
+    return settings is None or bool(SSH_COMMAND_SETTINGS & set(settings)) or settings.get("proxyjump", "none") != "none"
 def reaches_this_machine(host, ssh_args):
     if is_this_machine(host) or runs_local_command(host, ssh_args):
         return True

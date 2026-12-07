@@ -252,9 +252,9 @@ The grammar:
   operand holds only letters, digits, and `_ . @ : = / -`, with an optional
   leading `~/`; quotes inside a word and spaces inside a word do not fit.
 - Options: `ssh` takes the flags `46aCfKkNnqsTtvxy` and the values `-i`,
-  `-F`, `-p`, `-l`, `-J`. `scp` takes `346BCOpqRrv` (not `-T`, which accepts any name the server
+  `-F`, `-p`, `-l`. `scp` takes `346BCOpqRrv` (not `-T`, which accepts any name the server
   sends) and `-i`, `-F`, `-P`,
-  `-l`, `-J`, and no option after its first operand. `-o` takes only
+  `-l`, and no option after its first operand. `-o` takes only
   `Key=Value` for `BatchMode`, `Compression`, `ConnectTimeout`,
   `ConnectionAttempts`, `IdentitiesOnly`, `LogLevel`, `Port`, `RequestTTY`,
   `ServerAliveCountMax`, `ServerAliveInterval`, `StrictHostKeyChecking`,
@@ -291,24 +291,18 @@ The grammar:
   `127.0.0.0/8` address, including short and numeric forms such as `127.1`
   or `2130706433`. IPv6 addresses such as `::1` hold a `:` and do not fit
   either. It then runs `ssh -G` with the segment's own `-F`, `-o`, `-p`
-  (`scp -P`), `-l`, `-J`, and `-i` values, which reads the ssh configuration
+  (`scp -P`), `-l`, and `-i` values, which reads the ssh configuration
   without connecting. A host does not fit when `ssh -G` fails or takes more
   than `SSH_LOOKUP_SECONDS`, when the configuration sets `ProxyCommand`,
   `LocalCommand`, or `KnownHostsCommand` (each runs a local command), when the
   resolved `HostName` is a name above, or when any address the resolver
   gives for it within `SSH_LOOKUP_SECONDS` is one this machine can bind, which
   covers its network addresses and a DNS name for one of them. A name that
-  does not resolve in time counts as another machine. Each `ProxyJump` host
-  that `ssh -G` reports, from `-J` or the configuration, is checked the same
-  way for a local command, with the arguments OpenSSH starts it with: the
-  jump's own user and port, `-F`, the earlier jumps as `-J`, and `-W` to the
-  next host. A `ProxyJump` entry that is not a plain `[ssh://][user@]host[:port]`
-  of letters, digits, `.`, `_`, and `-` (the host not starting with `-`), or
-  with the host a bracketed IPv6 address in the last entry only, does not
-  fit: ssh expands a `%` token
-  (`%r@jump`) that `ssh -G` prints unexpanded, and runs the jump through a
-  shell that splits a user with a space (`u x@jump`) and globs a bracketed
-  earlier entry (`[ab]:22,jump` reaches host `a` when a file `a:22` exists).
+  does not resolve in time counts as another machine. A host for which
+  `ssh -G` reports a `ProxyJump` other than `none` does not fit, and neither
+  do `-J` and `-o ProxyJump=...`: ssh runs each jump through a shell and
+  expands `%` tokens in it.
+  Behavior change: an earlier revision of this change admitted `-J` and checked each jump host; it no longer fits.
 - `ssh`: the destination holds no `/` or `:`. Options after it are still
   options, as OpenSSH parses them. The first word after them starts the
   remote command, whose words meet the character rule and are otherwise not

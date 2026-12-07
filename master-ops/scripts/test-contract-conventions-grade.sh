@@ -13,8 +13,8 @@ fi
 cd "$(dirname "$0")/.."
 
 CONVENTIONS_PATH="${CONVENTIONS_PATH:-docs/runbooks/contract-conventions.md}"
-TMP_DIR=$(mktemp -d)
-[ -n "${TMP_DIR:-}" ] && [ -d "$TMP_DIR" ] || exit 1
+TMP_DIR=$(mktemp -d) || { echo "FAIL - mktemp -d failed"; exit 1; }
+[ -n "${TMP_DIR:-}" ] && [ -d "$TMP_DIR" ] || { echo "FAIL - mktemp -d failed"; exit 1; }
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 check_distribution() {
@@ -30,24 +30,27 @@ check_distribution() {
   echo "ok   - grade distribution matches tagged clauses"
 }
 
+REQUIRED_LINES=(
+  'needed". A tooling constraint alone is a reason to ask the owner; defer or drop'
+  'requires an additional reason. When that constraint is a missing field in the'
+  'End every research or design deliverable with a short **Questions for the owner** list'
+  'Reviewer check for this clause:'
+  '- Every judgment row has all four required lines: what the item does, sources with retrieval dates, owner relation, and verdict reason.'
+  '- Every row marked "owner check needed" appears in the Questions for the owner list.'
+  '- No verdict is deferred or dropped when a tooling constraint is its only reason.'
+  '- Each tooling-only constraint names the missing field or capability.'
+  '## 25. Prior measurements clause: cite the baseline before measuring again [prose]'
+  'Before measuring, search the repository and tracker for earlier measurements of the same thing.'
+  'Cite each earlier measurement by path and date as the baseline, then re-measure only what is'
+  'missing, stale, or in doubt. When a new measurement disagrees with a recorded one, name both'
+)
+
 check_clauses() {
-  local path="$1" failed=0
-  if ! grep -Fq "Questions for the owner" "$path"; then
-    echo "FAIL: $path is missing 'Questions for the owner'"
-    failed=1
-  fi
-  if ! grep -Fq "Reviewer check for this clause:" "$path"; then
-    echo "FAIL: $path is missing 'Reviewer check for this clause:'"
-    failed=1
-  fi
-  if ! grep -Eq '^## 25\. Prior measurements clause:.*\[prose\]$' "$path"; then
-    echo "FAIL: $path is missing Clause 25 [prose] heading"
-    failed=1
-  fi
-  if [ "$failed" -ne 0 ]; then
-    return 1
-  fi
-  echo "ok   - clause 17 owner-questions/reviewer-check and clause 25 heading are present"
+  local path="$1" line failed=0
+  for line in "${REQUIRED_LINES[@]}"; do
+    grep -Fxq -- "$line" "$path" || { echo "FAIL: $path is missing: $line"; failed=1; }
+  done
+  [ "$failed" -eq 0 ] && echo "ok   - clause 17 and clause 25 required lines are present"
 }
 
 check_distribution "$CONVENTIONS_PATH" || exit 1
@@ -69,44 +72,14 @@ if check_distribution "$MUTANT_25_PATH" >/dev/null 2>&1; then
 fi
 echo "ok   - failability: removing clause 25 [prose] tag fails the count check"
 
-NO_QUESTIONS_PATH="$TMP_DIR/contract-conventions-no-questions.md"
-grep -Fv "Questions for the owner" "$CONVENTIONS_PATH" > "$NO_QUESTIONS_PATH"
-if check_clauses "$NO_QUESTIONS_PATH" >/dev/null 2>&1; then
-  echo "FAIL - failability: removing Questions for the owner still passed"
-  exit 1
-fi
-echo "ok   - failability: removing Questions for the owner fails the clause check"
-
-NO_CHECKLIST_PATH="$TMP_DIR/contract-conventions-no-checklist.md"
-grep -Fv "Reviewer check for this clause:" "$CONVENTIONS_PATH" > "$NO_CHECKLIST_PATH"
-if check_clauses "$NO_CHECKLIST_PATH" >/dev/null 2>&1; then
-  echo "FAIL - failability: removing Reviewer check for this clause: still passed"
-  exit 1
-fi
-echo "ok   - failability: removing Reviewer check for this clause: fails the clause check"
-
-NO_CLAUSE_25_PATH="$TMP_DIR/contract-conventions-no-clause-25.md"
-grep -Ev '^## 25\. Prior measurements clause:.*\[prose\]$' "$CONVENTIONS_PATH" > "$NO_CLAUSE_25_PATH"
-if check_clauses "$NO_CLAUSE_25_PATH" >/dev/null 2>&1; then
-  echo "FAIL - failability: removing clause 25 heading still passed"
-  exit 1
-fi
-echo "ok   - failability: removing clause 25 heading fails the clause check"
-
-GIT_PREFIX=$(git rev-parse --show-prefix 2>/dev/null || true)
-BASE_BLOB="367ab4c7:${GIT_PREFIX}${CONVENTIONS_PATH}"
-if [ -z "$CONVENTIONS_WAS_SET" ] && git cat-file -e "$BASE_BLOB" 2>/dev/null; then
-  BASE_PATH="$TMP_DIR/contract-conventions-367ab4c7.md"
-  if ! git show "$BASE_BLOB" > "$BASE_PATH"; then
-    echo "FAIL - could not extract $BASE_BLOB"
+i=0
+for line in "${REQUIRED_LINES[@]}"; do
+  i=$((i + 1))
+  mutant="$TMP_DIR/contract-conventions-no-line-$i.md"
+  grep -Fxv -- "$line" "$CONVENTIONS_PATH" > "$mutant"
+  if check_clauses "$mutant" >/dev/null 2>&1; then
+    echo "FAIL - failability: removing required line $i still passed"
     exit 1
   fi
-  if grep -Fq "Questions for the owner" "$BASE_PATH" \
-    || grep -Fq "Reviewer check for this clause:" "$BASE_PATH" \
-    || grep -Eq '^## 25\. Prior measurements clause:.*\[prose\]$' "$BASE_PATH" \
-    || check_clauses "$BASE_PATH" >/dev/null 2>&1; then
-    echo "FAIL - failability: base 367ab4c7 unexpectedly passed new clause checks"
-    exit 1
-  fi
-  echo "ok   - failability: base 367ab4c7 fails the new clause checks before the fix"
-fi
+done
+echo "ok   - failability: removing any of the ${#REQUIRED_LINES[@]} required lines fails the clause check"

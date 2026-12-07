@@ -1964,7 +1964,9 @@ RSYNC_PLAIN_LONG_OPTIONS={"--bwlimit", "--timeout"}
 REMOTE_SHELL_PRECEDING_COMMANDS={"cat", "cd", "echo", "ls", "mkdir", "pwd", "true"}
 RESOLVER_LOOPBACK_NAMES={"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"}
 HOME_TILDE="MOGUIHOMETILDE"
-RemoteShellWrites=collections.namedtuple("RemoteShellWrites", "paths destination entry_names recursive")
+RemoteShellWrites=collections.namedtuple("RemoteShellWrites", "paths destination entry_names recursive links_kept")
+def exports_function(name):
+    return bool({"BASH_FUNC_" + name + "%%", "BASH_FUNC_" + name + "()"} & set(os.environ))
 def is_loopback_address(address):
     try:
         packed=socket.inet_aton(address)
@@ -2089,9 +2091,10 @@ def remote_shell_segment_words(text, token_segments):
     admitted={}
     for segment in token_segments:
         words=words_by_start.get(segment[4])
-        if words and words[0] in REMOTE_SHELL_VALUE_FLAGS and remote_shell_writes(words, words[0]) is not None:
+        writes=words and words[0] in REMOTE_SHELL_VALUE_FLAGS and remote_shell_writes(words, words[0])
+        if writes and not (writes.links_kept and segment is not token_segments[-1]):
             admitted[segment[4]]=words
-        elif not words or words[0] not in REMOTE_SHELL_PRECEDING_COMMANDS or any(is_redirection_word(word) for word in words):
+        elif writes or not words or words[0] not in REMOTE_SHELL_PRECEDING_COMMANDS or exports_function(words[0]) or words == ["cd", "-"] or any(is_redirection_word(word) for word in words):
             break
     return admitted
 def is_this_machine(host):
@@ -2192,7 +2195,7 @@ def remote_path_of(word):
     if remote_path.startswith("//"):
         authority, _, remote_path=remote_path[2:].partition("/")
         authority=plain_word(authority).rpartition("@")[2]
-        if authority.startswith("[") or is_this_machine(authority.partition(":")[0]):
+        if authority.startswith("[") or is_this_machine(authority.partition(":")[0]) or "%" in remote_path or "+" in remote_path:
             raise RemoteShellMismatch
     if "/" in plain_word(host) or is_this_machine(host) or remote_path.startswith(":") or word.lower().startswith("rsync://") or not REMOTE_SHELL_PATTERN_VALUE_RE.match(remote_path):
         raise RemoteShellMismatch
@@ -2204,7 +2207,7 @@ def entry_name(source_path):
     return name
 def remote_shell_writes(words, name):
     try:
-        if words[0] != name or {"BASH_FUNC_" + name + "%%", "BASH_FUNC_" + name + "()"} & set(os.environ):
+        if words[0] != name or exports_function(name):
             raise RemoteShellMismatch
         local=[]
         remote_paths=[]
@@ -2214,6 +2217,7 @@ def remote_shell_writes(words, name):
         index=1
         options_done=False
         recursive=False
+        links_kept=False
         transport_given=False
         while index < len(words):
             word=words[index]
@@ -2234,6 +2238,7 @@ def remote_shell_writes(words, name):
                 options_done=True
             elif not options_done and name == "rsync" and word.startswith("--"):
                 transport_given |= word.partition("=")[0] == "--rsh"
+                links_kept |= word in ("--archive", "--links")
                 index=take_rsync_long_option(words, index)
                 continue
             elif not options_done and word.startswith("-"):
@@ -2241,6 +2246,7 @@ def remote_shell_writes(words, name):
                     raise RemoteShellMismatch
                 transport_given |= name == "rsync" and "e" in word[1:]
                 recursive |= "r" in boolean_flags(plain_word(word), name)
+                links_kept |= name == "rsync" and bool(set("al") & set(boolean_flags(plain_word(word), name)))
                 index=take_option(words, index, name)
                 continue
             elif name == "ssh":
@@ -2262,7 +2268,8 @@ def remote_shell_writes(words, name):
         entry_names=[]
         if name == "scp" and local and local[-1] == destination:
             entry_names=[entry_name(source_path) for source_path in source_paths[:-1]]
-        return RemoteShellWrites(local + redirections, destination, entry_names, recursive)
+        downloads=bool(remote_paths) and remote_path_of(destination) is None
+        return RemoteShellWrites(local + redirections, destination, entry_names, recursive, links_kept and downloads)
     except RemoteShellMismatch:
         return None
 heredoc_stripped_command, heredoc_forced_deny_name=strip_heredocs(command)

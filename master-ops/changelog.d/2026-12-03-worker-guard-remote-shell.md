@@ -8,12 +8,16 @@
   word, the `ssh` remote command's too, must be one the shell leaves unchanged
   outside quotes, so zsh `=cmd`, `=(...)`, and glob qualifiers do not fit. An
   `scp` copy into a directory also checks the name each source, remote or
-  local, gets there, `scp -r` into an existing directory is denied, and
-  `rsync -K`, `scp -T`, a quoted `>`, a spaced file descriptor number, and a
-  carriage return do not fit.
+  local, gets there, `scp -r` is denied when that name is already a directory
+  there, and `rsync -K`, `scp -T`, a quoted `>`, a spaced file descriptor
+  number, a carriage return, and an `scp://` path with `%` or `+` do not fit.
+  An `rsync` download that keeps links fits only as the last segment, and the
+  grammar does not apply after `cd -` or after a command an exported bash
+  function takes.
   Commands outside the grammar get the earlier check unchanged.
   Known limits: an `~/.ssh` config can set `ProxyCommand` or `LocalCommand`, and a
   host name that resolves to this machine only through DNS, a name the system
   resolver makes itself, `~/.ssh/config`, or
   one of this machine's network addresses runs its remote command here. OpenSSH also records new host keys
-  in `~/.ssh/known_hosts`, outside the root.
+  in `~/.ssh/known_hosts`, outside the root. The guard reads `cd -` as a
+  directory named `-` and does not follow `CDPATH`, for every command.

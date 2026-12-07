@@ -2836,12 +2836,24 @@ expect_blocked "worker mode: scp -T accepts any name the server sends" run_worke
 expect_blocked "worker mode: scp with a quoted word spelling the fd marker" run_worker bash "scp $ssh_host:/srv/a MOGUICDFD\"SENTINEL\"2ENDSENTINEL >/dev/null"
 expect_blocked "worker mode: scp with a two-digit number zsh passes as an operand" run_worker bash "scp $ssh_host:/srv/a 10>/dev/null"
 expect_allowed "worker mode: scp with stderr sent to /dev/null" run_worker bash "scp $ssh_host:$remote_dump ./dump.sql 2>/dev/null"
+run_worker_with_exported_pwd() {
+  (pwd() { ssh() { "${@:2}"; }; }; export -f pwd; run_worker "$@")
+}
+expect_blocked "worker mode: ssh after a command an exported shell function takes" run_worker_with_exported_pwd bash "pwd; ssh $ssh_host cp ./a $ops/x"
+expect_blocked "worker mode: a later segment after rsync keeps links in a download" run_worker bash "rsync -a -e ssh $ssh_host:/srv/ ./; ssh $ssh_host true > victim"
+expect_allowed "worker mode: rsync upload keeping links before a remote command" run_worker bash "rsync -a -e ssh ./ $ssh_host:/srv/; ssh $ssh_host true"
+expect_blocked "worker mode: scp URI with a percent escape" run_worker bash "scp scp://$ssh_host/srv/%61 ./"
+expect_blocked "worker mode: scp after cd -" run_worker bash "cd into && cd - && scp $ssh_host:$remote_dump ./dump.sql"
+expect_allowed "worker mode: scp after a cd that fails" run_worker bash "cd missing-dir; scp $ssh_host:$remote_dump ./dump.sql"
 for loopback_name in localhost.localdomain ip6-localhost ip6-loopback; do
   expect_blocked "worker mode: ssh to the resolver loopback name $loopback_name" run_worker bash "ssh $loopback_name cp ./a $ops/x"
 done
 printf '127.0.0.1 guard-hosts-alias\n' >"$TMP/hosts"
 MOGUI_PRODUCT_GUARD_HOSTS_FILE="$TMP/hosts" expect_blocked "worker mode: ssh to a name the hosts file maps to loopback" run_worker bash "ssh guard-hosts-alias cp ./a $ops/x"
-expect_allowed "worker mode: ssh to the same name with the default hosts file" run_worker bash "ssh guard-hosts-alias cp ./a $ops/x"
+run_worker_with_default_hosts_file() {
+  (unset MOGUI_PRODUCT_GUARD_HOSTS_FILE; run_worker "$@")
+}
+expect_allowed "worker mode: ssh to the same name with the default hosts file" run_worker_with_default_hosts_file bash "ssh guard-hosts-alias cp ./a $ops/x"
 ln -s /dev/null "$worker_root/sink"
 run_worker_from_root() {
   (cd "$worker_root" && run_worker "$@")

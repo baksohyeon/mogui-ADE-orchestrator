@@ -303,7 +303,7 @@ check_extra_verdict() {
 
 run_extra_pass() {
   local skip_cd="$1" extra_result extra_status
-  extra_result=$(PRODUCT_ROOTS="$repos" WORKER_MODE="${WORKER_ROOT:+1}" MOGUI_EXTRA_SKIP_CD="$skip_cd" ALLOWLIST="$ALLOWLIST" FAIL_CLOSED="$FAIL_CLOSED" DISPATCH_WRAPPER="$DISPATCH_WRAPPER" run_parser_with_timeout "$PY_EXTRA" <<<"$input")
+  extra_result=$(PRODUCT_ROOTS="$repos" WORKER_MODE="${WORKER_ROOT:+1}" MOGUI_EXTRA_SKIP_CD="$skip_cd" ALLOWLIST="$ALLOWLIST" HOSTS_FILE="$HOSTS_FILE" FAIL_CLOSED="$FAIL_CLOSED" DISPATCH_WRAPPER="$DISPATCH_WRAPPER" run_parser_with_timeout "$PY_EXTRA" <<<"$input")
   extra_status=$?
   check_extra_verdict "$extra_result" "$extra_status"
 }

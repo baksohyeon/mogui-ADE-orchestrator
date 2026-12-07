@@ -1975,7 +1975,7 @@ def nested_command_targets_root(text, base, unknown_variables):
 class RemoteShellMismatch(Exception):
     pass
 REMOTE_SHELL_PLAIN_WORD_RE=re.compile(r"(?:~/)?[A-Za-z0-9_.@:=/-]+\Z")
-SSH_JUMP_SPEC_RE=re.compile(r"(?:ssh://)?(?:[A-Za-z0-9_.-]+@)?(?:[A-Za-z0-9_.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?\Z")
+SSH_JUMP_SPEC_RE=re.compile(r"(?:ssh://)?(?:[A-Za-z0-9_.-]+@)?(?:[A-Za-z0-9_.][A-Za-z0-9_.-]*|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?\Z")
 REMOTE_SHELL_PATTERN_VALUE_RE=re.compile(r"\S*\Z")
 REMOTE_SHELL_EXPANSION_RE=re.compile(r"[$`]|" + SUBSTITUTION_MARKER)
 REMOTE_SHELL_UNQUOTED_RE=re.compile(r"[A-Za-z0-9_.@:/,+%~=-]*\Z")
@@ -2412,7 +2412,7 @@ if has_ansi_c_quote_opener(heredoc_stripped_command):
     print("DENY\tunparseable\tansi-c quote")
     raise SystemExit
 if unquoted_mask(heredoc_stripped_command)[2]:
-    print("DENY\tunparseable\ta # right after ; & | ( or ) is a comment in some positions and shells and a word in others")
+    print("DENY\tunparseable\ta # right after ; & | ( ) or a backslash-newline is a comment in some positions and shells and a word in others")
     raise SystemExit
 try:
     # A newline ends a segment the same way ; does, but only an unquoted,

@@ -2754,12 +2754,14 @@ expect_blocked "worker mode: scp to a config alias whose HostName is this machin
 expect_blocked "worker mode: ssh to a config alias with a ProxyCommand" run_worker bash "ssh -F ~/.ssh/config $proxied_alias true"
 expect_blocked "worker mode: ssh through a jump host with a ProxyCommand" run_worker bash "ssh -F ~/.ssh/config -J $proxied_alias $ssh_host true"
 expect_blocked "worker mode: ssh through a jump whose user matches a ProxyCommand" run_worker bash "ssh -F ~/.ssh/config -J guard-jump-user@${ssh_host#*@} $ssh_host true"
+! grep -q "config is outside" "$TMP/stderr" \
+  || { echo "FAIL: a grammar denial must not name the -F file it only reads" >&2; cat "$TMP/stderr" >&2; exit 1; }
 printf 'Host guard-token-jump\n  ProxyJump %%r@guard-jump-target\n' >>"$ssh_config"
 expect_blocked "worker mode: ssh to a host whose ProxyJump holds a % token" run_worker bash "ssh -F ~/.ssh/config guard-token-jump true"
 printf 'Host guard-space-jump\n  ProxyJump u %s@guard-jump-target\n' "$proxied_alias" >>"$ssh_config"
 expect_blocked "worker mode: ssh to a host whose ProxyJump user holds a space" run_worker bash "ssh -F ~/.ssh/config guard-space-jump true"
-! grep -q "config is outside" "$TMP/stderr" \
-  || { echo "FAIL: a grammar denial must not name the -F file it only reads" >&2; cat "$TMP/stderr" >&2; exit 1; }
+printf 'Host guard-dash-jump\n  ProxyJump -Fguard-jump-target\n' >>"$ssh_config"
+expect_blocked "worker mode: ssh to a host whose ProxyJump host starts with -" run_worker bash "ssh -F ~/.ssh/config guard-dash-jump true"
 this_machine_address=$(python3 -c 'import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(("192.0.2.1", 9)); print(s.getsockname()[0])' 2>/dev/null || true)
 if [ -n "$this_machine_address" ]; then
   expect_blocked "worker mode: ssh to one of this machine's network addresses" run_worker bash "ssh $this_machine_address cp ./a $ops/x"

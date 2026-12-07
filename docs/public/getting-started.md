@@ -63,6 +63,10 @@ Repository policies do not override organization policies that block
 `pull_request_target`; inspect applicable organization policies and coordinate
 any required change with the organization owner.
 
+Enterprise-level Actions policies can apply the same restriction; inspect
+enterprise policy settings and coordinate any required change with the
+enterprise owner.
+
 ```console
 $ gh api -X POST "repos/OWNER/REPO/actions/policies" \
     -H "X-GitHub-Api-Version: 2026-03-10" \

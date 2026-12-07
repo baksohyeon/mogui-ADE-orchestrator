@@ -4,11 +4,17 @@ import re
 import shlex
 import subprocess
 import tempfile
+import textwrap
 from pathlib import Path
+
+import pytest
+
+from windows_exec_surface import skip_windows_exec_surface
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RUNBOOK = REPO_ROOT / "docs" / "internal" / "release-runbook.md"
+pytestmark = skip_windows_exec_surface
 
 
 def _template_extraction_awk() -> str:
@@ -47,6 +53,17 @@ git show "${{commit}}:${{template_changelog}}" | awk -v ver="${{version}}" {awk_
         return result, notes
 
 
+def _metadata_verification_awk() -> str:
+    runbook = RUNBOOK.read_text(encoding="utf-8")
+    match = re.search(
+        r'''awk -v ver="\$\{version\}" '\n(?P<program>.*?)\n\s*'(?=; then)''',
+        runbook,
+        re.DOTALL,
+    )
+    assert match is not None, "the metadata verification awk is missing from the runbook"
+    return textwrap.dedent(match.group("program")).strip()
+
+
 def test_runbook_extraction_reads_large_section_to_eof_under_pipefail() -> None:
     section = "## v9.9.9\nVerified with Orca 9.9.9.\n# Notes\n"
     section += "".join(f"- item {index:05d}: {'x' * 80}\n" for index in range(900))
@@ -74,7 +91,10 @@ def test_runbook_extraction_preserves_nested_headings_and_fenced_headings() -> N
         "after the fence\n"
     )
 
-    result, notes = _run_template_extraction(section + "## v9.9.10\nnext release\n", "9.9.9")
+    fenced_before_section = "```markdown\n## v9.9.9\n```\n"
+    result, notes = _run_template_extraction(
+        fenced_before_section + section + "## v9.9.10\nnext release\n", "9.9.9"
+    )
 
     assert result.returncode == 0, result.stderr
     assert notes == section
@@ -85,3 +105,31 @@ def test_runbook_extraction_missing_version_fails() -> None:
 
     assert result.returncode != 0
     assert notes == ""
+
+
+def test_metadata_guard_preserves_nested_heading_before_verification() -> None:
+    changelog = (
+        "```markdown\n"
+        "## v9.9.9\n"
+        "```\n"
+        "## v9.9.9\n"
+        "## Summary\n"
+        "nested content\n"
+        "Verified with Orca 9.9.9.\n"
+        "## v9.9.10\n"
+    )
+
+    result = subprocess.run(
+        ["awk", "-v", "ver=9.9.9", _metadata_verification_awk()],
+        input=changelog,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
+def test_tag_push_uses_pinned_commit() -> None:
+    runbook = RUNBOOK.read_text(encoding="utf-8")
+
+    assert 'git push origin "${commit}:refs/tags/v${version}"' in runbook

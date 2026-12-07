@@ -113,15 +113,16 @@ if ! git show "${commit}:${template_changelog}" |
      grep -F "## [${version}] - " >/dev/null ||
    ! git show "${commit}:${template_changelog}" |
      awk -v ver="${version}" '
-       $0 == "## v" ver { in_release=1; next }
-       in_release && /^## / { past_release=1 }
+       /^[[:space:]]*```/ { fenced=!fenced; next }
+       !fenced && $0 == "## v" ver { in_release=1; next }
+       in_release && !fenced && /^## v[0-9]/ { past_release=1 }
        in_release && !past_release && /^Verified with Orca [0-9]+\.[0-9]+\.[0-9]+\.?$/ { verified=1 }
        END { exit !(in_release && verified) }
      '; then
   printf '%s\n' 'release metadata does not match derived version; stop for review' >&2
   exit 1
 fi
-git push origin "origin/main:refs/tags/v${version}"
+git push origin "${commit}:refs/tags/v${version}"
 git fetch origin "refs/tags/v${version}:refs/tags/v${version}"
 ```
 
@@ -149,8 +150,9 @@ if ! git show "${commit}:${template_changelog}" |
      grep -F "## [${version}] - " >/dev/null ||
    ! git show "${commit}:${template_changelog}" |
      awk -v ver="${version}" '
-       $0 == "## v" ver { in_release=1; found=1; next }
-       in_release && /^## / { in_release=0 }
+       /^[[:space:]]*```/ { fenced=!fenced; next }
+       !fenced && $0 == "## v" ver { in_release=1; found=1; next }
+       in_release && !fenced && /^## v[0-9]/ { in_release=0 }
        in_release && /^Verified with Orca [0-9]+\.[0-9]+\.[0-9]+\.?$/ { verified=1 }
        END { exit !(found && verified) }
      '; then
@@ -165,11 +167,11 @@ case "${status}" in
   *) printf '%s\n' "release commit ${commit} is not an ancestor of main; stop for review" >&2; exit 1 ;;
 esac
 notes_path="$(mktemp)"
-if ! git show "${commit}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0; fenced=0} $0=="## v"ver{p=1; found=1; fenced=0; print; next} p && /^[[:space:]]*```/{fenced=!fenced; print; next} p && !fenced && ($0 ~ /^## v[0-9]/ || $0 ~ /^## \[/){p=0} p; END{exit !found}' > "${notes_path}"; then
+if ! git show "${commit}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0; fenced=0} /^[[:space:]]*```/{fenced=!fenced; if (p) print; next} !fenced && $0=="## v"ver{p=1; found=1; print; next} p && !fenced && ($0 ~ /^## v[0-9]/ || $0 ~ /^## \[/){p=0} p; END{exit !found}' > "${notes_path}"; then
   printf '%s\n' "could not extract release notes for ${tag}; stop for review" >&2
   exit 1
 fi
-if ! git show "${commit}:${root_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0; fenced=0} $0 ~ "^## \\[" ver "\\] - "{p=1; found=1; fenced=0; print; next} p && /^[[:space:]]*```/{fenced=!fenced; print; next} p && !fenced && ($0 ~ /^## v[0-9]/ || $0 ~ /^## \[/){p=0} p; END{exit !found}' >> "${notes_path}"; then
+if ! git show "${commit}:${root_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0; fenced=0} /^[[:space:]]*```/{fenced=!fenced; if (p) print; next} !fenced && $0 ~ "^## \\[" ver "\\] - "{p=1; found=1; print; next} p && !fenced && ($0 ~ /^## v[0-9]/ || $0 ~ /^## \[/){p=0} p; END{exit !found}' >> "${notes_path}"; then
   printf '%s\n' "could not extract public release notes for ${tag}; stop for review" >&2
   exit 1
 fi
@@ -221,8 +223,8 @@ set -e
 template_changelog="master-ops/CHANGELOG.md"
 root_changelog="CHANGELOG.md"
 notes_path="$(mktemp)"
-git show "v${version}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0; fenced=0} $0=="## v"ver{p=1; found=1; fenced=0; print; next} p && /^[[:space:]]*```/{fenced=!fenced; print; next} p && !fenced && ($0 ~ /^## v[0-9]/ || $0 ~ /^## \[/){p=0} p; END{exit !found}' > "${notes_path}" && \
-git show "v${version}:${root_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0; fenced=0} $0 ~ "^## \\[" ver "\\] - "{p=1; found=1; fenced=0; print; next} p && /^[[:space:]]*```/{fenced=!fenced; print; next} p && !fenced && ($0 ~ /^## v[0-9]/ || $0 ~ /^## \[/){p=0} p; END{exit !found}' >> "${notes_path}" && \
+git show "v${version}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0; fenced=0} /^[[:space:]]*```/{fenced=!fenced; if (p) print; next} !fenced && $0=="## v"ver{p=1; found=1; print; next} p && !fenced && ($0 ~ /^## v[0-9]/ || $0 ~ /^## \[/){p=0} p; END{exit !found}' > "${notes_path}" && \
+git show "v${version}:${root_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0; fenced=0} /^[[:space:]]*```/{fenced=!fenced; if (p) print; next} !fenced && $0 ~ "^## \\[" ver "\\] - "{p=1; found=1; print; next} p && !fenced && ($0 ~ /^## v[0-9]/ || $0 ~ /^## \[/){p=0} p; END{exit !found}' >> "${notes_path}" && \
 gh release create "v${version}" --title "v${version}" --notes-file "${notes_path}" --verify-tag --generate-notes
 ```
 
@@ -249,7 +251,7 @@ template_changelog="master-ops/CHANGELOG.md"
 version="0.5.249"
 previous_version="0.5.239"
 notes_path="$(mktemp)"
-if ! git show "v${version}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0; fenced=0} $0=="## v"ver{p=1; found=1; fenced=0; print; next} p && /^[[:space:]]*```/{fenced=!fenced; print; next} p && !fenced && ($0 ~ /^## v[0-9]/ || $0 ~ /^## \[/){p=0} p; END{exit !found}' > "${notes_path}"; then
+if ! git show "v${version}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0; fenced=0} /^[[:space:]]*```/{fenced=!fenced; if (p) print; next} !fenced && $0=="## v"ver{p=1; found=1; print; next} p && !fenced && ($0 ~ /^## v[0-9]/ || $0 ~ /^## \[/){p=0} p; END{exit !found}' > "${notes_path}"; then
   printf '%s\n' "could not extract release notes for v${version}; stop for review" >&2
   exit 1
 fi
@@ -257,7 +259,7 @@ gh release create "v${version}" --title "v${version}" --notes-file "${notes_path
 version="0.5.254"
 previous_version="0.5.249"
 notes_path="$(mktemp)"
-if ! git show "v${version}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0; fenced=0} $0=="## v"ver{p=1; found=1; fenced=0; print; next} p && /^[[:space:]]*```/{fenced=!fenced; print; next} p && !fenced && ($0 ~ /^## v[0-9]/ || $0 ~ /^## \[/){p=0} p; END{exit !found}' > "${notes_path}"; then
+if ! git show "v${version}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0; fenced=0} /^[[:space:]]*```/{fenced=!fenced; if (p) print; next} !fenced && $0=="## v"ver{p=1; found=1; print; next} p && !fenced && ($0 ~ /^## v[0-9]/ || $0 ~ /^## \[/){p=0} p; END{exit !found}' > "${notes_path}"; then
   printf '%s\n' "could not extract release notes for v${version}; stop for review" >&2
   exit 1
 fi
@@ -265,7 +267,7 @@ gh release create "v${version}" --title "v${version}" --notes-file "${notes_path
 version="0.5.258"
 previous_version="0.5.254"
 notes_path="$(mktemp)"
-if ! git show "v${version}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0; fenced=0} $0=="## v"ver{p=1; found=1; fenced=0; print; next} p && /^[[:space:]]*```/{fenced=!fenced; print; next} p && !fenced && ($0 ~ /^## v[0-9]/ || $0 ~ /^## \[/){p=0} p; END{exit !found}' > "${notes_path}"; then
+if ! git show "v${version}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0; fenced=0} /^[[:space:]]*```/{fenced=!fenced; if (p) print; next} !fenced && $0=="## v"ver{p=1; found=1; print; next} p && !fenced && ($0 ~ /^## v[0-9]/ || $0 ~ /^## \[/){p=0} p; END{exit !found}' > "${notes_path}"; then
   printf '%s\n' "could not extract release notes for v${version}; stop for review" >&2
   exit 1
 fi
@@ -273,7 +275,7 @@ gh release create "v${version}" --title "v${version}" --notes-file "${notes_path
 version="0.5.265"
 previous_version="0.5.258"
 notes_path="$(mktemp)"
-if ! git show "v${version}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0; fenced=0} $0=="## v"ver{p=1; found=1; fenced=0; print; next} p && /^[[:space:]]*```/{fenced=!fenced; print; next} p && !fenced && ($0 ~ /^## v[0-9]/ || $0 ~ /^## \[/){p=0} p; END{exit !found}' > "${notes_path}"; then
+if ! git show "v${version}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0; fenced=0} /^[[:space:]]*```/{fenced=!fenced; if (p) print; next} !fenced && $0=="## v"ver{p=1; found=1; print; next} p && !fenced && ($0 ~ /^## v[0-9]/ || $0 ~ /^## \[/){p=0} p; END{exit !found}' > "${notes_path}"; then
   printf '%s\n' "could not extract release notes for v${version}; stop for review" >&2
   exit 1
 fi

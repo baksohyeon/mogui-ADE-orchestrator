@@ -2,61 +2,152 @@
 # Focused regression rows for the uncapped SessionStart bd prime measurement.
 set -u
 
+PY="${MOGUI_PYTHON:-python3}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 MODULE_PATH="$SCRIPT_DIR/memory-curate"
-export MODULE_PATH
+WORK="$(mktemp -d)"
+trap 'rm -rf "${WORK:?}"' EXIT
+MEMORY_DIR="$WORK/memory"
+STATE="$WORK/bd-state.json"
+CONFIG="$WORK/instance-runtime.json"
+FAKE_BD="$WORK/fake-bd.py"
+mkdir -p "$MEMORY_DIR"
+printf '{}\n' >"$CONFIG"
 
-python3 - <<'PY'
+"$PY" - "$MODULE_PATH" "$MEMORY_DIR" "$STATE" "$FAKE_BD" <<'PY'
 import importlib.util
-import os
+import json
 import sys
 from importlib.machinery import SourceFileLoader
+from pathlib import Path
 
-loader = SourceFileLoader("memory_curate_i4", os.environ["MODULE_PATH"])
+module_path, memory_dir, state_path, fake_bd_path = map(Path, sys.argv[1:])
+loader = SourceFileLoader("memory_curate_i4_setup", str(module_path))
 spec = importlib.util.spec_from_loader(loader.name, loader)
 assert spec and spec.loader
 module = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = module
 spec.loader.exec_module(module)
 
-budget = module.HOST_INLINE_BUDGET_CHARS
+memory_dir.mkdir(parents=True, exist_ok=True)
 names = [f"item-{i:02d}" for i in range(25)]
+for name in names:
+    (memory_dir / f"{name}.md").write_text(
+        "---\n"
+        f"name: {name}\n"
+        f"description: {name} description\n"
+        "type: reference\n"
+        "tier: L0\n"
+        "status: active\n"
+        "superseded_by: \n"
+        "superseded_on: \n"
+        "updated: 2026-12-07\n"
+        "source: I4 shell fixture\n"
+        "---\n"
+        "x\n",
+        encoding="utf-8",
+    )
+bodies = module.load_bodies(memory_dir)
+(memory_dir / "MEMORY.md").write_text(module.render_index(bodies), encoding="utf-8")
+state_path.write_text(
+    json.dumps(
+        {
+            "memories": {name: "[L0] x" for name in names},
+            "kv": {"memory-curator.keys": json.dumps(names)},
+            "audit": {},
+        }
+    ),
+    encoding="utf-8",
+)
+fake_bd_path.write_text(
+    '''#!/usr/bin/env python3
+import importlib.util
+import json
+import os
+import sys
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
 
+state = json.loads(Path(os.environ["FAKE_BD_STATE"]).read_text(encoding="utf-8"))
+loader = SourceFileLoader("memory_curate_i4_fake", os.environ["I4_MODULE"])
+spec = importlib.util.spec_from_loader(loader.name, loader)
+assert spec and spec.loader
+module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = module
+spec.loader.exec_module(module)
+names = sorted(state["memories"])
+budget = module.HOST_INLINE_BUDGET_CHARS
+row = os.environ.get("I4_ROW", "complete")
 
-class HookBd:
-    def __init__(self, output: str):
-        self.output = output
-
-    def hook_prime(self) -> str:
-        return self.output
-
-
-def render(selected: list[str], payload: str = "x") -> str:
-    return "\n".join(f"### {name}\n{payload}" for name in selected) + "\n"
-
-
-rows = 0
-output = render(names, "x")
-assert module._budget_violations(dict.fromkeys(names, "x"), HookBd(output)) == []
-rows += 1
-
-output = render(names[:-1], "x")
-violations = module._budget_violations(dict.fromkeys(names, "x"), HookBd(output))
-assert any("item-24" in violation.message for violation in violations)
-rows += 1
-
-output = render(names, "x" * budget)
-violations = module._budget_violations(dict.fromkeys(names, "x"), HookBd(output))
-assert any("measured host inline size" in violation.message for violation in violations)
-rows += 1
-
-output = render(names, "x")
-extra = budget - len(output.strip())
-assert extra >= 0
-output = output.replace("x\n", ("x" * (extra + 1)) + "\n", 1)
-assert len(output.strip()) == budget
-assert module._budget_violations(dict.fromkeys(names, "x"), HookBd(output)) == []
-rows += 1
-
-print(f"test-memory-curate-i4-hook: OK ({rows} rows)")
+if not sys.argv:
+    raise SystemExit(2)
+command = sys.argv[1]
+if command == "memories" and "--json" in sys.argv:
+    print(json.dumps({"memories": state["memories"]}))
+elif command == "kv" and len(sys.argv) >= 3 and sys.argv[2] == "get":
+    value = state.get("kv", {}).get(sys.argv[3])
+    if value is None:
+        print(f"{sys.argv[3]} (not set)", file=sys.stderr)
+        raise SystemExit(1)
+    print(value, end="")
+elif command == "config" and len(sys.argv) >= 3 and sys.argv[2] == "get":
+    print(f"{sys.argv[3]} (not set in config.yaml)")
+elif command == "rules" and len(sys.argv) >= 2 and sys.argv[1] == "audit":
+    print("{}")
+elif command == "prime":
+    selected = names[:15] if "--memories-only" in sys.argv else names
+    if row == "missing":
+        selected = selected[:-1]
+    payload = "x" * budget if row == "over" else "x"
+    output = "".join(f"### {name}\\n{payload}\\n" for name in selected)
+    if row == "exact":
+        extra = budget - len(output.strip())
+        output = output.replace("x\\n", ("x" * (extra + 1)) + "\\n", 1)
+        assert len(output.strip()) == budget
+    print(output, end="")
+else:
+    raise SystemExit(2)
+''',
+    encoding="utf-8",
+)
 PY
+
+export I4_MODULE="$MODULE_PATH"
+FAILED=0
+
+run_row() {
+  local row="$1" expected_rc="$2" needle="$3" output rc
+  rc=0
+  output="$(I4_ROW="$row" FAKE_BD_STATE="$STATE" "$PY" "$MODULE_PATH" \
+    --check --memory-dir "$MEMORY_DIR" --config "$CONFIG" --bd-bin "$FAKE_BD" 2>&1)" || rc=$?
+  if [ "$rc" -eq "$expected_rc" ]; then
+    echo "  ok:   $row row exits $rc"
+  else
+    echo "  FAIL: $row row exits $rc, expected $expected_rc"
+    printf '%s\n' "$output"
+    FAILED=1
+  fi
+  if [ -n "$needle" ]; then
+    if printf '%s\n' "$output" | grep -F -- "$needle" >/dev/null 2>&1; then
+      echo "  ok:   $row row reports $needle"
+    else
+      echo "  FAIL: $row row does not report $needle"
+      printf '%s\n' "$output"
+      FAILED=1
+    fi
+  elif printf '%s\n' "$output" | grep -E '^WARN I4 ' >/dev/null 2>&1; then
+    echo "  FAIL: $row row reports an unexpected I4 violation"
+    printf '%s\n' "$output"
+    FAILED=1
+  fi
+}
+
+run_row complete 0 ""
+run_row missing 1 "item-24"
+run_row over 1 "measured host inline size"
+run_row exact 0 ""
+
+if [ "$FAILED" -eq 0 ]; then
+  echo 'test-memory-curate-i4-hook: OK (4 rows through --check)'
+fi
+exit "$FAILED"

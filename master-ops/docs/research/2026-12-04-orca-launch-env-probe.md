@@ -1,19 +1,23 @@
-Record kind: standalone execution record. It sits beside, not inside, `docs/research/investigations/<chain>/`: it records a measured plugin run and its evidence.
-
 # Orca launch environment hook probe
+
+Record kind: standalone execution record. It sits beside, not inside, `docs/research/investigations/<chain>/`: it has no plans, coverage or conclusions stages, and the question it leaves open (moving `scripts/dispatch` to `orca agent launch`) is an owner decision, not a research conclusion.
 
 Measured 2026-12-04 (KST) with Orca 1.4.288. The probe used the local development plugin
 `local.launch-env`, loaded with `orca plugin dev load`; it was not published or enabled as an
 installed plugin.
 
-## Result
+## Round 1 result (historical; round 2 below changes the plugin)
+
+This section and the next record the live round 1 probe, run with the round 1 plugin. Where they
+describe plugin behavior, the round 2 section below supersedes them; the measured hook paths
+and the table stay valid.
 
 The `agent.launch.before` hook reached both measured `orca agent launch` paths and the
 `orca worktree create --agent codex` launch. It did not reach `orca terminal create`.
 
-The `terminal create` command printed `true`, but the worker host already had
-`XERJ_DISABLE_FEEDBACK=true` before that command. Therefore that printed value is not evidence
-that the plugin changed the terminal environment.
+The `terminal create` command printed a value (redacted here: it equals what the plugin sets),
+but the worker host already exported `XERJ_DISABLE_FEEDBACK` before that command. Therefore that
+printed value is not evidence that the plugin changed the terminal environment.
 
 | Path | Command | Hook fired | Variable seen | Evidence |
 | --- | --- | --- | --- | --- |
@@ -25,18 +29,13 @@ that the plugin changed the terminal environment.
 For the terminal path, the host baseline was also measured: the variable was already set before any plugin ran (value redacted).
 The table consequently records the measured value and separates it from the hook result.
 
-## Round 1 result (historical; round 2 below changes the plugin)
+## Round 1 plugin behavior (historical; superseded by round 2 below)
 
 The plugin is a `trusted-worker` hook with the `workspace:read` capability. On each
 `agent.launch.before` call it logs the agent, the resolved workspace identity, and whether the
 environment was added. It adds `XERJ_DISABLE_FEEDBACK=true` only when the workspace resolves to
 the local host and is not a WSL path. SSH, WSL, runtime, and unknown workspaces pass through
 unchanged. The test also verifies that an existing environment entry is preserved.
-
-The hook returns `next(...)` without waiting for that lookup: the lookup runs in the background
-with an abort at 500 ms, overlapping launches share one call, and the log line is written when it
-settles. Unit tests cover the non-blocking return, the shared lookup with its abort, and the timer
-being cleared.
 
 The workspace identity in launch events can be a repository-and-path composite rather than the
 identity returned by `workspace.list`. The plugin resolves that composite by normalized path
@@ -78,6 +77,11 @@ workspace lookup is retained only for the log's `workspace_found` field, so loca
 does not prevent injection. Unit tests cover local, WSL, SSH, runtime, unknown and null workspace
 IDs while preserving an existing environment entry.
 
+The hook returns `next(...)` without waiting for that lookup: the lookup runs in the background
+with an abort at 500 ms, overlapping launches share one call, and the log line is written when it
+settles. Unit tests cover the non-blocking return, the shared lookup with its abort, and the timer
+being cleared.
+
 The `orca terminal create --command` path remains outside `agent.launch.before`. `scripts/dispatch`
 therefore keeps its launch-command prefix until the harness moves that path to `orca agent launch`.
 No live plugin load was performed for this round; the table above records the round 1 live probe,
@@ -91,5 +95,4 @@ was unloaded, and all probe terminals and throwaway worktrees were removed after
 1. The plugin's unit test passes; `orca plugin validate orca-plugins/launch-env` passes.
 2. The probe table has a measured value in every cell, each with its command and log line.
 3. After the run: no dev plugin loaded, plugin system state as found, no probe worktrees or terminals left.
-4. Verify the allowed write set with `git diff --name-only origin/main...HEAD`. Observed value: every changed path is in
-   `writes`; the pushed head sha is recorded in the pull request.
+4. The diff touches only the files in `writes`. Verified by `git diff --name-only origin/main...HEAD`, whose output must list only paths named in the contract's `writes`; the verification value is that command's output plus the pushed head sha from `git rev-parse HEAD` after the push.

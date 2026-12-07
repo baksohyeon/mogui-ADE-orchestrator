@@ -37,6 +37,7 @@
 # case so a result in one case cannot leak into the next.
 set -u
 
+PY="${MOGUI_PYTHON:-python3}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LAND="${SCRIPT_DIR}/land"
 
@@ -52,7 +53,7 @@ fail() { echo "  FAIL: $*"; F=1; }
 EXAMPLE_CONFIG="${SCRIPT_DIR}/../config/instance-runtime.example.json"
 if [ ! -f "$EXAMPLE_CONFIG" ]; then
   echo "SKIP: template runtime config example is instance-owned in this rendered install"
-elif python3 - "$EXAMPLE_CONFIG" <<'PY'
+elif "$PY" - "$EXAMPLE_CONFIG" <<'PY'
 import json
 import sys
 
@@ -72,7 +73,7 @@ RUNTIME_CONFIG="${WORK_DIR}/instance-runtime.json"
 
 write_runtime_config() {
   local config_path="$1" gate="$2"
-  python3 - "${config_path}" "${gate}" <<'PY'
+  "$PY" - "${config_path}" "${gate}" <<'PY'
 import json
 import sys
 

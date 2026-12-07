@@ -10,9 +10,9 @@
   `ProxyJump` that is not a plain user, host, and port (a bracketed host only
   in the last entry), or an address this machine can bind), and a `-F` file
   spelled `~/.ssh/...` or as the absolute path under `HOME/.ssh/`, whose real
-  path stays under `~/.ssh`. Every word,
-  the `ssh` remote command's too, must be one the shell leaves unchanged
-  outside quotes, so zsh `=cmd`, `=(...)`, and glob qualifiers do not fit. An
+  path stays under `~/.ssh`. Every word, the `ssh` remote command's too,
+  must be one the shell leaves unchanged outside quotes, so zsh `=cmd`,
+  `=(...)`, and glob qualifiers do not fit. An
   `scp` copy into a directory also checks the name each source, remote or
   local, gets there, `scp -r` is denied when that name is already a directory
   there, and `rsync -K`, `rsync -R`, `scp -T`, a quoted `>`, a spaced file descriptor

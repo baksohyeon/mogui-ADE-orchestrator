@@ -1,0 +1,68 @@
+{
+  "id": "fixture",
+  "ok": true,
+  "result": {
+    "agent": "grok",
+    "origin": "probe",
+    "models": [
+      {
+        "id": "grok-4.6",
+        "label": "Grok 4.6",
+        "isDefault": false,
+        "efforts": [
+          {
+            "value": "xhigh",
+            "label": "Extra High Effort",
+            "description": "Highest effort and reasoning level"
+          },
+          {
+            "value": "high",
+            "label": "High Effort",
+            "description": "Higher implementation quality with extensive reasoning"
+          },
+          {
+            "value": "medium",
+            "label": "Medium Effort",
+            "description": "Balanced effort with standard implementation and testing"
+          },
+          {
+            "value": "low",
+            "label": "Low Effort",
+            "description": "Quick, fast implementations"
+          }
+        ],
+        "defaultEffort": "high",
+        "declaredDefaultEffort": "high"
+      },
+      {
+        "id": "grok-4.5",
+        "label": "Grok 4.5",
+        "isDefault": false,
+        "efforts": [
+          {
+            "value": "high",
+            "label": "High Effort",
+            "description": "Highest implementation quality with extensive reasoning"
+          },
+          {
+            "value": "medium",
+            "label": "Medium Effort",
+            "description": "Balanced effort with standard implementation and testing"
+          },
+          {
+            "value": "low",
+            "label": "Low Effort",
+            "description": "Quick, fast implementations"
+          }
+        ],
+        "defaultEffort": "high",
+        "declaredDefaultEffort": "high"
+      }
+    ],
+    "fetchedAt": 0,
+    "listingNamesConfiguredModel": false
+  },
+  "_meta": {
+    "runtimeId": "fixture-runtime"
+  }
+}

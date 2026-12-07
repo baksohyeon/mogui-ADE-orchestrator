@@ -84,6 +84,8 @@ jobs:
     # Runs all promoted shell tests under master-ops/scripts/test-*.sh.
     # No Windows leg: these tests require the Unix script execution surface.
     # Probe coverage for the failure path was proven in CI on 2026-09-18.
+    env:
+      MOGUI_ORCA_SHAPE_SKIP_OK: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -96,6 +98,17 @@ jobs:
           python-version: "3.13.17"
       - name: Print interpreter
         run: python -VV
+      - name: Install ripgrep
+        shell: bash
+        run: |
+          if ! command -v rg >/dev/null 2>&1; then
+            case "$RUNNER_OS" in
+              Linux) sudo apt-get update && sudo apt-get install -y ripgrep ;;
+              macOS) brew install ripgrep ;;
+              *) echo "unsupported runner: $RUNNER_OS" >&2; exit 1 ;;
+            esac
+          fi
+          rg --version
       - name: Install gitleaks (pinned, checksum verified)
         shell: bash
         run: |
@@ -151,6 +164,8 @@ jobs:
     # against the rendered copy: a test can pass unrendered here and fail
     # only once its {{PLACEHOLDER}} tokens are filled in, as issue #186
     # measured on an installed instance.
+    env:
+      MOGUI_ORCA_SHAPE_SKIP_OK: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -163,6 +178,17 @@ jobs:
           python-version: "3.13.17"
       - name: Print interpreter
         run: python -VV
+      - name: Install ripgrep
+        shell: bash
+        run: |
+          if ! command -v rg >/dev/null 2>&1; then
+            case "$RUNNER_OS" in
+              Linux) sudo apt-get update && sudo apt-get install -y ripgrep ;;
+              macOS) brew install ripgrep ;;
+              *) echo "unsupported runner: $RUNNER_OS" >&2; exit 1 ;;
+            esac
+          fi
+          rg --version
       - name: Install gitleaks (pinned, checksum verified)
         shell: bash
         run: |

@@ -26,18 +26,19 @@
 #      commits, amends, checks out something else, or leaves an
 #      uncommitted edit on a tracked file fails this step)
 #   5. origin/main (pre-push) is an ancestor of `picked`
-#   6. git push origin "${picked}:main" (never --force)
+#   6. git push origin "${picked}:refs/heads/main" (never --force)
 #   7. fetch again and confirm origin/main now has `picked` as an ancestor
 #
 # Exit codes:
 #   0  landed and pushed; origin/main confirmed to have picked as an
 #      ancestor.
-#   1  a step above said no, and the checkout reset cleanly to the sha it
-#      started from: the repository was not ready, the cherry-pick
-#      conflicted, the gate exited nonzero, the gate moved the checkout
-#      without leaving it dirty, the ancestor check failed, the push
-#      failed, or the post-push confirmation failed (there, the push
-#      already went out, and the message says so).
+#   1  a step above said no. Failures before a successful push reset the
+#      checkout cleanly to the sha it started from. A post-push fetch failure
+#      leaves local main at the pushed sha because the push may already have
+#      landed; a post-push confirmation failure resets local main to the start
+#      sha. The repository was not ready, the cherry-pick conflicted, the gate
+#      exited nonzero, the gate moved the checkout without leaving it dirty,
+#      the ancestor check failed, or the push failed.
 #   2  could not run the check, or could not safely recover from a
 #      failure: bad usage, the repo path is not a git checkout, a commit
 #      argument does not resolve, git fetch failed, an internal step
@@ -52,6 +53,11 @@ BRANCH="main"
 
 usage() {
   echo "usage: land --repo <path> --gate '<command>' <commit>..." >&2
+  exit 2
+}
+
+refuse_no_op() {
+  echo "land: refusing no-op gate: ${gate}" >&2
   exit 2
 }
 
@@ -97,10 +103,71 @@ done
 
 [ -n "${repo}" ] || usage
 [ "${#commits[@]}" -ge 1 ] || usage
+
+# Each installation owns the exact gate commands it permits. Resolve the
+# config with the same override order as tracker-check.sh, and fail closed
+# before fetching or changing the checkout when the declaration is absent.
+INSTANCE_CONFIG="${MOGUI_INSTANCE_RUNTIME_CONFIG:-${INSTANCE_RUNTIME_CONFIG:-$(cd "$(dirname "$0")/.." && pwd)/config/instance-runtime.json}}"
+LAND_ALLOWED_GATES_KEY="land_allowed_gates"
+allowed_gate_info="$(
+  python3 - "${INSTANCE_CONFIG}" "${gate}" <<'PY' 2>/dev/null
+import json
+import sys
+
+config_path, gate = sys.argv[1:]
+try:
+    with open(config_path, encoding="utf-8") as stream:
+        config = json.load(stream)
+except (OSError, UnicodeError, ValueError, TypeError):
+    print("config_error")
+    sys.exit(2)
+
+allowed = config.get("land_allowed_gates") if isinstance(config, dict) else None
+if (
+    not isinstance(allowed, list)
+    or not allowed
+    or any(not isinstance(item, str) or not item for item in allowed)
+):
+    print("config_error")
+    sys.exit(2)
+
+if gate in allowed:
+    print("allowed")
+    sys.exit(0)
+
+print("unlisted\t" + json.dumps(gate, ensure_ascii=True))
+sys.exit(1)
+PY
+)"
+allowed_gate_rc=$?
+case "${allowed_gate_rc}" in
+  0)
+    ;;
+  1)
+    gate_label="${allowed_gate_info#unlisted	}"
+    echo "land: refusing gate ${gate_label}; register it in instance config key ${LAND_ALLOWED_GATES_KEY}" >&2
+    exit 2
+    ;;
+  *)
+    echo "land: register allowed gates in instance config key ${LAND_ALLOWED_GATES_KEY} as a non-empty array of exact command strings" >&2
+    exit 2
+    ;;
+esac
+
 # A gate string of only whitespace is still non-empty, and `eval` of one
 # returns 0, so the gate would never run but still read as having passed.
 gate_trimmed="$(printf '%s' "${gate}" | tr -d '[:space:]')"
-[ -n "${gate_trimmed}" ] || usage
+case "${gate_trimmed}" in
+  "") usage ;;
+esac
+gate_without_comments="$(printf '%s\n' "${gate}" | sed -E 's/[[:space:]]*#.*$//; /^[[:space:]]*$/d')"
+[ -n "${gate_without_comments}" ] || refuse_no_op
+# A shell comment and a trailing semicolon can make a no-op look like a
+# distinct command. Normalize those suffixes before applying the same refusal.
+gate_no_op="$(printf '%s\n' "${gate_without_comments}" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/[[:space:]]*;[[:space:]]*$//; s/^[[:space:]]+//; s/[[:space:]]+$//')"
+case "${gate_no_op}" in
+  true|:|"exit 0") refuse_no_op ;;
+esac
 
 root="$(git -C "${repo}" rev-parse --show-toplevel 2>/dev/null)" || error "${repo} is not a git repository"
 
@@ -157,7 +224,9 @@ remote_sha="$(git -C "${root}" rev-parse "${REMOTE}/${BRANCH}")" || error "could
 # itself conflicting) can still reference the variable under `set -u`.
 picked=""
 
-# From here on, any failure resets the checkout back to where it started.
+# From here on, failures normally reset the checkout back to where it started.
+# A post-push fetch failure is the exception: the push may already have landed,
+# so local main stays at the pushed sha.
 # reset_to_start reports its outcome by its return status instead of exiting
 # itself, so every caller can report what it already knew (a push that may
 # have gone out, a confirmation mismatch) together with what the cleanup
@@ -224,8 +293,9 @@ picked="$(git -C "${root}" rev-parse HEAD)" || reset_then_report error "could no
 # The cherry-pick already ran, so a failure from here on resets the checkout.
 gate_log="$(mktemp -t land-gate.XXXXXX)" || reset_then_report error "mktemp failed for the gate log"
 # pipefail inside this subshell only: if the gate command itself is a
-# pipeline (for example `make test | tail -1`), its exit code is the first
-# failing stage, not just the last one.
+# pipeline (for example `make test | tail -1`), any failed stage makes that
+# pipeline fail. The gate status remains the whole command's status, so a
+# later command in a list can mask a failed pipeline.
 ( cd "${root}" && set -o pipefail && eval "${gate}" ) >"${gate_log}" 2>&1
 gate_rc=$?
 if [ "${gate_rc}" -ne 0 ]; then
@@ -252,14 +322,15 @@ if ! git -C "${root}" merge-base --is-ancestor "${remote_sha}" "${picked}"; then
 fi
 
 # --- Step 6: push the sha the gate actually ran on (never --force) ---------
-if ! git -C "${root}" push "${REMOTE}" "${picked}:${BRANCH}"; then
-  reset_and_fail "git push ${REMOTE} ${picked}:${BRANCH} failed"
+destination_ref="refs/heads/${BRANCH}"
+if ! git -C "${root}" push "${REMOTE}" "${picked}:${destination_ref}"; then
+  reset_and_fail "git push ${REMOTE} ${picked}:${destination_ref} failed"
 fi
 
 # --- Step 7: confirm the remote now has picked as an ancestor --------------
 pushed_sha="${picked}"
 if ! git -C "${root}" fetch --quiet "${REMOTE}"; then
-  reset_and_fail "post-push git fetch ${REMOTE} failed; the push to ${pushed_sha} may already have landed"
+  fail "post-push git fetch ${REMOTE} failed; the push to ${pushed_sha} succeeded, so ${REMOTE}/${BRANCH} has it; local ${BRANCH} remains at ${pushed_sha}"
 fi
 confirmed_sha="$(git -C "${root}" rev-parse "${REMOTE}/${BRANCH}")"
 if ! git -C "${root}" merge-base --is-ancestor "${pushed_sha}" "${confirmed_sha}"; then

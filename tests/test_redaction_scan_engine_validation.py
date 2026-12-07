@@ -31,6 +31,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 def _scan_with_extra(repo: Path, extra: Path, *args: str) -> subprocess.CompletedProcess:
     env = {**os.environ, "REDACTION_EXTRA_PATTERNS": str(extra)}
     env.pop("REDACTION_REQUIRE_EXTRA", None)
+    env.pop("REDACTION_DISABLE_PRIORITY", None)
     return subprocess.run(
         ["bash", str(repo / "scripts" / "redaction-scan.sh"), *args],
         cwd=repo,
@@ -65,6 +66,19 @@ def test_lookbehind_rule_fails_closed_and_names_the_rule(tmp_path: Path) -> None
     assert "good_rule" not in result.stderr.split("RE2:")[1], result.stderr
     # The pattern itself is what the rules file protects; ids only.
     assert "(?<!" not in result.stderr
+
+
+@requires_gitleaks
+def test_unsupported_re2_rule_fails_closed_and_names_the_rule(tmp_path: Path) -> None:
+    repo = _repo_with_commits(tmp_path, ["one commit"])
+    extra = tmp_path / "extra.txt"
+    extra.write_text("tq_rule|unsupported RE2 marker|(?<=a)b\n", encoding="utf-8")
+
+    result = _scan_with_extra(repo, extra)
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "crashes the engine" in result.stderr
+    assert "tq_rule" in result.stderr
 
 
 def test_engine_failure_during_scan_is_exit_2_not_silence(tmp_path: Path) -> None:

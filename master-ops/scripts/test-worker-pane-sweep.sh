@@ -20,6 +20,10 @@ grep -Fq 'approval-prompt-markers.txt' "$SWEEP" && ok "sweep reads the shared ma
 MARKERS="$(dirname "$SWEEP")/approval-prompt-markers.txt"
 inline=0; while IFS= read -r m; do grep -qiE -- "$m" "$SWEEP" && { fail "sweep carries marker inline: $m"; inline=1; }; done < <(grep -vE '^[[:space:]]*(#|$)' "$MARKERS")
 [ "$inline" -eq 0 ] && ok "sweep carries no inline marker list"
+frame_printf_count=$(grep -cF 'printf '\''%s\n'\'' "$frame"' "$SWEEP")
+[ "$frame_printf_count" -eq 1 ] && ok "sweep captures frame lines once" || fail "sweep repeats frame-line capture $frame_printf_count times"
+lower_tr_count=$(grep -cF "tr '[:upper:]' '[:lower:]'" "$SWEEP")
+[ "$lower_tr_count" -eq 1 ] && ok "sweep lowercases the foreground once" || fail "sweep repeats lower-casing $lower_tr_count times"
 
 run() { env -u ORCA_TERMINAL_HANDLE SWEEP_FRAME="$1" PATH="$T:$PATH" "$SWEEP" 2>&1; }
 expect() { # label frame verdict exit
@@ -66,6 +70,25 @@ expect "stale modal, then a shell-prompt-shaped scrollback line, then an idle pr
 ➜ old-worktree (main)
 ❯ " idle 0
 expect "idle prompt" '❯ ' idle 0
+CODEX_FINISHED_FRAME='• Round-two worker finished, tested, committed, and pushed.
+  Worked for 1h 27m 24s • 4:49 PM
+› Ask Codex to do anything
+  GPT-5.6-Luna xhigh · ~/repo/.orca/worktrees/guard-refuse-only-pass · You are working inside Orca, a multi-agent IDE.
+  You are a dispatched worker.
+  ← for agents · ? for shortcuts                                                                                           ⚠ 37 warnings · f2 to view'
+expect "finished Codex pane with status line containing working (#441)" "$CODEX_FINISHED_FRAME" idle 0
+CODEX_LIVE_FRAME='• Working (13m 48s • esc to interrupt)
+  └ Tip: Type / to open the command popup; Tab autocompletes slash commands.
+› Ask Codex to do anything
+  GPT-5.6-Luna xhigh · ~/repo/.orca/worktrees/search-eval-v2-s0 · You are working inside Orca, a multi-agent IDE. You
+  are a dispatched worker.
+  ← for agents · ? for shortcuts                                                                                           ⚠ 37 warnings · f2 to view'
+expect "live Codex pane with status line and tip (#441)" "$CODEX_LIVE_FRAME" working 0
+CODEX_LIVE_SPINNER_FRAME='• Working (13m 48s)
+  └ Tip: Type / to open the command popup; Tab autocompletes slash commands.
+› Ask Codex to do anything
+  GPT-5.6-Luna xhigh · You are working inside Orca, a multi-agent IDE.'
+expect "live Codex spinner behind a tip without esc marker (#441)" "$CODEX_LIVE_SPINNER_FRAME" working 0
 expect "idle prompt under a status line that says always-approve bypass permissions" 'always-approve bypass permissions
 ❯ ' idle 0
 
@@ -101,6 +124,45 @@ for verb in Crafting Percolating Whatchamacalliting; do
   Sonnet 5 │ selfcheck-required-infra █████░░░░░ 58%
   ⏵⏵ bypass permissions on (shift+tab to cycle) · PR #319" working 0
 done
+expect "live mid-turn pane behind a wrapped tip continuation row (#325)" '✳ Crafting… (29m 40s · ↓ 65.6k tokens)
+  ⎿ Tip: Did you know you can drag and drop image files into your terminal?
+     wrapped continuation row
+───
+❯' working 0
+expect "live mid-turn pane behind a blank row (#325)" '✳ Crafting… (29m 40s · ↓ 65.6k tokens)
+
+───
+❯' working 0
+# Template #458 sweep items. Each row below fails against the sweep before its fix.
+# Frame top: every non-blank row above the ready prompt is indented, so the live status row is the
+# first row of the 25-row frame and has no unindented row above it to stop the upward walk.
+expect "indented live status at the frame top above an empty prompt (#458)" '  ✳ Crafting… (29m 40s · ↓ 65.6k tokens)
+───
+❯' working 0
+# A live status with no visible prompt row at all (input hidden mid-turn).
+expect "live Thinking status with no visible prompt (#458)" 'Thinking… (29m 40s · ↓ 65.6k tokens)' working 0
+expect "live Thinking status with no prompt, after output rows (#458)" '⏺ Reading the contract
+  ⎿  done
+Thinking… (29m 40s · ↓ 65.6k tokens)' working 0
+# A prepared Codex prompt that the TUI indents is still a ready prompt.
+expect "indented prepared Codex prompt (#458)" '  › Ask Codex to do anything' idle 0
+expect "indented live Codex turn above an indented prepared prompt (#458)" '• Working (4s)
+  › Ask Codex to do anything' working 0
+# The default POSIX locale reads a bracket expression byte by byte, so a multibyte member such as
+# the Codex bullet never matched as one character there.
+LC_ALL=C expect "live Codex turn without the esc marker under the POSIX locale (#458)" '• Working (4s)
+› ' working 0
+LC_ALL=C expect "Claude status line behind a box-drawing separator under the POSIX locale (#458)" '· Sautéing… (45s · ↓ 1.2k tokens)
+──────
+❯ ' working 0
+# A past-tense summary at the frame top stays idle: the new frame-top rule must not turn finished
+# turns into working ones.
+expect "indented finished summary at the frame top above an empty prompt (#458)" '  ✻ Baked for 7s
+───
+❯' idle 0
+# The live Codex marker remains a working signal while prompt prose stays inert.
+expect "live Codex turn with esc marker" '• Working (4s · esc to interrupt)
+› ' working 0
 # A finished turn overwrites the same screen row with a past-tense summary. This fixture keeps
 # the parenthesized, middle-dot form the status line uses but drops the ellipsis, so it pins the
 # ellipsis itself as load-bearing: a status_line_re that dropped `…` would still match this line
@@ -155,7 +217,7 @@ import sys
 s = open(sys.argv[1]).read()
 old = '''  if [ "$verdict" = unknown ]; then
     if printf '%s' "$foreground" | grep -qE '^[[:space:]]*➜|\\$ $'; then verdict=shell
-    elif printf '%s' "$foreground" | grep -qE '❯[[:space:]]*$'; then verdict=idle
+    elif printf '%s' "$foreground" | grep -qE '❯[[:space:]]*$|^[[:space:]]*›( |$)'; then verdict=idle
     fi
   fi'''
 new = old.replace('"$foreground"', '"$frame"')

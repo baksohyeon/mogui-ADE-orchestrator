@@ -45,17 +45,19 @@ while IFS= read -r h; do
   # The foreground is everything from the pane's last prompt line onward; a marker above that
   # line is scrollback, already resolved. Measured 2026-09-30: a stale codex hook-trust modal
   # sitting above an idle shell prompt still read as a live approval prompt.
-  last_prompt_line=$(printf '%s\n' "$frame" | grep -nE '❯[[:space:]]*$|^[[:space:]]*➜|\$ $' | tail -1 | cut -d: -f1)
-  foreground=$(printf '%s\n' "$frame" | tail -n "+${last_prompt_line:-1}")
+  frame_lines=$(printf '%s\n' "$frame")
+  last_prompt_line=$(grep -nE '❯[[:space:]]*$|^[[:space:]]*›( |$)|^[[:space:]]*➜|\$ $' <<<"$frame_lines" | tail -1 | cut -d: -f1)
+  foreground=$(tail -n "+${last_prompt_line:-1}" <<<"$frame_lines")
   # Strip the runtime status line before matching. It carries "always-approve", which is the
   # opposite of a prompt, and the first draft flagged every pane that could not prompt at all.
   lower=$(printf '%s' "$foreground" | tr '[:upper:]' '[:lower:]' | sed 's/always-approve//g; s/bypass permissions//g')
   # Claude Code's live status line (a verb, an ellipsis, then a parenthesized elapsed time with a
   # middle-dot separator before the token count, e.g. "Sauteing… (1h 15m 48s · ↓ 182.4k tokens)")
   # sits above the always-rendered, often-empty input line, with a box-drawing separator line
-  # and any number of "⎿" continuation lines (a tip, a queued message) between them (#321, #322
+  # and any number of "⎿" or "└" continuation lines (a tip, a queued message) between them (#321, #322
   # round 2). It falls outside $foreground's cut at the last prompt line, so walk upward from
-  # there skipping separator and "⎿" lines and test the first other line found, rather than
+  # there skipping separators, blank rows, and the indented continuation rows belonging to a
+  # "⎿" or "└" line, then test the first other line found, rather than
   # scanning a wider window: a finished turn overwrites the same screen row with a past-tense,
   # ellipsis-free summary, so that row can never hold both shapes from one live render, and a
   # copy quoted nearby in chat prose (this PR's own report does that) is the first other line
@@ -63,20 +65,38 @@ while IFS= read -r h; do
   # input hidden) leaves this unset; $lower already covers that case against the whole
   # foreground.
   recent=""
+  tip_continuation=""
   if [ -n "${last_prompt_line:-}" ]; then
     above_no=$(( last_prompt_line - 1 ))
     while [ "$above_no" -ge 1 ]; do
-      above=$(printf '%s\n' "$frame" | sed -n "${above_no}p")
-      if printf '%s' "$above" | grep -qE '^[[:space:]]*[─━=_~-]+[[:space:]]*$|^[[:space:]]*⎿'; then
+      above=$(sed -n "${above_no}p" <<<"$frame_lines")
+      if printf '%s\n' "$above" | grep -qE '^[[:space:]]*$|^[[:space:]]*(─|━|=|_|~|-)+[[:space:]]*$'; then
         above_no=$(( above_no - 1 ))
         continue
       fi
-      recent="$above"
+      if printf '%s\n' "$above" | grep -qE '^[[:space:]]*(⎿|└)'; then
+        tip_continuation=""
+        above_no=$(( above_no - 1 ))
+        continue
+      fi
+      if printf '%s\n' "$above" | grep -qE '^[[:space:]]+[^[:space:]]'; then
+        tip_continuation="$above"
+        above_no=$(( above_no - 1 ))
+        continue
+      fi
+      recent="${tip_continuation:-$above}"
       break
     done
+    # Every row up to the frame top was blank, a separator, or indented: the last indented row
+    # is a status line whose own prompt side the frame cut off, not nothing.
+    [ -z "$recent" ] && recent="$tip_continuation"
+  else
+    # No prompt row at all (mid-turn with the input hidden): the last row that is not blank or a
+    # separator is where a live status line sits.
+    recent=$(grep -vE '^[[:space:]]*$|^[[:space:]]*(─|━|=|_|~|-)+[[:space:]]*$' <<<"$frame_lines" | tail -1)
   fi
-  recent=$(printf '%s' "$recent" | tr '[:upper:]' '[:lower:]')
   status_line_re='…[[:space:]]*\(([0-9]+[hms][[:space:]]*)+·'
+  working_marker_re='(\([^()]*esc to interrupt\)|^esc:cancel|^[[:space:]]*(•|✳)[[:space:]]+working[[:space:]]*\()'
 
   verdict=unknown
   if printf '%s' "$lower" | grep -qE "quota reached|resets in [0-9]|rate limit|usage limit|upgrade your subscription"; then
@@ -87,15 +107,15 @@ while IFS= read -r h; do
     verdict=start-screen
   elif [ -n "$approval_re" ] && printf '%s' "$lower" | grep -qiE "$approval_re"; then
     verdict=approval
-  elif printf '%s' "$lower" | grep -qE "esc:cancel|esc to interrupt|working|thinking|churn"; then
+  elif printf '%s' "$lower" | grep -qiE "$working_marker_re" || printf '%s\n' "$recent" | grep -qiE "$working_marker_re"; then
     verdict=working
-  elif printf '%s' "$recent" | grep -qE "$status_line_re"; then
+  elif printf '%s' "$recent" | grep -qiE "$status_line_re"; then
     verdict=working
   fi
 
   if [ "$verdict" = unknown ]; then
     if printf '%s' "$foreground" | grep -qE '^[[:space:]]*➜|\$ $'; then verdict=shell
-    elif printf '%s' "$foreground" | grep -qE '❯[[:space:]]*$'; then verdict=idle
+    elif printf '%s' "$foreground" | grep -qE '❯[[:space:]]*$|^[[:space:]]*›( |$)'; then verdict=idle
     fi
   fi
 

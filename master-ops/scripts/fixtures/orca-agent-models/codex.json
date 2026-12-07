@@ -1,0 +1,390 @@
+{
+  "id": "fixture",
+  "ok": true,
+  "result": {
+    "agent": "codex",
+    "origin": "probe",
+    "models": [
+      {
+        "id": "gpt-6.2-sol",
+        "label": "GPT-6.2-Sol",
+        "description": "Fast, go-to model for coding and everyday work.",
+        "isDefault": false,
+        "efforts": [
+          {
+            "value": "low",
+            "label": "Low",
+            "description": "Fast responses with lighter reasoning"
+          },
+          {
+            "value": "medium",
+            "label": "Medium",
+            "description": "Balances speed and reasoning depth for everyday tasks"
+          },
+          {
+            "value": "high",
+            "label": "High",
+            "description": "Greater reasoning depth for complex problems"
+          },
+          {
+            "value": "xhigh",
+            "label": "Extra high",
+            "description": "Extra high reasoning depth for complex problems"
+          },
+          {
+            "value": "max",
+            "label": "Max",
+            "description": "Maximum reasoning depth for the hardest problems"
+          },
+          {
+            "value": "ultra",
+            "label": "Ultra",
+            "description": "Maximum reasoning with automatic task delegation"
+          }
+        ],
+        "serviceTiers": [
+          {
+            "value": "priority",
+            "label": "Fast",
+            "description": "2x speed, increased usage"
+          }
+        ],
+        "supportsFastMode": true,
+        "defaultEffort": "low",
+        "declaredDefaultEffort": "low"
+      },
+      {
+        "id": "gpt-6.2-astra",
+        "label": "GPT-6.2-Astra",
+        "description": "Our most capable model for complex coding and professional work.",
+        "isDefault": false,
+        "efforts": [
+          {
+            "value": "low",
+            "label": "Low",
+            "description": "Fast responses with lighter reasoning"
+          },
+          {
+            "value": "medium",
+            "label": "Medium",
+            "description": "Balances speed and reasoning depth for everyday tasks"
+          },
+          {
+            "value": "high",
+            "label": "High",
+            "description": "Greater reasoning depth for complex problems"
+          },
+          {
+            "value": "xhigh",
+            "label": "Extra high",
+            "description": "Extra high reasoning depth for complex problems"
+          },
+          {
+            "value": "max",
+            "label": "Max",
+            "description": "Maximum reasoning depth for the hardest problems"
+          },
+          {
+            "value": "ultra",
+            "label": "Ultra",
+            "description": "Maximum reasoning with automatic task delegation"
+          }
+        ],
+        "serviceTiers": [
+          {
+            "value": "priority",
+            "label": "Fast",
+            "description": "2x speed, increased usage"
+          }
+        ],
+        "supportsFastMode": true,
+        "defaultEffort": "low",
+        "declaredDefaultEffort": "low"
+      },
+      {
+        "id": "gpt-6.1-terra",
+        "label": "GPT-6.1 Terra",
+        "description": "Efficient model that excels at visual understanding and computer use.",
+        "isDefault": false,
+        "efforts": [
+          {
+            "value": "low",
+            "label": "Low",
+            "description": "Fast responses with lighter reasoning"
+          },
+          {
+            "value": "medium",
+            "label": "Medium",
+            "description": "Balances speed and reasoning depth for everyday tasks"
+          },
+          {
+            "value": "high",
+            "label": "High",
+            "description": "Greater reasoning depth for complex problems"
+          },
+          {
+            "value": "xhigh",
+            "label": "Extra high",
+            "description": "Extra high reasoning depth for complex problems"
+          },
+          {
+            "value": "max",
+            "label": "Max",
+            "description": "Maximum reasoning depth for the hardest problems"
+          },
+          {
+            "value": "ultra",
+            "label": "Ultra",
+            "description": "Maximum reasoning with automatic task delegation"
+          }
+        ],
+        "serviceTiers": [
+          {
+            "value": "priority",
+            "label": "Fast",
+            "description": "1.5x speed"
+          }
+        ],
+        "supportsFastMode": true,
+        "defaultEffort": "low",
+        "declaredDefaultEffort": "low"
+      },
+      {
+        "id": "gpt-6.1-sol",
+        "label": "GPT-6.1-Sol",
+        "description": "Previous generation model for coding and everyday work.",
+        "isDefault": false,
+        "efforts": [
+          {
+            "value": "low",
+            "label": "Low",
+            "description": "Fast responses with lighter reasoning"
+          },
+          {
+            "value": "medium",
+            "label": "Medium",
+            "description": "Balances speed and reasoning depth for everyday tasks"
+          },
+          {
+            "value": "high",
+            "label": "High",
+            "description": "Greater reasoning depth for complex problems"
+          },
+          {
+            "value": "xhigh",
+            "label": "Extra high",
+            "description": "Extra high reasoning depth for complex problems"
+          },
+          {
+            "value": "max",
+            "label": "Max",
+            "description": "Maximum reasoning depth for the hardest problems"
+          },
+          {
+            "value": "ultra",
+            "label": "Ultra",
+            "description": "Maximum reasoning with automatic task delegation"
+          }
+        ],
+        "serviceTiers": [
+          {
+            "value": "priority",
+            "label": "Fast",
+            "description": "2x speed, increased usage"
+          }
+        ],
+        "supportsFastMode": true,
+        "defaultEffort": "low",
+        "declaredDefaultEffort": "low"
+      },
+      {
+        "id": "gpt-6-astra",
+        "label": "GPT-6-Astra",
+        "description": "Previous generation model for complex coding and professional work.",
+        "isDefault": true,
+        "efforts": [
+          {
+            "value": "low",
+            "label": "Low",
+            "description": "Fast responses with lighter reasoning"
+          },
+          {
+            "value": "medium",
+            "label": "Medium",
+            "description": "Balances speed and reasoning depth for everyday tasks"
+          },
+          {
+            "value": "high",
+            "label": "High",
+            "description": "Greater reasoning depth for complex problems"
+          },
+          {
+            "value": "xhigh",
+            "label": "Extra high",
+            "description": "Extra high reasoning depth for complex problems"
+          },
+          {
+            "value": "max",
+            "label": "Max",
+            "description": "Maximum reasoning depth for the hardest problems"
+          },
+          {
+            "value": "ultra",
+            "label": "Ultra",
+            "description": "Maximum reasoning with automatic task delegation"
+          }
+        ],
+        "serviceTiers": [
+          {
+            "value": "priority",
+            "label": "Fast",
+            "description": "2x speed, increased usage"
+          }
+        ],
+        "supportsFastMode": true,
+        "defaultEffort": "high",
+        "declaredDefaultEffort": "high"
+      },
+      {
+        "id": "gpt-6-sol",
+        "label": "GPT-6-Sol",
+        "description": "Legacy model for coding and everyday work.",
+        "isDefault": false,
+        "efforts": [
+          {
+            "value": "low",
+            "label": "Low",
+            "description": "Fast responses with lighter reasoning"
+          },
+          {
+            "value": "medium",
+            "label": "Medium",
+            "description": "Balances speed and reasoning depth for everyday tasks"
+          },
+          {
+            "value": "high",
+            "label": "High",
+            "description": "Greater reasoning depth for complex problems"
+          },
+          {
+            "value": "xhigh",
+            "label": "Extra high",
+            "description": "Extra high reasoning depth for complex problems"
+          },
+          {
+            "value": "max",
+            "label": "Max",
+            "description": "Maximum reasoning depth for the hardest problems"
+          },
+          {
+            "value": "ultra",
+            "label": "Ultra",
+            "description": "Maximum reasoning with automatic task delegation"
+          }
+        ],
+        "serviceTiers": [
+          {
+            "value": "priority",
+            "label": "Fast",
+            "description": "1.5x speed"
+          }
+        ],
+        "supportsFastMode": true,
+        "defaultEffort": "medium",
+        "declaredDefaultEffort": "medium"
+      },
+      {
+        "id": "gpt-6-luna",
+        "label": "GPT-6-Luna",
+        "description": "Fast and affordable model for easier tasks.",
+        "isDefault": false,
+        "efforts": [
+          {
+            "value": "low",
+            "label": "Low",
+            "description": "Fast responses with lighter reasoning"
+          },
+          {
+            "value": "medium",
+            "label": "Medium",
+            "description": "Balances speed and reasoning depth for everyday tasks"
+          },
+          {
+            "value": "high",
+            "label": "High",
+            "description": "Greater reasoning depth for complex problems"
+          },
+          {
+            "value": "xhigh",
+            "label": "Extra high",
+            "description": "Extra high reasoning depth for complex problems"
+          },
+          {
+            "value": "max",
+            "label": "Max",
+            "description": "Maximum reasoning depth for the hardest problems"
+          }
+        ],
+        "serviceTiers": [
+          {
+            "value": "priority",
+            "label": "Fast",
+            "description": "1.5x speed"
+          }
+        ],
+        "supportsFastMode": true,
+        "defaultEffort": "medium",
+        "declaredDefaultEffort": "medium"
+      },
+      {
+        "id": "gpt-5.6-luna",
+        "label": "GPT-5.6-Luna",
+        "description": "Legacy fast model for simpler tasks.",
+        "isDefault": false,
+        "efforts": [
+          {
+            "value": "low",
+            "label": "Low",
+            "description": "Fast responses with lighter reasoning"
+          },
+          {
+            "value": "medium",
+            "label": "Medium",
+            "description": "Balances speed and reasoning depth for everyday tasks"
+          },
+          {
+            "value": "high",
+            "label": "High",
+            "description": "Greater reasoning depth for complex problems"
+          },
+          {
+            "value": "xhigh",
+            "label": "Extra high",
+            "description": "Extra high reasoning depth for complex problems"
+          },
+          {
+            "value": "max",
+            "label": "Max",
+            "description": "Maximum reasoning depth for the hardest problems"
+          }
+        ],
+        "serviceTiers": [
+          {
+            "value": "priority",
+            "label": "Fast",
+            "description": "1.5x speed, increased usage"
+          }
+        ],
+        "supportsFastMode": true,
+        "defaultEffort": "medium",
+        "declaredDefaultEffort": "medium"
+      }
+    ],
+    "fetchedAt": 0,
+    "listingNamesConfiguredModel": true,
+    "modelsDifferByWorkspace": true
+  },
+  "_meta": {
+    "runtimeId": "fixture-runtime"
+  }
+}

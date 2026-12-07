@@ -159,6 +159,8 @@ An empty or unset `MOGUI_WORKER_WRITE_ROOT` is not this failure: it means master
 not a refusal, and a newly created Claude pane gets a non-empty, absolute path; reused panes and
 other runtimes are not covered by this settings file.
 
+In worker mode, the second pass refuses `> "$OUT"`, `mkdir -p "$PWD/build"`, and `cp a "${DEST:-./b}"`; the main parser admitted each form.
+
 What it leaves out, by design or as a known gap:
 
 - `cd` to a directory outside the root is denied by the existing legacy rule
@@ -272,9 +274,7 @@ host keys in `~/.ssh/known_hosts`. After `cd -` the guard still resolves
 against the earlier directory, as it does for every other command. The
 grammar applies in worker mode only.
 
-In every mode the parser body reaches Python as a script on a process
-substitution (`/dev/fd/N`) rather than as a `-c` argument, which Linux caps
-at 128 KiB. Every Python the hook starts runs with `-I`, so neither the
+In every mode every Python the hook starts runs with `-I`, so neither the
 working directory nor `PYTHONPATH` nor the user site directory is on its
 import path, and a `json.py` in the working directory is not imported. A
 parser result that is not exactly one `ALLOW` or `DENY` line with three
@@ -289,8 +289,11 @@ seam is set), never inside the worktree and never committed, and launches the
 worker with `claude ... --settings <that file>`. The file carries two
 `PreToolUse` matchers, `Edit|Write|NotebookEdit` and `Bash`, each running
 this hook as `MOGUI_WORKER_WRITE_ROOT=<worktree> MOGUI_RUNTIME_HINT=claude
-<scripts>/hooks/product-path-guard.sh`. It holds the worktree path and the
-hook path only: no pane handle, no token, no secret.
+<scripts>/hooks/product-path-guard.sh`, and `permissions.defaultMode`
+`bypassPermissions`, the mode `--dangerously-skip-permissions` already gives
+the worker, which keeps claude's "Make auto mode your default permission
+mode?" question off its first screen. It holds the worktree path, the hook
+path and that mode only: no pane handle, no token, no secret.
 
 A reused pane (`--terminal`) is not covered: its claude is already running,
 so `--settings` cannot reach it, and rewriting the file it launched with

@@ -573,7 +573,12 @@ case "$1 $2" in
     case "${{handle: -2}}" in
       01) echo "irrelevant, pid decides DEAD" ;;
       02) echo "❯ " ;;
-      03) echo "esc to interrupt" ;;
+      03)
+        printf '%s\n' \
+          '• Working (4s • esc to interrupt)' \
+          '  └ Tip: Type / to open the command popup; Tab autocompletes slash commands.' \
+          '› Ask Codex to do anything'
+        ;;
       *) echo "" ;;
     esac
     ;;

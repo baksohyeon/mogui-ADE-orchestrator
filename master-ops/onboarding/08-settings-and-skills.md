@@ -91,6 +91,8 @@ sessions and their tools, including `master-succeed`, `model-identity-probe`,
 and the product-path hooks. Codex workers do not need this variable: `dispatch`
 exports `INSTANCE_RUNTIME_CONFIG` itself when it launches them.
 
+Set `XERJ_DISABLE_FEEDBACK=true` in the user's own shell environment file for the shell they use so the master seat inherits the field-report opt-out.
+
 Keep `CLAUDE_CODE_AUTO_COMPACT_WINDOW` as an installer-editable value. Claude
 Code v2.1.334 defaults native 1M-context models to a 400K auto-compact window;
 the `Compaction near 400K on a 1M model` section of the Claude Code docs
@@ -124,7 +126,7 @@ declares seat-specific lines. Entries may be strings, `{ "label": "...",
 array/object count; the hook keeps these lines after the ops-repository status
 count and treats unreadable entries as unavailable.
 
-Place `bashOutputMaxChars` in the master's workspace-level project file `.claude/settings.json`; the user-wide `~/.claude/settings.json` reaches every project. Tool output is the largest context cost of a long master session. Claude Code v2.1.261 or later applies this setting to successful Bash or PowerShell commands: above 6000 characters, it saves the result to a session file and sends the model a short preview plus the file path; an oversized failed command receives a head-and-tail excerpt instead. The dispatch script starts each worker with a separate per-task `--settings` file containing only worker guard hooks, so workers do not receive the master's cap.
+Place `bashOutputMaxChars` in the master's workspace-level project file `.claude/settings.json`; the user-wide `~/.claude/settings.json` reaches every project. Tool output is the largest context cost of a long master session. Claude Code v2.1.261 or later applies this setting to successful Bash or PowerShell commands: above 6000 characters, it saves the result to a session file and sends the model a short preview plus the file path; an oversized failed command receives a head-and-tail excerpt instead. The dispatch script starts each worker with a separate per-task `--settings` file holding only the worker guard hooks and `permissions.defaultMode: bypassPermissions`, so workers do not receive the master's cap.
 
 Record in the ops notes that harness wiring is default-on as of this install. Reuse the dependency-set approval from Step 0; if it was not asked there, ask it once here and name the `ctx` local history indexing side effect before running `--fix`. Ask a separate host-edit approval before changing host `settings.json`, hooks, or plugin configuration. If host-edit approval is declined, print the commands, record that wiring as pending, and continue only where unconfigured execution is allowed.
 

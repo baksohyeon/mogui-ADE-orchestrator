@@ -9,7 +9,8 @@
 # change, and the dirty content survives; (g) a checkout on a branch other
 # than main; (h) local main diverged from origin/main; (e) no arguments;
 # (f) a commit that does not resolve. (e) and (f) are could-not-run
-# failures, exit 2, not the exit-1 shape of the others.
+# failures, exit 2, not the exit-1 shape of the others. Refused no-op gates
+# name the refused form in their diagnostic.
 #
 # (i) a gate that commits an extra change, moving HEAD past the sha the
 # cherry-picks produced: nothing pushed; (j) a gate that checks out a
@@ -49,7 +50,37 @@ ok() { echo "  ok:   $*"; }
 fail() { echo "  FAIL: $*"; F=1; }
 
 WORK_DIR="$(mktemp -d)"
-trap 'rm -rf "${WORK_DIR}"' EXIT
+trap 'rm -rf "${WORK_DIR:?}"' EXIT
+RUNTIME_CONFIG="${WORK_DIR}/instance-runtime.json"
+
+write_runtime_config() {
+  local config_path="$1" gate="$2"
+  python3 - "${config_path}" "${gate}" <<'PY'
+import json
+import sys
+
+config_path, gate = sys.argv[1:]
+try:
+    with open(config_path, encoding="utf-8") as stream:
+        config = json.load(stream)
+except (OSError, UnicodeError, ValueError, TypeError):
+    config = {}
+if not isinstance(config, dict):
+    config = {}
+gates = config.get("land_allowed_gates")
+if not isinstance(gates, list):
+    gates = []
+if gate not in gates:
+    gates.append(gate)
+config["land_allowed_gates"] = gates
+with open(config_path, "w", encoding="utf-8") as stream:
+    json.dump(config, stream)
+    stream.write("\n")
+PY
+}
+
+printf '{"land_allowed_gates": []}\n' >"${RUNTIME_CONFIG}"
+export MOGUI_INSTANCE_RUNTIME_CONFIG="${RUNTIME_CONFIG}"
 
 # Isolate git from the operator's own global config (signing, default
 # branch, aliases) so the fixture behaves the same on every machine.
@@ -107,6 +138,7 @@ echo "${3}"
 exit ${2}
 EOF
   chmod +x "$1"
+  write_runtime_config "${RUNTIME_CONFIG}" "$1"
 }
 
 # --- Case (a): gate exits 0 -------------------------------------------------
@@ -146,9 +178,9 @@ out=$(cd "${clone_b}" && "${LAND}" --repo "${clone_b}" --gate "${WORK_DIR}/gate-
 rc=$?
 head_b="$(git -C "${clone_b}" rev-parse HEAD)"
 remote_b="$(remote_sha "${bare_b}")"
-log_path_b="$(printf '%s\n' "${out}" | grep -o '/[^ ]*land-gate[^ ,;]*' | head -1)"
+log_path_b="$(printf '%s\n' "${out}" | rg -o '/[^ ]*land-gate[^ ,;]*' | head -1)"
 if [ "${rc}" -eq 1 ] && [ "${head_b}" = "${start_b}" ] && [ "${remote_b}" = "${start_b}" ] \
-  && [ -n "${log_path_b}" ] && [ -f "${log_path_b}" ] && grep -q "pass" "${log_path_b}"; then
+  && [ -n "${log_path_b}" ] && [ -f "${log_path_b}" ] && rg -q "pass" "${log_path_b}"; then
   ok "gate's exit code is trusted over its last printed line: nothing pushed, checkout reset, log kept"
 else
   fail "gate's exit code was not trusted: rc=${rc} head=${head_b} remote=${remote_b} want=${start_b} log=${log_path_b}"
@@ -289,6 +321,7 @@ git commit --allow-empty -q -m sneaky
 exit 0
 EOF
 chmod +x "${WORK_DIR}/gate-sneaky-commit.sh"
+write_runtime_config "${RUNTIME_CONFIG}" "${WORK_DIR}/gate-sneaky-commit.sh"
 
 out_i=$(cd "${clone_i}" && "${LAND}" --repo "${clone_i}" --gate "${WORK_DIR}/gate-sneaky-commit.sh" "${sha_i}" 2>&1)
 rc_i=$?
@@ -318,6 +351,7 @@ git -C "${clone_j}" checkout --quiet other
 exit 0
 EOF
 chmod +x "${WORK_DIR}/gate-checkout-other.sh"
+write_runtime_config "${RUNTIME_CONFIG}" "${WORK_DIR}/gate-checkout-other.sh"
 
 out_j=$(cd "${clone_j}" && "${LAND}" --repo "${clone_j}" --gate "${WORK_DIR}/gate-checkout-other.sh" "${sha_j}" 2>&1)
 rc_j=$?
@@ -345,13 +379,14 @@ echo "edited-by-gate" > file.txt
 exit 1
 EOF
 chmod +x "${WORK_DIR}/gate-dirty-edit.sh"
+write_runtime_config "${RUNTIME_CONFIG}" "${WORK_DIR}/gate-dirty-edit.sh"
 
 out_k=$(cd "${clone_k}" && "${LAND}" --repo "${clone_k}" --gate "${WORK_DIR}/gate-dirty-edit.sh" "${sha_k}" 2>&1)
 rc_k=$?
 content_k="$(cat "${clone_k}/file.txt" 2>/dev/null)"
 remote_k="$(remote_sha "${bare_k}")"
 if [ "${rc_k}" -eq 2 ] && [ "${content_k}" = "edited-by-gate" ] && [ "${remote_k}" = "${start_k}" ] \
-  && printf '%s' "${out_k}" | grep -q "${start_k}" && printf '%s' "${out_k}" | grep -q "NOT reset"; then
+  && printf '%s' "${out_k}" | rg -q "${start_k}" && printf '%s' "${out_k}" | rg -q "NOT reset"; then
   ok "gate leaves an uncommitted tracked-file edit then fails: exit 2, edit survives, nothing pushed"
 else
   fail "gate's uncommitted edit was not protected: rc=${rc_k} content=[${content_k}] remote=${remote_k} want_remote=${start_k}"
@@ -379,6 +414,7 @@ git -C "${clone_m}" cherry-pick "${conflict_sha_m}" >/dev/null 2>&1
 exit 1
 EOF
 chmod +x "${WORK_DIR}/gate-leave-conflict.sh"
+write_runtime_config "${RUNTIME_CONFIG}" "${WORK_DIR}/gate-leave-conflict.sh"
 
 out_m=$(cd "${clone_m}" && "${LAND}" --repo "${clone_m}" --gate "${WORK_DIR}/gate-leave-conflict.sh" "${sha_m}" 2>&1)
 rc_m=$?
@@ -386,7 +422,7 @@ cherry_in_progress_m=0
 git -C "${clone_m}" rev-parse --quiet --verify CHERRY_PICK_HEAD >/dev/null 2>&1 && cherry_in_progress_m=1
 remote_m="$(remote_sha "${bare_m}")"
 if [ "${rc_m}" -eq 2 ] && [ "${cherry_in_progress_m}" -eq 1 ] && [ "${remote_m}" = "${start_m}" ] \
-  && printf '%s' "${out_m}" | grep -q "NOT reset"; then
+  && printf '%s' "${out_m}" | rg -q "NOT reset"; then
   ok "gate leaves its own cherry-pick conflicted then fails: not silently aborted, exit 2, nothing pushed"
 else
   fail "gate's own conflict was not protected: rc=${rc_m} cherry_in_progress=${cherry_in_progress_m} remote=${remote_m} want_remote=${start_m}"
@@ -416,6 +452,7 @@ git -C "${clone_n}" add file.txt
 exit 0
 EOF
 chmod +x "${WORK_DIR}/gate-resolve-to-ours.sh"
+write_runtime_config "${RUNTIME_CONFIG}" "${WORK_DIR}/gate-resolve-to-ours.sh"
 
 out_n=$(cd "${clone_n}" && "${LAND}" --repo "${clone_n}" --gate "${WORK_DIR}/gate-resolve-to-ours.sh" "${sha_n}" 2>&1)
 rc_n=$?
@@ -423,7 +460,7 @@ cherry_in_progress_n=0
 git -C "${clone_n}" rev-parse --quiet --verify CHERRY_PICK_HEAD >/dev/null 2>&1 && cherry_in_progress_n=1
 remote_n="$(remote_sha "${bare_n}")"
 if [ "${rc_n}" -eq 2 ] && [ "${cherry_in_progress_n}" -eq 1 ] && [ "${remote_n}" = "${start_n}" ] \
-  && printf '%s' "${out_n}" | grep -q "NOT reset"; then
+  && printf '%s' "${out_n}" | rg -q "NOT reset"; then
   ok "gate resolves its own conflict to match HEAD and never continues: still caught, exit 2, nothing pushed"
 else
   fail "gate's unfinished cherry-pick was not caught: rc=${rc_n} cherry_in_progress=${cherry_in_progress_n} remote=${remote_n} want_remote=${start_n}"
@@ -445,13 +482,14 @@ echo "edited-by-gate" > file.txt
 exit 0
 EOF
 chmod +x "${WORK_DIR}/gate-dirty-pass.sh"
+write_runtime_config "${RUNTIME_CONFIG}" "${WORK_DIR}/gate-dirty-pass.sh"
 
 out_o=$(cd "${clone_o}" && "${LAND}" --repo "${clone_o}" --gate "${WORK_DIR}/gate-dirty-pass.sh" "${sha_o}" 2>&1)
 rc_o=$?
 content_o="$(cat "${clone_o}/file.txt" 2>/dev/null)"
 remote_o="$(remote_sha "${bare_o}")"
 if [ "${rc_o}" -eq 2 ] && [ "${content_o}" = "edited-by-gate" ] && [ "${remote_o}" = "${start_o}" ] \
-  && printf '%s' "${out_o}" | grep -q "NOT reset"; then
+  && printf '%s' "${out_o}" | rg -q "NOT reset"; then
   ok "gate leaves a tracked-file edit uncommitted and exits 0: step 4 catches it, exit 2, nothing pushed"
 else
   fail "gate's passing-but-dirty run was not caught: rc=${rc_o} content=[${content_o}] remote=${remote_o} want_remote=${start_o}"
@@ -467,13 +505,13 @@ clone_p="$(new_fixture p)"
 mkdir -p "${clone_p}/.git/sequencer"
 out_p=$("${LAND}" --repo "${clone_p}" --gate "${WORK_DIR}/gate-pass.sh" "$(git -C "${clone_p}" rev-parse HEAD)" 2>&1)
 rc_p=$?
-if [ "${rc_p}" -eq 1 ] && printf '%s' "${out_p}" | grep -q "dirty"; then
+if [ "${rc_p}" -eq 1 ] && printf '%s' "${out_p}" | rg -q "dirty"; then
   ok "a pre-existing sequencer dir is caught from another cwd, before any change"
 else
   fail "sequencer dir was not caught from another cwd: rc=${rc_p}"
   echo "       output: ${out_p}"
 fi
-rm -rf "${clone_p}/.git/sequencer"
+rm -rf "${clone_p:?}/.git/sequencer"
 
 # --- Case (q): the gate command is itself a pipeline -----------------------
 # Neither case (b) nor the failability mutant below ever runs a pipeline as
@@ -485,6 +523,7 @@ start_q="$(git -C "${clone_q}" rev-parse HEAD)"
 git -C "${clone_q}" checkout --quiet -b work
 sha_q="$(make_commit "${clone_q}" change-q.txt one "commit q")"
 git -C "${clone_q}" checkout --quiet main
+write_runtime_config "${RUNTIME_CONFIG}" "false | cat"
 
 out_q=$(cd "${clone_q}" && "${LAND}" --repo "${clone_q}" --gate "false | cat" "${sha_q}" 2>&1)
 rc_q=$?
@@ -504,6 +543,7 @@ start_l="$(git -C "${clone_l}" rev-parse HEAD)"
 git -C "${clone_l}" checkout --quiet -b work
 sha_l="$(make_commit "${clone_l}" change-l.txt one "commit l")"
 git -C "${clone_l}" checkout --quiet main
+write_runtime_config "${RUNTIME_CONFIG}" "   "
 
 out_l=$(cd "${clone_l}" && "${LAND}" --repo "${clone_l}" --gate "   " "${sha_l}" 2>&1)
 rc_l=$?
@@ -514,6 +554,174 @@ if [ "${rc_l}" -eq 2 ] && [ "${head_l}" = "${start_l}" ] && [ "${remote_l}" = "$
 else
   fail "whitespace-only --gate was accepted: rc=${rc_l} head=${head_l} remote=${remote_l} want=${start_l}"
   echo "       output: ${out_l}"
+fi
+
+# --- Cases (r), (s), and (t): no-op gate spellings exit 2 ------------------
+for no_op_case in r s t; do
+  clone_no_op="$(new_fixture "${no_op_case}")"
+  bare_no_op="${WORK_DIR}/${no_op_case}-origin.git"
+  start_no_op="$(git -C "${clone_no_op}" rev-parse HEAD)"
+  git -C "${clone_no_op}" checkout --quiet -b work
+  sha_no_op="$(make_commit "${clone_no_op}" "change-${no_op_case}.txt" one "commit ${no_op_case}")"
+  git -C "${clone_no_op}" checkout --quiet main
+  case "${no_op_case}" in
+    r) no_op_gate="true" ;;
+    s) no_op_gate=":" ;;
+    t) no_op_gate="# no-op" ;;
+  esac
+  write_runtime_config "${RUNTIME_CONFIG}" "${no_op_gate}"
+  out_no_op=$(cd "${clone_no_op}" && "${LAND}" --repo "${clone_no_op}" --gate "${no_op_gate}" "${sha_no_op}" 2>&1)
+  rc_no_op=$?
+  head_no_op="$(git -C "${clone_no_op}" rev-parse HEAD)"
+  remote_no_op="$(remote_sha "${bare_no_op}")"
+  if [ "${rc_no_op}" -eq 2 ] && [ "${head_no_op}" = "${start_no_op}" ] && [ "${remote_no_op}" = "${start_no_op}" ] \
+    && { [ "${no_op_case}" != r ] || printf '%s' "${out_no_op}" | rg -Fq "land: refusing no-op gate: true"; }; then
+    ok "a no-op gate (${no_op_gate}) is rejected: exits 2, nothing pushed"
+  else
+    fail "no-op gate (${no_op_gate}) was accepted or diagnostic changed: rc=${rc_no_op} head=${head_no_op} remote=${remote_no_op} want=${start_no_op}"
+    echo "       output: ${out_no_op}"
+  fi
+done
+
+# --- Cases (v), (w), (x), and (y): decorated no-op gates exit 2 -----------
+run_no_op_case() {
+  local case_name="$1" no_op_gate="$2"
+  local clone_no_op bare_no_op start_no_op no_op_file sha_no_op
+  local out_no_op rc_no_op head_no_op remote_no_op
+  clone_no_op="$(new_fixture "${case_name}")"
+  bare_no_op="${WORK_DIR}/${case_name}-origin.git"
+  start_no_op="$(git -C "${clone_no_op}" rev-parse HEAD)"
+  git -C "${clone_no_op}" checkout --quiet -b work
+  no_op_file="change-${case_name}.txt"
+  sha_no_op="$(make_commit "${clone_no_op}" "${no_op_file}" one "commit ${case_name}")"
+  git -C "${clone_no_op}" checkout --quiet main
+  write_runtime_config "${RUNTIME_CONFIG}" "${no_op_gate}"
+
+  out_no_op="$(cd "${clone_no_op}" && "${LAND}" --repo "${clone_no_op}" --gate "${no_op_gate}" "${sha_no_op}" 2>&1)"
+  rc_no_op=$?
+  head_no_op="$(git -C "${clone_no_op}" rev-parse HEAD)"
+  remote_no_op="$(remote_sha "${bare_no_op}")"
+  if [ "${rc_no_op}" -eq 2 ] && [ "${head_no_op}" = "${start_no_op}" ] && [ "${remote_no_op}" = "${start_no_op}" ]; then
+    ok "decorated no-op gate (${no_op_gate}) is refused: exits 2, nothing pushed"
+  else
+    fail "decorated no-op gate (${no_op_gate}) was accepted: rc=${rc_no_op} head=${head_no_op} remote=${remote_no_op} want=${start_no_op}"
+    echo "       output: ${out_no_op}"
+  fi
+}
+
+run_no_op_case "v" "true # comment"
+run_no_op_case "w" "true;"
+run_no_op_case "x" ": # x"
+run_no_op_case "y" "exit 0"
+run_no_op_case "z" $'\ntrue'
+run_no_op_case "aa" $'true #\tc'
+run_no_op_case "ab" $'# c\ntrue'
+
+# --- Cases (ac) through (af): the allowed-gate config fails closed ---------
+run_config_failure_case() {
+  local case_name="$1" config_body="$2"
+  local config_path="${WORK_DIR}/${case_name}-instance-runtime.json"
+  local clone_config bare_config start_config out_config rc_config
+  local head_config remote_config
+  if [ "${config_body}" != "__missing__" ]; then
+    printf '%s\n' "${config_body}" >"${config_path}"
+  fi
+  clone_config="$(new_fixture "${case_name}")"
+  bare_config="${WORK_DIR}/${case_name}-origin.git"
+  start_config="$(git -C "${clone_config}" rev-parse HEAD)"
+  out_config="$(MOGUI_INSTANCE_RUNTIME_CONFIG="${config_path}" "${LAND}" --repo "${clone_config}" --gate "${WORK_DIR}/gate-pass.sh" "${start_config}" 2>&1)"
+  rc_config=$?
+  head_config="$(git -C "${clone_config}" rev-parse HEAD)"
+  remote_config="$(remote_sha "${bare_config}")"
+  if [ "${rc_config}" -eq 2 ] && [ "${head_config}" = "${start_config}" ] \
+    && [ "${remote_config}" = "${start_config}" ] \
+    && printf '%s' "${out_config}" | rg -Fq "land_allowed_gates"; then
+    ok "${case_name} config: exits 2, explains how to register gates, nothing pushed"
+  else
+    fail "${case_name} config did not fail closed: rc=${rc_config} head=${head_config} remote=${remote_config} want=${start_config}"
+    echo "       output: ${out_config}"
+  fi
+}
+
+run_config_failure_case "ac-missing" "__missing__"
+run_config_failure_case "ad-missing-key" '{}'
+run_config_failure_case "ae-empty" '{"land_allowed_gates": []}'
+run_config_failure_case "af-malformed" '{'
+
+# --- Case (ag): an unlisted gate is refused before any fetch or cherry-pick
+clone_unlisted="$(new_fixture ag)"
+bare_unlisted="${WORK_DIR}/ag-origin.git"
+start_unlisted="$(git -C "${clone_unlisted}" rev-parse HEAD)"
+unlisted_config="${WORK_DIR}/ag-instance-runtime.json"
+printf '{"land_allowed_gates": ["echo registered"]}\n' >"${unlisted_config}"
+out_unlisted="$(MOGUI_INSTANCE_RUNTIME_CONFIG="${unlisted_config}" "${LAND}" --repo "${clone_unlisted}" --gate "true&&true" "${start_unlisted}" 2>&1)"
+rc_unlisted=$?
+head_unlisted="$(git -C "${clone_unlisted}" rev-parse HEAD)"
+remote_unlisted="$(remote_sha "${bare_unlisted}")"
+if [ "${rc_unlisted}" -eq 2 ] && [ "${head_unlisted}" = "${start_unlisted}" ] \
+  && [ "${remote_unlisted}" = "${start_unlisted}" ] \
+  && printf '%s' "${out_unlisted}" | rg -Fq "true&&true" \
+  && printf '%s' "${out_unlisted}" | rg -Fq "land_allowed_gates"; then
+  ok "unlisted gate is refused before fetch or cherry-pick: exits 2, nothing pushed"
+else
+  fail "unlisted gate was accepted or changed the fixture: rc=${rc_unlisted} head=${head_unlisted} remote=${remote_unlisted} want=${start_unlisted}"
+  echo "       output: ${out_unlisted}"
+fi
+
+# --- Case (u): post-push fetch failure preserves local main ----------------
+clone_u="$(new_fixture u)"
+bare_u="${WORK_DIR}/u-origin.git"
+start_u="$(git -C "${clone_u}" rev-parse HEAD)"
+git -C "${clone_u}" checkout --quiet -b work
+sha_u="$(make_commit "${clone_u}" change-u.txt one "commit u")"
+git -C "${clone_u}" checkout --quiet main
+git_real="$(command -v git)"
+fetch_count_u="${WORK_DIR}/u-fetch-count"
+push_args_u="${WORK_DIR}/u-push-args"
+git_bin_dir_u="${WORK_DIR}/u-bin"
+git_wrapper_u="${git_bin_dir_u}/git"
+mkdir -p "${git_bin_dir_u}"
+cat >"${git_wrapper_u}" <<EOF
+#!/usr/bin/env bash
+set -u
+real_git="${git_real}"
+count_file="${fetch_count_u}"
+args_file="${push_args_u}"
+is_fetch=0
+is_push=0
+for arg in "\$@"; do
+  [ "\$arg" = fetch ] && is_fetch=1
+  [ "\$arg" = push ] && is_push=1
+done
+if [ "\$is_push" -eq 1 ]; then
+  printf '%s\\n' "\$@" >"\$args_file"
+fi
+if [ "\$is_fetch" -eq 1 ]; then
+  count=0
+  [ -f "\$count_file" ] && count="\$(cat "\$count_file")"
+  count=\$((count + 1))
+  printf '%s\\n' "\$count" >"\$count_file"
+  if [ "\$count" -ge 2 ]; then
+    echo 'forced post-push fetch failure' >&2
+    exit 1
+  fi
+fi
+exec "\$real_git" "\$@"
+EOF
+chmod +x "${git_wrapper_u}"
+out_u=$(cd "${clone_u}" && PATH="${git_bin_dir_u}:${PATH}" "${LAND}" --repo "${clone_u}" --gate "${WORK_DIR}/gate-pass.sh" "${sha_u}" 2>&1)
+rc_u=$?
+head_u="$(git -C "${clone_u}" rev-parse HEAD)"
+remote_u="$(remote_sha "${bare_u}")"
+branch_u="$(git -C "${clone_u}" branch --show-current)"
+if [ "${rc_u}" -eq 1 ] && [ "${branch_u}" = "main" ] && [ "${head_u}" != "${start_u}" ] && [ "${head_u}" = "${remote_u}" ] \
+  && printf '%s' "${out_u}" | rg -q "local main remains at ${head_u}" \
+  && printf '%s' "${out_u}" | rg -q "push to ${head_u} succeeded" \
+  && rg -q 'refs/heads/main' "${push_args_u}"; then
+  ok "post-push fetch failure preserves local main and uses an explicit main refspec"
+else
+  fail "post-push fetch failure did not preserve local main: rc=${rc_u} branch=${branch_u} head=${head_u} remote=${remote_u} want_start=${start_u}"
+  echo "       output: ${out_u}"
 fi
 
 # --- Case (e): usage error (no arguments) exits 2 --------------------------

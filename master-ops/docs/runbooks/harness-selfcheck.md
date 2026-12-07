@@ -9,7 +9,7 @@ summary: checks harness wiring, hooks, tracker state, template drift, and requir
 
 The harness self-check answers one question: is every component this workspace claims to have actually reachable by the host? This prevents silent failures where files exist on disk but are not wired to the host discovery paths. One layer, `Twins:`, goes further and checks entry-file content, not just reachability — see below.
 
-The check measures five harness layers, four pass/fail and one warning-only (see "Required infrastructure" below):
+The check measures five harness layers; required infrastructure can report an informational state, while blocking gaps affect the exit code.
 
 ### Skills reachability
 Verifies each skill directory under `skills/` is reachable at the workspace discovery path (`<workspace>/.claude/skills/<name>`) and contains the entry file the host expects (`SKILL.md`). A skill on disk but unwired or missing its entry file fails the check.
@@ -21,6 +21,22 @@ Verifies each hook command referenced in the workspace settings file:
 
 Also detects hook scripts under `scripts/hooks/` that exist but are not wired to any event, since an unwired guard is the failure this whole check exists for.
 
+The SessionStart `tracker-check.sh` banner accepts an install-owned exception map in
+`config/instance-runtime.json`. Add the top-level `intentionally_unwired_hooks`
+object there. Keys may include or omit the `.sh` suffix, and values explain the decision:
+
+```json
+"intentionally_unwired_hooks": {
+  "compact-rehydration-hook.sh": "the seat does not use compact rehydration"
+}
+```
+
+The banner prints one `unwired by choice:` label followed by a `<hook>: <reason>` pair for each entry without
+changing the verdict, while an unwired hook absent from the map remains `NOT WIRED`
+and keeps the warning. This exception map affects the boot banner; the full
+`harness-selfcheck.sh` hook inventory continues to report every unwired shell hook
+so that the inventory remains an explicit wiring measurement.
+
 ### Tracker resolution
 Confirms the tracker (`bd where`) resolves from the workspace root to the ops repository, and that `BEADS_DIR` (if set) points to the correct location. Reuses the logic from `scripts/hooks/tracker-check.sh`.
 
@@ -28,7 +44,7 @@ Confirms the tracker (`bd where`) resolves from the workspace root to the ops re
 `CLAUDE.md` and `AGENTS.md` are twins: a master hosted by Claude reads one, a master hosted by Codex reads the other, and they must carry the same card. The `Twins:` check, in `twins_probe()`, confirms three pairs stay byte-identical — the canonical pair under `workspace-card/`, the deployed `AGENTS.md` at the workspace root against its canonical copy, and this repository's own `CLAUDE.md`/`AGENTS.md` at its root. A diverged pair means a codex-hosted master boots with a different session card than a claude-hosted one, silently.
 
 ### Required infrastructure: ctx, code-review-graph (#317 stage 1)
-Four tools are required infra for this workspace. Orca and beads already have pass/fail checks in this script, left unchanged: the `Orca:` line near its top exits 1 when the binary is absent from `PATH`, and `Tracker:` is the check documented above. `ctx` and `code-review-graph` each get one `Infra:` line instead. Unlike every check above, an `Infra:` line only warns — it never changes the script's exit code, because this is a measure-and-warn stage; wiring either tool in by default is a later stage.
+Four tools are required infra for this workspace. Orca and beads already have pass/fail checks in this script, left unchanged: the `Orca:` line near its top exits 1 when the binary is absent from `PATH`, and `Tracker:` is the check documented above. `ctx` and `code-review-graph` each get one `Infra:` line here. A required-infra gap is blocking because a boot card that stops on non-zero must not read an unmeasurable check as a pass. A measured ctx version behind the latest version recorded by `ctx` is informational; the read-only `ctx upgrade status --format json` probe never performs an upgrade.
 
 For each tool, the check stops at the first gap it finds (one reason per line):
 
@@ -48,9 +64,9 @@ For each tool, the check stops at the first gap it finds (one reason per line):
    reachable; the line instead names that the host is unmeasurable.
 3. **Fresh and covering.**
    - `ctx`: every provider Orca's own agent-session index (`orca search --index-status --json`) reports sessions for among `claude` and `codex` must also appear in ctx's own indexed-providers list (`ctx status --format json`, `.daemon.jobs.*.progress.providers`). A missing provider is named, with the reason `ctx sources` prints for it when it prints one. An unreadable `ctx status` or `orca search --index-status` reports `undecided` rather than a vacuous pass.
-   - `code-review-graph`: every repository in its multi-repo registry (`~/.code-review-graph/registry.json`) must have a graph no older than `CODE_REVIEW_GRAPH_STALE_DAYS` (default 7). Read directly from the registry and each repo's `.code-review-graph/graph.db` mtime, not through the CLI, which needs a per-repo cwd to report status and is the exact tool a `Runs:` gap means may not run at all. A registry entry whose path no longer exists is named under "missing path".
+   - `code-review-graph`: the operations repository and every product repository in the instance runtime configuration (the `product_repositories` array, or legacy `product_repo` string) must be registered and have a graph no older than the configured stale-day threshold (default 7). Read directly from the machine-wide registry and each expected repo's `.code-review-graph/graph.db` mtime, not through the CLI, which needs a per-repo cwd and is the exact tool a `Runs:` gap means may not run at all. A missing expected registration is named under "missing registration"; a missing path for an expected repository is named under "missing path". Invalid foreign entries are reported as `INFO` and ignored for the workspace grade, so another workspace cannot create a boot warning for this installation.
 
-A passing line reads `Infra: <tool> OK ...`; a gap reads `Infra: <tool> WARN <reason>`.
+A passing line reads `Infra: <tool> OK ...`; a blocking gap reads `BLOCK: Infra: <tool> WARN <reason>`; a measured non-blocking condition reads `INFO:`.
 
 ### ctx upgrade state (#328, from the #317 seat postmortem)
 
@@ -70,7 +86,7 @@ last check; it is still the only network-free signal this probe has. A timeout o
 
 #### Stage 2: default-on wiring (#317)
 
-This check still only measures and warns; the wiring itself now ships by default. Onboarding Step 7's
+This check measures and grades the wiring; the wiring itself now ships by default. Onboarding Step 7's
 "Required-infra MCP wiring" subsection merges the `code-review-graph` entry from `templates/mcp-servers.json`
 into the workspace-root `.mcp.json`, names it in `enabledMcpjsonServers`, and registers every `{{REPO_LIST}}`
 member into the multi-repo registry — the three things gap 2 and gap 3 above actually read. `dispatch.md`
@@ -94,8 +110,9 @@ bash scripts/harness-selfcheck.sh
 | 0 | All components reachable; check names what was covered (counts) | All clear |
 | 1 | Gap detected: skill unreachable, hook missing, script unwired, tracker misresolved, or an entry-file pair diverged/undeployed | Fix the gap; see details in output |
 | 2 | Check could not measure (settings file unreadable, etc.) | Investigate blocker; rerun after fixing |
+| 3 | A blocking warning was measured, including required-infrastructure or memory injection-cap failure | Fix the blocking warning; rerun after fixing |
 
-A passing line names the scope ("Skills: 3 reachable", "Hooks: 5 wired", "Tracker: resolves to..."). Exit 2 never prints a passing line. The `Infra:` lines (ctx, code-review-graph) are excluded from this table: a `WARN` never changes the exit code, at any of 0, 1, or 2.
+A passing line names the scope ("Skills: 3 reachable", "Hooks: 5 wired", "Tracker: resolves to..."). Exit 2 never prints a passing line. An `INFO:` line records a measured non-blocking condition and keeps the existing exit code. A `BLOCK:` line increments the blocking-warning count; if no other check already set a non-zero code, the final exit is 3.
 
 ## Important: reachability is not correctness
 
@@ -158,11 +175,15 @@ This check was tested with:
 2. **Detect unreachable skill (exit 1):** Skill directory on disk but missing entry file is detected as unreachable.
 3. **Undecided on settings failure (exit 2):** When settings file is unreadable, exit 2 without printing a passing line.
 
-`scripts/test-harness-selfcheck-infra.sh` covers the `Infra:` lines separately: all present/registered/covering/fresh (no `WARN`); ctx missing a provider Orca reports sessions for; a graph older than the staleness threshold; a launcher absent from `PATH` (isolated from any real install elsewhere on the test host's own `PATH`); that none of these change the exit code; the plain-bash timeout fallback runs a quick command without blocking for the bound and still kills a slow one within it; a project-scope server disabled via `disabledMcpjsonServers` naming the settings file that disabled it; a commented-out Codex table header is not a registration; a Claude-hosted seat does not accept a Codex-only registration and the symmetric Codex-hosted case does not accept a Claude-only one; a Codex-hosted seat with its own registration is OK; and an unmeasurable host warns naming itself rather than guessing a pass from whichever side happens to be reachable.
+`scripts/test-harness-selfcheck-infra.sh` covers the `Infra:` lines separately: all present/registered/covering/fresh (no `WARN`); ctx missing a provider Orca reports sessions for; a graph older than the staleness threshold; a workspace repository missing from the registry; a stale foreign registry entry ignored; a launcher absent from `PATH` (isolated from any real install elsewhere on the test host's own `PATH`); the plain-bash timeout fallback runs a quick command without blocking for the bound and still kills a slow one within it; a project-scope server disabled via `disabledMcpjsonServers` naming the settings file that disabled it; a commented-out Codex table header is not a registration; a Claude-hosted seat does not accept a Codex-only registration and the symmetric Codex-hosted case does not accept a Claude-only one; a Codex-hosted seat with its own registration is OK; and an unmeasurable host warns naming itself rather than guessing a pass from whichever side happens to be reachable.
 The probe runs the launcher command named in the configured servers file; a launcher under a name the default fixture never uses proves it.
 A missing servers file or one with no `code-review-graph` entry each get their own case, naming the file read.
 `Infra: ctx-upgrade` is covered separately: a reported `State error`, a version numerically behind the
 latest one `ctx upgrade check` last recorded, a timeout, unparseable output, and ctx absent from `PATH`.
+
+The check does not modify the operations repository or the installation's own files. It can still write outside them: the template release-state cache and the `uv` cache when a probe runs through `uv`. The memory curator's I4 injection-budget violation, including a `bd prime` budget overflow or an oversized `MEMORY.md` index, is a blocking warning because the host would inject incomplete memory; other curator invariant findings remain informational for owner review.
+
+Scope boundary for #349 and the sleeping-tab part of #336: this operations checkout has no instruction-path or sleeping-tab probe to change. The root `AGENTS.md` deployment failure named by #336 is covered by the existing `Twins:` check and its seat-check regression rows.
 
 The check does not write these configuration files (`.mcp.json`, the Claude/Codex config files, and the
 registry are all read, never written). It is not otherwise side-effect-free: `code-review-graph`'s

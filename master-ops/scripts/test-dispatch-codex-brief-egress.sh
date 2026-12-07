@@ -17,14 +17,32 @@ alignment_fn=$(awk '$0=="validate_reused_worktree_alignment() {"{f=1} f{print} f
 [ -n "$alignment_fn" ] || { echo "FAIL: could not extract reused-terminal alignment helper" >&2; exit 1; }
 resolve_reused_fn=$(awk '$0=="resolve_reused_terminal_worktree() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
 [ -n "$resolve_reused_fn" ] || { echo "FAIL: could not extract reused-terminal resolver" >&2; exit 1; }
-call_site=$(awk '$0=="resolve_reused_terminal_worktree"{f=1} f&&$0=="append_codex_authorized_egress"{exit} f{print}' "$dispatch")
+call_site=$(awk '
+  $0=="validate_reused_worktree_alignment"{f=1}
+  f{print}
+  $0=="append_codex_authorized_egress"{exit}
+' "$dispatch")
 [ -n "$call_site" ] || { echo "FAIL: could not extract reused-terminal alignment call site" >&2; exit 1; }
+reused_guard=$(awk '
+  $0=="if [ -n \"$TERMINAL\" ] && [ -z \"$WORKTREE\" ]; then"{f=1}
+  f{print}
+  f && $0=="validate_tracker_selection || exit 2"{exit}
+' "$dispatch")
+[ -n "$reused_guard" ] || { echo "FAIL: could not extract reused-terminal resolver guard" >&2; exit 1; }
+printf '%s\n' "$reused_guard" | grep -Fxq '  resolve_reused_terminal_worktree' || {
+  echo "FAIL: reused-terminal resolver guard is missing" >&2
+  exit 1
+}
+printf '%s\n' "$reused_guard" | grep -Fxq 'validate_tracker_selection || exit 2' || {
+  echo "FAIL: reused-terminal resolver guard does not reach tracker selection" >&2
+  exit 1
+}
 resolve_fn=$(awk '$0=="resolve_product_repo_arg() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
 [ -n "$resolve_fn" ] || { echo "FAIL: could not extract product-repository resolver" >&2; exit 1; }
 
 work="${TMPDIR:-/tmp}/mogui-dispatch-codex-brief-egress.$$"
 mkdir -p "$work/repo" "$work/other"
-trap 'rm -rf "$work"' EXIT
+trap 'rm -rf "${work:?}"' EXIT
 
 git -C "$work/repo" init -q
 git -C "$work/repo" checkout -q -b worker-push-authorization
@@ -59,12 +77,9 @@ run_call_site() {
     printf 'terminal_worktree_identity() { printf "%%s\\n" %q; }\n' "$terminal_identity"
     printf '%s\n' "$remote_fn"
     printf '%s\n' "$markdown_fn"
-    printf '%s\n' "$resolve_reused_fn"
-    echo 'resolve_reused_terminal_worktree'
     printf '%s\n' "$alignment_fn"
-    printf '%s\n' "$call_site"
     printf '%s\n' "$egress_fn"
-    echo 'append_codex_authorized_egress'
+    printf '%s\n' "$call_site"
     printf 'printf "SPEC=<%%s>\\n" "$SPEC"\n'
   } > "$script_file"
   bash "$script_file" 2>"$stderr_file"
@@ -467,3 +482,70 @@ mutant_out=$(bash "$mutant_script")
   exit 1
 }
 echo "ok   : failability: restoring the non-codex guard leaves the codex brief unmodified"
+
+worker_xerj_feedback_test() (
+  set +e
+  set -u
+  local dispatch="$1" work shell_quote_fn runtime_command_fn mcp_args_fn vars launch status
+  shell_quote_fn=$(awk '$0=="shell_quote() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  runtime_command_fn=$(awk '$0=="runtime_command() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  mcp_args_fn=$(awk '$0=="codex_mcp_servers_args() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  vars=$(grep -E '^CODEX_(REASONING_EFFORT|MIGRATION_ACK|SHARED_GIT_DIR)=' "$dispatch")
+  [ -n "$shell_quote_fn" ] || { echo "FAIL: could not extract shell_quote" >&2; return 1; }
+  [ -n "$runtime_command_fn" ] || { echo "FAIL: could not extract runtime_command" >&2; return 1; }
+  [ -n "$mcp_args_fn" ] || { echo "FAIL: could not extract codex_mcp_servers_args" >&2; return 1; }
+  work="${TMPDIR:-/tmp}/mogui-dispatch-xerj-feedback-test.$$"
+  mkdir -p "$work"
+  trap 'rm -rf "${work:?}"' EXIT
+  # Every runtime_command branch, the `*` fallback included: a branch that
+  # drops the prefix lets that runtime's workers send field reports. Each case
+  # is "<runtime> <expected launch binary>"; the fallback runs its own name.
+  local case_line runtime binary
+  for case_line in \
+    "claude claude" "grok grok" "cursor cursor-agent" "codex codex" \
+    "gemini gemini" "opencode opencode" "agy agy" "some-future-runtime some-future-runtime"; do
+    runtime=${case_line%% *}
+    binary=${case_line#* }
+    {
+      echo 'set -u'
+      printf 'MODEL=gpt-5.5 CODEX_REASONING_EFFORT=xhigh CODEX_MIGRATION_ACK=notice.model_migrations=ack CODEX_SHARED_GIT_DIR= MCP_SERVERS_CONFIG=/dev/null WORKER_ACTOR=worker-%s-task-test\n' "$runtime"
+      printf '%s\n' "$vars" "$shell_quote_fn" "$mcp_args_fn" "$runtime_command_fn"
+      printf 'runtime_command %s\n' "$runtime"
+    } > "$work/$runtime.sh"
+    launch=$(bash "$work/$runtime.sh" 2>&1)
+    status=$?
+    if [ "$status" -ne 0 ] || ! printf '%s\n' "$launch" | grep -Fq "BEADS_ACTOR=worker-$runtime-task-test XERJ_DISABLE_FEEDBACK=true $binary"; then
+      echo "FAIL: $runtime launch does not carry the XERJ_DISABLE_FEEDBACK prefix (status=$status)" >&2
+      printf '%s\n' "$launch" >&2
+      return 1
+    fi
+    echo "ok   : $runtime worker launch carries the XERJ_DISABLE_FEEDBACK prefix"
+  done
+)
+worker_xerj_feedback_test "$dispatch" || exit 1
+
+worker_xerj_feedback_prompt_test() (
+  set +e
+  set -u
+  local dispatch="$1" work prompt_block prompt status
+  prompt_block=$(sed -n '/^# Keep this line in the prepared worker prompt/,/^if \[ -n "\$TOKEN_BUDGET" \]/p' "$dispatch" | sed '$d')
+  [ -n "$prompt_block" ] || { echo "FAIL: could not extract the prepared worker prompt" >&2; return 1; }
+  work="${TMPDIR:-/tmp}/mogui-dispatch-xerj-feedback-prompt-test.$$"
+  mkdir -p "$work"
+  trap 'rm -rf "${work:?}"' EXIT
+  {
+    echo 'set -u'
+    echo 'SPEC="base brief" CARD=none'
+    printf '%s\n' "$prompt_block"
+    echo 'printf "%s\\n" "$SPEC"'
+  } > "$work/prompt.sh"
+  prompt=$(bash "$work/prompt.sh" 2>&1)
+  status=$?
+  if [ "$status" -ne 0 ] || ! printf '%s\n' "$prompt" | grep -Fq 'export XERJ_DISABLE_FEEDBACK=true'; then
+    echo "FAIL: reused-pane prompt does not contain the literal XERJ export (status=$status)" >&2
+    printf '%s\n' "$prompt" >&2
+    return 1
+  fi
+  echo "ok   : reused-pane prompt contains the literal XERJ export"
+)
+worker_xerj_feedback_prompt_test "$dispatch" || exit 1

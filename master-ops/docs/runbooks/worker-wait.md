@@ -137,9 +137,13 @@ delivery, for the coordinator to act and then re-run `worker-wait`.
 
 More work for a pane whose dispatch already sent `worker_done` goes as a new
 dispatch to the same pane (`scripts/dispatch --terminal <handle> --contract
-<path> --spec "<task>" ...`, both required together); text typed into the
-pane is outside any dispatch, so Orca sends no stop alerts for it. Messages
-to a running worker use `orca orchestration send --to dispatch:<id>`;
+<path> --spec "<task>" ...`, both required together). When that follow-up
+omits `--card`, `--no-card`, and `--parent`, `scripts/dispatch` reuses the
+newest tracker card only when the newest matching ledger record identifies a
+readable card with a nonempty, non-closed status; otherwise supply an open epic
+with `--parent`, choose an explicit card flag, or use `--no-card <reason>`. Text typed
+into the pane is outside any dispatch, so Orca sends no stop alerts for it.
+Messages to a running worker use `orca orchestration send --to dispatch:<id>`;
 because these workers are unsupervised, delivery depends on the worker
 running `orca orchestration check` before `worker_done` (the
 `mail-before-done` standing rule). Orca's own guide says `send` reopens a

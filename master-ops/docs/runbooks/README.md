@@ -50,4 +50,4 @@ _None._
 
 ## No Front Matter
 
-_None._
+- [Orca plugin installation and template runbook](orca-plugins.md).

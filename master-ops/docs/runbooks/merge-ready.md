@@ -136,13 +136,17 @@ deployments and required reviewers at merge time; this command does not attest t
 
 - `0` merge: every measurement passed and no stop-list path was touched.
 - `1` not ready: a check, roster, review thread, PR-state, response-shape, pagination, file-cap, or
-  invocation measurement failed. When no stop-list, contract, or configuration ask is known, an
-  unavailable GitHub response, an unparseable response, and an HTTP `403` response whose error does not
-  include `Upgrade to GitHub Pro` return exit `1`.
+  invocation measurement failed. Transport or pagination failures while reading `reviews`, including an
+  unavailable GitHub response, rate limit, unparseable page, pagination cap, or empty cursor, also return
+  exit `1`; the same failures on `reviewThreads` and other responses remain exit `1`. When no stop-list,
+  contract, or configuration ask is known, an unavailable GitHub response, an unparseable response, and
+  an HTTP `403` response whose error does not include `Upgrade to GitHub Pro` also return exit `1`.
 - `2` ask the owner: a changed path matches the stop list, falls outside the contract's `writes`
   globs, required configuration is missing, or a rules-endpoint error containing the `Upgrade to
-  GitHub Pro` message has no usable legacy source. An independent path, contract, or configuration ask
-  takes precedence after required-context parsing.
+  GitHub Pro` message has no usable legacy source. Malformed review data that prevents `review_state`
+  from deciding, such as an unknown decision state, missing reviewer login, or malformed standalone-review
+  shape, returns exit `2`. An independent path, contract, or configuration ask takes precedence after
+  required-context parsing.
 
 Every result is one summary line prefixed `merge-ready: merge ·`, `merge-ready: not ready ·`, or
 `merge-ready: ask ·`.

@@ -1,9 +1,14 @@
 # Release runbook
 
-This runbook describes one orchestrator release cut under `MAJOR.MINOR.BUILD`.
+This runbook describes one orchestrator release cut under `MAJOR.MINOR.PATCH`.
 MAJOR and MINOR are owner-managed milestones; automation must never bump them.
+The patch number is one greater than the highest strict `vMAJOR.MINOR.PATCH`
+tag for the owner-managed MAJOR.MINOR. The patch must match zero or a non-zero
+digit followed by no more than eight digits; tags for another MAJOR.MINOR or
+tags that do not match that pattern are ignored. With no matching tag, the
+patch starts at 0.
 
-## 1) Sync and derive the build number
+## 1) Sync and derive the patch number
 
 If the repository is shallow, unshallow first:
 
@@ -19,7 +24,7 @@ Sync origin main and derive the version:
 set -e
 git fetch origin main --tags
 version="$(./scripts/next-version)"
-printf '%s\n' "$version"
+printf '%s\n' "${version}"
 ```
 
 ## 2) Stage new files before redaction checks
@@ -55,6 +60,11 @@ covered only generic patterns and is not a clean pass; see
 [Organization-specific rules](tooling/redaction-scan.md#organization-specific-rules-redaction_extra_patterns)
 for where the rules file comes from.
 
+Exit 3 comes only from `./scripts/redaction-scan.sh --range A..B` when the range
+exceeds `REDACTION_MAX_RANGE_BYTES`; the full-tree gate above does not run that
+preflight. If a range scan exits 3, a person reviews the range and reruns with
+`--allow-large` when the larger scan is intentional.
+
 ## 4) Finalize release metadata
 
 This repository cuts through a release pull request (`release: cut v0.5.265`
@@ -62,47 +72,134 @@ was #196), so the fold and the roll below are committed on the release branch
 and merged before anything is tagged.
 
 - Ensure `CHANGELOG.md` has the release notes for `v${version}`.
+- Run `orca --version` and write `Verified with Orca <version>` into the
+  release notes at this step, before the release pull request merges.
 - Verify links and release date text.
 - Roll the root changelog's `## [Unreleased]` section into `## [${version}]`:
   `./scripts/changelog-release --roll-root CHANGELOG.md --version "${version}"`.
   The first roll after this change gathers everything recorded since
   `0.4.1` under one version heading, which is the honest record of what
   shipped between those two tags.
-- Inspect `git diff HEAD --stat`, stage the changed files, and commit
+- Set both template version stamps to `v${version}`:
+  `printf '%s\n' "v${version}" > master-ops/TEMPLATE-VERSION` and
+  `./scripts/generate-manifest` to regenerate `master-ops/MANIFEST.json`.
+- Inspect `git diff HEAD --stat`, stage the changed files including
+  `master-ops/TEMPLATE-VERSION` and `master-ops/MANIFEST.json`, and commit
   `release: cut v${version}` on the release branch.
 
-## 5) Tagging is owner-approved and manual
+## 5) Master-cut patch release after the pull request merges
 
-The tag below is created from `main` after that release pull request merges.
+The maintainer agent cuts patch releases after the release pull request merges,
+unless a known regression is present on `main`. MAJOR.MINOR changes still need
+the owner's approval.
 
-Use the command below only after explicit owner approval:
+After the release pull request merges, sync `main` and derive the version
+again. This prevents a shell restart or another release pull request from
+reusing a stale value:
 
 ```console
-[ -n "${version:-}" ] || exit 1
-git tag "v${version}"
+set -e
+set -o pipefail
+git fetch origin main --tags
+version="$(./scripts/next-version)"
+printf '%s\n' "${version}"
+if ! git show "origin/main:master-ops/CHANGELOG.md" |
+     grep -Fx "## v${version}" >/dev/null ||
+   ! git show "origin/main:CHANGELOG.md" |
+     grep -F "## [${version}] - " >/dev/null ||
+   ! git show "origin/main:master-ops/CHANGELOG.md" |
+     awk -v ver="${version}" '
+       $0 == "## v" ver { in_release=1; next }
+       in_release && /^## / { past_release=1 }
+       in_release && !past_release && /^Verified with Orca / { verified=1 }
+       END { exit !(in_release && verified) }
+     '; then
+  printf '%s\n' 'release metadata does not match derived version; stop for review' >&2
+  exit 1
+fi
+git push origin "origin/main:refs/tags/v${version}"
+git fetch origin "refs/tags/v${version}:refs/tags/v${version}"
 ```
 
-Never automate tag creation or tag push. Do not push tags unless the owner asks
-for that release cut action.
-
-After the owner approves `git push origin "v${version}"`, create the Release from
-the pushed tag:
+For a checkout that must not be written, use this complete API flow. It keeps
+the sync, derivation, guard, and tag fetch steps, and creates the remote ref
+through the API:
 
 ```console
-awk -v ver="${version}" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' master-ops/CHANGELOG.md > "${TMPDIR:-/tmp}/release-notes-v${version}.md" && \
-awk -v ver="${version}" 'BEGIN{p=0} $0 ~ "^## \\[" ver "\\] - "{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' CHANGELOG.md >> "${TMPDIR:-/tmp}/release-notes-v${version}.md" && \
-gh release create "v${version}" --title "v${version}" --notes-file "${TMPDIR:-/tmp}/release-notes-v${version}.md" --verify-tag --generate-notes
+set -e
+set -o pipefail
+git fetch origin main --tags
+version="$(./scripts/next-version)"
+printf '%s\n' "${version}"
+if ! git show "origin/main:master-ops/CHANGELOG.md" |
+     grep -Fx "## v${version}" >/dev/null ||
+   ! git show "origin/main:CHANGELOG.md" |
+     grep -F "## [${version}] - " >/dev/null ||
+   ! git show "origin/main:master-ops/CHANGELOG.md" |
+     awk -v ver="${version}" '
+       $0 == "## v" ver { in_release=1; next }
+       in_release && /^## / { past_release=1 }
+       in_release && !past_release && /^Verified with Orca / { verified=1 }
+       END { exit !(in_release && verified) }
+     '; then
+  printf '%s\n' 'release metadata does not match derived version; stop for review' >&2
+  exit 1
+fi
+repo="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
+gh api "repos/${repo}/git/refs" \
+  -f "ref=refs/tags/v${version}" \
+  -f "sha=$(git rev-parse origin/main)"
+git fetch origin "refs/tags/v${version}:refs/tags/v${version}"
+```
+
+If the tag push is rejected because the tag already exists, run only these two
+commands: `git fetch origin main --tags` and
+`version="$(./scripts/next-version)"`. Then stop the cut for review; do not
+rerun the tag commands or reuse the old number.
+
+### Resume after the tag is pushed
+
+If the shell stops after the tag is pushed and before the Release exists, resume
+from the exact pushed tag. Set `tag` to that tag, take `version` from it, run the
+ancestor check, then continue with the Release notes block below:
+
+```console
+set -e
+tag="${tag:?set tag to the pushed release tag}"
+version="${tag#v}"
+git fetch origin "refs/tags/${tag}:refs/tags/${tag}"
+git merge-base --is-ancestor "${tag}" origin/main
+```
+
+Do not run `./scripts/next-version` while resuming. The pushed tag supplies the
+version for the rest of the cut.
+
+Confirm that the tag identifies a commit already on `origin/main` before
+creating the Release:
+
+```console
+git merge-base --is-ancestor "v${version}" origin/main
+```
+
+Create the Release from the pushed tag:
+
+```console
+set -e
+notes_path="${TMPDIR:-/tmp}/release-notes-v${version}.md"
+git show "v${version}:master-ops/CHANGELOG.md" | awk -v ver="${version}" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' > "${notes_path}" && \
+git show "v${version}:CHANGELOG.md" | awk -v ver="${version}" 'BEGIN{p=0} $0 ~ "^## \\[" ver "\\] - "{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' >> "${notes_path}" && \
+gh release create "v${version}" --title "v${version}" --notes-file "${notes_path}" --verify-tag --generate-notes
 ```
 
 A missing `## v${version}` or `## [${version}] - ` section makes its awk line
 exit non-zero, and the `&&` stops the step before any Release exists.
 
-The awk line writes `master-ops/CHANGELOG.md`'s `## v${version}` section, where
-`scripts/changelog-release` folds each cut's notes, to a temp file for
-`--notes-file`. `--verify-tag` refuses the command when the tag is not already
-on the remote, so a mistyped or unpushed tag cannot become a Release cut from
-the default branch. `--generate-notes` appends the pull request list, grouped
-by `.github/release.yml`, under the handwritten notes.
+The `git show` lines read the release sections from the pushed tag, where
+`scripts/changelog-release` folds each cut's notes, and write them to
+`${notes_path}` for `--notes-file`. `--verify-tag` refuses the command when the
+tag is not already on the remote, so a mistyped or unpushed tag cannot become a
+Release cut from the default branch. `--generate-notes` appends the pull
+request list, grouped by `.github/release.yml`, under the handwritten notes.
 
 The four tags without a Release (`v0.5.249`, `v0.5.254`, `v0.5.258`,
 `v0.5.265`) are back-filled once, oldest first, by the owner, with the
@@ -111,15 +208,18 @@ directly before it. A normal cut names no `--notes-start-tag` because its
 previous Release is already the latest one.
 
 ```console
-awk -v ver="0.5.249" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' master-ops/CHANGELOG.md > "${TMPDIR:-/tmp}/release-notes-v0.5.249.md" && \
+set -e
+git show "v0.5.249:master-ops/CHANGELOG.md" | awk -v ver="0.5.249" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' > "${TMPDIR:-/tmp}/release-notes-v0.5.249.md" && \
 gh release create "v0.5.249" --title "v0.5.249" --notes-file "${TMPDIR:-/tmp}/release-notes-v0.5.249.md" --verify-tag --generate-notes --notes-start-tag "v0.5.239"
-awk -v ver="0.5.254" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' master-ops/CHANGELOG.md > "${TMPDIR:-/tmp}/release-notes-v0.5.254.md" && \
+git show "v0.5.254:master-ops/CHANGELOG.md" | awk -v ver="0.5.254" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' > "${TMPDIR:-/tmp}/release-notes-v0.5.254.md" && \
 gh release create "v0.5.254" --title "v0.5.254" --notes-file "${TMPDIR:-/tmp}/release-notes-v0.5.254.md" --verify-tag --generate-notes --notes-start-tag "v0.5.249"
-awk -v ver="0.5.258" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' master-ops/CHANGELOG.md > "${TMPDIR:-/tmp}/release-notes-v0.5.258.md" && \
+git show "v0.5.258:master-ops/CHANGELOG.md" | awk -v ver="0.5.258" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' > "${TMPDIR:-/tmp}/release-notes-v0.5.258.md" && \
 gh release create "v0.5.258" --title "v0.5.258" --notes-file "${TMPDIR:-/tmp}/release-notes-v0.5.258.md" --verify-tag --generate-notes --notes-start-tag "v0.5.254"
-awk -v ver="0.5.265" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' master-ops/CHANGELOG.md > "${TMPDIR:-/tmp}/release-notes-v0.5.265.md" && \
+git show "v0.5.265:master-ops/CHANGELOG.md" | awk -v ver="0.5.265" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' > "${TMPDIR:-/tmp}/release-notes-v0.5.265.md" && \
 gh release create "v0.5.265" --title "v0.5.265" --notes-file "${TMPDIR:-/tmp}/release-notes-v0.5.265.md" --verify-tag --generate-notes --notes-start-tag "v0.5.258"
 ```
 
-This step inherits the rule above: tagging and the
-Release stay manual and owner-approved.
+The `Verified with Orca <version>` line is written in step 4 before the release
+pull request merges; step 5 checks it in the matching release section before
+tagging the merged `origin/main` commit. A resumed cut uses the pushed tag's
+version without re-deriving it.

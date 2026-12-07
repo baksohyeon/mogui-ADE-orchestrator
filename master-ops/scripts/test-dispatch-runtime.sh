@@ -14,7 +14,7 @@ dispatch=${1:-$dispatch}
 for pattern in \
   'agy:gemini' \
   "if runtime == 'agy': runtime = 'gemini'" \
-  'agy) echo "agy --model $model_arg --dangerously-skip-permissions"'; do
+  'agy) echo "${worker_actor_prefix}agy --model $model_arg --dangerously-skip-permissions"'; do
   grep -Fq "$pattern" "$dispatch" || { echo "FAIL: missing dispatch pattern: $pattern" >&2; exit 1; }
 done
 
@@ -949,7 +949,8 @@ pretrust_pane_reuse_skip_test() (
   fn_cursor=$(awk '$0=="ensure_cursor_pretrust() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   fn_claude=$(awk '$0=="ensure_claude_pretrust() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   guard=$(awk '
-    /^if \[ -n "\$TERMINAL" \] && \[ -z "\$WORKTREE" \]; then$/{f=1}
+    /^# A concurrent dispatch can spend the budget after this preflight\./ {anchor=1}
+    anchor && /^if \[ -n "\$TERMINAL" \] && \[ -z "\$WORKTREE" \]; then$/{f=1}
     f{print}
     f && /^fi$/{exit}
   ' "$dispatch")
@@ -1242,6 +1243,35 @@ claude_hook_trust_marker_test() (
   echo "ok   : failability: dropping the claude folder-trust marker misclassifies the dialog pane (got '$out')"
 )
 claude_hook_trust_marker_test "$dispatch" || exit 1
+
+# 2026-12-02: claude's auto-mode default question opened on a fresh worker
+# pane and swallowed the spec. The worker settings now keep it off new panes;
+# if it opens anyway, its title names the pane as hook-trust. The pane below
+# is the question's last rows as read from claude 2.1.335 on 2026-12-04.
+claude_auto_mode_marker_test() (
+  set +e
+  set -u
+  local dispatch="$1" markers classify_fn work pane out mutant_markers
+  markers=$(grep -E '^(LIMIT_MARKERS|HOOK_TRUST_MARKERS|PREPARED_PROMPT_MARKERS|PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS)=' "$dispatch")
+  classify_fn=$(awk '$0=="pane_classify_text() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  markers="$markers"$'\n'"SCRIPTS_DIR=$(printf '%q' "$(dirname "$dispatch")")"
+  work=$(mktemp -d) || return 1
+  trap 'rm -rf "${work:?}"' EXIT
+  pane=$'  Make auto mode your default permission mode?\n  Auto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky actions and prompt injection before executing, runs the ones it assesses as lower-risk, and blocks the rest.\n  ❯ Yes, set auto mode as my default permission mode\n    No, keep bypass permissions'
+  classify() {
+    { echo 'set -u'; printf '%s\n' "$1"; printf '%s\n' "$classify_fn"; printf 'pane_classify_text %q\n' "$pane"; } > "$work/run.sh"
+    bash "$work/run.sh" 2>&1
+  }
+  out=$(classify "$markers")
+  [ "$out" = hook-trust ] || { echo "FAIL: claude's auto-mode question should classify as hook-trust, got '$out'" >&2; return 1; }
+  echo "ok   : claude's auto-mode question classifies as hook-trust"
+  mutant_markers=${markers/'|Make auto mode your default.*'/}
+  [ "$mutant_markers" != "$markers" ] || { echo "FAIL: auto-mode title marker mutant did not change the source" >&2; return 1; }
+  out=$(classify "$mutant_markers")
+  [ "$out" != hook-trust ] || { echo "FAIL: failability: dropping the auto-mode title marker should misclassify the pane" >&2; return 1; }
+  echo "ok   : failability: dropping the auto-mode title marker misclassifies the question (got '$out')"
+)
+claude_auto_mode_marker_test "$dispatch" || exit 1
 
 # --- Feature: fresh claude TUI prompt classifies as prepared-prompt --------
 #
@@ -1660,7 +1690,9 @@ codex_launch_flags_test "$dispatch" || exit 1
 # so product-path-guard never ran in it. Extracts write_worker_settings,
 # shell_quote, and runtime_command; checks the settings file lands under the
 # state directory (never the worktree), carries the two PreToolUse matchers
-# running the guard in worker mode with the worktree as root, and that the
+# running the guard in worker mode with the worktree as root and the
+# bypassPermissions default mode that keeps claude's auto-mode question off the
+# worker's first screen, and that the
 # claude launch line passes it through --settings. A relative worktree fails.
 worker_settings_test() (
   set +e
@@ -1698,7 +1730,9 @@ worker_settings_test() (
   if ! python3 - "$file" "$work/worktree" "$(dirname "$dispatch")/hooks/product-path-guard.sh" <<'PY'
 import json, shlex, sys
 path, root, hook = sys.argv[1:]
-entries = json.load(open(path, encoding="utf-8"))["hooks"]["PreToolUse"]
+settings = json.load(open(path, encoding="utf-8"))
+assert settings["permissions"] == {"defaultMode": "bypassPermissions"}, settings
+entries = settings["hooks"]["PreToolUse"]
 assert [e["matcher"] for e in entries] == ["Edit|Write|NotebookEdit", "Bash"], entries
 for entry in entries:
     words = shlex.split(entry["hooks"][0]["command"])
@@ -1706,7 +1740,7 @@ for entry in entries:
     assert words[-1] == hook, words
 PY
   then
-    echo "FAIL: worker settings must carry both matchers running the guard with the worktree as root" >&2
+    echo "FAIL: worker settings must carry both matchers running the guard with the worktree as root, and defaultMode bypassPermissions" >&2
     cat "$file" >&2
     return 1
   fi
@@ -1715,7 +1749,7 @@ PY
     "claude --model claude-opus-5-5 --dangerously-skip-permissions --mcp-config $mcp_config --settings $file") ;;
     *) echo "FAIL: claude launch line should pass the worker settings through --settings and the required-infra servers through --mcp-config, got '$launch'" >&2; return 1;;
   esac
-  echo "ok   : worker settings · file under the state dir, two guard matchers rooted at the worktree, claude launch passes --mcp-config before --settings"
+  echo "ok   : worker settings · file under the state dir, two guard matchers rooted at the worktree, defaultMode bypassPermissions, claude launch passes --mcp-config before --settings"
 
   # Round 2 (#326): a missing MCP_SERVERS_CONFIG must not block the launch --
   # --mcp-config with an unreadable path refuses the whole claude command,
@@ -3005,6 +3039,138 @@ EOF
 )
 codex_hooks_vet_wiring_test "$dispatch" || exit 1
 
+# --- Feature: codex rollouts use stable physical-path keys ------------------
+#
+# Each account home may expose the same sessions directory through a symlink.
+# Snapshots must use one physical key, preserve the before/after identity when
+# an alias changes, and keep distinct rollout files ambiguous.
+codex_rollout_symlink_dedupe_test() (
+  set +e
+  set -u
+  local dispatch="$1" work snapshot_fn session_fn new_fn mutant_snapshot_fn
+  local accounts shared glob target before existing_before after_count
+  local old_rollout alias_before first second distinct_before distinct_count
+  local worktree date_dir
+  local ROLLOUT_RUN_OUTPUT ROLLOUT_RUN_STATUS
+
+  snapshot_fn=$(awk '$0=="snapshot_codex_rollouts() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  session_fn=$(awk '$0=="codex_rollout_session_for_worktree() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  new_fn=$(awk '$0=="new_rollout_since() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  [ -n "$snapshot_fn" ] || { echo "FAIL: could not extract snapshot_codex_rollouts" >&2; return 1; }
+  [ -n "$session_fn" ] || { echo "FAIL: could not extract codex_rollout_session_for_worktree" >&2; return 1; }
+  [ -n "$new_fn" ] || { echo "FAIL: could not extract new_rollout_since" >&2; return 1; }
+
+  run_snapshot() {
+    local snapshot_impl="$1" rollout_glob="$2"
+    bash -c '
+      set -u
+      eval "$1"
+      snapshot_codex_rollouts "$2"
+    ' bash "$snapshot_impl" "$rollout_glob"
+  }
+
+  run_new_rollout_since() {
+    local snapshot_impl="$1" before_snapshot="$2" rollout_glob="$3" expected_path="$4"
+    ROLLOUT_RUN_OUTPUT=$(bash -c '
+      set -u
+      eval "$1"
+      eval "$2"
+      eval "$3"
+      new_rollout_since "$4" "$5" "$6"
+      new_status=$?
+      printf "ROLLOUT=%s\nREASON=%s\n" "$CODEX_ROLLOUT" "$CODEX_ROLLOUT_REASON"
+      exit "$new_status"
+    ' bash "$snapshot_impl" "$session_fn" "$new_fn" "$before_snapshot" "$rollout_glob" "$expected_path" 2>&1)
+    ROLLOUT_RUN_STATUS=$?
+  }
+
+  work="${TMPDIR:-/tmp}/mogui-dispatch-codex-rollout-dedupe-test.$$"
+  accounts="$work/accounts"
+  shared="$work/shared-sessions"
+  worktree="$work/worktree"
+  date_dir="$shared/2026/12/04"
+  mkdir -p "$accounts/account-a/home" "$accounts/account-b/home" \
+    "$date_dir" "$worktree"
+  trap 'rm -rf "$work"' EXIT
+
+  glob="$accounts/*/home/sessions/*/*/*/rollout-*.jsonl"
+  old_rollout="$date_dir/rollout-existing.jsonl"
+
+  # If the first alias changes during the launch window, the physical rollout
+  # remains in both snapshots and must not be reported as new.
+  ln -s "$shared" "$accounts/account-a/home/sessions"
+  printf '{"type":"session_meta","payload":{"cwd":"%s","id":"existing"}}\n' "$worktree" > "$old_rollout"
+  alias_before=$(run_snapshot "$snapshot_fn" "$glob")
+  rm "$accounts/account-a/home/sessions"
+  ln -s "$shared" "$accounts/account-b/home/sessions"
+  run_new_rollout_since "$snapshot_fn" "$alias_before" "$glob" "$worktree"
+  if [ "$ROLLOUT_RUN_STATUS" -eq 0 ] || \
+      ! printf '%s\n' "$ROLLOUT_RUN_OUTPUT" | grep -Fq 'REASON=no new rollout with a session cwd matching this worker' || \
+      ! printf '%s\n' "$ROLLOUT_RUN_OUTPUT" | grep -Fq 'ROLLOUT='; then
+    echo "FAIL: an alias change must not report a pre-existing physical rollout as new: $ROLLOUT_RUN_OUTPUT" >&2
+    return 1
+  fi
+  echo 'ok   : an alias change keeps a pre-existing physical rollout out of the new set'
+
+  rm "$accounts/account-b/home/sessions" "$old_rollout"
+  ln -s "$shared" "$accounts/account-a/home/sessions"
+  ln -s "$shared" "$accounts/account-b/home/sessions"
+  target="$date_dir/rollout-worker.jsonl"
+  before=$(run_snapshot "$snapshot_fn" "$glob")
+  printf '{"type":"session_meta","payload":{"cwd":"%s","id":"worker"}}\n' "$worktree" > "$target"
+  after_count=$(run_snapshot "$snapshot_fn" "$glob" | sed '/^$/d' | wc -l | tr -d ' ')
+  run_new_rollout_since "$snapshot_fn" "$before" "$glob" "$worktree"
+  if [ "$ROLLOUT_RUN_STATUS" -ne 0 ] || [ "$after_count" -ne 1 ] || \
+      ! printf '%s\n' "$ROLLOUT_RUN_OUTPUT" | grep -Eq '^ROLLOUT=.+$'; then
+    echo "FAIL: one physical rollout through two account-home symlinks should verify once: $ROLLOUT_RUN_OUTPUT" >&2
+    return 1
+  fi
+  echo 'ok   : one symlinked physical rollout is counted once and verifies the Codex probe'
+
+  # A mutant that restores alias strings makes the same physical rollout look
+  # like two candidates, so the counted-once assertion must fail.
+  mutant_snapshot_fn=$(printf '%s\n' "$snapshot_fn" | awk '
+    $0=="    physical = os.path.realpath(candidate)" {next}
+    $0=="    if physical in seen:" {skip=2; next}
+    skip {skip--; next}
+    $0=="    print(physical)" {$0="    print(candidate)"}
+    {print}
+  ')
+  run_new_rollout_since "$mutant_snapshot_fn" "$before" "$glob" "$worktree"
+  if [ "$ROLLOUT_RUN_STATUS" -eq 0 ] || \
+      ! printf '%s\n' "$ROLLOUT_RUN_OUTPUT" | grep -Fq 'REASON=more than one new rollout matched this worker; cannot scope to this worker'; then
+    echo "FAIL: failability: restoring alias printing should fail the counted-once case: $ROLLOUT_RUN_OUTPUT" >&2
+    return 1
+  fi
+  echo 'ok   : failability: restoring alias printing fails the counted-once case'
+
+  existing_before=$(run_snapshot "$snapshot_fn" "$glob")
+  run_new_rollout_since "$snapshot_fn" "$existing_before" "$glob" "$worktree"
+  if [ "$ROLLOUT_RUN_STATUS" -eq 0 ] || \
+      ! printf '%s\n' "$ROLLOUT_RUN_OUTPUT" | grep -Fq 'REASON=no new rollout with a session cwd matching this worker' || \
+      ! printf '%s\n' "$ROLLOUT_RUN_OUTPUT" | grep -Fq 'ROLLOUT='; then
+    echo "FAIL: a pre-existing rollout must stay out of the new-rollout set: $ROLLOUT_RUN_OUTPUT" >&2
+    return 1
+  fi
+  echo 'ok   : a pre-existing rollout seen through another account symlink is not new'
+
+  rm "$target"
+  distinct_before=$(run_snapshot "$snapshot_fn" "$glob")
+  first="$date_dir/rollout-first.jsonl"
+  second="$date_dir/rollout-second.jsonl"
+  printf '{"type":"session_meta","payload":{"cwd":"%s","id":"first"}}\n' "$worktree" > "$first"
+  printf '{"type":"session_meta","payload":{"cwd":"%s","id":"second"}}\n' "$worktree" > "$second"
+  distinct_count=$(run_snapshot "$snapshot_fn" "$glob" | sed '/^$/d' | wc -l | tr -d ' ')
+  run_new_rollout_since "$snapshot_fn" "$distinct_before" "$glob" "$worktree"
+  if [ "$ROLLOUT_RUN_STATUS" -eq 0 ] || [ "$distinct_count" -ne 2 ] || \
+      ! printf '%s\n' "$ROLLOUT_RUN_OUTPUT" | grep -Fq 'REASON=more than one new rollout matched this worker; cannot scope to this worker'; then
+    echo "FAIL: two distinct rollouts seen through both aliases should produce exactly two snapshot lines: $ROLLOUT_RUN_OUTPUT" >&2
+    return 1
+  fi
+  echo 'ok   : two distinct physical rollouts remain ambiguous with exactly two snapshot lines'
+)
+codex_rollout_symlink_dedupe_test "$dispatch" || exit 1
+
 # --- Feature: missing standing-rules file refuses before the gate call -----
 #
 # A missing install file used to leave DISPATCH_STANDING_RULES unset, so the
@@ -3502,4 +3668,4 @@ RULES
 )
 mail_before_done_always_test "$dispatch" || exit 1
 
-echo "dispatch multi-vendor / vendor-mismatch / model-brief / check-only / state-dir-seam / contract-delivery / cursor-pretrust / claude-pretrust / claude-pretrust-call-site / claude-hook-trust-marker / fresh-claude-prompt-marker / delivery-result / codex-launch / worker-settings / approval-markers / codex-start-screen / codex-start-screen-wiring / codex-hooks-vet / codex-hooks-vet-wiring / standing-rules-missing-file / standing-rules-append / mail-before-done-always regression tests passed"
+echo "dispatch multi-vendor / vendor-mismatch / model-brief / check-only / state-dir-seam / contract-delivery / cursor-pretrust / claude-pretrust / claude-pretrust-call-site / claude-hook-trust-marker / claude-auto-mode-marker / fresh-claude-prompt-marker / delivery-result / codex-launch / worker-settings / approval-markers / codex-start-screen / codex-start-screen-wiring / codex-hooks-vet / codex-hooks-vet-wiring / codex-rollout-symlink-dedupe / standing-rules-missing-file / standing-rules-append / mail-before-done-always regression tests passed"

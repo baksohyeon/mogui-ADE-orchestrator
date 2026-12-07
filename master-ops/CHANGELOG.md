@@ -48,6 +48,413 @@ installation was taken from alongside the tag.
 
 ## Unreleased
 
+## v0.5.355
+
+Release v0.5.355 (2026-12-04): folded 5 pending master-ops changelog fragments and rolled the root CHANGELOG.md Unreleased section into 0.5.355.
+
+Verified with Orca 1.4.288.
+
+- Thanks to @Sn-Kinos for contributing #415, which keeps Claude's auto-mode question off new worker panes.
+
+# master-succeed spawn records the measured spawn time
+
+`master-succeed spawn` now measures the local-offset spawn time in `spawned_at` and appends the same value to a real kickoff file. Dry runs remain side-effect free.
+
+# memory-curate claims ownership only after the write is confirmed
+
+- `scripts/memory-curate --apply` writes curator-rendered Beads values before recording ownership, re-reads the values, and claims only values that still match. A regression test covers an interruption between the write and ownership claim so an intervening owner value remains preserved.
+
+# redaction-scan priority and range preflight
+
+Range redaction scans now preflight merge-aware touched file counts and distinct blob bytes, stop oversized ranges with documented exit code 3, and accept `--allow-large` or `REDACTION_ALLOW_LARGE=1` for an explicit continuation. The scan engine runs at background priority where the platform supports it, with a stderr fallback when priority tools are unavailable.
+
+# Release runbook guards tag metadata and recovery
+
+Updated the release runbook to require the verified Orca line, document resume
+after a pushed tag, centralize the notes path, brace shell version expansions,
+and provide an API tag alternative.
+
+# Claude's auto-mode question stays off new worker panes
+
+- `scripts/dispatch` writes `permissions.defaultMode: bypassPermissions` into the per-task worker
+  settings file it already passes to claude with `--settings`. claude 2.1.335 shows its
+  "Make auto mode your default permission mode?" question once per config dir when the user
+  settings set a default mode other than `auto` and no project, local, flag or policy settings
+  source sets one; on a config dir that had not seen it, the question opened about 3 s after
+  launch, read as idle, and swallowed the injected spec. Measured with real claude on throwaway
+  config dirs: with the setting the worker comes up on its input prompt with bypass permissions on
+  and the guard hooks loaded, and the question does not open within 30 s. The mode is the one
+  `--dangerously-skip-permissions` already gives the worker, and no claude config or state file is
+  written. A pane reused with `--terminal` keeps the settings it was started with, so a claude
+  started by hand there can still have the question open; dispatch to a new pane in that case.
+  If the question is still on screen when dispatch reads the pane after the inject, its title
+  line classifies the pane as hook-trust and the failure message names the question.
+
+## v0.5.354
+
+Release v0.5.354 (2026-12-03): folded 27 pending master-ops changelog fragments and rolled the root CHANGELOG.md Unreleased section into 0.5.354.
+
+Verified with Orca 1.4.287.
+
+- Fixed the memory curator's Windows ready-file handshake, migration ownership reconciliation, safe Beads-body recovery, strict Beads key parsing, explicit `--memory-dir` resolution from the current directory, required `--memory-dir` for `--migrate`, inert fault hooks without a temporary marker, and the `.curate/` ignore hint.
+
+# Memory curator migration safeguards
+
+- Migration rejects reserved Beads metadata names before writing bodies or ownership.
+- Bodies migrated from Beads keys retain their source Beads value for ownership recovery, and invalid-body diagnostics escape paths and parse errors.
+
+- `scripts/merge-ready` now measures every reviewer's latest APPROVED, CHANGES_REQUESTED,
+  or DISMISSED decision across all commits and blocks while any reviewer still requests
+  changes. COMMENTED and PENDING reviews leave that decision unchanged, malformed review
+  data is unmeasurable with exit 2, and the summary names the reviewer and commit.
+
+# Patch release numbering follows the previous release
+
+Changed `scripts/next-version` to increment the highest strict release tag for
+the owner-managed major and minor, and documented recording the verified Orca
+version in release notes.
+
+# Orca release check identifier-bound commands
+
+Changed watched show commands that require an identifier now record an
+unmeasurable release state, so dispatch retries the check instead of accepting
+a cached passing state. Baseline refresh continues to require measured evidence
+for every changed watched command.
+
+- Product-path guard fixes for #394 and #396 now ship in the template, covering
+  mutating Git push forms, shell expansion writes, function and environment
+  indirection, function-body writes and substitutions, `find` write actions
+  including `find -fls`, and guarded Git directory targets while
+  preserving the template's `{{OPS_REPO}}` runtime-config stamping.
+
+- Product-path guard now closes the legacy-mode bypass where xargs writes hidden
+  behind command-position wrappers were admitted, including `ls P | timeout 5
+  xargs touch`; wrapper parsing fails closed for unparseable forms while
+  read-only wrapper cases remain admitted.
+- Wrapper operands stay out of nested command arguments, `taskset -c` keeps its
+  CPU-list mode, and `sudo -e` or `sudo --edit` file operands are classified as
+  writes.
+- Function-body analysis resolves known shell-variable bindings in `GIT_*`
+  assignments, including `GIT_DIR`, `GIT_WORK_TREE`, and `GIT_INDEX_FILE`.
+- Braced shell-variable destinations such as `${r}/f` are resolved across
+  bare and wrapped `cp` and `install` commands before write targets are
+  classified.
+- The Bash guard now runs its isolated parser from a shipped Python module,
+  rejects incomplete or ambiguous parser verdicts, resolves symlinked hooks,
+  and closes wrapped `time` output and piped `find` to `rg` to `xargs` writes.
+
+# Promotion PR 3: regression tests
+
+This template update carries the compatible regression-test machinery for #382,
+the third PR in the four-part promotion. The dispatch runtime fixture now answers
+the `lock-path` probe inside its temporary ledger state, and the required-infra
+self-check and compaction-hook tests cover the current template-owned contracts.
+Operations-only hunks that require unshipped release-cache, terminal-show, or
+rollout-search machinery remain documented in the promotion commit's hunk table.
+The final commit records each source hunk range and its disposition.
+
+Pin the auto-compact window (2026-12-02):
+
+- Onboarding and upgrades write `CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000`; the succession monitor's 70-90% band uses the statusline bridge's effective `threshold_tokens` denominator of 967000 after its 33K reserve, so 70% is about 677K and 90% about 870K, with configured monitor thresholds required for both states.
+- Add a CI-safe context threshold check for the 650K, 680K, and 880K boundaries that uses 30% warning and 10% critical thresholds, isolates session files, and skips when the GSD monitor hook is unavailable.
+
+# Promotion PR 2: dispatch, hooks, and template machinery
+
+This template update carries portable Python selection for hooks, configured
+workspace roots in `spawn-test`, execution-rule injection, and the current
+product-path guard. Installation paths remain template placeholders. The
+public-origin refusal is intentionally not shipped because the template has no
+separate development-repository layout. Dispatch now reuses the measured
+worktree and aligns its egress with the configured public origin. Dispatch
+card and sender-terminal fixtures answer the lock-path probe inside their
+temporary state, so the shell-test loop leaves no JSON-named files at the
+repository root. The product-path guard now consumes `env -u` variable names
+before classifying the command that follows.
+
+- New installations now set `bd config set prime.max-memories 15` and `bd config set prime.max-memory-chars 12000` after `bd init` in onboarding step 06.
+
+- Ported the shared charter, runbook, observability, postmortem, and standing-rule guidance into the template's `master-ops/` tree. Charter §1 states that the template is upstream for machinery that every installation receives. It also states that installation-owned values, including workspace paths, repository lists, runtime settings, and session records, are not template drift. Charter §4 records launch posture and review routing, §6 records successor placement, and §8 records the role-lock hook. The contract, ctx, error-and-logging, inbox-warning, worker-wait, postmortem, and review-voice runbooks now state their applicable measurement, routing, logging, or writing requirements; Clause 21 requires each research report to list every source it relies on with its URL or repository and ref, read date, and `read_how` value of `fetched` or `search summary only`, while unverified sources remain in coverage and out of conclusions; unsupported session-export machinery remains out of the template. Private paths, workspace values, session identities, and incident-specific narrative were replaced with placeholders or general rules; instance-owned records remain in the source seat.
+- The release test resolves `harness-selfcheck.sh` from its own directory before failing loudly when absent, and the tracker-banner test ignores unrelated host hook-log entries while still failing on new `tracker-check` writes.
+
+# Promotion PR 4: skills and workspace card
+
+Sources: earlier operations `origin/main` at `140baeba2ae80bcbc41830eb99d965c83fdaa8ed`; round-two operations PR #67 merge commit `5ba7a6928283133d08ac045ec3bee5c524f4e922`.
+
+The target already contained the public versions of the anti-slop and workspace-card
+machinery. The anti-slop asset uses generic public wording. The workspace card retains
+placeholders for installation values. The promotion carried forward the newer postmortem
+common clauses and the blame-agent corrective-action wording.
+
+The public transform removes private paths and installation names, replaces them with
+placeholders or public relative forms, generalizes session and process identities to roles
+or generations, and omits instance history.
+
+| Source revision | Source hunk at the operations SHA | Disposition in the template | Reason or transform |
+|---|---|---|---|
+| `140baeb` | `skills/anti-slop/SKILL.md:37-39` | Promoted as the existing generic public wording | The wording is generic and contains no installation-specific values. |
+| `140baeb` | `skills/blame-agent/SKILL.md:137-141` | Promoted to item 9 in `master-ops/skills/blame-agent/SKILL.md` | The item now names a corrective action and keeps the explanation generic. |
+| `140baeb` | `skills/postmortem/SKILL.md:5-9` | Promoted to the template frontmatter | Public trigger and argument-hint coverage is shared machinery. |
+| `140baeb` | `skills/postmortem/SKILL.md:16` | Promoted with the owner date removed | The five-question diagnostic rule is shared; the owner attribution is instance history. |
+| `5ba7a69` | `skills/postmortem/SKILL.md:36-38` | Promoted as the recurrence check | The check is a portable evidence rule; its wording is generalized. |
+| `5ba7a69` | `skills/postmortem/SKILL.md:44` | Promoted with the owner date removed | One document per incident is shared machinery. |
+| `5ba7a69` | `skills/postmortem/SKILL.md:162` | Promoted as the frontmatter tag example | The example shows `postmortem` plus two domain keywords. |
+| `5ba7a69` | `skills/postmortem/SKILL.md:172` | Promoted as mode-specific metadata guidance | Repository submission mode follows the repository convention; document mode follows the target document repository convention. |
+| `4876a12` | `skills/postmortem/SKILL.md:174` | Added as template-only provenance guidance | The public template defines a portable provenance line without instance-owned values. |
+| `140baeb` | `skills/postmortem/SKILL.md:201` | Promoted to the hypothesis-writing rule | The explanation and cheap-signal ordering are shared diagnostic machinery. |
+| `140baeb` | `skills/postmortem/SKILL.md:345` | Promoted to the evidence rule for diagnostic skills | This is a portable evidence boundary. |
+| `140baeb` | `workspace-card/AGENTS.md:1-33` | Kept at the existing public template form | Placeholder, role, and gate wording already carries the public execution rules. |
+| `140baeb` | `workspace-card/CLAUDE.md:1-33` | Kept byte-identical with `AGENTS.md` | The public twin already contains the same transformed machinery. |
+| `140baeb` | `workspace-card/README.md:1-31` | Kept at the existing public template form | The deployment and link-base machinery is already promoted and generalized. |
+| `140baeb` | `skills/blame-agent/SKILL.md:20` | Left out | Explicit contract exclusion; the template's host-neutral adoption note remains unchanged. |
+| `140baeb` | `skills/postmortem/SKILL.md:321-333` | Left out | Operations-specific postmortem conventions, storage paths, and local gate policy do not ship in the template. |
+| `140baeb` | `workspace-card/README.md:33-37` | Left out | Explicit owner decision and card correction history are instance records. |
+| `140baeb` | Card source hunks containing persona, private paths, repository names, or measured local commands | Left out or generalized | Private paths, repository names, and measured local commands are omitted or replaced with placeholders or public relative forms. |
+| `140baeb` | Source wording superseded by the template's newer public blame schema | Left out | Retaining the newer template schema avoids downgrading public validation machinery. |
+
+- Dispatch contracts with a named policy tier now proceed for unlisted models while retaining the `TIER_UNKNOWN_MODEL` warning and measurement status. Known model tier mismatches and tiers not listed in the policy remain refused.
+
+- Added the host-neutral `memory-curate` lifecycle tool with Git bodies as the source of truth, mechanical view repair, owner-approved proposals, migration dry-runs, and a documented state machine.
+- Wired memory checks into boot grading, set the Beads prime caps during onboarding, and documented the Git-first memory rule for session close and succession.
+
+# Orca release response
+
+The template now measures Orca changes before dispatch. `scripts/orca-call-list`
+derives the harness call surface, `scripts/orca-release-check` records the
+emitted R0, R2, R3, and R5 states, smokes changed commands, scans the changelog and orchestration
+docs, and refreshes the baseline only after R2 evidence. The boot self-check
+and dispatch wrapper run the check at their two trigger points, with a report
+path for measured breaks and unmeasurable inputs.
+
+Changed watched commands are included in the smoke set even when the current
+harness no longer calls them, and baseline refresh refuses any changed command
+that remains unmeasured.
+
+The state-machine procedure is in `docs/runbooks/orca-release-state-machine.md`.
+Existing generated operations repositories need the template changes copied
+through their normal template adoption process.
+
+- The template now classifies actions as G0 through G3 before execution and
+  reserves Proposal -> Approval -> Execution for G2 actions outside a contract
+  or standing delegation, G3, and unknown classes.
+- An existing installation with its own `Execution rule:` line keeps that
+  local rule, while an installation that relied on the built-in default now
+  receives the classify-first text. An installation that needs the previous
+  default can set `Execution rule: Proposal -> Approval -> Execution.` in its
+  instance role-state file.
+- The per-turn hook carries role state, a pointer to charter §3, and the
+  product-repo dispatch reminder; the execution rule is read at session start
+  from the workspace card and §3.
+  This also removes the one-line rule (`Execution rule: Proposal -> Approval ->
+  Execution.`, or an installation's own `Execution rule:` line) that `main`
+  injects today.
+- The short form now states that hard stops override every class and that a
+  worker's G2 action proceeds inside its dispatched contract while the master's
+  G2 action requires a written standing delegation it can point to or an
+  approval for that action.
+
+- `scripts/merge-ready` now recognizes stop-list entries in both template and installed layouts, uses the exact `Upgrade to GitHub Pro` message to classify a rules plan limitation, and continues every measurement when a legacy source supplies the required contexts.
+- Upgrade apply plans now seed the merge-ready stop-list and bot roster only when absent, and missing configuration tells the operator how to copy it into the install.
+- Rate-limit timestamp failures now print one clean sentence without a traceback.
+- Round-two review coverage now preserves stop-list asks through both HTTP 403 error paths, requires a non-empty fallback context set, rejects invalid merge-ready seed paths, and publishes absent-only seeds without replacing a concurrent file.
+- Round-three coverage now keeps rate-limit HTTP 403 responses at exit `1` when no independent stop-list, contract, or configuration ask applies; asks with exit `2` for a plan-limit response only when no usable fallback source exists; and matches stop-list paths case-insensitively.
+
+- Runbook structure (#356) now gives every runbook front matter, a generated
+  index, and a bounded `Brief`. Dispatch contracts can name `runbooks` and
+  `runbooks_waived`; the gate records trigger, existence, injection, and Brief
+  outcomes, while the wrapper injects each named Brief before the worker starts.
+
+Upgrade installs now record a `git describe --tags --match` suffix using the
+release tag named in `TEMPLATE-VERSION` when the template source is ahead of
+that tag. Template stamps use the form `vX.Y.Z` or `vX.Y.Z-N-g<sha>`;
+`template-check` now answers `cannot measure` with exit 2 for an installed
+stamp in any other form. The resolver validates and compares the same
+measurable stamp grammar and treats equal-distance stamps with different
+commit IDs as unmeasurable. Registered intentional removals are now
+recognized by both `template-check` and `template-apply`, including the write
+pass, while malformed retirement records refuse writes. Existing operations
+repositories must run Upgrade mode to pick up these changes, and template test
+comments remain readable after placeholder substitution.
+Template version measurement now ignores inherited Git repository-location
+variables in both the resolver and its fixture helpers. Adoption notes now
+include only released sections newer than the installed base release, and an
+installed version newer than the template reports that state with exit 0 when
+no newer adoption notes remain.
+
+- Issue forms assign `baksohyeon` by default so reports from outside contributors arrive with a maintainer assigned.
+
+- Dedupe check for new issues (new feature, milestone E). `master-ops/scripts/issue-similar`
+  searches `gh search issues` for likely duplicates of a title and body before filing: no
+  GitHub Action, no secret, no API key, and no model call, by owner choice over the
+  `claude-code-action`/`/dedupe` and `pullfrog` patterns seen elsewhere. It builds several
+  small queries from backtick spans, quoted strings, slash-paths, and a bounded set of
+  distinctive plain words (GitHub's search ANDs bare terms, so a single query built from a
+  whole reworded title would match nothing), scores every candidate locally (a shared
+  path/quoted string outweighs a shared plain word), and exits `0` below threshold, `3` at
+  or above it, `1` on any `gh` failure, timeout, or unparseable response (never `0` on a
+  failure). `master-ops/docs/runbooks/issue-dedupe.md` covers filing-time use and a weekly
+  sweep over open issues, paced to stay under `gh`'s 30-requests-per-minute search limit.
+  `master-ops/scripts/test-issue-similar.sh` exercises the whole thing against a stubbed
+  `gh`, so none of it ever makes a real network call.
+
+  Out of scope here, by the owner's instruction: wiring the check into
+  `rules/standing-rules.md` or `scripts/dispatch` so filing is checked automatically, which
+  waits on #338 (already changing both files).
+
+- New `scripts/merge-ready --repo <owner/name> --pr <n> [--contract <file>]` (#330): one
+  GitHub-state measurement run by a worker before `worker_done` and by the master before merge.
+  Exit `0` means every required check passed, the review-bot roster is covered, no review thread
+  remains unresolved, and no stop-list or contract-scope path asks the owner. The summary carries
+  the full measured head sha for the master's separate merge command. Exit `1` covers failed
+  measurements and unreadable or unparseable GitHub responses. Exit `2` asks the owner for
+  stop-list or contract-scope paths.
+- The command never executes pull-request code. The master separately performs its independent
+  review and reruns the suite from a tarball of the exact head before using
+  `gh pr merge --match-head-commit <sha>`.
+- Existing installs must copy `config/merge-ready-stop-paths.txt` and `config/merge-ready-bots.txt`
+  into their own `config/` directory before running the command. The command fails closed when
+  either file is missing or empty.
+- The review-bot roster compares an exact bot notice with the latest qualifying PR timeline push
+  event, so an author-controlled committer timestamp cannot qualify an older notice. The command rejects a
+  pull-request files response at GitHub's 3000-file cap and reports when the out-of-contract check was skipped.
+- The stop list in `config/merge-ready-stop-paths.txt` covers charter, workspace, gate, hook,
+  workflow, scanner, and CODEOWNERS controls. Its examples include `.github/labeler.yml`,
+  `.github/release.yml`, `CODEOWNERS`, `.github/CODEOWNERS`, and `docs/CODEOWNERS`.
+- Required checks never use a rate-limit exception. Empty required-check, roster, stop-list, or
+  malformed-response shapes fail closed.
+- Required checks are compared with the complete required context set from the PR base branch's
+  rules endpoint and legacy protection data. When the protection endpoint is unavailable, the
+  branch response supplies `protection.required_status_checks`; failure to read both sources is
+  not ready, and missing reported contexts are named in the summary.
+- The final measurement re-reads the base branch and head, uses `gh pr checks --required` for the
+  check verdict, falls back to branch protection data when the legacy endpoint is unavailable, and
+  uses the latest qualifying head push for a rate-limit exemption.
+- A known stop-list ask remains exit 2 when required-check sources are unavailable, and the command
+  reports the check summary as unavailable. Base branch names are encoded in both REST paths, while
+  missing push timestamps keep the rate-limit exemption unavailable without substituting another time.
+- The legacy branch fallback requires explicit `protection` and `required_status_checks` keys;
+  explicit `null` values represent an unprotected branch, while missing keys fail closed.
+- Review-bot coverage now requires a standalone non-dismissed review on the measured head, while
+  rate-limit coverage uses the notice's creation time and the head push event. Changed files and
+  checks are pinned to the measured head, required rules are paginated, and the output reports when
+  the contract scope check was skipped.
+- Review and review-thread connections now paginate with GraphQL cursors and stop at a named page
+  cap on malformed or excessive responses. Unknown ruleset types fail closed instead of being
+  silently omitted, ordinary pushes cannot qualify a rate-limit exemption, and shared parsing keeps
+  preflight and final roster, stop-list, and contract checks consistent.
+
+- Required infra (#317 stage 2) follow-ups (#328), from the final review on
+  PR #326 and a seat postmortem the day after it merged. `harness-selfcheck.sh`
+  now judges MCP registration against the host actually running the check
+  (`MASTER_HOST_RUNTIME`, resolved the same way `scripts/dispatch` resolves its
+  own master host runtime): a Claude-hosted seat no longer reads a Codex-only
+  `code-review-graph`/`ctx` registration as `OK`, an unconfigured host warns
+  naming itself unmeasurable, and the symmetric Codex-hosted cases are
+  covered too. A new `Infra: ctx-upgrade` line warns when `ctx upgrade
+  status --format json` reports `error`, or the installed version is
+  numerically behind the latest version it last recorded — the actual root
+  cause of the seat postmortem that opened #317, a `ctx` stuck on an old
+  release whose failure modes were already closed upstream; it reads
+  `status`, never `check`, so this bounded check cannot itself trigger a
+  network call or an upgrade. `code-review-graph`'s own `Runs:` timeout now
+  names a cold `uv` cache as the likely cause instead of a bare "timed out",
+  and the runbook documents that first-run download as a real, if narrow,
+  side effect of a check otherwise read-only.
+
+  The `.mcp.json` merge onboarding Step 7 used to carry as an inline python3
+  snippet is now `scripts/install-mcp-config`, idempotent and refusing a
+  malformed or non-object destination; both `08-settings-and-skills.md` and
+  `upgrade.md` call it, so a re-stamp's walk-through can actually write
+  `.mcp.json` instead of leaving it missing on a seat that never ran that
+  subsection live. `test-dispatch-mcp-install.sh`'s doc-snippet extraction is
+  replaced by `test-install-mcp-config.sh`, run directly against the script.
+  Two tests that separately re-parsed the pinned `code-review-graph` entry by
+  hand now read it through `install-mcp-config --print-entry` instead
+  (#328 test hygiene). `test-dispatch-runtime.sh`'s `rm -rf "$work"` cleanup
+  traps are guarded with `"${work:?}"`.
+
+- `scripts/harness-selfcheck.sh` grades its own warning lines (#336 item 2: a
+  boot card that only checks for non-zero used to read a warning as a pass).
+  The three `Infra:` lines (`ctx`, `ctx-upgrade`, `code-review-graph`) and the
+  `Seat: NOTICE` line are the only lines in this script that could already
+  print without changing the exit code; each is now tagged `BLOCK:` or
+  `INFO:`. `BLOCK:` covers every `ctx`/`code-review-graph` gap (an
+  unmeasurable probe, an empty result such as no repository registered, a
+  registration gap, or a stale graph) and every `ctx-upgrade` gap except one:
+  the installed version being numerically behind the latest one `ctx`'s own
+  checker last recorded is `INFO:`, since `ctx` still runs correctly on it.
+  The `Seat: NOTICE` line (workspace id rotated across a succession, same
+  seat) is `INFO:` too -- the seat already proved sole and correct, only the
+  role-state record is stale.
+
+  The `INFO:` grade for `ctx-upgrade` additionally requires the probe to have
+  actually returned 0: a failed, non-timeout probe's own raw output could in
+  principle contain the substring "is behind" for an unrelated reason, and
+  text content alone must never grant a pass to a probe that never measured
+  anything.
+
+  A new exit code, 3, fires when no hard gap occurred but at least one line
+  was tagged `BLOCK:`; it is distinct from 1 (a hard gap: Orca, skill, hook,
+  tracker, seat, card/twins, template) and from the existing 0 and 2. A new
+  summary line, `Self-check summary: N blocking warning(s), M informational
+  warning(s)`, prints just before the exit. `docs/runbooks/succession-boot-
+  card.md` gains the self-check step this repository's boot sequence never
+  previously named, with a table of what to do for each exit code.
+
+  The #336 report names a breakdown (33 skill-selection, 4 settings-drift, 28
+  missing-instruction-path, 1 root-`AGENTS.md`-drift warning lines) and
+  states a total of 41, which the four component counts do not sum to (they
+  add to 66); neither figure maps onto this script or this template either
+  way: it has no "settings drift" or "missing instruction path" checks at
+  all, and only 8 skill directories exist here, so 33 skill warnings cannot
+  come from this codebase. That breakdown is from the reporting peer's own,
+  more heavily customized installation, outside this contract's `writes`
+  scope; items 1, 3, and 4 of #336 stay open and untouched.
+
+  New test: `scripts/test-harness-selfcheck-grading.sh`, which (unlike
+  `test-harness-selfcheck-infra.sh`'s isolated-block extraction) renders the
+  real script into a minimal fixture `OPS_DIR`/`WORKSPACE_ROOT` and runs it
+  end to end, because the grading's effect on the exit code is computed
+  after every other check has already run; covers a blocking `code-review-
+  graph` and a blocking `ctx` case, an informational `ctx-upgrade` case, an
+  empty-probe-result case, the failed-probe-text-collision case above, and
+  the informational seat notice staying at exit 0. `test-seat-check.sh`
+  gains one assertion that the rotated-id notice carries `INFO:`.
+
+- Neutral home paths in two template fixtures and a root-cause fix for the codex
+  git-index test on other hosts (#333). `test-tracker-check-banner.sh` no longer
+  bakes the `OPS_REPO` template value into its mock `bd` fixtures; it reads the
+  same basename `tracker-check.sh` itself computes, so neither the unrendered
+  `{{OPS_REPO}}` token nor, once a peer's install renders it, their real
+  home-containing path ends up committed inside the fixture's own source.
+  `test-dispatch-codex-git-index.sh`'s `check_git_escalation_cli` assumed the
+  sibling `dispatch` script still carried its raw `OPS_REPO`/`RUNTIME_ROOT`
+  template tokens so its own sandbox substitution to a temp dir would apply;
+  on an installed host where `dispatch` is already rendered with real absolute
+  paths, that substitution was a silent no-op, `dispatch-gate`'s test mock
+  became unreachable, and the CLI call failed instead of writing the ledger
+  line the test expected; reproduced locally by rendering a copy of
+  `dispatch` the way an install would and reading the resulting
+  `git_escalation CLI validation did not cover accepted operations and
+  refusals` failure. The test now reads whatever value `dispatch`'s own
+  `OPS=`/`GATE=` lines currently hold (token or rendered path) before building
+  its sandbox, and fails with a named reason instead of silently passing if it
+  can't.
+
+  A follow-up master review on the same PR (#341 round 2) found three more
+  gaps. `check_git_escalation_cli` now substitutes the longer of
+  `OPS_REPO`/`RUNTIME_ROOT` first, since one value being a path prefix of the
+  other (for example `RUNTIME_ROOT=/a`, `OPS_REPO=/a/ops`) previously left
+  `OPS` resolved as `$work/ops` instead of `$work`; a new test case renders a
+  copy of `dispatch` with exactly that shape and the function now also reads
+  the rendered `OPS=`/`GATE=` lines back to confirm they resolve to the
+  sandbox root. It also fails by name when the render still contains the
+  original `OPS_REPO`/`RUNTIME_ROOT` value or came out byte-identical to the
+  source, and the empty-value guard names which of the two was unreadable.
+  `test-tracker-check-banner.sh`'s repeated `$TMP/pass-root/$OPS_BASENAME`
+  path is now one variable.
+
+- `worker-wait` documents Orca handle rotation and re-attach close recovery for live workers.
+
 ## v0.5.353
 
 Release v0.5.353 (2026-11-17): master-ops/TEMPLATE-VERSION and master-ops/MANIFEST.json move to v0.5.353 alongside the changelog fold, and the root CHANGELOG.md rolls its Unreleased section into 0.5.353.

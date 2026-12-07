@@ -119,6 +119,7 @@ CRG_MCP_CONFIG="$TMP/mcp-servers.json"
 CRG_REGISTRY="$TMP/registry.json"
 REPO_A="$TMP/repo-a"
 CTX_SOURCES_FILE="$TMP/ctx-sources.txt"
+INSTANCE_RUNTIME_CONFIG="$TMP/instance-runtime.json"
 printf '{}\n' > "$CLAUDE_USER_SETTINGS"
 
 # $1 = space-separated providers ctx reports as indexed, $2 = optional
@@ -155,7 +156,7 @@ EOF
 }
 
 reset_fixture() {
-  rm -rf "$OPS_DIR/memory" "$OPS_DIR/scripts/memory-curate"
+  rm -rf "${OPS_DIR:?}/memory" "${OPS_DIR:?}/scripts/memory-curate"
   mkdir -p "$OPS_DIR/memory"
   cat > "$OPS_DIR/scripts/memory-curate" <<'EOF'
 #!/bin/bash
@@ -166,14 +167,22 @@ EOF
   rm -f "$BIN_DIR/ctx" "$BIN_DIR/code-review-graph"
   write_stub_ctx "claude codex"
   write_stub_crg
+  cat > "$OPS_DIR/scripts/template-check" <<'EOF'
+#!/bin/bash
+echo '{"installed_version": "v0.0.0", "manifest_status": "ok", "absent_required": [], "retired": [], "unknown_present": [], "report_set": "installed-manifest", "retirements_status": "ok"}'
+EOF
+  chmod +x "$OPS_DIR/scripts/template-check"
   printf 'all sources available\n' > "$CTX_SOURCES_FILE"
   printf '{"mcpServers": {"ctx": {}, "code-review-graph": {}}}\n' > "$CLAUDE_MCP_CONFIG"
   printf '' > "$CODEX_MCP_CONFIG"
   printf '{"mcpServers": {"code-review-graph": {"command": "code-review-graph", "args": ["code-review-graph@2.4.0", "serve"]}}}\n' > "$CRG_MCP_CONFIG"
   rm -rf "${REPO_A:?}"
+  mkdir -p "$OPS_DIR/.code-review-graph"
+  touch "$OPS_DIR/.code-review-graph/graph.db"
   mkdir -p "$REPO_A/.code-review-graph"
   touch "$REPO_A/.code-review-graph/graph.db"
-  printf '{"repos": [{"path": "%s", "alias": "repo-a"}]}\n' "$REPO_A" > "$CRG_REGISTRY"
+  printf '{"product_repositories": ["%s"]}\n' "$REPO_A" > "$INSTANCE_RUNTIME_CONFIG"
+  printf '{"repos": [{"path": "%s", "alias": "ops"}, {"path": "%s", "alias": "repo-a"}]}\n' "$OPS_DIR" "$REPO_A" > "$CRG_REGISTRY"
 }
 
 # The real script reads several of its own knobs from the environment when
@@ -194,6 +203,7 @@ run_selfcheck() {
     CLAUDE_MCP_CONFIG="$CLAUDE_MCP_CONFIG" CLAUDE_USER_SETTINGS="$CLAUDE_USER_SETTINGS" \
     CODEX_MCP_CONFIG="$CODEX_MCP_CONFIG" \
     CODE_REVIEW_GRAPH_REGISTRY="$CRG_REGISTRY" MCP_SERVERS_CONFIG="$CRG_MCP_CONFIG" \
+    MOGUI_INSTANCE_RUNTIME_CONFIG="$INSTANCE_RUNTIME_CONFIG" \
     ORCA_WORKSPACE_ID="${1:-$SEAT_WS}" \
     bash "$OPS_DIR/scripts/harness-selfcheck.sh"
 }
@@ -317,6 +327,44 @@ EOF
 chmod +x "$BIN_DIR/ctx"
 check_case "a failed probe whose text happens to say 'is behind' is still graded BLOCK:" \
   "BLOCK: Infra: ctx-upgrade WARN scheduled rollout is behind plan, aborting" 3
+
+# A malformed template report makes the formatter fail before it can print a
+# Template line. The self-check must grade that measurement failure as BLOCK.
+reset_fixture
+printf '%s\n' '#!/bin/bash' 'printf "%s\\n" "not-json"' > "$OPS_DIR/scripts/template-check"
+chmod +x "$OPS_DIR/scripts/template-check"
+check_case "a formatter failure without a Template line is blocking" \
+  "BLOCK: Template: formatter produced no Template line" 3
+
+# The live template report can contain a large list of unknown files. The
+# formatter must consume that report through stdin rather than putting it in a
+# Python process environment, where macOS can reject it with E2BIG.
+eval "$(sed -n '/^format_template_currency_line()/,/^}/p' "$SELFCHECK_SRC")"
+LARGE_REPORT="$TMP/large-template-report.json"
+python3 - "$LARGE_REPORT" <<'PY'
+import json
+import sys
+report = {
+    "installed_version": "v0.0.0",
+    "manifest_status": "ok",
+    "absent_required": [],
+    "retired": [],
+    "unknown_present": [f"unknown-{index:06d}.md" for index in range(50000)],
+    "report_set": "installed-manifest",
+    "retirements_status": "ok",
+}
+with open(sys.argv[1], "w", encoding="utf-8") as stream:
+    json.dump(report, stream)
+PY
+large_line=$(unset TEMPLATE_JSON; cat "$LARGE_REPORT" | TEMPLATE_RC=0 format_template_currency_line)
+if printf '%s' "$large_line" | grep -qF "Template: v0.0.0 (installed-manifest shape ok"; then
+  echo "ok   - a large template report is formatted through stdin"
+  pass=$((pass + 1))
+else
+  echo "FAIL - a large template report is formatted through stdin"
+  printf '%s\n' "$large_line" | sed 's/^/       | /'
+  fail=$((fail + 1))
+fi
 
 # F. The Seat: NOTICE line (workspace id rotated, same path, no clone) is
 # graded informational end to end: exit stays 0 on the whole script, the

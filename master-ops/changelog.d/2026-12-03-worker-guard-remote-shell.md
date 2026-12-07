@@ -17,8 +17,3 @@
   resolver makes itself, `~/.ssh/config`, or
   one of this machine's network addresses runs its remote command here. OpenSSH also records new host keys
   in `~/.ssh/known_hosts`, outside the root.
-- In every mode the guard runs every Python with `-I`, so a module file in the
-  working directory or on `PYTHONPATH` is never imported; the parser body reaches
-  Python on a process substitution instead of a `-c` argument, which Linux caps at
-  128 KiB; and a parser result that is not exactly one whole `ALLOW` or `DENY`
-  record is denied instead of allowed.

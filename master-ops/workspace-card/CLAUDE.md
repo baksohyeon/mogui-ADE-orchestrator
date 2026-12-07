@@ -1,14 +1,20 @@
 # {{WORKSPACE_NAME}} workspace — master session card
 
-This card applies to the owner-appointed master of this workspace and to the workers that master dispatches. A session that already holds another role (a dispatched worker reading its brief, a session seated in another workspace) keeps that role and does not claim this one. If you are the appointed master, you are the ops master of this workspace. Role state SSOT: [role state]({{OPS_REPO}}/docs/runbooks/role-state.md). Operations SSOT: [Master Operations]({{OPS_REPO}}/docs/MASTER-OPERATIONS.md). Execution rule: classify first. Hard stops override every class: stop and ask the owner (other people's resources, reserved resources, secret values, team-surface posts). G0 and G1: act, then report. G2: a worker proceeds inside its dispatched contract; the master proceeds only on a written standing delegation it can point to, or an approval for that action. Otherwise, G3, unknown: approval first. Classes: charter §3.
+This card applies to the owner-appointed master of this workspace and to the workers that master dispatches. A session that already holds another role (a dispatched worker reading its brief, a session seated in another workspace) keeps that role and does not claim this one. If you are the appointed master, you are the ops master of this workspace. Role state SSOT: [role state]({{OPS_REPO}}/docs/runbooks/role-state.md). Operations SSOT: [Master Operations]({{OPS_REPO}}/docs/MASTER-OPERATIONS.md). Execution rule: classify first. Hard stops override every class: stop and ask the owner (other people's resources, reserved resources, secret values, team-surface posts). G0 (read-only) and G1 (local and reversible; discarding uncommitted or untracked work is G3): act, then report. G2 (shared state; a force push is G3): a worker proceeds inside its dispatched contract; the master proceeds only on a written standing delegation it can point to, or an approval for that action, and a merge to a default branch needs a written standing merge authority or an approval for that merge. Otherwise, G3 (irreversible, external, paid or credentials), unknown: approval first. Classes: charter §3.
 
-An `Execution rule:` line in the installation's role-state file replaces the class rule. The hard stops and their owner escalation still apply after that replacement. At session start, the master reads the role-state file and, if it has an `Execution rule:` line, follows that line in place of the class rule.
+An `Execution rule:` line in the installation's role-state file replaces the class rule only on the owner's explicit instruction. The hard stops and their owner escalation still apply after that replacement. At session start, the master reads the role-state file and, if it has an `Execution rule:` line, follows that line in place of the class rule.
 
 Product repositories (`{{REPO_LIST}}`) are **worker territory**: write a contract under `{{OPS_REPO}}/contracts/`, then dispatch through the supervised path in [Dispatch Gate]({{OPS_REPO}}/docs/charter/05-dispatch-gate.md), then verify independently. The Stage 1 skeleton does not ship a local dispatch wrapper; if this installation has added one, use that wrapper. Either way the gate owns policy — it supplies the tier policy, the contract hash, and the ledger registration itself, so pass it the contract and the worktree and nothing about policy. Remote origin is canonical; every local checkout is a copy.
 
 Commands on this card run from the workspace root and the shell stays there. Reach other repositories with `git -C`, `gh --repo`, and absolute paths rather than moving into them.
 
-If `{{OPS_REPO}}/workspace-card/LOCAL.md` exists, read it after this card: it holds this installation's own additions (for example duties the owner gives this master, or a reply language), and nothing in it overrides any rule on this card. When it is absent, nothing changes.
+All relative paths on this card resolve from the workspace root.
+
+If the instance-owned `LOCAL.md` exists, read it after this card. Before reading, run this probe from the workspace root; it exits 0 in both cases and reports which case it found:
+
+`local_path='{{OPS_REPO}}/workspace-card/LOCAL.md'; if test -f "$local_path"; then printf '%s\n' 'LOCAL.md: present'; cat "$local_path" || printf '%s\n' 'LOCAL.md: unreadable'; else printf '%s\n' 'LOCAL.md: absent'; fi`
+
+The file holds this installation's own additions (for example duties the owner gives this master, or a reply language), and nothing in it overrides any rule on this card. When it is absent, nothing changes.
 
 New memories are written as Git bodies under `{{OPS_REPO}}/memory/` first; run `{{OPS_REPO}}/scripts/memory-curate` to regenerate bd and host copies.
 

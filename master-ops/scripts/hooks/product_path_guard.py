@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-import atexit, collections, functools, json, os, re, shlex, socket, sys
+import atexit, collections, functools, json, os, re, shlex, socket, subprocess, sys, threading
 payload=json.load(sys.stdin)
 tool=payload.get("tool_input", {})
 command=tool.get("command", "")
@@ -1980,6 +1980,8 @@ REMOTE_SHELL_BOOLEAN_FLAGS={"ssh": "46aCfKkNnqsTtvxy", "scp": "346BCOpqRrv", "rs
 REMOTE_SHELL_VALUE_FLAGS={"ssh": "iFplJo", "scp": "iFPlJo", "rsync": "e"}
 SSH_PLAIN_OPTION_KEYS={"batchmode", "compression", "connecttimeout", "connectionattempts", "identitiesonly", "loglevel", "port", "requesttty", "serveralivecountmax", "serveraliveinterval", "stricthostkeychecking", "tcpkeepalive", "user"}
 SSH_CONFIG_DIR="/.ssh/"
+SSH_COMMAND_SETTINGS={"proxycommand", "localcommand", "knownhostscommand"}
+SSH_LOOKUP_SECONDS=2
 RSYNC_FLAG_LONG_OPTIONS={"--archive", "--checksum", "--compress", "--delete", "--dry-run", "--human-readable", "--ignore-existing", "--itemize-changes", "--links", "--mkpath", "--no-group", "--no-owner", "--no-perms", "--omit-dir-times", "--partial", "--perms", "--progress", "--quiet", "--recursive", "--size-only", "--stats", "--times", "--update", "--verbose"}
 RSYNC_PATTERN_LONG_OPTIONS={"--chmod", "--exclude", "--include"}
 RSYNC_PLAIN_LONG_OPTIONS={"--bwlimit", "--timeout"}
@@ -2126,7 +2128,7 @@ def remote_shell_segment_words(text, token_segments):
     for position, segment in enumerate(token_segments):
         words=words_by_start.get(segment[4])
         writes=words and words[0] in REMOTE_SHELL_VALUE_FLAGS and remote_shell_writes(words, words[0])
-        if writes and not (writes.links_kept and segment is not token_segments[-1]):
+        if writes and not (writes.links_kept and (segment is not token_segments[-1] or any(earlier[3] not in (";", "&&") for earlier in token_segments[:position]))):
             admitted[segment[4]]=words
         elif writes or not words or words[0] not in REMOTE_SHELL_PRECEDING_COMMANDS or exports_function(words[0]) or any(is_redirection_word(word) for word in words):
             break
@@ -2136,11 +2138,45 @@ def remote_shell_segment_words(text, token_segments):
 def is_this_machine(host):
     name=host.rpartition("@")[2].lower().rstrip(".")
     return name in this_machine_names() or name.endswith(".localhost") or is_loopback_address(name)
+def addresses_of(host):
+    try:
+        return [(info[0], info[4]) for info in socket.getaddrinfo(host, 0, type=socket.SOCK_DGRAM)]
+    except (OSError, UnicodeError):
+        return []
+def binds_here(family, address):
+    with socket.socket(family, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.bind(address)
+        except OSError:
+            return False
+    return True
+def resolves_to_this_machine(host):
+    addresses=[]
+    lookup=threading.Thread(target=lambda: addresses.extend(addresses_of(host)), daemon=True)
+    lookup.start()
+    lookup.join(SSH_LOOKUP_SECONDS)
+    return any(binds_here(family, address) for family, address in list(addresses))
+@functools.lru_cache(maxsize=None)
+def reaches_this_machine(host, ssh_args):
+    if is_this_machine(host):
+        return True
+    try:
+        completed=subprocess.run(["ssh", "-G", *ssh_args, host], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=SSH_LOOKUP_SECONDS, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    settings=dict(line.partition(" ")[::2] for line in completed.stdout.decode("utf-8", "replace").splitlines())
+    if completed.returncode != 0 or SSH_COMMAND_SETTINGS & set(settings) or "hostname" not in settings:
+        return True
+    return is_this_machine(settings["hostname"]) or resolves_to_this_machine(settings["hostname"])
+def ssh_lookup_args(name, flag, value):
+    if name == "scp" and flag == "l":
+        return []
+    return ["-" + ("p" if name == "scp" and flag == "P" else flag), value.replace(HOME_TILDE, os.path.expanduser("~"))]
 def plain_word(word, colon=True):
     if not REMOTE_SHELL_PLAIN_WORD_RE.match(word) or (not colon and ":" in word):
         raise RemoteShellMismatch
     return word
-def check_option_value(name, flag, value):
+def check_option_value(name, flag, value, ssh_args):
     if name == "rsync":
         ssh_words=value.split()
         if not ssh_words or ssh_words[0] != "ssh":
@@ -2149,16 +2185,17 @@ def check_option_value(name, flag, value):
         while index < len(ssh_words):
             if not ssh_words[index].startswith("-"):
                 raise RemoteShellMismatch
-            index=take_option(ssh_words, index, "ssh")
+            index=take_option(ssh_words, index, "ssh", ssh_args)
         return
     plain_word(value)
     if flag == "o" and value.partition("=")[0].lower() not in SSH_PLAIN_OPTION_KEYS:
         raise RemoteShellMismatch
     if flag in "iF" and "/../" in value:
         raise RemoteShellMismatch
-    if flag == "i" and not value.startswith(("~" + SSH_CONFIG_DIR, HOME_TILDE + SSH_CONFIG_DIR)):
+    ssh_config_dirs=(HOME_TILDE + SSH_CONFIG_DIR, os.path.expanduser("~") + SSH_CONFIG_DIR)
+    if flag == "i" and not value.startswith(("~" + SSH_CONFIG_DIR,) + ssh_config_dirs):
         raise RemoteShellMismatch
-    if flag == "F" and not value.startswith(HOME_TILDE + SSH_CONFIG_DIR):
+    if flag == "F" and not value.startswith(ssh_config_dirs):
         raise RemoteShellMismatch
 def boolean_flags(word, name):
     flags=word[1:]
@@ -2166,7 +2203,7 @@ def boolean_flags(word, name):
         if flag in REMOTE_SHELL_VALUE_FLAGS[name]:
             return flags[:position]
     return flags
-def take_option(words, index, name):
+def take_option(words, index, name, ssh_args):
     flags=plain_word(words[index])[1:]
     if not flags:
         raise RemoteShellMismatch
@@ -2181,10 +2218,12 @@ def take_option(words, index, name):
             if index >= len(words):
                 raise RemoteShellMismatch
             value=words[index]
-        check_option_value(name, flag, value)
+        check_option_value(name, flag, value, ssh_args)
+        if name != "rsync":
+            ssh_args += ssh_lookup_args(name, flag, value)
         break
     return index + 1
-def take_rsync_long_option(words, index):
+def take_rsync_long_option(words, index, ssh_args):
     option, has_value, value=words[index].partition("=")
     if option in RSYNC_FLAG_LONG_OPTIONS and not has_value:
         return index + 1
@@ -2196,7 +2235,7 @@ def take_rsync_long_option(words, index):
             raise RemoteShellMismatch
         value=words[index]
     if option == "--rsh":
-        check_option_value("rsync", "e", value)
+        check_option_value("rsync", "e", value, ssh_args)
     elif option in RSYNC_PATTERN_LONG_OPTIONS:
         if not value or not REMOTE_SHELL_PATTERN_VALUE_RE.match(value):
             raise RemoteShellMismatch
@@ -2223,7 +2262,7 @@ def take_redirections(words, index):
             targets.append(plain_word(target, colon=False))
         index += 2
     return targets
-def remote_path_of(word):
+def remote_path_of(word, hosts):
     host, colon, remote_path=word.partition(":")
     if not colon:
         plain_word(word)
@@ -2231,10 +2270,12 @@ def remote_path_of(word):
     if remote_path.startswith("//"):
         authority, _, remote_path=remote_path[2:].partition("/")
         authority=plain_word(authority).rpartition("@")[2]
-        if authority.startswith("[") or is_this_machine(authority.partition(":")[0]) or "%" in remote_path or "+" in remote_path:
+        if authority.startswith("[") or "%" in remote_path or "+" in remote_path:
             raise RemoteShellMismatch
-    if "/" in plain_word(host) or is_this_machine(host) or remote_path.startswith(":") or word.lower().startswith("rsync://") or not REMOTE_SHELL_PATTERN_VALUE_RE.match(remote_path):
+        host=authority.partition(":")[0]
+    if "/" in plain_word(host) or remote_path.startswith(":") or word.lower().startswith("rsync://") or not REMOTE_SHELL_PATTERN_VALUE_RE.match(remote_path):
         raise RemoteShellMismatch
+    hosts.append(host)
     return remote_path
 def entry_name(source_path):
     name=source_path.rstrip("/").rpartition("/")[2]
@@ -2250,6 +2291,8 @@ def remote_shell_writes(words, name):
         operands=[]
         source_paths=[]
         redirections=[]
+        ssh_args=[]
+        hosts=[]
         index=1
         options_done=False
         recursive=False
@@ -2264,7 +2307,7 @@ def remote_shell_writes(words, name):
                 if not options_done and word == "--":
                     options_done=True
                 elif not options_done and word.startswith("-"):
-                    index=take_option(words, index, name)
+                    index=take_option(words, index, name, ssh_args)
                     continue
                 else:
                     options_done=True
@@ -2275,7 +2318,7 @@ def remote_shell_writes(words, name):
             elif not options_done and name == "rsync" and word.startswith("--"):
                 transport_given |= word.partition("=")[0] == "--rsh"
                 links_kept |= word in ("--archive", "--links")
-                index=take_rsync_long_option(words, index)
+                index=take_rsync_long_option(words, index, ssh_args)
                 continue
             elif not options_done and word.startswith("-"):
                 if name == "scp" and operands:
@@ -2283,15 +2326,16 @@ def remote_shell_writes(words, name):
                 transport_given |= name == "rsync" and "e" in word[1:]
                 recursive |= "r" in boolean_flags(plain_word(word), name)
                 links_kept |= name == "rsync" and bool(set("al") & set(boolean_flags(plain_word(word), name)))
-                index=take_option(words, index, name)
+                index=take_option(words, index, name, ssh_args)
                 continue
             elif name == "ssh":
-                if "/" in plain_word(word) or ":" in word or is_this_machine(word):
+                if "/" in plain_word(word) or ":" in word:
                     raise RemoteShellMismatch
+                hosts.append(word)
                 operands.append(word)
             else:
                 operands.append(word)
-                remote_path=remote_path_of(word)
+                remote_path=remote_path_of(word, hosts)
                 if remote_path is None:
                     local.append(word)
                 else:
@@ -2300,14 +2344,17 @@ def remote_shell_writes(words, name):
             index += 1
         if not operands or (name == "rsync" and remote_paths and not transport_given):
             raise RemoteShellMismatch
+        if any(reaches_this_machine(host, tuple(ssh_args)) for host in hosts):
+            raise RemoteShellMismatch
         destination=operands[-1]
+        local_destination=bool(local) and local[-1] == destination
         entry_names=[]
-        if name == "scp" and local and local[-1] == destination:
+        if name == "scp" and local_destination:
             entry_names=[entry_name(source_path) for source_path in source_paths[:-1]]
-        links_kept=links_kept and remote_path_of(destination) is None
+        links_kept=(links_kept or name == "scp" and recursive and len(local) > 1) and local_destination
         if links_kept and (len(operands) != 2 or not all(REMOTE_SHELL_UNQUOTED_RE.match(remote_path) for remote_path in remote_paths)):
             raise RemoteShellMismatch
-        return RemoteShellWrites((local[-1:] if local and local[-1] == destination else []) + redirections, destination, entry_names, recursive, links_kept)
+        return RemoteShellWrites((local[-1:] if local_destination else []) + redirections, destination, entry_names, recursive, links_kept)
     except RemoteShellMismatch:
         return None
 heredoc_stripped_command, heredoc_forced_deny_name=strip_heredocs(command)
@@ -2975,7 +3022,8 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
             candidates=redirect_hits
         else:
             candidates=[target] + target_hits
-        deny_cause[:]=[x for x in candidates if under(x)][:1]
+        remote_operands={resolve(current_cwd, parts[i + 1]) for i in range(1, len(parts) - 1) if parts[i] == ":"} if remote_shell_unfit else set()
+        deny_cause[:]=[x for x in candidates if under(x) and x not in remote_operands][:1]
     if write_capable and touches:
         print("DENY\t"+command_class+"\twrite-capable argument is not admitted")
         raise SystemExit

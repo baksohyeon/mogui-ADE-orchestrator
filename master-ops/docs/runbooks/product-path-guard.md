@@ -210,11 +210,14 @@ else before it, such as a `PATH` assignment, `hash`, `alias`, or `source`,
 could change what the name runs. For the same reason it does not apply while
 the hook's environment exports a bash function of that name
 (`BASH_FUNC_ssh%%`). An `rsync` into a local destination that keeps links
-(`-a`, `-l`, `--archive`, `--links`) fits only with one source, whose remote
-path holds only the characters listed below, and only as the last segment:
-a link one source creates could redirect a file from another source or a
-later write, both checked before it ran, and the remote shell splits and
-expands a path with spaces, globs, or braces into several sources. In worker
+(`-a`, `-l`, `--archive`, `--links`), and an `scp -r` from a local source
+into a local destination (OpenSSH runs `cp -r`, which copies a link as a
+link), fit only with one source, whose remote path holds only the characters
+listed below, only as the last segment, and only when every earlier segment
+ends in `;`, `&&`, or a newline: a link one source creates could redirect a
+file from another source, a later write, or a write that runs at the same
+time after `&` or `|`, all checked before it ran, and the remote shell splits
+and expands a path with spaces, globs, or braces into several sources. In worker
 mode an `ssh`, `scp`, or `rsync` segment that does not fit is denied, also
 when a path or a wrapper such as `env` runs it.
 
@@ -251,7 +254,8 @@ The grammar:
   (`--exclude`, `--include`, `--chmod`), and `RSYNC_PLAIN_LONG_OPTIONS`
   (`--bwlimit`, `--timeout`) in `product_path_guard.py`, and `-e` or `--rsh`
   only when the value is `ssh` with options that fit.
-  The `-i` and `-F` values are files under `~/.ssh/`. OpenSSH expands a
+  The `-i` and `-F` values are files under `~/.ssh/`, spelled with `~/` or
+  as the absolute path under the `HOME` the hook runs with. OpenSSH expands a
   leading `~` in `-i` itself but not in `-F`, so a `-F` value fits only as
   its own unquoted word starting with `~/.ssh/`, which the shell expands; a
   quoted, escaped, or attached `~`, or one inside an `-e` value, would name a
@@ -264,14 +268,24 @@ The grammar:
   operand is a local path and holds no `:`. An `rsync` with a remote operand
   fits only with an explicit `-e ssh` or `--rsh=ssh`, which overrides
   `RSYNC_RSH`.
-- Hosts: a destination or remote operand host that names this machine
-  does not fit: `localhost`, a name ending in `.localhost`, this machine's
-  host name (also as `<short name>.local`), `localhost.localdomain`,
-  `ip6-localhost`, `ip6-loopback`, a name the hosts file maps to a
-  loopback address (the file `MOGUI_PRODUCT_GUARD_HOSTS_FILE` names, or
-  `DEFAULT_HOSTS_FILE` in `product_path_guard.py` when it is unset or empty), `0.0.0.0`, or any `127.0.0.0/8` address, including short
-  and numeric forms such as `127.1` or `2130706433`. IPv6 addresses such as
-  `::1` hold a `:` and do not fit either. No name is looked up in DNS.
+- Hosts: a destination or remote operand host that reaches this machine
+  does not fit. The guard first checks the name as written: `localhost`, a
+  name ending in `.localhost`, this machine's host name (also as
+  `<short name>.local`), `localhost.localdomain`, `ip6-localhost`,
+  `ip6-loopback`, a name the hosts file maps to a loopback address (the file
+  `MOGUI_PRODUCT_GUARD_HOSTS_FILE` names, or `DEFAULT_HOSTS_FILE` in
+  `product_path_guard.py` when it is unset or empty), `0.0.0.0`, or any
+  `127.0.0.0/8` address, including short and numeric forms such as `127.1`
+  or `2130706433`. IPv6 addresses such as `::1` hold a `:` and do not fit
+  either. It then runs `ssh -G` with the segment's own `-F`, `-o`, `-p`
+  (`scp -P`), `-l`, `-J`, and `-i` values, which reads the ssh configuration
+  without connecting. A host does not fit when `ssh -G` fails or takes more
+  than `SSH_LOOKUP_SECONDS`, when the configuration sets `ProxyCommand`,
+  `LocalCommand`, or `KnownHostsCommand` (each runs a local command), when the
+  resolved `HostName` is a name above, or when any address the resolver
+  gives for it within `SSH_LOOKUP_SECONDS` is one this machine can bind, which
+  covers its network addresses and a DNS name for one of them. A name that
+  does not resolve in time counts as another machine.
 - `ssh`: the destination holds no `/` or `:`. Options after it are still
   options, as OpenSSH parses them. The first word after them starts the
   remote command, whose words meet the character rule and are otherwise not
@@ -296,13 +310,12 @@ into a directory where that name already is a directory is denied, because
 scp writes through the links inside it. `rsync` without `-K` replaces a link
 in the root instead of writing through it. The `-i` and `-F`
 files are read, not written, so a key under `~/.ssh` is admitted. Known
-limits: a config file under `~/.ssh` can set `ProxyCommand` or
-`LocalCommand`, which run local commands the guard does not see. A host name
-that only resolves to this machine through DNS (for example a wildcard DNS
-name for `127.0.0.1`) or through a name the system resolver makes itself
-(such as systemd's `_gateway` or the macOS LocalHostName), a `HostName` line
-in `~/.ssh/config`, or one of this machine's network addresses sends the
-remote command to this machine, where its writes are not checked. OpenSSH also records new
+limits: `ssh -G` runs a `Match exec` command from the ssh configuration, as
+`ssh` itself would. The guard resolves a host when it checks the command, so
+a name whose address changes before the command runs, or that does not
+resolve in time, can still reach this machine. `ssh -G`, like `ssh`, reads
+the configuration in the account's home directory, not under `HOME`.
+OpenSSH also records new
 host keys in `~/.ssh/known_hosts`. The guard reads only its own
 environment: an alias or function for `ssh`, `scp`, `rsync`, `cd`, `ls`, or
 another command that the user's shell profile defines, and that the agent's

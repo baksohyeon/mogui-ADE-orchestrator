@@ -2741,7 +2741,19 @@ expect_allowed "worker mode: ssh reading an identity file under ~/.ssh" run_work
 expect_allowed "worker mode: ssh with an absolute path in the remote command" run_worker bash "ssh $ssh_key_opts ls $remote_home"
 expect_allowed "worker mode: ssh piped into a file inside the root" run_worker bash "ssh $ssh_key_opts true | gzip > dump.sql.gz"
 expect_allowed "worker mode: ssh redirected into a file inside the root" run_worker bash "ssh $ssh_key_opts true > dump.sql 2>/dev/null"
+ssh_config="$TMP/home/.ssh/config"
+this_machine_alias=guard-this-machine
+proxied_alias=guard-proxied
+mkdir -p "$TMP/home/.ssh"
+printf 'Host %s\n  HostName 127.0.0.1\nHost %s\n  ProxyCommand true\n' "$this_machine_alias" "$proxied_alias" >"$ssh_config"
 expect_allowed "worker mode: ssh -F reading a config file under ~/.ssh" run_worker bash "ssh -F ~/.ssh/config $ssh_host true"
+expect_allowed "worker mode: ssh -F naming the config by its absolute path under ~/.ssh" run_worker bash "ssh -F $ssh_config $ssh_host true"
+expect_allowed "worker mode: ssh -i naming the key by its absolute path under ~/.ssh" run_worker bash "ssh -i $TMP/home/.ssh/prod-key $ssh_host true"
+expect_blocked "worker mode: ssh to a config alias whose HostName is this machine" run_worker bash "ssh -F ~/.ssh/config $this_machine_alias cp ./a $ops/x"
+expect_blocked "worker mode: scp to a config alias whose HostName is this machine" run_worker bash "scp -F ~/.ssh/config ./a $this_machine_alias:$ops/x"
+expect_blocked "worker mode: ssh to a config alias with a ProxyCommand" run_worker bash "ssh -F ~/.ssh/config $proxied_alias true"
+this_machine_address=$(python3 -c 'import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(("192.0.2.1", 9)); print(s.getsockname()[0])')
+expect_blocked "worker mode: ssh to one of this machine's network addresses" run_worker bash "ssh $this_machine_address cp ./a $ops/x"
 expect_blocked "worker mode: ssh redirected outside the root" run_worker bash "ssh $ssh_key_opts true > $ops/dump.sql"
 grep -q "/dump.sql is outside" "$TMP/stderr" \
   || { echo "FAIL: an ssh redirection denial must name the outside path" >&2; cat "$TMP/stderr" >&2; exit 1; }
@@ -2817,6 +2829,7 @@ expect_allowed "worker mode: scp after an earlier segment with a quoted shell ch
 ln -s "$ops" "$worker_root/ops-link"
 mkdir -p "$worker_root/fetched"
 expect_blocked "worker mode: scp -r into a directory whose same-named entry links outside the root" run_worker bash "scp -r $ssh_host:/srv/ops-link ."
+expect_blocked "worker mode: a write through the copy a local scp -r makes of a link" run_worker bash "scp -r ./ops-link ./copied; cp a ./copied/y"
 grep -q "/ops is outside" "$TMP/stderr" \
   || { echo "FAIL: an scp download through a link must name the outside path" >&2; cat "$TMP/stderr" >&2; exit 1; }
 expect_blocked "worker mode: scp a file onto a same-named link outside the root" run_worker bash "scp $ssh_host:/srv/ops-link ./"
@@ -2842,6 +2855,9 @@ run_worker_with_exported_ls() {
 expect_allowed "worker mode: scp after ls" run_worker bash "ls; scp $ssh_host:$remote_dump ./dump.sql"
 expect_blocked "worker mode: scp after a command an exported shell function takes" run_worker_with_exported_ls bash "ls; scp $ssh_host:$remote_dump ./dump.sql"
 expect_blocked "worker mode: a later segment after rsync keeps links in a download" run_worker bash "rsync -a -e ssh $ssh_host:srv/ ./; scp $ssh_host:srv/a ./ops-link/"
+expect_blocked "worker mode: scp in the background while rsync keeps links" run_worker bash "scp $ssh_host:srv/a ./d/l/y & rsync -a -e ssh $ssh_host:srv/ ./"
+expect_blocked "worker mode: scp piped into rsync that keeps links" run_worker bash "scp $ssh_host:srv/a ./d/l/y | rsync -a -e ssh $ssh_host:srv/ ./"
+expect_allowed "worker mode: rsync keeping links after scp ends" run_worker bash "scp $ssh_host:srv/a ./dump.sql; rsync -a -e ssh $ssh_host:srv/ ./"
 expect_allowed "worker mode: rsync upload keeping links before a remote command" run_worker bash "rsync -a -e ssh ./ $ssh_host:/srv/; ssh $ssh_host true"
 expect_blocked "worker mode: scp URI with a percent escape" run_worker bash "scp scp://$ssh_host/srv/%61 ./"
 expect_blocked "worker mode: scp after cd -" run_worker bash "cd into && cd - && scp $ssh_host:$remote_dump ./dump.sql"
@@ -2877,6 +2893,8 @@ expect_blocked "worker mode: a write after a cd commented out right after a subs
 expect_blocked "worker mode: a # right after an array assignment, which zsh reads as a comment" run_worker bash "x=(a)#; cd ./into"$'\n'"touch ../dump.sql"
 expect_blocked "worker mode: scp with a glob source into a directory" run_worker bash "scp '$ssh_host:srv/*' ./into/"
 expect_blocked "worker mode: scp -c, an option outside the grammar" run_worker bash "scp -c aes128-ctr $ssh_host:srv/a ./dump.sql"
+expect_blocked "worker mode: scp under a wrapper the grammar does not take" run_worker bash "time scp $ssh_host:/srv/x $ops/a"
+if grep -q "/srv/x" "$TMP/stderr"; then echo "FAIL: a grammar denial must not name a remote path" >&2; cat "$TMP/stderr" >&2; exit 1; fi
 expect_blocked "worker mode: rsync --log-file outside the root" run_worker bash "rsync -e ssh --log-file=$ops/l $ssh_host:srv/a ./into/"
 expect_blocked "worker mode: rsync --temp-dir outside the root" run_worker bash "rsync -e ssh --temp-dir=$ops $ssh_host:srv/a ./into/"
 expect_blocked "worker mode: ssh -o ProxyCommand runs a local command" run_worker bash "ssh -o 'ProxyCommand=touch $ops/z' $ssh_host true"
@@ -2890,12 +2908,14 @@ expect_allowed "worker mode: scp upload from a file outside the root" run_worker
 for loopback_name in localhost.localdomain ip6-localhost ip6-loopback; do
   expect_blocked "worker mode: ssh to the resolver loopback name $loopback_name" run_worker bash "ssh $loopback_name cp ./a $ops/x"
 done
-printf '127.0.0.1 guard-hosts-alias\n' >"$TMP/hosts"
-MOGUI_PRODUCT_GUARD_HOSTS_FILE="$TMP/hosts" expect_blocked "worker mode: ssh to a name the hosts file maps to loopback" run_worker bash "ssh guard-hosts-alias cp ./a $ops/x"
+hosts_alias=guard-hosts-alias
+hosts_file="$TMP/hosts"
+printf '127.0.0.1 %s\n' "$hosts_alias" >"$hosts_file"
+MOGUI_PRODUCT_GUARD_HOSTS_FILE="$hosts_file" expect_blocked "worker mode: ssh to a name the hosts file maps to loopback" run_worker bash "ssh $hosts_alias cp ./a $ops/x"
 run_worker_with_default_hosts_file() {
   (unset MOGUI_PRODUCT_GUARD_HOSTS_FILE; run_worker "$@")
 }
-expect_allowed "worker mode: ssh to the same name with the default hosts file" run_worker_with_default_hosts_file bash "ssh guard-hosts-alias cp ./a $ops/x"
+expect_allowed "worker mode: ssh to the same name with the default hosts file" run_worker_with_default_hosts_file bash "ssh $hosts_alias cp ./a $ops/x"
 ln -s /dev/null "$worker_root/sink"
 run_worker_from_root() {
   (cd "$worker_root" && run_worker "$@")

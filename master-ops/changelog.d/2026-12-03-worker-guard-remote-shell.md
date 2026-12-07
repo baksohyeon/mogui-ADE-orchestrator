@@ -5,15 +5,20 @@
   outside the root stays denied. The grammar needs the bare command
   name with nothing earlier in the command that could rebind it (such as a `PATH`
   assignment, `hash`, or an expansion like `$((PATH=1))`), a host that is not
-  `localhost`, a loopback address, or this machine's name, and a `-F` file whose `~` the shell expands. Every
+  this machine (by name, by the `HostName`, `ProxyCommand`, `LocalCommand`, or
+  `KnownHostsCommand` that `ssh -G` reports, or by an address this machine can
+  bind), and a `-F` file whose `~` the shell expands or that is named by its
+  absolute path under `HOME`. Every
   word, the `ssh` remote command's too, must be one the shell leaves unchanged
   outside quotes, so zsh `=cmd`, `=(...)`, and glob qualifiers do not fit. An
   `scp` copy into a directory also checks the name each source, remote or
   local, gets there, `scp -r` is denied when that name is already a directory
   there, and `rsync -K`, `rsync -R`, `scp -T`, a quoted `>`, a spaced file descriptor
   number, a carriage return, and an `scp://` path with `%` or `+` do not fit.
-  An `rsync` into a local destination that keeps links fits only with one
-  plain source and as the last segment, and the grammar does not apply after a
+  An `rsync` into a local destination that keeps links, and an `scp -r` from a
+  local source into a local destination, fit only with one plain source, as
+  the last segment, and after earlier segments that all end in `;`, `&&`, or
+  a newline, and the grammar does not apply after a
   `cd` whose operand bash may look up in `CDPATH` or holds `..`, after `cd -`,
   after a `cd` that does not lead its list (after `&&` or `||`, also on the
   next line, before `||`, in a pipeline, `|&` included, or in the background),
@@ -21,10 +26,12 @@
   `ssh`, `scp`, or `rsync` segment outside the grammar is denied. In every
   mode, a `cd` that does not lead its list makes the extra pass check the rest
   of the command from both working directories the shell may be in.
-  Known limits: an `~/.ssh` config can set `ProxyCommand` or `LocalCommand`, and a
-  host name that resolves to this machine only through DNS, a name the system
-  resolver makes itself, `~/.ssh/config`, or
-  one of this machine's network addresses runs its remote command here. OpenSSH also records new host keys
+  An unquoted `#` after `;`, `&`, `|`, `(`, or a `)` that closes a subshell
+  starts a comment in both parsers, and a `#` right after any other `)` is
+  denied. A grammar denial names no remote path.
+  Known limits: `ssh -G` runs a `Match exec` command from the ssh config, and a
+  host resolved when the guard checks the command can resolve elsewhere when
+  it runs. OpenSSH also records new host keys
   in `~/.ssh/known_hosts`, outside the root. An alias or function from the
   user's shell profile can change what a command that fits runs. Inside an
   interpreter `-c` string or an `eval` body, an `ssh`, `scp`, or `rsync`

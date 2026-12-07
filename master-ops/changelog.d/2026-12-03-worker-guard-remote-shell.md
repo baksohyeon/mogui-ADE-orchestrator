@@ -15,10 +15,12 @@
   An `rsync` into a local destination that keeps links fits only with one
   plain source and as the last segment, and the grammar does not apply after a
   `cd` whose operand bash may look up in `CDPATH` or holds `..`, after `cd -`,
-  after a `cd` that does not lead its list (after `&&` or `||`, before `||`, in
-  a pipeline, or in the background), or after a command an exported bash
+  after a `cd` that does not lead its list (after `&&` or `||`, also on the
+  next line, before `||`, in a pipeline, `|&` included, or in the background),
+  or after a command an exported bash
   function takes. In worker mode an `ssh`, `scp`, or `rsync` segment outside
-  the grammar is denied. In every mode, a `cd` that does not lead its list
+  the grammar is denied; inside an interpreter `-c` string or an `eval` body
+  the earlier check still applies. In every mode, a `cd` that does not lead its list
   makes the extra pass check the rest of the command from both working
   directories the shell may be in.
   Known limits: an `~/.ssh` config can set `ProxyCommand` or `LocalCommand`, and a

@@ -733,11 +733,26 @@ def separator_after(text, index):
 
 
 def separator_before(text, index):
-    stripped = text[:index].rstrip(" \t")
-    return next((operator for operator in SEPARATORS if stripped.endswith(operator)), None)
+    before = text[:index]
+    while True:
+        before = before.rstrip(" \t")
+        if before.endswith("\\\n"):
+            before = before[:-2]
+            continue
+        if not before.endswith("\n"):
+            return next((operator for operator in SEPARATORS if before.endswith(operator)), None)
+        before = before[:-1]
+        line = before.rpartition("\n")[2]
+        if "#" in line:
+            return "#"
+        if line.strip():
+            operator = next((operator for operator in SEPARATORS if line.rstrip(" \t").endswith(operator)), None)
+            return operator if operator in ("&&", "||", "|", "&") else "\n"
 
 
 def cd_moves_shell(command_text, segments, position):
+    if "(" in segments[position][0] or ")" in segments[position][0]:
+        return False
     if separator_before(command_text, segments[position][1]) not in (None, ";", "\n"):
         return False
     following = [separator_after(command_text, end) for _segment, _start, end in segments[position:]]
@@ -751,7 +766,31 @@ def cd_moves_shell(command_text, segments, position):
     return True
 
 
+def join_continued_lines(text):
+    out = []
+    single = False
+    double = False
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == "\\" and not single:
+            if text.startswith("\n", index + 1):
+                index += 2
+                continue
+            out.append(text[index:index + 2])
+            index += 2
+            continue
+        if char == "'" and not double:
+            single = not single
+        elif char == '"' and not single:
+            double = not double
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
 def check_failed_cd(command_text, variables):
+    command_text = join_continued_lines(command_text)
     current = cwd
     segments = split_segments(command_text)
     for position, (segment, _start, end) in enumerate(segments):

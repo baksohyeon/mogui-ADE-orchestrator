@@ -386,6 +386,8 @@ if [ -f "./onboarding/02-workspace-facts.md" ]; then
     echo "FAIL - onboarding step 2 omits the blocking product inventory requirement"
     fail=$((fail + 1))
   fi
+else
+  echo "SKIP: onboarding step-2 check omitted; onboarding/02-workspace-facts.md is absent from this rendered template copy"
 fi
 reset_fixture
 OMIT_INSTANCE_RUNTIME_CONFIG=1 check "missing temporary runtime config is named" \

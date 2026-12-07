@@ -87,6 +87,19 @@ else
   fail "a missing configured Python interpreter: rc=${missing_python_rc} output=${missing_python_output}"
 fi
 
+set +e
+empty_probe_output="$(MOGUI_PYTHON=true "${LAND}" \
+  --repo "${WORK_DIR}" --gate "echo pass" deadbeef 2>&1)"
+empty_probe_rc=$?
+set -u
+if [ "${empty_probe_rc}" -eq 2 ] \
+  && printf '%s\n' "${empty_probe_output}" | grep -qF \
+    "land: configured Python interpreter true did not produce allowed"; then
+  ok "a configured interpreter that prints no allow result is refused by name"
+else
+  fail "a configured interpreter that prints no allow result: rc=${empty_probe_rc} output=${empty_probe_output}"
+fi
+
 write_runtime_config() {
   local config_path="$1" gate="$2"
   "$PY" - "${config_path}" "${gate}" <<'PY'

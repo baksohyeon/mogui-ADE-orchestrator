@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Focused regression rows for the uncapped SessionStart bd prime measurement.
+# Focused regression rows for SessionStart bd prime output measurement.
 set -u
 
 PY="${MOGUI_PYTHON:-python3}"
@@ -99,7 +99,10 @@ elif command == "prime":
     if row == "missing":
         selected = selected[:-1]
     payload = "x" * budget if row == "over" else "x"
-    output = "".join(f"### {name}\\n{payload}\\n" for name in selected)
+    if row == "compact":
+        output = "".join(f"- **{name}**: {payload}\\n" for name in selected)
+    else:
+        output = "".join(f"### {name}\\n{payload}\\n" for name in selected)
     if row == "exact":
         extra = budget - len(output.strip())
         output = output.replace("x\\n", ("x" * (extra + 1)) + "\\n", 1)
@@ -143,11 +146,12 @@ run_row() {
 }
 
 run_row complete 0 ""
+run_row compact 0 ""
 run_row missing 1 "item-24"
 run_row over 1 "measured host inline size"
 run_row exact 0 ""
 
 if [ "$FAILED" -eq 0 ]; then
-  echo 'test-memory-curate-i4-hook: OK (4 rows through --check)'
+  echo 'test-memory-curate-i4-hook: OK (5 rows through --check)'
 fi
 exit "$FAILED"

@@ -1,6 +1,6 @@
 # Orca launch environment hook probe
 
-Record kind: standalone execution record. It sits beside, not inside, `docs/research/investigations/<chain>/`: it has no plans, coverage or conclusions stages, and the question it leaves open (moving `scripts/dispatch` to `orca agent launch`) is an owner decision, not a research conclusion.
+Record kind: closeout of an executed probe (`docs/research/README.md`: an executed search needs a closeout). The chain has no plans or coverage stage because the probe was run from a contract, and the question it leaves open (moving `scripts/dispatch` to `orca agent launch`) is an owner decision.
 
 Measured 2026-12-04 (KST) with Orca 1.4.288. The probe used the local development plugin
 `local.launch-env`, loaded with `orca plugin dev load`; it was not published or enabled as an
@@ -95,4 +95,4 @@ was unloaded, and all probe terminals and throwaway worktrees were removed after
 1. The plugin's unit test passes; `orca plugin validate orca-plugins/launch-env` passes.
 2. The probe table has a measured value in every cell, each with its command and log line.
 3. After the run: no dev plugin loaded, plugin system state as found, no probe worktrees or terminals left.
-4. The diff touches only the files in `writes`. Verified by `git diff --name-only origin/main...HEAD`, whose output must list only paths named in the contract's `writes`; the verification value is that command's output plus the pushed head sha from `git rev-parse HEAD` after the push.
+4. The diff touches only the files in `writes`. Verified by `git diff --name-only origin/main...HEAD`, whose output must list only paths named in the contract's `writes`; the verification value is that command's output plus the pushed head sha from `git rev-parse HEAD` after the push, recorded in the body of the pull request that lands this record.

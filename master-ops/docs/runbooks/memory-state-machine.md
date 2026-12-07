@@ -34,10 +34,10 @@ copy (for Claude Code: the auto-memory directory, pointer files plus index).
 - I2 every derived view is reproducible from the bodies: regenerating it yields byte-identical output.
 - I3 an index line is a pointer: link, title and a one-line hook, at most one line, no state paragraphs.
 - I4 the always-loaded set fits every host's limit: the Git and marked host indexes each stay within 200 lines and
-  25 KB; the SessionStart hook's uncapped `bd prime` output includes every curator memory heading and stays within
-  the measured host inline limit of 5,897 characters. The installation's bd entry and character caps remain
-  operator settings for ordinary priming, while I4 measures the output the host actually receives. L2 items are
-  on-demand only and have no bd pointer.
+  25 KB; the SessionStart hook's plain `bd prime` output follows bd's default output policy, including configured
+  `prime.max-memories` and `prime.max-memory-chars` caps and MCP adaptation. I4 checks every curator memory heading
+  and keeps the output within the measured host inline limit of 5,897 characters. L2 items are on-demand only and
+  have no bd pointer.
 - I5 session state is not memory: an item whose content is execution state (active tracks, in-flight PRs) with
   `updated` older than the installation's staleness window is flagged; the tracker holds execution state.
 - I6 no orphan views (S5 unreachable after a curator run).
@@ -105,5 +105,6 @@ $ cd "{{OPS_REPO}}" && bd config set prime.max-memory-chars 12000
 ```
 
 These commands are optional. The curator reads the configured values for ordinary apply and proposal work.
-The I4 check uses the uncapped SessionStart hook output instead: it reports missing headings and output longer
-than 5,897 characters, including the names or measured size that caused the violation.
+The I4 check examines the SessionStart hook's plain `bd prime` output under bd's default output policy, including
+configured caps and MCP adaptation; it reports missing headings and output longer than 5,897 characters, including
+the names or measured size that caused the violation.

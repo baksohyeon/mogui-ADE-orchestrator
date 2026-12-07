@@ -153,6 +153,10 @@ PY
 allowed_gate_rc=$?
 case "${allowed_gate_rc}" in
   0)
+    if [ "${allowed_gate_info}" != "allowed" ]; then
+      echo "land: configured Python interpreter ${PY} did not produce allowed while checking ${LAND_ALLOWED_GATES_KEY}" >&2
+      exit 2
+    fi
     ;;
   1)
     gate_label="${allowed_gate_info#unlisted	}"

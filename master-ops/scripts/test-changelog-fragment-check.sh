@@ -42,7 +42,7 @@ rm -rf "$repo"
 # Case 2: an ops-tree change with a fragment passes.
 repo="$(mk_repo)"; base="$(git -C "$repo" rev-parse HEAD)"
 printf 'changed\n' >"$repo/$TREE/other.md"
-printf 'A thing (2026-01-01):\n\n- did it\n' >"$repo/$TREE/changelog.d/2026-01-01-a-thing.md"
+printf '# A thing (2026-01-01):\n\n- did it\n' >"$repo/$TREE/changelog.d/2026-01-01-a-thing.md"
 commit_all "$repo"
 out=$(cd "$repo" && "$SCRIPT" "$base" 2>&1); rc=$?
 expect 0 "$rc" "ops-tree change with a fragment passes" "$out"
@@ -50,7 +50,7 @@ rm -rf "$repo"
 
 # Case 3: a changelog.d-only change passes.
 repo="$(mk_repo)"; base="$(git -C "$repo" rev-parse HEAD)"
-printf 'A thing (2026-01-01):\n\n- did it\n' >"$repo/$TREE/changelog.d/2026-01-01-a-thing.md"
+printf '# A thing (2026-01-01):\n\n- did it\n' >"$repo/$TREE/changelog.d/2026-01-01-a-thing.md"
 commit_all "$repo"
 out=$(cd "$repo" && "$SCRIPT" "$base" 2>&1); rc=$?
 expect 0 "$rc" "changelog.d-only change passes" "$out"
@@ -78,7 +78,7 @@ rm -rf "$repo"
 repo="$(mk_repo)"; base="$(git -C "$repo" rev-parse HEAD)"
 printf 'changed\n' >"$repo/$TREE/other.md"
 mkdir -p "$repo/$TREE/changelog.d/sub"
-printf 'A thing (2026-01-01):\n\n- did it\n' >"$repo/$TREE/changelog.d/sub/2026-01-01-a-thing.md"
+printf '# A thing (2026-01-01):\n\n- did it\n' >"$repo/$TREE/changelog.d/sub/2026-01-01-a-thing.md"
 commit_all "$repo"
 out=$(cd "$repo" && "$SCRIPT" "$base" 2>&1); rc=$?
 expect 1 "$rc" "subdirectory fragment does not satisfy the gate" "$out"
@@ -97,7 +97,7 @@ rm -rf "$repo"
 # master-ops/ change passes: --no-renames must see it as an add, not a rename
 # that --diff-filter=A silently drops.
 repo="$(mk_repo)"; base="$(git -C "$repo" rev-parse HEAD)"
-printf 'A thing (2026-01-01):\n\n- did it\n' >"$repo/$TREE/changelog.d/2026-01-01-a-thing.md"
+printf '# A thing (2026-01-01):\n\n- did it\n' >"$repo/$TREE/changelog.d/2026-01-01-a-thing.md"
 commit_all "$repo"
 base2="$(git -C "$repo" rev-parse HEAD)"
 printf 'changed\n' >"$repo/$TREE/other.md"
@@ -111,7 +111,7 @@ rm -rf "$repo"
 # refusal, so it cannot pass the gate and then block the release-time fold.
 repo="$(mk_repo)"; base="$(git -C "$repo" rev-parse HEAD)"
 printf 'changed\n' >"$repo/$TREE/other.md"
-printf 'Alpha (2026-02-30):\n\n- did alpha\n' >"$repo/$TREE/changelog.d/2026-02-30-a-thing.md"
+printf '# Alpha (2026-02-30):\n\n- did alpha\n' >"$repo/$TREE/changelog.d/2026-02-30-a-thing.md"
 commit_all "$repo"
 out=$(cd "$repo" && "$SCRIPT" "$base" 2>&1); rc=$?
 expect 1 "$rc" "impossible-date fragment name fails" "$out"
@@ -121,7 +121,7 @@ rm -rf "$repo"
 # counted as a fragment and failed as a bad name.
 repo="$(mk_repo)"; base="$(git -C "$repo" rev-parse HEAD)"
 printf 'changed\n' >"$repo/$TREE/other.md"
-printf 'A thing (2026-01-01):\n\n- did it\n' >"$repo/$TREE/changelog.d/2026-01-01-a-thing.md"
+printf '# A thing (2026-01-01):\n\n- did it\n' >"$repo/$TREE/changelog.d/2026-01-01-a-thing.md"
 printf 'junk\n' >"$repo/$TREE/changelog.d/.DS_Store"
 commit_all "$repo"
 out=$(cd "$repo" && "$SCRIPT" "$base" 2>&1); rc=$?
@@ -132,7 +132,7 @@ rm -rf "$repo"
 # MANIFEST.json bumped, one fragment deleted, none added) passes with no
 # fragment of its own.
 repo="$(mk_repo)"
-printf 'A thing (2026-01-01):\n\n- did it\n' >"$repo/$TREE/changelog.d/2026-01-01-a-thing.md"
+printf '# A thing (2026-01-01):\n\n- did it\n' >"$repo/$TREE/changelog.d/2026-01-01-a-thing.md"
 commit_all "$repo"
 base="$(git -C "$repo" rev-parse HEAD)"
 printf 'placeholder updated\n' >"$repo/$TREE/CHANGELOG.md"
@@ -159,7 +159,7 @@ rm -rf "$repo"
 # fails; the unrelated file is a trigger that is not in RELEASE_FILES, so the
 # diff is not release-shaped even with a fragment deleted.
 repo="$(mk_repo)"
-printf 'A thing (2026-01-01):\n\n- did it\n' >"$repo/$TREE/changelog.d/2026-01-01-a-thing.md"
+printf '# A thing (2026-01-01):\n\n- did it\n' >"$repo/$TREE/changelog.d/2026-01-01-a-thing.md"
 commit_all "$repo"
 base="$(git -C "$repo" rev-parse HEAD)"
 printf 'placeholder updated\n' >"$repo/$TREE/CHANGELOG.md"

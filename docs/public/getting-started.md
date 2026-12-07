@@ -45,8 +45,9 @@ event policy that allows this event for this workflow; without it, the installer
 sees the labeler run end in `startup_failure` with zero jobs, and pull requests
 receive no size, area, or turn-assignee labels.
 
-Create the policy once from the repository root. Replace `OWNER/REPO` with the
-repository's owner and name, then run:
+Create the policy once from the repository root as a repository administrator
+with a token that has `Administration: write` permission. Replace `OWNER/REPO`
+with the repository's owner and name, then run:
 
 ```console
 $ gh api -X POST "repos/OWNER/REPO/actions/policies" \
@@ -54,9 +55,9 @@ $ gh api -X POST "repos/OWNER/REPO/actions/policies" \
     --input policy.json
 ```
 
-Use this exact `policy.json` content. The `enforcement: active` setting scopes
-the `restrict_action_events` rule to `.github/workflows/labeler.yml` and allows
-`pull_request_target` only:
+Use this exact `policy.json` content. `enforcement: active` turns the policy on;
+`conditions.workflow_path` scopes the `restrict_action_events` rule to
+`.github/workflows/labeler.yml`, and the rule allows `pull_request_target` only:
 
 ```json
 {

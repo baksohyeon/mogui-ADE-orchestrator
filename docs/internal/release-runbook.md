@@ -112,7 +112,7 @@ if ! git show "origin/main:master-ops/CHANGELOG.md" |
      awk -v ver="${version}" '
        $0 == "## v" ver { in_release=1; next }
        in_release && /^## / { past_release=1 }
-       in_release && !past_release && /^Verified with Orca [0-9]+\.[0-9]+\.[0-9]+$/ { verified=1 }
+       in_release && !past_release && /^Verified with Orca [0-9]+\.[0-9]+\.[0-9]+\.?$/ { verified=1 }
        END { exit !(in_release && verified) }
      '; then
   printf '%s\n' 'release metadata does not match derived version; stop for review' >&2
@@ -122,10 +122,10 @@ git push origin "origin/main:refs/tags/v${version}"
 git fetch origin "refs/tags/v${version}:refs/tags/v${version}"
 ```
 
-For a checkout that must not be written, use this complete API flow. It keeps
-the sync and derivation steps, creates the remote ref, checks ancestry, and
-creates the Release through the API without writing a local ref or
-`FETCH_HEAD`:
+For a checkout where local refs and `FETCH_HEAD` may be updated, use this
+complete API flow. It keeps the sync and derivation steps, checks that the
+selected commit is still on `main` before creating the remote ref, and creates
+the Release through the API:
 
 ```console
 set -e
@@ -141,7 +141,7 @@ if ! git show "origin/main:master-ops/CHANGELOG.md" |
      awk -v ver="${version}" '
        $0 == "## v" ver { in_release=1; next }
        in_release && /^## / { past_release=1 }
-       in_release && !past_release && /^Verified with Orca [0-9]+\.[0-9]+\.[0-9]+$/ { verified=1 }
+       in_release && !past_release && /^Verified with Orca [0-9]+\.[0-9]+\.[0-9]+\.?$/ { verified=1 }
        END { exit !(in_release && verified) }
      '; then
   printf '%s\n' 'release metadata does not match derived version; stop for review' >&2
@@ -150,18 +150,29 @@ fi
 repo="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
 tag="v${version}"
 commit="$(git rev-parse origin/main)"
+status="$(gh api "repos/${repo}/compare/${commit}...main" -q '.status')"
+case "${status}" in
+  ahead|identical) ;;
+  *) printf '%s\n' "release commit ${commit} is not an ancestor of main; stop for review" >&2; exit 1 ;;
+esac
 gh api "repos/${repo}/git/refs" \
   -f "ref=refs/tags/${tag}" \
   -f "sha=${commit}"
-status="$(gh api "repos/${repo}/compare/${tag}...main" -q '.status')"
-case "${status}" in
-  ahead|identical) ;;
-  *) printf '%s\n' "release tag ${tag} is not an ancestor of main; stop for review" >&2; exit 1 ;;
-esac
+notes_path="${TMPDIR:-/tmp}/release-notes-${tag}.md"
+if ! git show "${commit}:master-ops/CHANGELOG.md" | awk -v ver="${version}" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' > "${notes_path}"; then
+  printf '%s\n' "could not extract release notes for ${tag}; stop for review" >&2
+  exit 1
+fi
+if ! git show "${commit}:CHANGELOG.md" | awk -v ver="${version}" 'BEGIN{p=0} $0 ~ "^## \\[" ver "\\] - "{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' >> "${notes_path}"; then
+  printf '%s\n' "could not extract public release notes for ${tag}; stop for review" >&2
+  exit 1
+fi
+body="$(<"${notes_path}")"
 gh api "repos/${repo}/releases" \
   -f "tag_name=${tag}" \
   -f "target_commitish=${commit}" \
   -f "name=${tag}" \
+  -f "body=${body}" \
   -F generate_release_notes=true
 ```
 

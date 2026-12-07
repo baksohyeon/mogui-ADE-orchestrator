@@ -17,12 +17,14 @@ fi
 worktree_path=$1
 shift
 accounts_dir=""
+scoped=""
 include_host_config=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --accounts-dir)
       if [[ $# -lt 2 || -z "$2" || "$2" == --* || -n "$accounts_dir" ]]; then usage; exit 2; fi
       accounts_dir=$2
+      scoped=1
       shift 2
       ;;
     --include-host-config)
@@ -67,17 +69,34 @@ escaped_path=${worktree_path//\\/\\\\}
 escaped_path=${escaped_path//\"/\\\"}
 project_header="[projects.\"$escaped_path\"]"
 
+# Print the physical path of a file after following its symlinks (up to 20 hops).
+real_file_path() {
+  local file=$1 hops=0 target dir
+  while [[ -L "$file" ]]; do
+    hops=$((hops + 1))
+    [[ "$hops" -le 20 ]] || return 1
+    target=$(readlink "$file") || return 1
+    [[ "$target" == /* ]] || target=${file%/*}/$target
+    file=$target
+  done
+  dir=$(cd -P -- "${file%/*}" 2>/dev/null && pwd -P) || return 1
+  printf '%s/%s' "${dir%/}" "${file##*/}"
+}
+
 shopt -s nullglob
 config_files=()
 if [[ -d "$accounts_dir" ]]; then
-  # Only edit a config whose real location is inside the accounts directory, so
-  # a symlinked entry cannot reach a file the scope was meant to exclude.
+  # An explicit --accounts-dir bounds the edit: a config whose real location
+  # (following symlinks) is outside that directory is left alone. Unscoped runs
+  # keep following account configs wherever they point, as before.
   accounts_real=$(cd -P -- "$accounts_dir" 2>/dev/null && pwd -P) || accounts_real=""
   for candidate in "$accounts_dir"/*/home/config.toml; do
-    candidate_dir=$(cd -P -- "${candidate%/*}" 2>/dev/null && pwd -P) || candidate_dir=""
-    if [[ -L "$candidate" || -z "$accounts_real" || "$candidate_dir" != "$accounts_real"/*/home ]]; then
-      printf 'SKIP %s: it resolves outside the accounts directory\n' "$candidate" >&2
-      continue
+    if [[ -n "$scoped" ]]; then
+      candidate_real=$(real_file_path "$candidate") || candidate_real=""
+      if [[ -z "$accounts_real" || "$candidate_real" != "${accounts_real%/}"/* ]]; then
+        printf 'SKIP %s: it resolves outside the accounts directory\n' "$candidate" >&2
+        continue
+      fi
     fi
     config_files+=("$candidate")
   done

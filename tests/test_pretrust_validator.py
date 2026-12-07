@@ -134,8 +134,10 @@ def test_scoped_codex_run_writes_nothing_outside_accounts_dir(tmp_path: Path) ->
     assert trust_level(account_config, "/tmp/worktree") == "trusted"
     assert host_config.read_bytes() == host_bytes
     # Only the account config under accounts_dir may differ from the snapshot.
-    outside = [e for e in tree_snapshot(tmp_path) if not e[0].startswith(str(accounts_dir))]
-    assert outside == [e for e in before if not e[0].startswith(str(accounts_dir))]
+    def outside_accounts(snapshot: list[tuple[str, bytes | None]]) -> list[tuple[str, bytes | None]]:
+        return [e for e in snapshot if not Path(e[0]).is_relative_to(accounts_dir)]
+
+    assert outside_accounts(tree_snapshot(tmp_path)) == outside_accounts(before)
 
 
 def test_include_host_config_flag_adds_the_host_config(tmp_path: Path) -> None:
@@ -236,12 +238,56 @@ def test_codex_skips_an_account_whose_home_directory_is_a_symlink_outside(
     outside.write_text('model = "outside"\n', encoding="utf-8")
     (accounts_dir / "linked").mkdir(parents=True)
     (accounts_dir / "linked" / "home").symlink_to(outside_home)
+    inside = make_codex_config(accounts_dir, "primary")
     outside_bytes = outside.read_bytes()
 
     result = run_pretrust("codex", "/tmp/worktree", accounts_dir)
 
     assert result.returncode == 0, result.stderr
     assert outside.read_bytes() == outside_bytes
+    assert trust_level(inside, "/tmp/worktree") == "trusted"
+
+
+def test_scoped_codex_run_trusts_a_symlinked_config_that_stays_inside(
+    tmp_path: Path,
+) -> None:
+    accounts_dir = tmp_path / "accounts"
+    shared = accounts_dir / "shared.toml"
+    accounts_dir.mkdir()
+    shared.write_text('model = "shared"\n', encoding="utf-8")
+    link = accounts_dir / "linked" / "home" / "config.toml"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(shared)
+
+    result = run_pretrust("codex", "/tmp/worktree", accounts_dir)
+
+    assert result.returncode == 0, result.stderr
+    assert "SKIP" not in result.stderr
+    assert link.is_symlink()
+    assert trust_level(shared, "/tmp/worktree") == "trusted"
+
+
+def test_unscoped_codex_run_follows_a_symlinked_account_config(tmp_path: Path) -> None:
+    accounts_dir = tmp_path / "accounts"
+    dotfiles = tmp_path / "dotfiles.toml"
+    dotfiles.write_text('model = "dotfiles"\n', encoding="utf-8")
+    link = accounts_dir / "linked" / "home" / "config.toml"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(dotfiles)
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path / "home"),
+        "CODEX_HOME": str(tmp_path / "absent-codex-home"),
+        "CODEX_ACCOUNTS_DIR": str(accounts_dir),
+    }
+
+    result = subprocess.run(
+        [str(script_path("codex")), "/tmp/worktree"],
+        capture_output=True, text=True, check=False, env=env,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert trust_level(dotfiles, "/tmp/worktree") == "trusted"
 
 
 @pytest.mark.parametrize("name", ["claude", "codex", "cursor"])

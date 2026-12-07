@@ -29,7 +29,7 @@ you build on it.
 
 ### Fixed
 
-- A `bd`, `ps`, or `lsof` probe that fails, is missing, or times out now prints an `[AUDIT-ALERT] <probe>: rc=<n>` line and the tracks section reports the probe failure instead of claiming there are none (#468).
+- A `bd` or `ps` probe that fails, is missing, or times out now prints an `[AUDIT-ALERT] <probe>: rc=<n>` line and the tracks section reports the probe failure instead of claiming there are none; an `lsof` probe does the same, except its routine `rc=1` no-match (no cwd to report) still stays silent, as before (#468).
 
 ## [0.5.355] - 2026-12-04
 

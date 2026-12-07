@@ -1954,7 +1954,7 @@ REMOTE_SHELL_EXPANSION_RE=re.compile(r"[$`]|MOGUISUBSTITUTION")
 REMOTE_SHELL_UNQUOTED_RE=re.compile(r"[A-Za-z0-9_.@:/,+%~=-]*\Z")
 REMOTE_SHELL_ENTRY_NAME_RE=re.compile(r"(?!\.\.?\Z)[A-Za-z0-9_.@:=,+%-]+\Z")
 QUOTED_CHAR="_"
-REMOTE_SHELL_BOOLEAN_FLAGS={"ssh": "46aCfKkNnqsTtvxy", "scp": "346BCOpqRrv", "rsync": "0468aAbcCdDEgHhIiklLmnoOpPqrRStuvWxXyz"}
+REMOTE_SHELL_BOOLEAN_FLAGS={"ssh": "46aCfKkNnqsTtvxy", "scp": "346BCOpqRrv", "rsync": "0468aAbcCdDEgHhIiklLmnoOpPqrStuvWxXyz"}
 REMOTE_SHELL_VALUE_FLAGS={"ssh": "iFplJo", "scp": "iFPlJo", "rsync": "e"}
 SSH_PLAIN_OPTION_KEYS={"batchmode", "compression", "connecttimeout", "connectionattempts", "identitiesonly", "loglevel", "port", "requesttty", "serveralivecountmax", "serveraliveinterval", "stricthostkeychecking", "tcpkeepalive", "user"}
 SSH_CONFIG_DIR="/.ssh/"
@@ -1968,7 +1968,7 @@ RemoteShellWrites=collections.namedtuple("RemoteShellWrites", "paths destination
 def exports_function(name):
     return bool({"BASH_FUNC_" + name + "%%", "BASH_FUNC_" + name + "()"} & set(os.environ))
 def cd_target_unfixed(words):
-    return words[0] == "cd" and any(word not in (".", "..") and not word.startswith(("/", "./", "../", "~", HOME_TILDE)) for word in words[1:])
+    return words[0] == "cd" and any(".." in word.split("/") or (word != "." and not word.startswith(("/", "./", "~", HOME_TILDE))) for word in words[1:])
 def is_loopback_address(address):
     try:
         packed=socket.inet_aton(address)

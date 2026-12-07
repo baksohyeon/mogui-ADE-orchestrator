@@ -2846,6 +2846,10 @@ expect_blocked "worker mode: scp URI with a percent escape" run_worker bash "scp
 expect_blocked "worker mode: scp after cd -" run_worker bash "cd into && cd - && scp $ssh_host:$remote_dump ./dump.sql"
 expect_allowed "worker mode: scp after a cd that fails" run_worker bash "cd ./missing-dir; scp $ssh_host:$remote_dump ./dump.sql"
 expect_blocked "worker mode: scp after a cd that CDPATH could send elsewhere" run_worker bash "cd into; scp $ssh_host:$remote_dump ./dump.sql"
+mkdir -p "$worker_root/deep/a/b"
+ln -s deep/a/b "$worker_root/inner-link"
+expect_blocked "worker mode: scp after cd .. through a link the shell undoes as text" run_worker bash "cd ./inner-link; cd ../..; scp $ssh_host:$remote_dump ./dump.sql"
+expect_blocked "worker mode: rsync -R recreates the sender's path" run_worker bash "rsync -aR -e ssh $ssh_host:/srv/l/f ./"
 expect_blocked "worker mode: rsync keeping links from two remote sources" run_worker bash "rsync -a -e ssh $ssh_host:/srv/a/ $ssh_host:/srv/b/ ./"
 expect_blocked "worker mode: a later segment after a local rsync that keeps links" run_worker bash "rsync -a ./into/ ./copy/; cd ./copy/2; scp $ssh_host:$remote_dump ./dump.sql"
 for loopback_name in localhost.localdomain ip6-localhost ip6-loopback; do

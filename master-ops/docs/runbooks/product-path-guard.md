@@ -186,8 +186,9 @@ program, so it applies only while every earlier segment of the command is
 `cat`, `cd`, `echo`, `ls`, `mkdir`, `pwd`, or `true` whose words fit the
 character rule below and hold no redirection (so no expansion such as
 `$((PATH=1))`), whose name no exported bash function takes, and, for `cd`,
-whose operands are `.`, `..`, or start with `/`, `./`, `../`, or `~` (bash
-looks up any other name in `CDPATH` first, and `cd -` goes to `OLDPWD`), or
+whose operands are `.` or start with `/`, `./`, or `~` and hold no `..` (bash
+looks up any other name in `CDPATH` first, `cd -` goes to `OLDPWD`, and `cd`
+undoes `..` as text while the guard resolves it through links), or
 another `ssh`, `scp`, or `rsync` segment that fits the grammar itself: anything
 else before it, such as a `PATH` assignment, `hash`, `alias`, or `source`,
 could change what the name runs. For the same reason it does not apply while
@@ -227,6 +228,7 @@ The grammar:
   `ServerAliveCountMax`, `ServerAliveInterval`, `StrictHostKeyChecking`,
   `TCPKeepAlive`, and `User`. `rsync` takes its single-letter flags without a
   value except `-K`, which writes through a link to a directory in the root,
+  and `-R`, which recreates the sender's path, links in it included,
   a short list of long options, `--exclude`, `--include`, `--chmod`,
   and `-e` or `--rsh` only when the value is `ssh` with options that fit.
   The `-i` and `-F` values are files under `~/.ssh/`. OpenSSH expands a

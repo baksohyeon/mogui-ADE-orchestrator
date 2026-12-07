@@ -295,7 +295,9 @@ The grammar:
   covers its network addresses and a DNS name for one of them. A name that
   does not resolve in time counts as another machine. Each `ProxyJump` host
   that `ssh -G` reports, from `-J` or the configuration, is checked the same
-  way for a local command.
+  way for a local command, with the arguments OpenSSH starts it with: the
+  jump's own user and port, `-F`, the earlier jumps as `-J`, and `-W` to the
+  next host.
 - `ssh`: the destination holds no `/` or `:`. Options after it are still
   options, as OpenSSH parses them. The first word after them starts the
   remote command, whose words meet the character rule and are otherwise not
@@ -321,7 +323,9 @@ scp writes through the links inside it. `rsync` without `-K` replaces a link
 in the root instead of writing through it. The `-i` and `-F`
 files are read, not written, so a key under `~/.ssh` is admitted. Known
 limits: `ssh -G` runs a `Match exec` command from the ssh configuration, as
-`ssh` itself would. The guard resolves a host when it checks the command, so
+`ssh` itself would, and the guard does not pass the remote command to it, so
+a `Match command` or `Match sessiontype` block for the target host is not
+checked. The guard resolves a host when it checks the command, so
 a name whose address changes before the command runs, or that does not
 resolve in time, can still reach this machine. `ssh -G`, like `ssh`, reads
 the configuration in the account's home directory, not under `HOME`.

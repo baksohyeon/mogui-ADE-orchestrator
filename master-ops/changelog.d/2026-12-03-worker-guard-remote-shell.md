@@ -27,12 +27,17 @@
   mode, a `cd` that does not lead its list makes the extra pass check the rest
   of the command from both working directories the shell may be in.
   In every mode, a `#` right after `;`, `&`, `|`, `(`, or `)` is denied: the
-  shell reads it as a comment in some positions and as a word in others. A
-  grammar denial names no remote path.
-  Known limits: `ssh -G` runs a `Match exec` command from the ssh config, and a
-  host resolved when the guard checks the command can resolve elsewhere when
-  it runs. OpenSSH also records new host keys
-  in `~/.ssh/known_hosts`, outside the root. An alias or function from the
+  shell reads it as a comment in some positions and as a word in others, and
+  so is a `#` after a blank inside `${...}`. A backslash-newline is removed
+  before this check. A grammar denial names no remote path and no `-i` or
+  `-F` file.
+  Known limits: `ssh -G` runs a `Match exec` command from the ssh config, a
+  `Match command` or `Match sessiontype` block for the target host is not
+  checked, and a host resolved when the guard checks the command can resolve
+  elsewhere when it runs. OpenSSH also records new host keys in
+  `~/.ssh/known_hosts`, outside the root. A `#` after a blank inside `((`,
+  `$((`, `$[`, backquotes, or a `${` with nested quotes is read as a
+  comment, as on `main`. An alias or function from the
   user's shell profile can change what a command that fits runs. Inside an
   interpreter `-c` string or an `eval` body, an `ssh`, `scp`, or `rsync`
   segment gets the older token check instead of the grammar, and that check

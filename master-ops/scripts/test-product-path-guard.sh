@@ -2745,7 +2745,7 @@ ssh_config="$TMP/home/.ssh/config"
 this_machine_alias=guard-this-machine
 proxied_alias=guard-proxied
 mkdir -p "$TMP/home/.ssh"
-printf 'Host %s\n  HostName 127.0.0.1\nHost %s\n  ProxyCommand true\n' "$this_machine_alias" "$proxied_alias" >"$ssh_config"
+printf 'Host %s\n  HostName 127.0.0.1\nHost %s\n  ProxyCommand true\nMatch user guard-jump-user\n  ProxyCommand true\n' "$this_machine_alias" "$proxied_alias" >"$ssh_config"
 expect_allowed "worker mode: ssh -F reading a config file under ~/.ssh" run_worker bash "ssh -F ~/.ssh/config $ssh_host true"
 expect_allowed "worker mode: ssh -F naming the config by its absolute path under ~/.ssh" run_worker bash "ssh -F $ssh_config $ssh_host true"
 expect_allowed "worker mode: ssh -i naming the key by its absolute path under ~/.ssh" run_worker bash "ssh -i $TMP/home/.ssh/prod-key $ssh_host true"
@@ -2753,6 +2753,9 @@ expect_blocked "worker mode: ssh to a config alias whose HostName is this machin
 expect_blocked "worker mode: scp to a config alias whose HostName is this machine" run_worker bash "scp -F ~/.ssh/config ./a $this_machine_alias:$ops/x"
 expect_blocked "worker mode: ssh to a config alias with a ProxyCommand" run_worker bash "ssh -F ~/.ssh/config $proxied_alias true"
 expect_blocked "worker mode: ssh through a jump host with a ProxyCommand" run_worker bash "ssh -F ~/.ssh/config -J $proxied_alias $ssh_host true"
+expect_blocked "worker mode: ssh through a jump whose user matches a ProxyCommand" run_worker bash "ssh -F ~/.ssh/config -J guard-jump-user@${ssh_host#*@} $ssh_host true"
+! grep -q "config is outside" "$TMP/stderr" \
+  || { echo "FAIL: a grammar denial must not name the -F file it only reads" >&2; cat "$TMP/stderr" >&2; exit 1; }
 this_machine_address=$(python3 -c 'import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(("192.0.2.1", 9)); print(s.getsockname()[0])' 2>/dev/null || true)
 if [ -n "$this_machine_address" ]; then
   expect_blocked "worker mode: ssh to one of this machine's network addresses" run_worker bash "ssh $this_machine_address cp ./a $ops/x"

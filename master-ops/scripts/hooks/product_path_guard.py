@@ -2165,9 +2165,19 @@ def ssh_settings(host, ssh_args):
         return None
     settings=dict(line.partition(" ")[::2] for line in completed.stdout.decode("utf-8", "replace").splitlines())
     return settings if completed.returncode == 0 and "hostname" in settings else None
-def jump_host(jump):
-    authority=jump.removeprefix("ssh://").rpartition("@")[2]
-    return authority[1:].partition("]")[0] if authority.startswith("[") else authority.partition(":")[0]
+def jump_command(jump, earlier_jumps, config_args, settings):
+    user, _, authority=jump.removeprefix("ssh://").rpartition("@")
+    if authority.startswith("["):
+        host, _, port=authority[1:].partition("]")
+        port=port.removeprefix(":")
+    else:
+        host, _, port=authority.partition(":")
+    args=list(config_args)
+    args+=["-l", user] if user else []
+    args+=["-p", port] if port else []
+    args+=["-J", ",".join(earlier_jumps)] if earlier_jumps else []
+    args+=["-W", "[" + settings["hostname"] + "]:" + settings["port"]]
+    return host, tuple(args)
 def runs_local_command(host, ssh_args, depth=0):
     settings=ssh_settings(host, ssh_args)
     if settings is None or depth > 3 or SSH_COMMAND_SETTINGS & set(settings):
@@ -2175,9 +2185,9 @@ def runs_local_command(host, ssh_args, depth=0):
     jumps=settings.get("proxyjump", "none")
     if jumps == "none":
         return False
-    pairs=zip(ssh_args[::2], ssh_args[1::2])
-    without_jump=tuple(word for flag, value in pairs if flag != "-J" for word in (flag, value))
-    return any(runs_local_command(jump_host(jump), without_jump, depth + 1) for jump in jumps.split(","))
+    config_args=tuple(word for flag, value in zip(ssh_args[::2], ssh_args[1::2]) if flag == "-F" for word in (flag, value))
+    *earlier_jumps, last_jump=jumps.split(",")
+    return runs_local_command(*jump_command(last_jump, earlier_jumps, config_args, settings), depth + 1)
 def reaches_this_machine(host, ssh_args):
     if is_this_machine(host) or runs_local_command(host, ssh_args):
         return True
@@ -3039,8 +3049,9 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
             candidates=redirect_hits
         else:
             candidates=[target] + target_hits
-        remote_operands={resolve(current_cwd, parts[i + 1]) for i in range(1, len(parts) - 1) if parts[i] == ":"} if remote_shell_unfit else set()
-        deny_cause[:]=[x for x in candidates if under(x) and x not in remote_operands][:1]
+        read_flags=(":", "-i", "-F") if name in ("ssh", "scp") else (":",)
+        not_written={resolve(current_cwd, parts[i + 1]) for i in range(1, len(parts) - 1) if parts[i] in read_flags} if remote_shell_unfit else set()
+        deny_cause[:]=[x for x in candidates if under(x) and x not in not_written][:1]
     if write_capable and touches:
         print("DENY\t"+command_class+"\twrite-capable argument is not admitted")
         raise SystemExit

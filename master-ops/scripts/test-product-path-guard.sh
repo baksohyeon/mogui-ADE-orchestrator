@@ -2870,6 +2870,7 @@ expect_allowed "worker mode: ssh piped with |& into a file inside the root" run_
 expect_blocked "worker mode: a write after a cd an || skips" run_worker bash "true || cd ./into; touch ../dump.sql"
 expect_blocked "worker mode: a write after a cd continued onto the line after &&" run_worker bash "false &&\\"$'\n'"cd ./into; cp a ../dump.sql"
 expect_blocked "worker mode: a write after a cd in a subshell and a cd that fails" run_worker bash "(cd ./into); cd ./missing-dir; touch ../dump.sql"
+expect_blocked "worker mode: a # right after a command substitution is not a comment" run_worker bash "cd ./missing-dir; echo \$(true)#x; touch ../dump.sql"
 expect_allowed "worker mode: a write after a cd that leads the command" run_worker bash "cd ./into && touch ../dump.sql"
 expect_blocked "worker mode: scp with a glob source into a directory" run_worker bash "scp '$ssh_host:srv/*' ./into/"
 expect_blocked "worker mode: scp -c, an option outside the grammar" run_worker bash "scp -c aes128-ctr $ssh_host:srv/a ./dump.sql"

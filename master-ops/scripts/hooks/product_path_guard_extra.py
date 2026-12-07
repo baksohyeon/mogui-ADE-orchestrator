@@ -774,7 +774,7 @@ def drop_continuations_and_comments(text):
             single = not single
         elif char == '"' and not single:
             double = not double
-        elif char == "#" and not single and not double and (not out or out[-1] in (" ", "\t", "\n", ";", "&", "|", "(", ")")):
+        elif char == "#" and not single and not double and (not out or out[-1] in (" ", "\t", "\n", ";", "&", "|", "(")):
             end = text.find("\n", index)
             index = len(text) if end < 0 else end
             continue

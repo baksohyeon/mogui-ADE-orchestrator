@@ -14,7 +14,11 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, TextIO, Tuple
 
-from master_runtime.core.acceptance.process import ProcessResult, run_process
+from master_runtime.core.acceptance.process import (
+    DEFAULT_PROCESS_TIMEOUT_SECONDS,
+    ProcessResult,
+    run_process,
+)
 
 
 SHORT_INTERVAL_SECONDS = 600
@@ -499,7 +503,14 @@ def _repo_config(value: Any) -> RepoConfig:
 
 
 def _collect_repo(repo: RepoConfig) -> RepoObservation:
-    head_result = _run(["git", "-C", str(repo.path), "rev-parse", "HEAD"])
+    # These git calls ran with no timeout before the shared runner existed;
+    # the runner's 30s probe default is sized for a boot check, not a
+    # digest tick, and would misreport a slow-but-clean large repo as a
+    # failure. Give them the longer acceptance-case bound instead.
+    head_result = _run(
+        ["git", "-C", str(repo.path), "rev-parse", "HEAD"],
+        timeout_seconds=DEFAULT_PROCESS_TIMEOUT_SECONDS,
+    )
     if head_result.returncode != 0:
         return RepoObservation(
             name=repo.name,
@@ -509,7 +520,10 @@ def _collect_repo(repo: RepoConfig) -> RepoObservation:
             error=head_result.stderr.strip() or "HEAD_UNREADABLE",
         )
 
-    dirty_result = _run(["git", "-C", str(repo.path), "status", "--porcelain"])
+    dirty_result = _run(
+        ["git", "-C", str(repo.path), "status", "--porcelain"],
+        timeout_seconds=DEFAULT_PROCESS_TIMEOUT_SECONDS,
+    )
     dirty = bool(dirty_result.stdout.strip()) if dirty_result.returncode == 0 else False
     error = None if dirty_result.returncode == 0 else dirty_result.stderr.strip()
     return RepoObservation(
@@ -791,8 +805,10 @@ def _compact_entry(entry: Mapping[str, Any]) -> str:
     return json.dumps(entry, sort_keys=True, separators=(",", ":"))
 
 
-def _run(args: Sequence[str]) -> ProcessResult:
-    return run_process(args, cwd=".")
+def _run(args: Sequence[str], timeout_seconds: Optional[int] = None) -> ProcessResult:
+    if timeout_seconds is None:
+        return run_process(args, cwd=".")
+    return run_process(args, cwd=".", timeout_seconds=timeout_seconds)
 
 
 def _utc_timestamp(value: float) -> str:

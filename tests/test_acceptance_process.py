@@ -7,6 +7,7 @@ import pytest
 
 from master_runtime.core.acceptance.process import (
     NOT_FOUND_RETURNCODE,
+    PERMISSION_DENIED_RETURNCODE,
     TIMEOUT_RETURNCODE,
     ProcessResult,
     resolve_runner,
@@ -33,6 +34,17 @@ def test_run_process_maps_a_missing_binary_onto_an_exit_code(tmp_path: Path) -> 
     result = run_process(["mogui-no-such-binary"], tmp_path)
 
     assert result.returncode == NOT_FOUND_RETURNCODE
+    assert result.tail()
+
+
+def test_run_process_maps_a_permission_error_onto_an_exit_code(tmp_path: Path) -> None:
+    script = tmp_path / "not-executable.sh"
+    script.write_text("#!/bin/sh\necho hi\n")
+    script.chmod(0o644)
+
+    result = run_process([str(script)], tmp_path)
+
+    assert result.returncode == PERMISSION_DENIED_RETURNCODE
     assert result.tail()
 
 

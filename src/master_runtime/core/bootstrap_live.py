@@ -195,11 +195,12 @@ def make_bd_runner(
     """
 
     def runner(argv: Sequence[str]) -> str:
+        probe_name = "bd-" + argv[1] if len(argv) > 1 else "bd"
         result = run_process(
             [bd_exe] + list(argv)[1:], cwd=".", timeout_seconds=timeout_seconds
         )
         if result.returncode != 0:
-            raise ProbeFailed("bd", result.returncode)
+            raise ProbeFailed(probe_name, result.returncode)
         return result.stdout
 
     return runner

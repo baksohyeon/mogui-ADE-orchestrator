@@ -243,8 +243,12 @@ def _detect_dual_instances(
 
     own_pid = os.getpid()
     find_ancestor = ancestor_probe or _default_ancestor_probe
+    warnings: List[str] = []
     try:
         ancestor_pid = find_ancestor()
+    except ProbeFailed as exc:
+        warnings.append(exc.alert_line())
+        ancestor_pid = None
     except OSError:
         ancestor_pid = None
     excluded_pids = {own_pid}
@@ -254,7 +258,6 @@ def _detect_dual_instances(
     resolve_cwd = cwd_probe or _default_cwd_probe
     seat_root_real = _resolve_seat_root(seat_root)
 
-    warnings: List[str] = []
     for line in output.splitlines():
         parsed = _parse_process_line(line)
         if parsed is None:
@@ -312,10 +315,10 @@ def _default_process_probe() -> str:
 
 def _default_cwd_probe(pid: int) -> Optional[str]:
     result = run_process(("lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"), cwd=".")
-    if result.returncode in (NOT_FOUND_RETURNCODE, TIMEOUT_RETURNCODE):
-        # A plain no-match rc (the pid has no resolvable cwd, or already
-        # exited) is routine here, not a probe failure: only a missing
-        # binary or a hang is worth an alert.
+    if result.returncode not in (0, 1):
+        # rc 0 is a match and rc 1 is lsof's routine no-match (the pid has no
+        # resolvable cwd, already exited, or lsof declined to inspect it);
+        # anything else is a missing binary, a hang, or a real lsof error.
         raise ProbeFailed("lsof", result.returncode)
     for line in result.stdout.splitlines():
         if line.startswith("n"):
@@ -328,6 +331,8 @@ def _default_ancestor_probe() -> Optional[int]:
     pid = own_pid
     for _ in range(64):
         result = run_process(("ps", "-o", "ppid=,command=", "-p", str(pid)), cwd=".")
+        if result.returncode in (NOT_FOUND_RETURNCODE, TIMEOUT_RETURNCODE):
+            raise ProbeFailed("ps", result.returncode)
         line = result.stdout.strip()
         if not line:
             return None

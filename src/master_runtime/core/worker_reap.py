@@ -18,7 +18,11 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Optional
 from urllib.parse import urlparse
 
-from master_runtime.core.acceptance.process import run_process
+from master_runtime.core.acceptance.process import (
+    NOT_FOUND_RETURNCODE,
+    TIMEOUT_RETURNCODE,
+    run_process,
+)
 
 
 # Agent CLI comm names worth refusing a reap over — a live process here means
@@ -1612,4 +1616,12 @@ class WorkerReaper:
             result = run_process(command, cwd=".", env=env, encoding="utf-8")
         except Exception as e:
             return 1, "", str(e)
+        if result.returncode == TIMEOUT_RETURNCODE:
+            # Keep this module's own exit code (1, documented nowhere but
+            # always a generic failure) instead of leaking the shared
+            # runner's synthetic 124, and keep the command text the old
+            # inline subprocess.run call used to put in the message.
+            return 1, "", f"Command timed out: {' '.join(command)}"
+        if result.returncode == NOT_FOUND_RETURNCODE:
+            return 1, "", result.stderr
         return result.returncode, result.stdout, result.stderr

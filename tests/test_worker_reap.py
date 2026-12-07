@@ -1066,6 +1066,33 @@ class WorkerReaperTests(unittest.TestCase):
             self.assertFalse(worktree.exists())
             self.assertNotIn(str(worktree.resolve()), _git(repo, "worktree", "list"))
 
+    def test_run_subprocess_reports_timeout_as_exit_code_1_with_command_text(self) -> None:
+        # Exit codes 124/127 are the shared runner's own synthetic markers,
+        # not this module's: worker-reap's documented contract (and every
+        # ReapError(..., code) call site that forwards this return value as
+        # the CLI's own exit code) predates the shared runner and must keep
+        # returning 1 here, with the original command restored in the message
+        # the shared runner's generic "timed out after Ns" text dropped.
+        def fake_run(command, **kwargs):
+            raise subprocess.TimeoutExpired(cmd=command, timeout=kwargs["timeout"])
+
+        with mock.patch("master_runtime.core.acceptance.process.subprocess.run", fake_run):
+            code, stdout, stderr = WorkerReaper()._run_subprocess(["git", "status"])
+
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn("Command timed out: git status", stderr)
+
+    def test_run_subprocess_reports_missing_binary_as_exit_code_1(self) -> None:
+        def fake_run(command, **kwargs):
+            raise FileNotFoundError(2, "No such file or directory", command[0])
+
+        with mock.patch("master_runtime.core.acceptance.process.subprocess.run", fake_run):
+            code, stdout, stderr = WorkerReaper()._run_subprocess(["mogui-no-such-binary"])
+
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+
     def test_run_subprocess_strips_git_index_and_object_env_vars(self) -> None:
         # An inherited index or object-store path would make a git call
         # read/write the caller's repository state instead of the one named

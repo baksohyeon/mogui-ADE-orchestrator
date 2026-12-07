@@ -15,6 +15,7 @@ from master_runtime.core.acceptance.process import (
 from master_runtime.core.bootstrap import (
     BootstrapConfig,
     BootstrapError,
+    _default_ancestor_probe,
     _default_cwd_probe,
     _default_process_probe,
     _detect_dual_instances,
@@ -304,6 +305,45 @@ def test_default_cwd_probe_tolerates_a_routine_no_match(monkeypatch) -> None:
     monkeypatch.setattr("master_runtime.core.bootstrap.run_process", fake_run_process)
 
     assert _default_cwd_probe(123) is None
+
+
+def test_default_cwd_probe_raises_on_an_unexpected_nonzero_exit(monkeypatch) -> None:
+    # Neither a match (0) nor lsof's routine no-match (1): a real lsof error,
+    # not one of the two codes the old file-level denylist happened to name.
+    def fake_run_process(argv, cwd):
+        return ProcessResult(argv=tuple(argv), returncode=2, stderr="lsof: bad option")
+
+    monkeypatch.setattr("master_runtime.core.bootstrap.run_process", fake_run_process)
+
+    with pytest.raises(ProbeFailed) as excinfo:
+        _default_cwd_probe(123)
+
+    assert excinfo.value.alert_line() == "[AUDIT-ALERT] lsof: rc=2"
+
+
+def test_default_ancestor_probe_raises_on_missing_binary(monkeypatch) -> None:
+    def fake_run_process(argv, cwd):
+        return ProcessResult(argv=tuple(argv), returncode=NOT_FOUND_RETURNCODE, stderr="no ps")
+
+    monkeypatch.setattr("master_runtime.core.bootstrap.run_process", fake_run_process)
+
+    with pytest.raises(ProbeFailed) as excinfo:
+        _default_ancestor_probe()
+
+    assert excinfo.value.alert_line() == "[AUDIT-ALERT] ps: rc=127"
+
+
+def test_detect_dual_instances_surfaces_ancestor_probe_failure_as_exact_alert() -> None:
+    def failing_ancestor_probe():
+        raise ProbeFailed("ps", 124)
+
+    warnings = _detect_dual_instances(
+        None,
+        lambda: "",
+        ancestor_probe=failing_ancestor_probe,
+    )
+
+    assert warnings == ["[AUDIT-ALERT] ps: rc=124"]
 
 
 def test_detect_dual_instances_surfaces_lsof_probe_failure_as_exact_alert() -> None:

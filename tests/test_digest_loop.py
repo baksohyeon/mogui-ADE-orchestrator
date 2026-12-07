@@ -4,10 +4,15 @@ import io
 import json
 from pathlib import Path
 
+from master_runtime.core.acceptance.process import (
+    DEFAULT_PROCESS_TIMEOUT_SECONDS,
+    ProcessResult,
+)
 from master_runtime.core.digest_loop import (
     DigestConfig,
     JobObservation,
     JobStatus,
+    RepoConfig,
     RepoObservation,
     Snapshot,
     TriageClassification,
@@ -19,6 +24,7 @@ from master_runtime.core.digest_loop import (
     triage_snapshot,
     _classify_job_log,
     _collect_jobs,
+    _collect_repo,
 )
 
 
@@ -97,6 +103,29 @@ def test_unexplained_repo_drift_is_reported_without_baseline_update() -> None:
     ]
     assert result.has_unexplained is True
     assert updated["repos"]["app"]["head"] == "old-head"
+
+
+def test_collect_repo_git_calls_use_the_long_timeout_not_the_probe_default(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # These git calls ran with no timeout before the shared runner existed;
+    # a slow `git status` on a large repo must not get killed at the 30s
+    # probe default and reported back as a false-clean tree.
+    seen_timeouts = []
+
+    def fake_run_process(args, cwd, timeout_seconds=None, **kwargs):
+        seen_timeouts.append(timeout_seconds)
+        if args[-1] == "HEAD":
+            return ProcessResult(argv=tuple(args), returncode=0, stdout="abc123\n")
+        return ProcessResult(argv=tuple(args), returncode=0, stdout="")
+
+    monkeypatch.setattr(
+        "master_runtime.core.digest_loop.run_process", fake_run_process
+    )
+
+    _collect_repo(RepoConfig(name="app", path=tmp_path))
+
+    assert seen_timeouts == [DEFAULT_PROCESS_TIMEOUT_SECONDS, DEFAULT_PROCESS_TIMEOUT_SECONDS]
 
 
 def test_cli_tick_returns_exit_4_for_unexplained_and_writes_digest(

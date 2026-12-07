@@ -18,6 +18,10 @@ DEFAULT_PROCESS_TIMEOUT_SECONDS = 15 * 60
 DEFAULT_PROBE_TIMEOUT_SECONDS = 30
 NOT_FOUND_RETURNCODE = 127
 TIMEOUT_RETURNCODE = 124
+# Shell convention for "found the file but could not execute it" (a mode bit,
+# not a missing binary); kept distinct from NOT_FOUND_RETURNCODE so a caller
+# can tell the two apart the same way a shell's own $? would.
+PERMISSION_DENIED_RETURNCODE = 126
 
 
 @dataclass(frozen=True)
@@ -91,6 +95,10 @@ def run_process(
         )
     except FileNotFoundError as exc:
         return ProcessResult(argv=frozen_argv, returncode=NOT_FOUND_RETURNCODE, stderr=str(exc))
+    except OSError as exc:
+        return ProcessResult(
+            argv=frozen_argv, returncode=PERMISSION_DENIED_RETURNCODE, stderr=str(exc)
+        )
     except subprocess.TimeoutExpired as exc:
         return ProcessResult(
             argv=frozen_argv,

@@ -213,7 +213,7 @@ class MakeBdRunnerTests(unittest.TestCase):
         tracks, alerts = collect_tracks(make_bd_runner("false"))
 
         self.assertEqual(tracks, [])
-        self.assertEqual(alerts, ["[AUDIT-ALERT] bd: rc=1"])
+        self.assertEqual(alerts, ["[AUDIT-ALERT] bd-list: rc=1"])
 
     def test_run_live_alerts_instead_of_claiming_ok_when_bd_fails(self) -> None:
         out = run_live(
@@ -224,7 +224,8 @@ class MakeBdRunnerTests(unittest.TestCase):
 
         self.assertIn("(unavailable: bd probe failed)", out)
         self.assertNotIn("(none)", out)
-        self.assertIn("[AUDIT-ALERT] bd: rc=1", out)
+        self.assertIn("[AUDIT-ALERT] bd-list: rc=1", out)
+        self.assertIn("[AUDIT-ALERT] bd-prime: rc=1", out)
         self.assertIn("[BD-PRIME-AUDIT] unavailable (rc=1)", out)
 
 

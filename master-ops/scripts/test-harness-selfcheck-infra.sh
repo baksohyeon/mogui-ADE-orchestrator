@@ -357,7 +357,7 @@ check "a non-dict foreign registry entry is informational" \
 reset_fixture
 printf '{"repos": [{"path": "%s", "alias": "ops"}]}\n' "$OPS_DIR" > "$CRG_REGISTRY"
 check "workspace repository missing from registry is named" \
-  "BLOCK: Infra: code-review-graph WARN missing registration: repo-a" "" 0
+  "BLOCK: Infra: code-review-graph WARN missing registration: repo-a" "no product repositories listed" 0
 
 # The template requires a non-empty product inventory, so empty and omitted
 # inventories remain blocking rather than silently skipping product graph checks.
@@ -377,12 +377,6 @@ reset_fixture
 OMIT_INSTANCE_RUNTIME_CONFIG=1 check "missing temporary runtime config is named" \
   "BLOCK: Infra: code-review-graph WARN workspace repository inventory unavailable (instance runtime config missing:" "" 0
 unset OMIT_INSTANCE_RUNTIME_CONFIG
-# A listed product that is not registered still blocks.
-reset_fixture
-printf '{"repos": [{"path": "%s", "alias": "ops"}]}\n' "$OPS_DIR" > "$CRG_REGISTRY"
-check "a listed but unregistered product still blocks" \
-  "BLOCK: Infra: code-review-graph WARN missing registration: repo-a" "no product repositories listed" 0
-
 # #376: a stale foreign graph is ignored while the installation's operations
 # and product graphs are measured.
 reset_fixture

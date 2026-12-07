@@ -172,9 +172,11 @@ LC_ALL=C expect "Claude status line behind a box-drawing separator under the POS
 expect "indented finished summary at the frame top above an empty prompt (#458)" '  ✻ Baked for 7s
 ───
 ❯' idle 0
-# A queued duration is ordinary continuation text, not a complete finished summary.
-expect "queued duration text is not a finished summary (#458)" '  wait for 5m
-❯' idle 0
+# A queued duration is ordinary continuation text, not a complete finished summary. The live
+# status above it must remain visible so a finished-summary regression cannot hide active work.
+expect "queued duration text is not a finished summary (#458)" '  ✳ Crafting… (29m 40s · ↓ 65.6k tokens)
+  wait for 5m
+❯' working 0
 # The live Codex marker remains a working signal while prompt prose stays inert.
 expect "live Codex turn with esc marker" '• Working (4s · esc to interrupt)
 › ' working 0

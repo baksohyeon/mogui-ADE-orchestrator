@@ -12,7 +12,7 @@ BD_LOG="$T/bd.log"
 F=0
 
 snapshot_cwd() {
-  find . -maxdepth 2 -mindepth 1 -print0 |
+  find . -mindepth 1 -print0 |
     while IFS= read -r -d '' entry; do
       if [ -f "$entry" ]; then
         printf 'file %s ' "$entry"
@@ -194,7 +194,8 @@ mkdir -p "$T/bin"
 # shim then looks for its install under the new HOME or falls back to an old system Python.
 PINNED_PYTHON="$("${MOGUI_PYTHON:-python3}" -c 'import sys; print(sys.executable)')" \
   || { echo "cannot resolve the interpreter to pin" >&2; exit 2; }
-ln -s "$PINNED_PYTHON" "$T/bin/python3"
+printf '#!/bin/sh\nexec "%s" "$@"\n' "$PINNED_PYTHON" > "$T/bin/python3"
+chmod +x "$T/bin/python3"
 mkdir -p "$T/no-bd-bin"
 cat > "$T/bin/bd" <<'EOF'
 #!/usr/bin/env bash

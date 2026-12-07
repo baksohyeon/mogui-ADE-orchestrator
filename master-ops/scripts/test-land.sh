@@ -59,7 +59,9 @@ import sys
 
 with open(sys.argv[1], encoding="utf-8") as stream:
     config = json.load(stream)
-assert config["land_allowed_gates"] == ["PYTHONPATH=src python -m pytest tests -q"]
+expected_gate = ["PYTHONPATH=src python -m pytest tests -q"]
+if config.get("land_allowed_gates") != expected_gate:
+    raise AssertionError("land_allowed_gates does not match the canonical pytest land gate")
 PY
 then
   ok "template runtime config registers the canonical pytest land gate"

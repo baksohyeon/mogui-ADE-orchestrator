@@ -120,6 +120,7 @@ def test_i4_many_bd_entries_are_checked_from_uncapped_hook_output(tmp_path: Path
     result = run_curate(tmp_path, "--check", "--memory-dir", str(memory))
     assert result.returncode == 1
     assert "I4" not in result.stdout
+    assert "I6" in result.stdout
 
 
 def test_i4_index_line_limit_is_reported(tmp_path: Path):

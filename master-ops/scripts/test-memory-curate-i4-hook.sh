@@ -5,7 +5,7 @@ set -u
 PY="${MOGUI_PYTHON:-python3}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 MODULE_PATH="$SCRIPT_DIR/memory-curate"
-WORK="$(mktemp -d)"
+WORK="$(mktemp -d)" || exit 1
 trap 'rm -rf "${WORK:?}"' EXIT
 MEMORY_DIR="$WORK/memory"
 STATE="$WORK/bd-state.json"

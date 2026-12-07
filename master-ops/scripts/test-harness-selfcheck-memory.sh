@@ -421,12 +421,29 @@ def gap6_curate_ignore_hint():
     assert not (memory / ".gitignore").exists()
 
 
+def gap7_missing_heading_is_reported():
+    class HookBd:
+        def hook_prime(self):
+            return "### item-00\nx\n"
+
+    violations = module._budget_violations(
+        {"item-00": "x", "item-01": "x"}, HookBd()
+    )
+    assert any(
+        violation.invariant == "I4"
+        and "missing memory headings" in violation.message
+        and "item-01" in violation.message
+        for violation in violations
+    ), violations
+
+
 case("gap1_windows_ready_file_handshake", gap1_windows_ready_file_handshake)
 case("gap2_fault_hooks_require_marker", gap2_fault_hooks_require_marker)
 case("gap3_migration_reconciles_ownership_on_rerun", gap3_migration_reconciles_ownership_on_rerun)
 case("gap4_fallback_accepts_only_bd_key_shape", gap4_fallback_accepts_only_bd_key_shape)
 case("gap5_migrate_requires_explicit_memory_dir", gap5_migrate_requires_explicit_memory_dir)
 case("gap6_curate_ignore_hint", gap6_curate_ignore_hint)
+case("gap7_missing_heading_is_reported", gap7_missing_heading_is_reported)
 
 if failed:
     print(f"memory-curate gap cases: FAILED ({failed} case(s))")

@@ -47,6 +47,7 @@
 #      (an uncommitted edit, an unfinished cherry-pick) and a
 #      `reset --hard` would have destroyed that instead of recovering it.
 set -u
+PY="${MOGUI_PYTHON:-python3}"
 
 REMOTE="origin"
 BRANCH="main"
@@ -110,7 +111,7 @@ done
 INSTANCE_CONFIG="${MOGUI_INSTANCE_RUNTIME_CONFIG:-${INSTANCE_RUNTIME_CONFIG:-$(cd "$(dirname "$0")/.." && pwd)/config/instance-runtime.json}}"
 LAND_ALLOWED_GATES_KEY="land_allowed_gates"
 allowed_gate_info="$(
-  python3 - "${INSTANCE_CONFIG}" "${gate}" <<'PY' 2>/dev/null
+  "$PY" - "${INSTANCE_CONFIG}" "${gate}" <<'PY' 2>/dev/null
 import json
 import sys
 

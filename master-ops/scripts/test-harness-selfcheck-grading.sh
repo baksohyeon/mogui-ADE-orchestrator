@@ -127,7 +127,7 @@ printf '{}\n' > "$CLAUDE_USER_SETTINGS"
 # `ctx upgrade status --format json` body (default: up to date at 2.4.1).
 write_stub_ctx() {
   local providers_json upgrade_json
-  providers_json=$(python3 -c "import json, sys; print(json.dumps(sys.argv[1].split()))" "$1")
+  providers_json=$("$PY" -c "import json, sys; print(json.dumps(sys.argv[1].split()))" "$1")
   upgrade_json=${2:-'{"current_version": "2.4.1", "state": {"status": "up_to_date", "latest_version": "2.4.1"}}'}
   cat > "$BIN_DIR/ctx" <<EOF
 #!/bin/bash
@@ -348,7 +348,7 @@ check_case "a formatter failure without a Template line is blocking" \
 # Python process environment, where macOS can reject it with E2BIG.
 eval "$(sed -n '/^format_template_currency_line()/,/^}/p' "$SELFCHECK_SRC")"
 LARGE_REPORT="$TMP/large-template-report.json"
-python3 - "$LARGE_REPORT" <<'PY'
+"$PY" - "$LARGE_REPORT" <<'PY'
 import json
 import sys
 report = {

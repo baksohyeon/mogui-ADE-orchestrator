@@ -672,7 +672,7 @@ fi
 codex_mcp_reachable() {
   local tool="$1"
   [ -f "$CODEX_MCP_CONFIG" ] || return 1
-  TOOL="$tool" CONFIG="$CODEX_MCP_CONFIG" python3 << 'EOFCODEX'
+  TOOL="$tool" CONFIG="$CODEX_MCP_CONFIG" "${MOGUI_PYTHON:-python3}" << 'EOFCODEX'
 import os, re, sys
 
 tool = os.environ["TOOL"]
@@ -755,7 +755,7 @@ infra_mcp_status() {
     CLAUDE_PROJECT_PATHS="$WORKSPACE_ROOT:$OPS_DIR" \
     CLAUDE_PROJECT_MCP_FILES="$WORKSPACE_ROOT/.mcp.json:$OPS_DIR/.mcp.json" \
     CLAUDE_SETTINGS_FILES="$CLAUDE_USER_SETTINGS:$WORKSPACE_ROOT/.claude/settings.json:$WORKSPACE_ROOT/.claude/settings.local.json:$OPS_DIR/.claude/settings.json:$OPS_DIR/.claude/settings.local.json" \
-    python3 << 'EOFMCP'
+    "${MOGUI_PYTHON:-python3}" << 'EOFMCP'
 import json, os
 
 
@@ -909,7 +909,7 @@ else
   else
     orca_status_json=$(infra_with_timeout "$INFRA_TIMEOUT_SECONDS" orca search --index-status --json 2>&1) || orca_status_json=""
     ctx_sources_text=$(infra_with_timeout "$INFRA_TIMEOUT_SECONDS" ctx sources 2>&1) || true
-    ctx_warn=$(CTX_STATUS="$ctx_status_json" ORCA_STATUS="$orca_status_json" CTX_SOURCES="$ctx_sources_text" python3 << 'EOFCTX'
+    ctx_warn=$(CTX_STATUS="$ctx_status_json" ORCA_STATUS="$orca_status_json" CTX_SOURCES="$ctx_sources_text" "${MOGUI_PYTHON:-python3}" << 'EOFCTX'
 import json, os
 
 def providers_from_status(raw):
@@ -1019,7 +1019,7 @@ else
         ;;
     esac
   else
-    ctx_upgrade_warn=$(CTX_UPGRADE_STATUS="$ctx_upgrade_status_json" python3 << 'EOFCTXUP'
+    ctx_upgrade_warn=$(CTX_UPGRADE_STATUS="$ctx_upgrade_status_json" "${MOGUI_PYTHON:-python3}" << 'EOFCTXUP'
 import json, os, sys
 
 try:
@@ -1110,7 +1110,7 @@ fi
 crg_warn=""
 crg_launcher_cmd=""
 crg_launcher_spec=""
-crg_parse_out=$(python3 - "$MCP_SERVERS_CONFIG" <<'PYEOF'
+crg_parse_out=$("${MOGUI_PYTHON:-python3}" - "$MCP_SERVERS_CONFIG" <<'PYEOF'
 import json, sys
 
 path = sys.argv[1]
@@ -1172,7 +1172,7 @@ if [ -z "$crg_warn" ]; then
   elif [ ! -f "$INSTANCE_RUNTIME_CONFIG" ]; then
     crg_warn="workspace repository inventory unavailable (instance runtime config missing: $INSTANCE_RUNTIME_CONFIG)"
   else
-    crg_warn=$(CODE_REVIEW_GRAPH_REGISTRY="$CODE_REVIEW_GRAPH_REGISTRY" CODE_REVIEW_GRAPH_STALE_DAYS="$CODE_REVIEW_GRAPH_STALE_DAYS" INSTANCE_RUNTIME_CONFIG="$INSTANCE_RUNTIME_CONFIG" OPS_DIR="$OPS_DIR" python3 << 'EOFCRG'
+    crg_warn=$(CODE_REVIEW_GRAPH_REGISTRY="$CODE_REVIEW_GRAPH_REGISTRY" CODE_REVIEW_GRAPH_STALE_DAYS="$CODE_REVIEW_GRAPH_STALE_DAYS" INSTANCE_RUNTIME_CONFIG="$INSTANCE_RUNTIME_CONFIG" OPS_DIR="$OPS_DIR" "${MOGUI_PYTHON:-python3}" << 'EOFCRG'
 import json, math, os, sys, time
 
 def main():
@@ -1182,6 +1182,7 @@ def main():
     raw_threshold = os.environ["CODE_REVIEW_GRAPH_STALE_DAYS"]
     threshold_days = 7.0
     parts = []
+    skipped_product_note = ""
     try:
         parsed = float(raw_threshold)
     except ValueError:
@@ -1220,8 +1221,9 @@ def main():
             unique_expected.append((alias, path))
             expected_paths.add(path)
     expected = unique_expected
-    if not expected:
-        parts.append("workspace repository inventory is empty")
+    if not product_repositories:
+        # An ops-only installation is valid, so report skipped product checks as informational.
+        skipped_product_note = "no product repositories listed; product graph checks skipped (list them under product_repositories in the instance runtime config)"
 
     try:
         registry_data = json.load(open(registry_path))
@@ -1282,6 +1284,8 @@ def main():
             file=sys.stderr,
         )
     print("; ".join(parts))
+    if skipped_product_note:
+        print(skipped_product_note)
 
 try:
     main()
@@ -1289,6 +1293,9 @@ except Exception as exc:
     print(f"registry check failed ({exc})")
 EOFCRG
     ) || crg_warn="registry check failed to run"
+    # Line 1 is the blocking text; an optional line 2 is an informational note.
+    crg_info=$(printf '%s\n' "$crg_warn" | sed -n '2p')
+    crg_warn=$(printf '%s\n' "$crg_warn" | sed -n '1p')
   fi
 fi
 if [ -n "$crg_warn" ]; then
@@ -1296,6 +1303,10 @@ if [ -n "$crg_warn" ]; then
   echo "BLOCK: Infra: code-review-graph WARN $crg_warn"
 else
   echo "Infra: code-review-graph OK runs, expected workspace repositories registered and fresh (<= ${CODE_REVIEW_GRAPH_STALE_DAYS}d); foreign registry entries ignored"
+fi
+if [ -n "${crg_info:-}" ]; then
+  informational_warnings=$((informational_warnings + 1))
+  echo "INFO: Infra: code-review-graph $crg_info"
 fi
 
 # --- Template currency check ---
@@ -1316,7 +1327,7 @@ fi
 # install's own config/template-retirements.json) is likewise not absence.
 format_template_currency_line() {
   local report=""
-  if [ "${TEMPLATE_JSON+x}" = x ]; then
+  if [ -n "${TEMPLATE_JSON:-}" ]; then
     report="$TEMPLATE_JSON"
   else
     report=$(cat)
@@ -1375,7 +1386,7 @@ if [ -x "$TEMPLATE_CHECK" ]; then
     # deliberately discarded here.
     # A formatter failure is still a measured blocking warning when it
     # produces no Template line.
-    template_line=$(printf '%s' "$template_json" | TEMPLATE_RC="$template_rc" format_template_currency_line) || true
+    template_line=$(printf '%s' "$template_json" | TEMPLATE_JSON= TEMPLATE_RC="$template_rc" format_template_currency_line) || true
     echo "$template_line"
     if ! printf '%s\n' "$template_line" | grep -q '^Template:'; then
       echo "BLOCK: Template: formatter produced no Template line"

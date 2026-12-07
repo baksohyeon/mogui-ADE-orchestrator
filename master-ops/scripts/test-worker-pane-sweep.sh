@@ -133,6 +133,18 @@ expect "live mid-turn pane behind a blank row (#325)" '✳ Crafting… (29m 40s 
 
 ───
 ❯' working 0
+# The upward walk keeps the nearest indented row. An older indented row that quotes the live
+# status shape is scrollback and must not outrank the row next to the prompt.
+expect "older indented status-shaped row behind a finished-turn summary stays idle (#460)" '⏺ finished the report
+  · Sautéing… (45s · ↓ 1.2k tokens)
+  ✻ Baked for 7s
+❯ ' idle 0
+# Plain indented rows between a live status row and the prompt must not hide the live status.
+expect "indented live status behind two plain indented rows reads working (#162 review)" '  ✳ Crafting… (29m 40s · ↓ 65.6k tokens)
+  queued row one
+  queued row two
+───
+❯' working 0
 # Template #458 sweep items. Each row below fails against the sweep before its fix.
 # Frame top: every non-blank row above the ready prompt is indented, so the live status row is the
 # first row of the 25-row frame and has no unindented row above it to stop the upward walk.

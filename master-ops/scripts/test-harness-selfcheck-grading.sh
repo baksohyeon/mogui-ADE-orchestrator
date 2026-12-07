@@ -231,6 +231,12 @@ reset_fixture
 check_case "clean fixture passes with no grading tag" \
   "Self-check summary: 0 blocking warning(s), 0 informational warning(s)" 0
 
+# An inherited TEMPLATE_JSON must not replace the report the template check just produced.
+reset_fixture
+TEMPLATE_JSON='{"manifest_status": "absent"}' check_case \
+  "an inherited TEMPLATE_JSON does not override the template check report" \
+  "Template: v0.0.0 (installed-manifest shape ok" 0
+
 # An unexpected curator exit is a measurement failure, not invariant drift.
 reset_fixture
 mkdir -p "$OPS_DIR/memory"

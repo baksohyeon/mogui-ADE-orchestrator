@@ -74,8 +74,11 @@ CRG
   chmod +x "$fixture_ops/scripts/code-review-graph"
   mkdir -p "$fixture_ops/.code-review-graph" "$fixture_ops/config"
   touch "$fixture_ops/.code-review-graph/graph.db"
-  printf '%s\n' '{"product_repositories":[]}' >"$fixture_ops/config/instance-runtime.json"
-  printf '%s\n' "{\"repos\":[{\"path\":\"$fixture_ops\",\"alias\":\"ops\"}]}" >"$fixture_home/registry.json"
+  fixture_product="$WORK/fixture-product"
+  mkdir -p "$fixture_product/.code-review-graph"
+  touch "$fixture_product/.code-review-graph/graph.db"
+  printf '%s\n' "{\"product_repositories\":[\"$fixture_product\"]}" >"$fixture_ops/config/instance-runtime.json"
+  printf '%s\n' "{\"repos\":[{\"path\":\"$fixture_ops\",\"alias\":\"ops\"},{\"path\":\"$fixture_product\",\"alias\":\"fixture-product\"}]}" >"$fixture_home/registry.json"
   printf '%s\n' '{"mcpServers":{"ctx":{},"code-review-graph":{}}}' >"$fixture_home/.claude.json"
   printf '%s\n' '{"mcpServers":{"code-review-graph":{"command":"code-review-graph","args":["code-review-graph@2.4.0","serve"]}}}' >"$fixture_home/mcp-servers.json"
   printf '%s\n' '{"memories":{},"kv":{},"audit":{}}' >"$WORK/harness-state.json"
@@ -166,13 +169,13 @@ python3 - "$state" <<'PY'
 import json
 import sys
 path = sys.argv[1]
-state = {"memories": {f"item-{index:02d}": "x" for index in range(16)}, "kv": {}, "audit": {}}
+state = {"memories": {"item-00": "x" * 6000}, "kv": {}, "audit": {}}
 with open(path, "w", encoding="utf-8") as handle:
     json.dump(state, handle)
 PY
 out=$(FAKE_BD_STATE="$state" BD_BIN="$FAKE_BD" "$CURATE" --check --memory-dir "$memory" --config "$config" 2>&1)
 expect_contains "$out" 'WARN I4' 'I4 is graded WARN'
-expect_contains "$out" 'item-15' 'I4 names the dropped item'
+expect_contains "$out" '5897' 'I4 names the host inline budget'
 
 if ! python3 - "$CURATE" "$FAKE_BD" "$WORK" <<'PY'
 import importlib.util

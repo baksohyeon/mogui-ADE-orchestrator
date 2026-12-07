@@ -354,6 +354,25 @@ printf '{"repos": [{"path": "%s", "alias": "ops"}]}\n' "$OPS_DIR" > "$CRG_REGIST
 check "workspace repository missing from registry is named" \
   "Infra: code-review-graph WARN missing registration: repo-a" "" 0
 
+# An ops-only installation is valid; skipped product graph checks are informational.
+reset_fixture
+printf '{"product_repositories": []}\n' > "$INSTANCE_RUNTIME_CONFIG"
+check "an empty product inventory is named as informational" \
+  "INFO: Infra: code-review-graph no product repositories listed; product graph checks skipped" "BLOCK:" 0
+check "an empty product inventory adds no blocking warning" \
+  "Self-check summary: 0 blocking warning(s), 1 informational warning(s)" "" 0
+reset_fixture
+printf '{}\n' > "$INSTANCE_RUNTIME_CONFIG"
+check "omitted product inventory keys are named as informational" \
+  "INFO: Infra: code-review-graph no product repositories listed; product graph checks skipped" "BLOCK:" 0
+check "omitted product inventory keys add no blocking warning" \
+  "Self-check summary: 0 blocking warning(s), 1 informational warning(s)" "" 0
+# A listed product that is not registered still blocks.
+reset_fixture
+printf '{"repos": [{"path": "%s", "alias": "ops"}]}\n' "$OPS_DIR" > "$CRG_REGISTRY"
+check "a listed but unregistered product still blocks" \
+  "BLOCK: Infra: code-review-graph WARN missing registration: repo-a" "no product repositories listed" 0
+
 # #376: a stale foreign graph is ignored while the installation's operations
 # and product graphs are measured.
 reset_fixture

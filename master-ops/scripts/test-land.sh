@@ -654,17 +654,38 @@ bare_unlisted="${WORK_DIR}/ag-origin.git"
 start_unlisted="$(git -C "${clone_unlisted}" rev-parse HEAD)"
 unlisted_config="${WORK_DIR}/ag-instance-runtime.json"
 printf '{"land_allowed_gates": ["echo registered"]}\n' >"${unlisted_config}"
-out_unlisted="$(MOGUI_INSTANCE_RUNTIME_CONFIG="${unlisted_config}" "${LAND}" --repo "${clone_unlisted}" --gate "true&&true" "${start_unlisted}" 2>&1)"
+# Side-effect counters: a git wrapper counts every fetch, and the refused gate would create a
+# marker file if it ran. Both must stay at zero, so a refusal that fetched or ran the gate first
+# cannot pass on an unchanged HEAD and remote alone.
+git_bin_ag="$(command -v git)"
+fetch_count_ag="${WORK_DIR}/ag-fetch-count"
+gate_marker_ag="${WORK_DIR}/ag-gate-ran"
+printf '0\n' >"${fetch_count_ag}"
+git_bin_dir_ag="${WORK_DIR}/ag-bin"
+mkdir -p "${git_bin_dir_ag}"
+cat >"${git_bin_dir_ag}/git" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [ "\${arg}" = fetch ]; then
+    printf '%s\n' "\$(( \$(cat "${fetch_count_ag}") + 1 ))" >"${fetch_count_ag}"
+    break
+  fi
+done
+exec "${git_bin_ag}" "\$@"
+EOF
+chmod +x "${git_bin_dir_ag}/git"
+out_unlisted="$(PATH="${git_bin_dir_ag}:${PATH}" MOGUI_INSTANCE_RUNTIME_CONFIG="${unlisted_config}" "${LAND}" --repo "${clone_unlisted}" --gate "true&&touch ${gate_marker_ag}" "${start_unlisted}" 2>&1)"
 rc_unlisted=$?
 head_unlisted="$(git -C "${clone_unlisted}" rev-parse HEAD)"
 remote_unlisted="$(remote_sha "${bare_unlisted}")"
 if [ "${rc_unlisted}" -eq 2 ] && [ "${head_unlisted}" = "${start_unlisted}" ] \
   && [ "${remote_unlisted}" = "${start_unlisted}" ] \
-  && printf '%s' "${out_unlisted}" | rg -Fq "true&&true" \
+  && [ "$(cat "${fetch_count_ag}")" = "0" ] && [ ! -e "${gate_marker_ag}" ] \
+  && printf '%s' "${out_unlisted}" | rg -Fq "true&&touch" \
   && printf '%s' "${out_unlisted}" | rg -Fq "land_allowed_gates"; then
-  ok "unlisted gate is refused before fetch or cherry-pick: exits 2, nothing pushed"
+  ok "unlisted gate is refused before fetch or cherry-pick: exits 2, nothing pushed, no fetch, gate not run"
 else
-  fail "unlisted gate was accepted or changed the fixture: rc=${rc_unlisted} head=${head_unlisted} remote=${remote_unlisted} want=${start_unlisted}"
+  fail "unlisted gate was accepted or had side effects: rc=${rc_unlisted} head=${head_unlisted} remote=${remote_unlisted} want=${start_unlisted} fetches=$(cat "${fetch_count_ag}") gate_ran=$([ -e "${gate_marker_ag}" ] && echo yes || echo no)"
   echo "       output: ${out_unlisted}"
 fi
 

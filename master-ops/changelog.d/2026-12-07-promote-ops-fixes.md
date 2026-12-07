@@ -1,0 +1,1 @@
+Promote the launch-env lookup bounds, memory SessionStart budget check, self-check inventory handling, interpreter pinning, dispatch-card fixture hygiene, and pane sweep status guards into the template.

@@ -10,6 +10,7 @@ CFG="$T/instance-runtime.json"
 ACTOR_JSON='{"tracker_dispatch_actor":"fixed-dispatch","tracker_dispatch_actor_aliases":["old-dispatch"]}'
 BD_LOG="$T/bd.log"
 F=0
+CWD_BEFORE="$(ls -A)"
 
 ok() { echo "  ok:   $*"; }
 fail() { echo "  FAIL: $*" >&2; F=1; }
@@ -25,6 +26,8 @@ make_harness() {
     printf 'DEFAULT_DISPATCH_ACTOR=dispatch\nDISPATCH_ACTOR=$DEFAULT_DISPATCH_ACTOR\n'
     printf 'CHECK_ONLY=0 CARD="" CARD_REASON="" CARD_CLAIMED=0 CARD_REUSED=0 CARD_ARG_SET=0 NO_CARD_REASON="" NO_CARD_ARG_SET=0 PARENT="" PARENT_ARG_SET=0 PARENT_VALIDATED=0 TRACKER_PARENT_REQUIRED_ERROR="✗ --parent is required when neither --card nor --no-card is supplied" SHA=contract-sha TASK=task-test TERMINAL="" WORKTREE=path:%s LEDGER="%s" DISPATCH_ACTOR_ALIASES=() DISPATCH_GIT_USER_ACTOR=""\n' "$T/dispatch-worktree" "$T/dispatch-ledger.jsonl"
     printf 'CARD_LOG="%s"; export CARD_LOG\n' "$BD_LOG"
+    # The pane stub reads PANE_WORKTREE, so a caller's value must not reach a harness that does not set it.
+    printf 'PANE_WORKTREE=""; export PANE_WORKTREE\n'
     printf 'PATH="%s:$PATH"\n' "$T/bin"
     printf 'CONTRACT="%s"\n' "$T/contract.md"
     extract_function contract_h1_title
@@ -74,6 +77,8 @@ make_harness() {
         printf 'PARENT="epic-warn"; PARENT_ARG_SET=1; BD_SHOW_MODE=epic-warning; export BD_SHOW_MODE\nresolve_tracker_card\nprintf "CARD=%%s REASON=%%s\\n" "$CARD" "$CARD_REASON"\n';;
       terminal-selector-conflict)
         printf 'PARENT="epic-1"; PARENT_ARG_SET=1; TERMINAL="pane-a"; WORKTREE="path:%s/selected-worktree"; PANE_WORKTREE="%s/pane-worktree"; export PANE_WORKTREE\nresolve_tracker_card\n' "$T" "$T";;
+      terminal-pane-unset)
+        printf 'PARENT="epic-1"; PARENT_ARG_SET=1; TERMINAL="pane-a"; WORKTREE="path:%s/selected-worktree"\nresolve_tracker_card\n' "$T";;
       terminal-orca-bin)
         printf 'PARENT="epic-1"; PARENT_ARG_SET=1; TERMINAL="pane-a"; WORKTREE="path:%s/selected-worktree"; PANE_WORKTREE="%s/pane-worktree"; ORCA_BIN="%s/bin/orca-bin"; ORCA_BIN_ONLY=1; export PANE_WORKTREE ORCA_BIN ORCA_BIN_ONLY\nresolve_tracker_card\n' "$T" "$T" "$T";;
       terminal-identity-orca-bin)
@@ -172,6 +177,12 @@ cat > "$T/contract.md" <<'EOF'
 Body.
 EOF
 mkdir -p "$T/bin"
+# Pin the interpreter the harness snippets run. Some fixtures override HOME, and a
+# shim then looks for its install under the new HOME or falls back to an old system Python.
+PINNED_PYTHON="$("${MOGUI_PYTHON:-python3}" -c 'import sys; print(sys.executable)')" \
+  || { echo "cannot resolve the interpreter to pin" >&2; exit 2; }
+printf '#!/bin/sh\nexec "%s" "$@"\n' "$PINNED_PYTHON" > "$T/bin/python3"
+chmod +x "$T/bin/python3"
 mkdir -p "$T/no-bd-bin"
 cat > "$T/bin/bd" <<'EOF'
 #!/usr/bin/env bash
@@ -441,6 +452,15 @@ if grep -Fq -e "contract_sha=contract-sha; worktree_path= --json" "$BD_LOG"; the
   ok "card notes leave the worktree path empty when the pane cannot be measured"
 else
   fail "terminal-unmeasured case: calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+: > "$BD_LOG"
+make_harness terminal-pane-unset
+CARD_LOG="$BD_LOG" PANE_WORKTREE="$T/pane-worktree" bash "$T/harness-terminal-pane-unset.sh" >/dev/null 2>&1
+if grep -Fq -e "contract_sha=contract-sha; worktree_path= --json" "$BD_LOG"; then
+  ok "an inherited PANE_WORKTREE does not change placement in a harness that does not set it"
+else
+  fail "terminal-pane-unset case: calls=$(tr '\n' ';' < "$BD_LOG")"
 fi
 
 : > "$BD_LOG"
@@ -811,6 +831,10 @@ for arg in "$@"; do
     exit 0
   fi
 done
+# dispatch uses these two answers as paths, so they must stay under the fixture tree.
+case " $* " in
+  *" session-root "*) printf '%s\n' "$(dirname "$0")/../sessions"; exit 0 ;;
+esac
 if [ "${GATE_SETTLE_FAIL:-}" = 1 ]; then
   for arg in "$@"; do
     if [ "$arg" = settle ]; then
@@ -951,6 +975,9 @@ for arg in "$@"; do
   fi
   [ "$arg" = register ] && register=1
 done
+case " $* " in
+  *" session-root "*) printf '%s\n' "$(dirname "$0")/../sessions"; exit 0 ;;
+esac
 if [ "$GATE_MODE" = gate-failure ] && [ "$register" = 1 ]; then
   printf '{"allow":false,"reason":"INVALID_REQUEST"}\n'
 else
@@ -1050,5 +1077,11 @@ EOF
 production_failure_case task-failure
 production_failure_case gate-failure
 production_failure_case delivery-failure
+
+# A stub gate that answers lock-path with its allow JSON makes dispatch create a file of that
+# name in the working directory; the run must leave the working directory as it found it.
+CWD_AFTER="$(ls -A)"
+[ "$CWD_BEFORE" = "$CWD_AFTER" ] && ok "the run leaves the working directory unchanged" \
+  || fail "the run added files to the working directory: $(printf '%s\n' "$CWD_AFTER" | grep -vxF -f <(printf '%s\n' "$CWD_BEFORE"))"
 
 [ "$F" -eq 0 ] && echo "test-dispatch-card: OK" || { echo "test-dispatch-card: FAILED" >&2; exit 1; }

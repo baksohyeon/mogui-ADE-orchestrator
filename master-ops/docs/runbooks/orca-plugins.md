@@ -60,6 +60,19 @@ Sources used for these commands:
 - `orca skills get orca-plugin-authoring --reference references/manifest.md`: `trusted-worker` and hook manifest requirements.
 - `orca skills get orca-plugin-authoring --reference references/recipes.md`: hook behavior and the trusted-worker shape.
 
+## Upgrading an installed template
+
+An installation is a copy, so a template upgrade copies the new `orca-plugins/launch-env` folder and
+`docs/runbooks/orca-plugins.md` in. Three steps follow the copy:
+
+1. Re-run `orca plugin inspect` and `orca plugin install` for the folder. The content hash changed,
+   so the earlier approval is stale; replay the `error.data.command` Orca returns, as above.
+2. Run `orca plugin restart local.launch-env` so the next launch starts the new worker.
+3. Add a line for `orca-plugins.md` to the installation's own `docs/runbooks/README.md` if it has
+   none. That index is maintained per installation and a copied runbook does not list itself.
+
+Then repeat the activation proof below.
+
 ## Template installer procedure
 
 An installed template contains the plugin at this path relative to the template root:
@@ -118,10 +131,21 @@ The activation check passes only when the agent shell shows
 agent.launch.before agent=codex workspace=<workspace-id> workspace_found=yes env_added=yes
 ```
 
-A lookup failure or timeout still injects the variable and logs `workspace_found=no`; that is a
-failed proof, not a pass, because the plugin keeps the launch moving rather than blocking it.
-Retry the launch once the host answers `workspace.list`.
+The hook continues the launch first and writes its log line when the `workspace.list` lookup settles,
+so read the plugin log after the launch, not before: the line can arrive up to 500 ms late
+(`LOOKUP_TIMEOUT_MS` in `src/worker.ts`). A lookup failure or timeout still injects the variable
+and logs `workspace_found=no`; that is a failed proof, not a pass, because the plugin keeps the
+launch moving rather than blocking it. Retry the launch once the host answers `workspace.list`.
+Launches that overlap one lookup share its answer, so a slow host holds at most one `workspace.list`
+call open.
 
 `orca terminal create --command` is not an activation check for this plugin because that API did
 not fire `agent.launch.before` in the live probe. The installer should use `orca agent launch` for
 the check until the harness moves its terminal creation path to that API.
+
+For the same reason the plugin does not cover dispatch workers: `scripts/dispatch` creates their
+terminal with `orca terminal create`. It adds `XERJ_DISABLE_FEEDBACK=true` to the worker command
+only when `WORKER_ACTOR` is set (the `worker_actor_prefix` assignment inside the
+`if [ -n "${WORKER_ACTOR:-}" ]` block in `scripts/dispatch`). A dispatch with an empty
+`WORKER_ACTOR` gets the variable from neither dispatch nor the hook, so that terminal-created
+worker runs without it. The hook covers launches Orca routes through `agent.launch.before` only.

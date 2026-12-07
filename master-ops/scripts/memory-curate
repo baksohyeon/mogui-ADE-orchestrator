@@ -63,6 +63,10 @@ OWNERSHIP_KEY = "memory-curator.keys"
 INDEX_NAME = "MEMORY.md"
 DEFAULT_MAX_MEMORIES = 15
 DEFAULT_MAX_MEMORY_CHARS = 12000
+# I4 measures the SessionStart hook command, plain `bd prime`. The host inlines that output
+# whole up to a size it does not publish. Largest inline value measured at a real boot on
+# 2026-12-06: 5,897 characters (stripped), so growth past the measured size is unsafe.
+HOST_INLINE_BUDGET_CHARS = 5897
 MAX_INDEX_LINES = 200
 MAX_INDEX_BYTES = 25000
 STALE_DAYS = 30
@@ -405,6 +409,10 @@ class BdClient:
         )
         return result.stdout, max_memories, max_memory_chars
 
+    def hook_prime(self) -> str:
+        """Output of the SessionStart hook command, uncapped."""
+        return self._run(["prime"]).stdout
+
     def rules_audit(self, memory_dir: Path) -> Any:
         result = self._run(["rules", "audit", "--path", str(memory_dir), "--json"])
         try:
@@ -624,17 +632,22 @@ def _check_link_tool(memory_dir: Path, bd_keys: Iterable[str]) -> tuple[int, str
 
 
 def _budget_violations(memories: dict[str, str], bd: BdClient) -> list[Violation]:
-    prime_output, max_memories, max_memory_chars = bd.prime()
-    dropped = _budget_dropped_names(memories, prime_output, max_memories, max_memory_chars)
-    if not dropped:
-        return []
-    return [
-        Violation(
-            "I4",
-            "bd prime",
-            f"memory budget exceeds {max_memories} entries or {max_memory_chars} characters; items that would be dropped: {', '.join(dropped)}",
+    output = bd.hook_prime().strip()
+    violations: list[Violation] = []
+    missing = [name for name in sorted(memories) if not re.search(rf"(?m)^### {re.escape(name)}$", output)]
+    if missing:
+        violations.append(
+            Violation("I4", "bd prime", f"SessionStart output is missing memory headings: {', '.join(missing)}")
         )
-    ]
+    if len(output) > HOST_INLINE_BUDGET_CHARS:
+        violations.append(
+            Violation(
+                "I4",
+                "bd prime",
+                f"SessionStart output is {len(output)} characters; the measured host inline size is {HOST_INLINE_BUDGET_CHARS}",
+            )
+        )
+    return violations
 
 
 def _budget_dropped_names(

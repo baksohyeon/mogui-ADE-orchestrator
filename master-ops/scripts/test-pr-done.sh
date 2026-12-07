@@ -25,6 +25,9 @@ CARD_LEDGER_B="mg""m-ledger-b"
 CARD_OTHER="mg""m-other"
 CARD_CLOSED="mg""m-closed"
 
+# Distinct from every fixture PR head, so a close reason built from headRefOid cannot match.
+TEST_MERGE_SHA_FIXTURE="0123456789abcdef0123456789abcdef01234567"
+
 F=0
 ok() { echo "ok: $*"; }
 fail() { echo "FAIL: $*" >&2; F=1; }
@@ -120,7 +123,7 @@ git clone --quiet "$origin" "$repo" 2>/dev/null
   TEST_CHECKOUT="$repo"
   TEST_WORKTREE="$wt"
   TEST_PR_HEAD="$(git -C "$wt" rev-parse HEAD)"
-  TEST_MERGE_SHA="$TEST_PR_HEAD"
+  TEST_MERGE_SHA="$TEST_MERGE_SHA_FIXTURE"
   TEST_GIT_COMMON_DIR="$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)"
   TEST_LOG="$T/$name.log"
   TEST_LEDGER="$T/$name-ledger.jsonl"
@@ -134,7 +137,7 @@ add_ignored_fixture() {
   git -C "$TEST_WORKTREE" add .gitignore
   git -C "$TEST_WORKTREE" commit --quiet -m "ignore build output"
   TEST_PR_HEAD="$(git -C "$TEST_WORKTREE" rev-parse HEAD)"
-  TEST_MERGE_SHA="$TEST_PR_HEAD"
+  TEST_MERGE_SHA="$TEST_MERGE_SHA_FIXTURE"
   mkdir -p "$TEST_WORKTREE/dist"
   printf 'build output\n' >"$TEST_WORKTREE/dist/output.txt"
   export TEST_PR_HEAD TEST_MERGE_SHA
@@ -152,7 +155,7 @@ run_done() {
 }
 
 make_repo clean
-GH_STATE=MERGED run_done clean 0 "--card mgm-okp1 --card mgm-followup"
+GH_STATE=MERGED run_done clean 0 "--card $CARD_OK --card $CARD_FOLLOWUP"
 [ ! -d "$TEST_WORKTREE" ] || fail "clean path left the worktree"
 if git -C "$TEST_CHECKOUT" show-ref --verify --quiet "refs/heads/$TEST_PR_HEAD_NAME"; then
   fail "clean path left the branch"
@@ -170,7 +173,7 @@ grep -Fq "bd close $CARD_FOLLOWUP --reason ${TEST_REPOSITORY}#7 merged $TEST_MER
 make_repo migration
 printf '%s\n' "$ACTOR_JSON" >"$CFG"
 export MOGUI_INSTANCE_RUNTIME_CONFIG="$CFG"
-BD_HOLDER=old-dispatch BEADS_ACTOR=master-gen44 GH_STATE=MERGED run_done migration 0 "--card mgm-migration"
+BD_HOLDER=old-dispatch BEADS_ACTOR=master-gen44 GH_STATE=MERGED run_done migration 0 "--card $CARD_MIGRATION"
 grep -q "bd close $CARD_MIGRATION --reason ${TEST_REPOSITORY}#7 merged $TEST_MERGE_SHA .*--actor fixed-dispatch" "$TEST_LOG" \
   || fail "migration did not try the configured dispatcher actor"
 grep -q "bd close $CARD_MIGRATION --reason ${TEST_REPOSITORY}#7 merged $TEST_MERGE_SHA .*--actor old-dispatch" "$TEST_LOG" \

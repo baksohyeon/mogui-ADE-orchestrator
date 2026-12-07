@@ -49,6 +49,9 @@ echo "ok   : agy pre-trust is idempotent"
 # Failability: removing the atomic replacement must leave the expected trust
 # entry absent, so the test fails if the script reports success without writing.
 mutant="$work/agy-worker-pretrust-mutant"
+# The script sources pretrust-validate-path.sh from its own directory, so the
+# copy gets the helper beside it, the way an installed scripts/ directory has it.
+cp "$(dirname "$script")/pretrust-validate-path.sh" "$work/"
 sed 's/^[[:space:]]*os\.replace(tmp_path, target_path)$/    # mutant: skip the settings write/' "$script" >"$mutant"
 chmod +x "$mutant"
 mutant_config_home="$work/mutant-home/.gemini"
@@ -56,11 +59,16 @@ mutant_settings_dir="$mutant_config_home/antigravity-cli"
 mutant_settings_path="$mutant_settings_dir/settings.json"
 mkdir -p "$mutant_settings_dir"
 printf '{"trustedWorkspaces": []}\n' >"$mutant_settings_path"
+mutant_out=$(env -u AGY_SETTINGS_PATH AGY_CONFIG_HOME="$mutant_config_home" "$mutant" "$workspace" 2>&1)
+mutant_status=$?
+# The mutant must run cleanly (exit 0) so that only the missing write can fail
+# the assertion below, not a setup problem such as a missing helper.
+if [ "$mutant_status" -ne 0 ]; then
+  echo "FAIL: failability mutant did not run cleanly (exit $mutant_status)" >&2
+  printf '%s\n' "$mutant_out" >&2
+  exit 1
+fi
 mutant_passes_write_check() {
-  local mutant_out mutant_status
-  mutant_out=$(env -u AGY_SETTINGS_PATH AGY_CONFIG_HOME="$mutant_config_home" "$mutant" "$workspace" 2>&1)
-  mutant_status=$?
-  [ "$mutant_status" -eq 0 ] || return 1
   jq -e --arg workspace "$workspace" \
     '(.trustedWorkspaces | index($workspace)) != null' "$mutant_settings_path" >/dev/null 2>&1
 }

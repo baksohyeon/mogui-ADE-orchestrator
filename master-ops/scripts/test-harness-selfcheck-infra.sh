@@ -40,6 +40,7 @@ fail=0
 INFRA_BLOCK="$TMP/infra-block.sh"
 {
   echo 'set -e'
+  echo 'PY="${MOGUI_PYTHON:-python3}"'
   echo 'blocking_warnings=0'
   echo 'informational_warnings=0'
   sed -n '/^# --- Infra: required-tool checks/,/^# --- Template currency check ---$/p' "$SELFCHECK_BIN" | sed '$d'
@@ -174,6 +175,10 @@ reset_fixture() {
 # so default to a Claude-hosted seat; individual cases below override one or
 # both to exercise a Codex-hosted seat and an unmeasurable one.
 run_infra() {
+  local runtime_config="$INSTANCE_RUNTIME_CONFIG"
+  if [ "${OMIT_INSTANCE_RUNTIME_CONFIG:-0}" -eq 1 ]; then
+    runtime_config=""
+  fi
   PATH="$BIN_DIR:$SAFE_PATH" HOME="$TMP" \
     WORKSPACE_ROOT="$WORKSPACE_ROOT" OPS_DIR="$OPS_DIR" \
     CLAUDE_MCP_CONFIG="$CLAUDE_MCP_CONFIG" CLAUDE_USER_SETTINGS="$CLAUDE_USER_SETTINGS" \
@@ -182,7 +187,7 @@ run_infra() {
     CODE_REVIEW_GRAPH_STALE_DAYS="${CODE_REVIEW_GRAPH_STALE_DAYS:-7}" \
     INFRA_TIMEOUT_SECONDS="${INFRA_TIMEOUT_SECONDS:-10}" \
     MCP_SERVERS_CONFIG="$CRG_MCP_CONFIG" \
-    MOGUI_INSTANCE_RUNTIME_CONFIG="$INSTANCE_RUNTIME_CONFIG" \
+    MOGUI_INSTANCE_RUNTIME_CONFIG="$runtime_config" \
     MOGUI_MASTER_HOST_RUNTIME="${MOGUI_MASTER_HOST_RUNTIME-claude}" \
     bash "$INFRA_BLOCK" 2>&1
 }
@@ -352,21 +357,26 @@ check "a non-dict foreign registry entry is informational" \
 reset_fixture
 printf '{"repos": [{"path": "%s", "alias": "ops"}]}\n' "$OPS_DIR" > "$CRG_REGISTRY"
 check "workspace repository missing from registry is named" \
-  "Infra: code-review-graph WARN missing registration: repo-a" "" 0
+  "BLOCK: Infra: code-review-graph WARN missing registration: repo-a" "" 0
 
-# An ops-only installation is valid; skipped product graph checks are informational.
+# The template requires a non-empty product inventory, so empty and omitted
+# inventories remain blocking rather than silently skipping product graph checks.
 reset_fixture
 printf '{"product_repositories": []}\n' > "$INSTANCE_RUNTIME_CONFIG"
-check "an empty product inventory is named as informational" \
-  "INFO: Infra: code-review-graph no product repositories listed; product graph checks skipped" "BLOCK:" 0
-check "an empty product inventory adds no blocking warning" \
-  "Self-check summary: 0 blocking warning(s), 1 informational warning(s)" "" 0
+check "an empty product inventory is blocking" \
+  "BLOCK: Infra: code-review-graph WARN no product repositories listed; product graph checks require product_repositories" "" 0
+check "an empty product inventory increments blocking summary" \
+  "Self-check summary: 1 blocking warning(s), 0 informational warning(s)" "" 0
 reset_fixture
 printf '{}\n' > "$INSTANCE_RUNTIME_CONFIG"
-check "omitted product inventory keys are named as informational" \
-  "INFO: Infra: code-review-graph no product repositories listed; product graph checks skipped" "BLOCK:" 0
-check "omitted product inventory keys add no blocking warning" \
-  "Self-check summary: 0 blocking warning(s), 1 informational warning(s)" "" 0
+check "omitted product inventory keys are blocking" \
+  "BLOCK: Infra: code-review-graph WARN no product repositories listed; product graph checks require product_repositories" "" 0
+check "omitted product inventory keys increment blocking summary" \
+  "Self-check summary: 1 blocking warning(s), 0 informational warning(s)" "" 0
+reset_fixture
+OMIT_INSTANCE_RUNTIME_CONFIG=1 check "missing temporary runtime config is named" \
+  "BLOCK: Infra: code-review-graph WARN workspace repository inventory unavailable (instance runtime config missing:" "" 0
+unset OMIT_INSTANCE_RUNTIME_CONFIG
 # A listed product that is not registered still blocks.
 reset_fixture
 printf '{"repos": [{"path": "%s", "alias": "ops"}]}\n' "$OPS_DIR" > "$CRG_REGISTRY"

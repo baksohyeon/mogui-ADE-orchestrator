@@ -15,6 +15,7 @@
 # from "a check ran and found a real gap in required infra" (3). A line
 # graded INFO never changes the exit code; the boot is correct without it.
 set -e
+PY="${MOGUI_PYTHON:-python3}"
 
 if [ -z "${WORKSPACE_ROOT:-}" ]; then WORKSPACE_ROOT="{{WORKSPACE_ROOT}}"; fi
 if [ -z "${OPS_REPO:-}" ]; then OPS_REPO="{{OPS_REPO}}"; fi
@@ -55,7 +56,7 @@ informational_warnings=0
 ORCA_BIN="$(command -v orca 2>/dev/null || true)"
 if [ -n "$ORCA_BIN" ]; then
   orca_version=$(orca --version 2>/dev/null || echo "undeterminable")
-  orca_mtime=$(python3 -c "
+  orca_mtime=$("$PY" -c "
 import datetime, os, sys
 print(datetime.datetime.fromtimestamp(os.path.getmtime(sys.argv[1])).isoformat(timespec='seconds'))
 " "$ORCA_BIN" 2>/dev/null || echo "undeterminable")
@@ -131,7 +132,7 @@ template_adoption_probe() {
   # failure (malformed MANIFEST.json) fails the assignment itself and aborts
   # the whole script with no output instead of falling through to the
   # "undecided" case below.
-  probe=$(python3 - "$TEMPLATE_MANIFEST_FILE" << 'EOFTEMPLATE' 2>/dev/null
+  probe=$("$PY" - "$TEMPLATE_MANIFEST_FILE" << 'EOFTEMPLATE' 2>/dev/null
 import json, re, sys
 
 manifest_path = sys.argv[1]
@@ -223,7 +224,7 @@ elif [ -z "$ORCA_WORKSPACE_ID" ]; then
   # Never a soft pass: an unmeasurable seat is the same risk as a wrong one.
   seat_fail "undecided (ORCA_WORKSPACE_ID unset; not an Orca-managed session)"
 else
-  seat_probe=$(ORCA_DATA_PATH="$ORCA_DATA_PATH" python3 - "$ORCA_WORKSPACE_ID" "$recorded_seat" << 'EOFSEAT' 2>/dev/null
+  seat_probe=$(ORCA_DATA_PATH="$ORCA_DATA_PATH" "$PY" - "$ORCA_WORKSPACE_ID" "$recorded_seat" << 'EOFSEAT' 2>/dev/null
 import json, os, sys
 
 wsid, recorded = sys.argv[1], sys.argv[2]
@@ -298,7 +299,7 @@ fi
 # --- Hooks check ---
 # Extract all hook commands from settings, check they exist and are executable.
 # Fail fast if settings is unreadable.
-wired_hooks=$(python3 << EOFPYTHON
+wired_hooks=$("$PY" << EOFPYTHON
 import json
 import sys
 
@@ -330,7 +331,7 @@ hook_missing=""
 # the host uses for these command entries.
 while IFS= read -r cmd; do
   [ -n "$cmd" ] || continue
-  script_path=$(python3 - "$cmd" <<'EOFPATH'
+  script_path=$("$PY" - "$cmd" <<'EOFPATH'
 import shlex
 import sys
 
@@ -643,7 +644,7 @@ measured_master_host_runtime() {
   # Path passed as argv, not interpolated into the python source string: a
   # path containing a single quote would otherwise break the script with a
   # syntax error, read here as an unmeasurable host.
-  python3 - "$INSTANCE_RUNTIME_CONFIG" <<'EOFHOST' 2>/dev/null
+  "$PY" - "$INSTANCE_RUNTIME_CONFIG" <<'EOFHOST' 2>/dev/null
 import json, sys
 try:
     v = json.load(open(sys.argv[1])).get("master_host_runtime") or ""
@@ -1182,7 +1183,6 @@ def main():
     raw_threshold = os.environ["CODE_REVIEW_GRAPH_STALE_DAYS"]
     threshold_days = 7.0
     parts = []
-    skipped_product_note = ""
     try:
         parsed = float(raw_threshold)
     except ValueError:
@@ -1222,8 +1222,7 @@ def main():
             expected_paths.add(path)
     expected = unique_expected
     if not product_repositories:
-        # An ops-only installation is valid, so report skipped product checks as informational.
-        skipped_product_note = "no product repositories listed; product graph checks skipped (list them under product_repositories in the instance runtime config)"
+        parts.append("no product repositories listed; product graph checks require product_repositories")
 
     try:
         registry_data = json.load(open(registry_path))
@@ -1284,8 +1283,6 @@ def main():
             file=sys.stderr,
         )
     print("; ".join(parts))
-    if skipped_product_note:
-        print(skipped_product_note)
 
 try:
     main()
@@ -1293,9 +1290,6 @@ except Exception as exc:
     print(f"registry check failed ({exc})")
 EOFCRG
     ) || crg_warn="registry check failed to run"
-    # Line 1 is the blocking text; an optional line 2 is an informational note.
-    crg_info=$(printf '%s\n' "$crg_warn" | sed -n '2p')
-    crg_warn=$(printf '%s\n' "$crg_warn" | sed -n '1p')
   fi
 fi
 if [ -n "$crg_warn" ]; then
@@ -1304,11 +1298,6 @@ if [ -n "$crg_warn" ]; then
 else
   echo "Infra: code-review-graph OK runs, expected workspace repositories registered and fresh (<= ${CODE_REVIEW_GRAPH_STALE_DAYS}d); foreign registry entries ignored"
 fi
-if [ -n "${crg_info:-}" ]; then
-  informational_warnings=$((informational_warnings + 1))
-  echo "INFO: Infra: code-review-graph $crg_info"
-fi
-
 # --- Template currency check ---
 # Attachment point for Upgrade mode: runs at every master boot. Apply stays in
 # onboarding/upgrade.md and scripts/template-apply. Nonzero from this block is
@@ -1332,7 +1321,7 @@ format_template_currency_line() {
   else
     report=$(cat)
   fi
-  printf '%s' "$report" | TEMPLATE_JSON= TEMPLATE_RC="${TEMPLATE_RC:-0}" python3 -c '
+  printf '%s' "$report" | TEMPLATE_JSON= TEMPLATE_RC="${TEMPLATE_RC:-0}" "$PY" -c '
 import json, os, sys
 data = json.load(sys.stdin)
 rc = int(os.environ["TEMPLATE_RC"])

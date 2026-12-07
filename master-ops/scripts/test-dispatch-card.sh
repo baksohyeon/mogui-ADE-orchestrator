@@ -10,7 +10,20 @@ CFG="$T/instance-runtime.json"
 ACTOR_JSON='{"tracker_dispatch_actor":"fixed-dispatch","tracker_dispatch_actor_aliases":["old-dispatch"]}'
 BD_LOG="$T/bd.log"
 F=0
-CWD_BEFORE="$(ls -A)"
+
+snapshot_cwd() {
+  find . -maxdepth 2 -mindepth 1 -print0 |
+    while IFS= read -r -d '' entry; do
+      if [ -f "$entry" ]; then
+        printf 'file %s ' "$entry"
+        shasum -a 256 "$entry" | awk '{print $1}'
+      elif [ -d "$entry" ]; then
+        printf 'dir %s\n' "$entry"
+      fi
+    done | LC_ALL=C sort
+}
+
+CWD_BEFORE="$(snapshot_cwd)"
 
 ok() { echo "  ok:   $*"; }
 fail() { echo "  FAIL: $*" >&2; F=1; }
@@ -181,8 +194,7 @@ mkdir -p "$T/bin"
 # shim then looks for its install under the new HOME or falls back to an old system Python.
 PINNED_PYTHON="$("${MOGUI_PYTHON:-python3}" -c 'import sys; print(sys.executable)')" \
   || { echo "cannot resolve the interpreter to pin" >&2; exit 2; }
-printf '#!/bin/sh\nexec "%s" "$@"\n' "$PINNED_PYTHON" > "$T/bin/python3"
-chmod +x "$T/bin/python3"
+ln -s "$PINNED_PYTHON" "$T/bin/python3"
 mkdir -p "$T/no-bd-bin"
 cat > "$T/bin/bd" <<'EOF'
 #!/usr/bin/env bash
@@ -1078,10 +1090,10 @@ production_failure_case task-failure
 production_failure_case gate-failure
 production_failure_case delivery-failure
 
-# A stub gate that answers lock-path with its allow JSON makes dispatch create a file of that
-# name in the working directory; the run must leave the working directory as it found it.
-CWD_AFTER="$(ls -A)"
+# Production failure fixtures run from isolated harnesses; snapshot file contents as well as
+# entries so a future dispatch write cannot be hidden by an unchanged directory listing.
+CWD_AFTER="$(snapshot_cwd)"
 [ "$CWD_BEFORE" = "$CWD_AFTER" ] && ok "the run leaves the working directory unchanged" \
-  || fail "the run added files to the working directory: $(printf '%s\n' "$CWD_AFTER" | grep -vxF -f <(printf '%s\n' "$CWD_BEFORE"))"
+  || fail "the run changed the working directory snapshot: before=$(printf '%s' "$CWD_BEFORE") after=$(printf '%s' "$CWD_AFTER")"
 
 [ "$F" -eq 0 ] && echo "test-dispatch-card: OK" || { echo "test-dispatch-card: FAILED" >&2; exit 1; }

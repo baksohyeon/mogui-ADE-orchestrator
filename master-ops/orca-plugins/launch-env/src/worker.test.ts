@@ -12,6 +12,9 @@ const launch = (workspaceId: string | null) => ({
 
 const waitForLogs = async (worker: { logs: string[] }, count: number) => {
   for (let i = 0; i < 100 && worker.logs.length < count; i++) await new Promise((r) => setTimeout(r, 10))
+  if (worker.logs.length < count) {
+    throw new Error(`Timed out waiting for ${count} launch log(s); got ${worker.logs.length}`)
+  }
 }
 
 test('adds the environment variable for a local workspace', async () => {

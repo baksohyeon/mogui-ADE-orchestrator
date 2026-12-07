@@ -12,6 +12,7 @@
 # on the Seat: line, not on the script's overall exit code, which also carries
 # those later checks.
 set -u
+PY="${MOGUI_PYTHON:-python3}"
 
 cd "$(dirname "$0")/.."
 

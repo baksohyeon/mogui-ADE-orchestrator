@@ -41,6 +41,7 @@ trap 'rm -rf "${TMP:?}"' EXIT
 
 pass=0
 fail=0
+PY="${MOGUI_PYTHON:-python3}"
 
 OPS_DIR="$TMP/ops"
 WORKSPACE_ROOT="$TMP/workspace"

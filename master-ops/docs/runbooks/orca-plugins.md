@@ -68,8 +68,8 @@ An installation is a copy, so a template upgrade copies the new `orca-plugins/la
 1. Re-run `orca plugin inspect` and `orca plugin install` for the folder. The content hash changed,
    so the earlier approval is stale; replay the `error.data.command` Orca returns, as above.
 2. Run `orca plugin restart local.launch-env` so the next launch starts the new worker.
-3. Add a line for `orca-plugins.md` to the installation's own `docs/runbooks/README.md` if it has
-   none. That index is maintained per installation and a copied runbook does not list itself.
+3. Run `scripts/runbook-index --write` from the installation root, then verify that the copied
+   `orca-plugins.md` appears in `docs/runbooks/README.md`. The index is maintained per installation.
 
 Then repeat the activation proof below.
 
@@ -135,7 +135,9 @@ The hook continues the launch first and writes its log line when the `workspace.
 so read the plugin log after the launch, not before: the line can arrive up to 500 ms late
 (`LOOKUP_TIMEOUT_MS` in `src/worker.ts`). A lookup failure or timeout still injects the variable
 and logs `workspace_found=no`; that is a failed proof, not a pass, because the plugin keeps the
-launch moving rather than blocking it. Retry the launch once the host answers `workspace.list`.
+launch moving rather than blocking it. Retry the launch only when the host answers `workspace.list`
+within 500 ms. For a slower host, take the proof from the agent shell and the plugin log after the
+lookup settles, then record the delayed response as a failed timing proof.
 Launches that overlap one lookup share its answer, so a slow host holds at most one `workspace.list`
 call open.
 

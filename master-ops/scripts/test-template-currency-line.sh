@@ -31,6 +31,7 @@ trap 'rm -rf "$TMP"' EXIT
 
 pass=0
 fail=0
+PY="${MOGUI_PYTHON:-python3}"
 
 # Exercised directly, like template_adoption_probe and twins_probe in
 # test-seat-check.sh, instead of running the whole self-check end to end.

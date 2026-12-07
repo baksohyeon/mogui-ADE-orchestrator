@@ -34,7 +34,9 @@ copy (for Claude Code: the auto-memory directory, pointer files plus index).
 - I2 every derived view is reproducible from the bodies: regenerating it yields byte-identical output.
 - I3 an index line is a pointer: link, title and a one-line hook, at most one line, no state paragraphs.
 - I4 the always-loaded set fits every host's limit: the Git and marked host indexes each stay within 200 lines and
-  25 KB; the bd block stays within the installation's configured cap (default 15 entries, 12 KB). L2 items are
+  25 KB; the SessionStart hook's uncapped `bd prime` output includes every curator memory heading and stays within
+  the measured host inline limit of 5,897 characters. The installation's bd entry and character caps remain
+  operator settings for ordinary priming, while I4 measures the output the host actually receives. L2 items are
   on-demand only and have no bd pointer.
 - I5 session state is not memory: an item whose content is execution state (active tracks, in-flight PRs) with
   `updated` older than the installation's staleness window is flagged; the tracker holds execution state.
@@ -102,5 +104,6 @@ $ cd "{{OPS_REPO}}" && bd config set prime.max-memories 15
 $ cd "{{OPS_REPO}}" && bd config set prime.max-memory-chars 12000
 ```
 
-These commands are optional. The curator reads the configured values and uses
-15 memories and 12,000 characters when the installation has no overrides.
+These commands are optional. The curator reads the configured values for ordinary apply and proposal work.
+The I4 check uses the uncapped SessionStart hook output instead: it reports missing headings and output longer
+than 5,897 characters, including the names or measured size that caused the violation.

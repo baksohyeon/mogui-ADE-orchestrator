@@ -49,6 +49,23 @@ F=0
 ok() { echo "  ok:   $*"; }
 fail() { echo "  FAIL: $*"; F=1; }
 
+EXAMPLE_CONFIG="${SCRIPT_DIR}/../config/instance-runtime.example.json"
+if [ ! -f "$EXAMPLE_CONFIG" ]; then
+  echo "SKIP: template runtime config example is instance-owned in this rendered install"
+elif python3 - "$EXAMPLE_CONFIG" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    config = json.load(stream)
+assert config["land_allowed_gates"] == ["PYTHONPATH=src python -m pytest tests -q"]
+PY
+then
+  ok "template runtime config registers the canonical pytest land gate"
+else
+  fail "template runtime config does not register the canonical pytest land gate"
+fi
+
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "${WORK_DIR:?}"' EXIT
 RUNTIME_CONFIG="${WORK_DIR}/instance-runtime.json"

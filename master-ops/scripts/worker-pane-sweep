@@ -56,14 +56,11 @@ while IFS= read -r h; do
   # sits above the always-rendered, often-empty input line, with a box-drawing separator line
   # and any number of "⎿" or "└" continuation lines (a tip, a queued message) between them (#321, #322
   # round 2). It falls outside $foreground's cut at the last prompt line, so walk upward from
-  # there skipping separators, blank rows, and the indented continuation rows belonging to a
-  # "⎿" or "└" line, then test the first other line found, rather than
-  # scanning a wider window: a finished turn overwrites the same screen row with a past-tense,
-  # ellipsis-free summary, so that row can never hold both shapes from one live render, and a
-  # copy quoted nearby in chat prose (this PR's own report does that) is the first other line
-  # found and is read as ordinary text, not matched. No bare prompt at all (mid-turn with the
-  # input hidden) leaves this unset; $lower already covers that case against the whole
-  # foreground.
+  # there across the whole frame, skipping separators, blank rows, and indented continuation rows.
+  # A live marker wins only before a complete finished summary in the same frame; this keeps stale
+  # scrollback behind a finished turn from making the pane look active. No bare prompt at all
+  # (mid-turn with the input hidden) leaves this unset; $lower already covers that case against the
+  # whole foreground.
   recent=""
   tip_continuation=""
   live_continuation=""
@@ -72,7 +69,7 @@ while IFS= read -r h; do
   working_marker_re='(\([^()]*esc to interrupt\)|^esc:cancel|^[[:space:]]*(•|✳)[[:space:]]+working[[:space:]]*\()'
   # A finished turn leaves a past-tense summary ("Baked for 7s", "Worked for 1h 27m"); a live-looking
   # row behind it is scrollback.
-  finished_re='[[:space:]]for[[:space:]]+[0-9]+[hms]'
+  finished_re='^[[:space:]]*(✻|•)?[[:space:]]*(Worked|Baked|Cooked|Finished)[[:space:]]+for[[:space:]]+[0-9]+[hms]([[:space:]]+[0-9]+[hms])*([[:space:]].*)?$'
   if [ -n "${last_prompt_line:-}" ]; then
     above_no=$(( last_prompt_line - 1 ))
     while [ "$above_no" -ge 1 ]; do
@@ -82,7 +79,16 @@ while IFS= read -r h; do
         continue
       fi
       if printf '%s\n' "$above" | grep -qE '^[[:space:]]*(⎿|└)'; then
-        tip_continuation=""; live_continuation=""; finished_seen=0
+        tip_continuation=""; live_continuation=""
+        above_no=$(( above_no - 1 ))
+        continue
+      fi
+      if printf '%s\n' "$above" | grep -qE "$finished_re"; then
+        finished_seen=1
+        if [ -z "$live_continuation" ]; then
+          recent="${tip_continuation:-$above}"
+          break
+        fi
         above_no=$(( above_no - 1 ))
         continue
       fi
@@ -94,8 +100,6 @@ while IFS= read -r h; do
         if [ -z "$live_continuation" ] && [ "$finished_seen" -eq 0 ]; then
           if printf '%s\n' "$above" | grep -qiE "$status_line_re|$working_marker_re"; then
             live_continuation="$above"
-          elif printf '%s\n' "$above" | grep -qE "$finished_re"; then
-            finished_seen=1
           fi
         fi
         above_no=$(( above_no - 1 ))

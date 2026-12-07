@@ -1,3 +1,5 @@
+Record kind: standalone execution record. It sits beside, not inside, `docs/research/investigations/<chain>/`: it records a measured plugin run and its evidence.
+
 # Orca launch environment hook probe
 
 Measured 2026-12-04 (KST) with Orca 1.4.288. The probe used the local development plugin
@@ -23,7 +25,7 @@ that the plugin changed the terminal environment.
 For the terminal path, the host baseline was also measured: the variable was already set before any plugin ran (value redacted).
 The table consequently records the measured value and separates it from the hook result.
 
-## Round 1 plugin behavior (historical; superseded by round 2 below)
+## Round 1 result (historical; round 2 below changes the plugin)
 
 The plugin is a `trusted-worker` hook with the `workspace:read` capability. On each
 `agent.launch.before` call it logs the agent, the resolved workspace identity, and whether the
@@ -80,8 +82,6 @@ The `orca terminal create --command` path remains outside `agent.launch.before`.
 therefore keeps its launch-command prefix until the harness moves that path to `orca agent launch`.
 No live plugin load was performed for this round; the table above records the round 1 live probe,
 and the round 2 change is covered by the unit tests and validation command.
-No live plugin load was performed for this round; the table above records the round 1 live probe,
-and the round 2 change is covered by the unit tests and validation command.
 
 ## Cleanup and acceptance
 
@@ -91,4 +91,4 @@ was unloaded, and all probe terminals and throwaway worktrees were removed after
 1. The plugin's unit test passes; `orca plugin validate orca-plugins/launch-env` passes.
 2. The probe table has a measured value in every cell, each with its command and log line.
 3. After the run: no dev plugin loaded, plugin system state as found, no probe worktrees or terminals left.
-4. The diff touches only the files in `writes`. Verify with `git diff --name-only origin/main...HEAD` and record the pushed head sha.
+4. Verify the allowed write set with `git diff --name-only origin/main...HEAD`; record the resulting file list and pushed head sha in the pull request.

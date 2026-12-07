@@ -140,7 +140,7 @@ expect "older indented status-shaped row behind a finished-turn summary stays id
   ✻ Baked for 7s
 ❯ ' idle 0
 # Plain indented rows between a live status row and the prompt must not hide the live status.
-expect "indented live status behind two plain indented rows reads working (#162 review)" '  ✳ Crafting… (29m 40s · ↓ 65.6k tokens)
+expect "indented live status behind two plain indented rows reads working (#458)" '  ✳ Crafting… (29m 40s · ↓ 65.6k tokens)
   queued row one
   queued row two
 ───
@@ -171,6 +171,9 @@ LC_ALL=C expect "Claude status line behind a box-drawing separator under the POS
 # turns into working ones.
 expect "indented finished summary at the frame top above an empty prompt (#458)" '  ✻ Baked for 7s
 ───
+❯' idle 0
+# A queued duration is ordinary continuation text, not a complete finished summary.
+expect "queued duration text is not a finished summary (#458)" '  wait for 5m
 ❯' idle 0
 # The live Codex marker remains a working signal while prompt prose stays inert.
 expect "live Codex turn with esc marker" '• Working (4s · esc to interrupt)

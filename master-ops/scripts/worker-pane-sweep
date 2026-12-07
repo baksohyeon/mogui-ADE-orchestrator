@@ -46,7 +46,7 @@ while IFS= read -r h; do
   # line is scrollback, already resolved. Measured 2026-09-30: a stale codex hook-trust modal
   # sitting above an idle shell prompt still read as a live approval prompt.
   frame_lines=$(printf '%s\n' "$frame")
-  last_prompt_line=$(grep -nE '❯[[:space:]]*$|^›( |$)|^[[:space:]]*➜|\$ $' <<<"$frame_lines" | tail -1 | cut -d: -f1)
+  last_prompt_line=$(grep -nE '❯[[:space:]]*$|^[[:space:]]*›( |$)|^[[:space:]]*➜|\$ $' <<<"$frame_lines" | tail -1 | cut -d: -f1)
   foreground=$(tail -n "+${last_prompt_line:-1}" <<<"$frame_lines")
   # Strip the runtime status line before matching. It carries "always-approve", which is the
   # opposite of a prompt, and the first draft flagged every pane that could not prompt at all.
@@ -70,7 +70,7 @@ while IFS= read -r h; do
     above_no=$(( last_prompt_line - 1 ))
     while [ "$above_no" -ge 1 ]; do
       above=$(sed -n "${above_no}p" <<<"$frame_lines")
-      if printf '%s\n' "$above" | grep -qE '^[[:space:]]*$|^[[:space:]]*[─━=_~-]+[[:space:]]*$'; then
+      if printf '%s\n' "$above" | grep -qE '^[[:space:]]*$|^[[:space:]]*(─|━|=|_|~|-)+[[:space:]]*$'; then
         above_no=$(( above_no - 1 ))
         continue
       fi
@@ -87,9 +87,16 @@ while IFS= read -r h; do
       recent="${tip_continuation:-$above}"
       break
     done
+    # Every row up to the frame top was blank, a separator, or indented: the last indented row
+    # is a status line whose own prompt side the frame cut off, not nothing.
+    [ -z "$recent" ] && recent="$tip_continuation"
+  else
+    # No prompt row at all (mid-turn with the input hidden): the last row that is not blank or a
+    # separator is where a live status line sits.
+    recent=$(grep -vE '^[[:space:]]*$|^[[:space:]]*(─|━|=|_|~|-)+[[:space:]]*$' <<<"$frame_lines" | tail -1)
   fi
   status_line_re='…[[:space:]]*\(([0-9]+[hms][[:space:]]*)+·'
-  working_marker_re='(\([^()]*esc to interrupt\)|^esc:cancel|^[[:space:]]*[•✳][[:space:]]+working[[:space:]]*\()'
+  working_marker_re='(\([^()]*esc to interrupt\)|^esc:cancel|^[[:space:]]*(•|✳)[[:space:]]+working[[:space:]]*\()'
 
   verdict=unknown
   if printf '%s' "$lower" | grep -qE "quota reached|resets in [0-9]|rate limit|usage limit|upgrade your subscription"; then
@@ -108,7 +115,7 @@ while IFS= read -r h; do
 
   if [ "$verdict" = unknown ]; then
     if printf '%s' "$foreground" | grep -qE '^[[:space:]]*➜|\$ $'; then verdict=shell
-    elif printf '%s' "$foreground" | grep -qE '❯[[:space:]]*$|^›( |$)'; then verdict=idle
+    elif printf '%s' "$foreground" | grep -qE '❯[[:space:]]*$|^[[:space:]]*›( |$)'; then verdict=idle
     fi
   fi
 

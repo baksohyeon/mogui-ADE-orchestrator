@@ -133,6 +133,33 @@ expect "live mid-turn pane behind a blank row (#325)" '✳ Crafting… (29m 40s 
 
 ───
 ❯' working 0
+# Template #458 sweep items. Each row below fails against the sweep before its fix.
+# Frame top: every non-blank row above the ready prompt is indented, so the live status row is the
+# first row of the 25-row frame and has no unindented row above it to stop the upward walk.
+expect "indented live status at the frame top above an empty prompt (#458)" '  ✳ Crafting… (29m 40s · ↓ 65.6k tokens)
+───
+❯' working 0
+# A live status with no visible prompt row at all (input hidden mid-turn).
+expect "live Thinking status with no visible prompt (#458)" 'Thinking… (29m 40s · ↓ 65.6k tokens)' working 0
+expect "live Thinking status with no prompt, after output rows (#458)" '⏺ Reading the contract
+  ⎿  done
+Thinking… (29m 40s · ↓ 65.6k tokens)' working 0
+# A prepared Codex prompt that the TUI indents is still a ready prompt.
+expect "indented prepared Codex prompt (#458)" '  › Ask Codex to do anything' idle 0
+expect "indented live Codex turn above an indented prepared prompt (#458)" '• Working (4s)
+  › Ask Codex to do anything' working 0
+# The default POSIX locale reads a bracket expression byte by byte, so a multibyte member such as
+# the Codex bullet never matched as one character there.
+LC_ALL=C expect "live Codex turn without the esc marker under the POSIX locale (#458)" '• Working (4s)
+› ' working 0
+LC_ALL=C expect "Claude status line behind a box-drawing separator under the POSIX locale (#458)" '· Sautéing… (45s · ↓ 1.2k tokens)
+──────
+❯ ' working 0
+# A past-tense summary at the frame top stays idle: the new frame-top rule must not turn finished
+# turns into working ones.
+expect "indented finished summary at the frame top above an empty prompt (#458)" '  ✻ Baked for 7s
+───
+❯' idle 0
 # The live Codex marker remains a working signal while prompt prose stays inert.
 expect "live Codex turn with esc marker" '• Working (4s · esc to interrupt)
 › ' working 0
@@ -190,7 +217,7 @@ import sys
 s = open(sys.argv[1]).read()
 old = '''  if [ "$verdict" = unknown ]; then
     if printf '%s' "$foreground" | grep -qE '^[[:space:]]*➜|\\$ $'; then verdict=shell
-    elif printf '%s' "$foreground" | grep -qE '❯[[:space:]]*$|^›( |$)'; then verdict=idle
+    elif printf '%s' "$foreground" | grep -qE '❯[[:space:]]*$|^[[:space:]]*›( |$)'; then verdict=idle
     fi
   fi'''
 new = old.replace('"$foreground"', '"$frame"')

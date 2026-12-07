@@ -635,6 +635,18 @@ if match:
 '
 }
 
+# bd may print informational lines on stderr; JSON is parsed from stdout only.
+# Sets BD_SHOW_OUT (stdout) and BD_SHOW_ERR (stderr) and returns bd's status.
+bd_show_split() {
+  local card="$1" err_file rc
+  err_file=$(mktemp) || return 1
+  BD_SHOW_OUT=$(bd show "$card" --json 2>"$err_file")
+  rc=$?
+  BD_SHOW_ERR=$(cat "$err_file")
+  rm -f "${err_file:?}"
+  return "$rc"
+}
+
 validate_tracker_parent() {
   if [ "$PARENT_ARG_SET" != 1 ]; then
     return 0
@@ -648,10 +660,11 @@ validate_tracker_parent() {
     return 2
   fi
   local parent_out parent_rc parent_fields parent_type parent_status parent_status_lc
-  parent_out=$(bd show "$PARENT" --json 2>&1)
+  bd_show_split "$PARENT"
   parent_rc=$?
+  parent_out=$BD_SHOW_OUT
   if [ "$parent_rc" != 0 ]; then
-    echo "✗ --parent $PARENT could not be read: $(printf '%s' "$parent_out" | tr '\n' ' ')" >&2
+    echo "✗ --parent $PARENT could not be read: $(printf '%s %s' "$BD_SHOW_ERR" "$parent_out" | tr '\n' ' ')" >&2
     return 2
   fi
   parent_fields=$(printf '%s' "$parent_out" | tracker_json_object | python3 -c '
@@ -666,7 +679,9 @@ if not isinstance(payload, dict):
     print("\t")
 else:
     issue_type = payload.get("issue_type", payload.get("issueType", ""))
-    status = payload.get("status", "")
+    status = payload.get("status")
+    if not isinstance(status, str):
+        status = ""
     print(f"{issue_type}\t{status}")
 ')
   parent_type=${parent_fields%%$'\t'*}
@@ -794,8 +809,17 @@ if isinstance(worktrees, list):
 PY
 }
 
+# The card records a measured path or nothing; never an unverified selector.
+# With --terminal the pane's own worktree is the measurement, even when a
+# --worktree selector was also given (their alignment is checked later).
 tracker_worktree_path_note() {
-  local path="${REUSED_TERMINAL_WORKTREE_PATH:-}"
+  local path="${REUSED_TERMINAL_WORKTREE_PATH:-}" pane_path
+  if [ -z "$path" ] && [ -n "$TERMINAL" ]; then
+    pane_path=$(terminal_worktree_path "$TERMINAL" 2>/dev/null || true)
+    [ -n "$pane_path" ] && [ -d "$pane_path" ] && path="$pane_path"
+    printf '%s\n' "$path"
+    return 0
+  fi
   if [ -z "$path" ]; then
     case "$WORKTREE" in
       path:*) path="${WORKTREE#path:}";;
@@ -804,7 +828,7 @@ tracker_worktree_path_note() {
   if [ -z "$path" ] && [ -n "$WORKTREE" ]; then
     path=$(resolve_dispatch_worktree_path "$WORKTREE" 2>/dev/null || true)
   fi
-  printf '%s\n' "${path:-${WORKTREE:-unmeasured}}"
+  printf '%s\n' "$path"
 }
 
 append_tracker_task_note() {
@@ -886,7 +910,8 @@ resolve_dispatch_actor() {
 tracker_holder_from_card() {
   local card="$1" card_out holder
   [ -n "$card" ] || return 1
-  card_out=$(bd show "$card" --json 2>&1) || return 1
+  bd_show_split "$card" || return 1
+  card_out=$BD_SHOW_OUT
   holder=$(printf '%s' "$card_out" | tracker_json_object | python3 -c '
 import json
 import sys
@@ -1453,7 +1478,7 @@ snapshot_agy_brain_dirs() {
 
 terminal_worktree_path() {
   local terminal="$1" placement_raw
-  placement_raw=$(orca terminal list --json 2>/dev/null || true)
+  placement_raw=$("${ORCA_BIN:-orca}" terminal list --json 2>/dev/null || true)
   PLACEMENT_JSON="$placement_raw" python3 - "$terminal" <<'EOF'
 import json
 import os
@@ -1476,7 +1501,7 @@ EOF
 
 terminal_worktree_identity() {
   local terminal="$1" placement_raw
-  placement_raw=$(orca terminal list --json 2>/dev/null || true)
+  placement_raw=$("${ORCA_BIN:-orca}" terminal list --json 2>/dev/null || true)
   PLACEMENT_JSON="$placement_raw" python3 - "$terminal" <<'EOF'
 import json
 import os

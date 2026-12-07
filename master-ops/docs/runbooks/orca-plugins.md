@@ -136,8 +136,10 @@ so read the plugin log after the launch, not before: the line can arrive up to 5
 (`LOOKUP_TIMEOUT_MS` in `src/worker.ts`). A lookup failure or timeout still injects the variable
 and logs `workspace_found=no`; that is a failed proof, not a pass, because the plugin keeps the
 launch moving rather than blocking it. Retry the launch only when the host answers `workspace.list`
-within 500 ms. For a slower host, take the proof from the agent shell and the plugin log after the
-lookup settles, then record the delayed response as a failed timing proof.
+within 500 ms. For a slower host, agent shell output confirms that the variable was present, but it
+is activation proof only when the plugin log later records `workspace_found=yes` and `env_added=yes`.
+Record `workspace_found=no` as failed activation proof and retain the delayed response as failed
+timing proof.
 Launches that overlap one lookup share its answer, so a slow host holds at most one `workspace.list`
 call open.
 

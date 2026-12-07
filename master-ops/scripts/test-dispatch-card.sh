@@ -6,24 +6,36 @@ S="$(cd "$(dirname "$0")" && pwd)"
 DISPATCH="$S/dispatch"
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
+SNAPSHOT_ROOT="$T/exercised-cwd"
+mkdir -p "$SNAPSHOT_ROOT"
+cd "$SNAPSHOT_ROOT" || exit 1
 CFG="$T/instance-runtime.json"
 ACTOR_JSON='{"tracker_dispatch_actor":"fixed-dispatch","tracker_dispatch_actor_aliases":["old-dispatch"]}'
 BD_LOG="$T/bd.log"
 F=0
 
 snapshot_cwd() {
-  find . -mindepth 1 -print0 |
-    while IFS= read -r -d '' entry; do
-      if [ -f "$entry" ]; then
-        printf 'file %s ' "$entry"
-        shasum -a 256 "$entry" | awk '{print $1}'
-      elif [ -d "$entry" ]; then
-        printf 'dir %s\n' "$entry"
-      fi
-    done | LC_ALL=C sort
+  local root="$1" entry digest snapshot
+  snapshot="$T/snapshot-$$.txt"
+  : > "$snapshot" || return 1
+  while IFS= read -r -d '' entry; do
+    if [ -f "$entry" ]; then
+      digest="$(shasum -a 256 "$entry")" || {
+        printf 'snapshot: failed to hash %s\n' "$entry" >&2
+        return 1
+      }
+      printf 'file %s %s\n' "$entry" "${digest%% *}" >> "$snapshot"
+    elif [ -d "$entry" ]; then
+      printf 'dir %s\n' "$entry" >> "$snapshot"
+    fi
+  done < <(find "$root" -mindepth 1 -print0)
+  LC_ALL=C sort "$snapshot"
 }
 
-CWD_BEFORE="$(snapshot_cwd)"
+CWD_BEFORE="$(snapshot_cwd "$SNAPSHOT_ROOT")" || {
+  echo 'FAIL: could not snapshot the isolated working directory before dispatch' >&2
+  exit 1
+}
 
 ok() { echo "  ok:   $*"; }
 fail() { echo "  FAIL: $*" >&2; F=1; }
@@ -1093,7 +1105,10 @@ production_failure_case delivery-failure
 
 # Production failure fixtures run from isolated harnesses; snapshot file contents as well as
 # entries so a future dispatch write cannot be hidden by an unchanged directory listing.
-CWD_AFTER="$(snapshot_cwd)"
+CWD_AFTER="$(snapshot_cwd "$SNAPSHOT_ROOT")" || {
+  echo 'FAIL: could not snapshot the isolated working directory after dispatch' >&2
+  exit 1
+}
 [ "$CWD_BEFORE" = "$CWD_AFTER" ] && ok "the run leaves the working directory unchanged" \
   || fail "the run changed the working directory snapshot: before=$(printf '%s' "$CWD_BEFORE") after=$(printf '%s' "$CWD_AFTER")"
 

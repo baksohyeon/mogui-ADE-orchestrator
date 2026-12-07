@@ -45,8 +45,8 @@ Wire every shipped hook and skill this template documents, without offering an o
   `MOGUI_PRODUCT_GUARD_FAIL_CLOSED=1`, it also rejects unmeasured
   product-targeting commands. In legacy
   mode, operations paths outside the listed product paths remain allowed;
-  fail-closed Bash mode still denies unallowlisted interpreter commands
-  regardless of cwd.
+  fail-closed Bash mode denies opaque interpreter `-c` invocations regardless
+  of cwd; other commands are evaluated by their target and product-root rules.
 - PostToolUse: non-sensitive audit markers when locally approved
 - SessionStart: tracker reachability from `{{WORKSPACE_ROOT}}`
 - Shipped skills under `master-ops/skills/` (for example blame-agent) and the recommended methodology / restraint / tracker skill layers named in the stack table below

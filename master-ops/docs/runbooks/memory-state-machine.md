@@ -110,4 +110,4 @@ The I4 check measures the text the bd SessionStart hook emits after bd applies i
 re-read the `prime.max-*` keys. Missing headings and an oversized `MEMORY.md` index remain blocking warnings. Output longer than 5,897 characters is
 an informational warning because the host will cut it; the message names the measured size and recommends a compact
 `.beads/PRIME.md` for workflow text.
-The curator exits 0 for clean or informational-only findings; exit 1 means a blocking WARN or an ordinary input refusal remains; exit 2 means the input could not be measured, a write failed, or `--apply-proposal` was used without `--answer`. Record INFO lines even when the exit code is 0.
+The curator exits 0 for clean or informational-only findings; exit 1 means a blocking WARN or an ordinary input refusal remains; exit 2 means the input could not be measured, a write failed, or `--apply-proposal` was used without `--answer` or `--answered-on`. Record INFO lines even when the exit code is 0.

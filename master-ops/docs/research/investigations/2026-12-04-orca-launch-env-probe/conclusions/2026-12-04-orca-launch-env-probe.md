@@ -6,6 +6,15 @@ Measured 2026-12-04 (KST) with Orca 1.4.288. The probe used the local developmen
 `local.launch-env`, loaded with `orca plugin dev load`; it was not published or enabled as an
 installed plugin.
 
+## Paths covered by the probe
+
+The live probe created and removed throwaway terminals and worktrees and wrote host and plugin
+logs outside this repository. It created or modified no repository file; the retained evidence
+is the measured terminal output and plugin log. The code paths examined for this closeout are
+`orca-plugins/launch-env/src/worker.ts`,
+`orca-plugins/launch-env/src/worker.test.ts`, and
+`orca-plugins/launch-env/README.md`.
+
 ## Round 1 result (historical; round 2 below changes the plugin)
 
 This section and the next record the live round 1 probe, run with the round 1 plugin. Where they
@@ -15,7 +24,7 @@ and the table stay valid.
 The `agent.launch.before` hook reached both measured `orca agent launch` paths and the
 `orca worktree create --agent codex` launch. It did not reach `orca terminal create`.
 
-The `terminal create` command printed a value (redacted here: it equals what the plugin sets),
+The `terminal create` command printed a value (redacted here),
 but the worker host already exported `XERJ_DISABLE_FEEDBACK` before that command. Therefore that
 printed value is not evidence that the plugin changed the terminal environment.
 

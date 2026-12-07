@@ -9,9 +9,18 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK:?}"' EXIT
 FAILED=0
 requested_python="${MOGUI_PYTHON:-}"
-if [[ -n "$requested_python" && ! -x "$requested_python" ]]; then
-  echo "FAIL: MOGUI_PYTHON is not executable: $requested_python" >&2
-  exit 1
+if [[ -n "$requested_python" ]]; then
+  if [[ "$requested_python" == */* ]]; then
+    harness_python="$requested_python"
+  else
+    harness_python="$(command -v "$requested_python" 2>/dev/null || true)"
+  fi
+  if [[ -z "$harness_python" || ! -x "$harness_python" ]]; then
+    echo "FAIL: MOGUI_PYTHON is not executable: $requested_python" >&2
+    exit 1
+  fi
+else
+  harness_python="$(python3 -c 'import sys; print(sys.executable)')"
 fi
 
 expect_contains() {
@@ -39,8 +48,6 @@ if [[ -f "$ROOT/scripts/harness-selfcheck.sh" ]]; then
   fixture_home="$WORK/home"
   mkdir -p "$fixture_ops/scripts" "$fixture_workspace/.claude" "$fixture_home"
   printf '%s\n' '{}' >"$fixture_workspace/.claude/settings.json"
-  harness_python_path="$(python3 -c 'import sys; print(sys.executable)')"
-  harness_python="${requested_python:-$harness_python_path}"
   ln -s "$harness_python" "$fixture_ops/scripts/python3"
   cp "$ROOT/scripts/harness-selfcheck.sh" "$fixture_ops/scripts/harness-selfcheck.sh"
   cp "$FAKE_BD" "$fixture_ops/scripts/bd"
@@ -512,6 +519,30 @@ print("memory-curate gap cases: OK")
 PY
 then
   FAILED=1
+fi
+
+if [[ -z "$requested_python" ]]; then
+  bare_python_name="$(basename "$harness_python")"
+  bare_python_dir="$(dirname "$harness_python")"
+  bare_out=""
+  bare_rc=0
+  bare_out="$(PATH="$bare_python_dir:$PATH" MOGUI_PYTHON="$bare_python_name" bash "$0" 2>&1)" || bare_rc=$?
+  if [[ "$bare_rc" -eq 0 ]] && printf '%s\n' "$bare_out" | grep -Fq 'test-harness-selfcheck-memory: OK'; then
+    echo '  ok:   bare MOGUI_PYTHON name resolves through PATH'
+  else
+    echo '  FAIL: bare MOGUI_PYTHON name did not resolve through PATH'
+    FAILED=1
+  fi
+
+  missing_out=""
+  missing_rc=0
+  missing_out="$(MOGUI_PYTHON=/nonexistent bash "$0" 2>&1)" || missing_rc=$?
+  if [[ "$missing_rc" -eq 1 ]] && printf '%s\n' "$missing_out" | grep -Fxq 'FAIL: MOGUI_PYTHON is not executable: /nonexistent'; then
+    echo '  ok:   missing MOGUI_PYTHON path fails before fixture rows'
+  else
+    echo '  FAIL: missing MOGUI_PYTHON path did not fail fast'
+    FAILED=1
+  fi
 fi
 
 [ "$FAILED" -eq 0 ] && echo 'test-harness-selfcheck-memory: OK' || { echo 'test-harness-selfcheck-memory: FAILED'; exit 1; }

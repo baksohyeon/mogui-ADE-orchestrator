@@ -246,8 +246,9 @@ The grammar:
   checked.
 - Redirections: after the first redirection, the rest is redirections whose
   targets are local paths, except fd duplications such as `2>&1` and `>&-`.
-  A number is a file descriptor only when it touches the operator (`2>`);
-  `2 >` passes `2` as an operand.
+  A file descriptor is one unquoted digit touching the operator (`2>`). The
+  `2` in `2 >` is an operand, and a segment with a longer number touching an
+  operator (`10>`) does not fit, because zsh passes that number as an operand.
 
 In a segment that fits, the local operands and the redirection targets are
 the write targets, each resolved as one path against the working directory;

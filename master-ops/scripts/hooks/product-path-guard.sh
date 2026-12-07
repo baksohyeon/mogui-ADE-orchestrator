@@ -1993,6 +1993,12 @@ def shell_leaves_word_alone(word, shape):
     if is_redirection_word(shape):
         return True
     return bool(REMOTE_SHELL_UNQUOTED_RE.match(shape)) and not shape.startswith(("=", "~")) and "==" not in shape and not ("~" in shape and "=" in shape)
+def shell_reads_word_as_guard_does(word, shape):
+    if is_redirection_word(word) != is_redirection_word(shape):
+        return False
+    if CD_FD_SENTINEL_OPEN in word and not (word == shape and REDIRECTION_FD_RE.match(word)):
+        return False
+    return shell_leaves_word_alone(word, shape)
 def lex_whole_words(text):
     lexer=shlex.shlex(text, posix=True, punctuation_chars=SHELL_PUNCTUATION_CHARS)
     lexer.whitespace_split=True
@@ -2026,7 +2032,7 @@ def whole_words_by_segment(text, token_segments):
         segment[4]: [word for word, _ in pairs]
         for segment, pairs in zip(token_segments, word_segments)
         if "".join(segment[0]) == "".join(word for word, _ in pairs).replace(HOME_TILDE, "~")
-        and all(shell_leaves_word_alone(word, shape) and is_redirection_word(word) == is_redirection_word(shape) for word, shape in pairs)
+        and all(shell_reads_word_as_guard_does(word, shape) for word, shape in pairs)
     }
 def remote_shell_segment_words(text, token_segments):
     words_by_start=whole_words_by_segment(text, token_segments)
@@ -2108,7 +2114,7 @@ def take_rsync_long_option(words, index):
     else:
         plain_word(value)
     return index + 1
-REDIRECTION_FD_RE=re.compile(CD_FD_SENTINEL_OPEN + r"\d+" + CD_FD_SENTINEL_CLOSE + r"\Z")
+REDIRECTION_FD_RE=re.compile(CD_FD_SENTINEL_OPEN + r"\d" + CD_FD_SENTINEL_CLOSE + r"\Z")
 def starts_redirection(words, index):
     if is_redirection_word(words[index]):
         return True

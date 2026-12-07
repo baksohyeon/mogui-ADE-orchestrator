@@ -2000,6 +2000,9 @@ expect_blocked "worker mode: scp with an escaped > the shell passes as an operan
 expect_blocked "worker mode: scp with a spaced digit the shell passes as an operand" run_worker bash "scp $ssh_host:/srv/a ./dump.sql 2 > log" "$worker_root/into/2"
 expect_blocked "worker mode: scp with a carriage return inside a local operand" run_worker bash "scp $ssh_host:$remote_dump into/q"$'\r'"$ssh_host:$ops/y"
 expect_blocked "worker mode: scp -T accepts any name the server sends" run_worker bash "scp -T $ssh_host:/srv/a into"
+expect_blocked "worker mode: scp with a quoted word spelling the fd marker" run_worker bash "scp $ssh_host:/srv/a MOGUICDFD\"SENTINEL\"2ENDSENTINEL >/dev/null"
+expect_blocked "worker mode: scp with a two-digit number zsh passes as an operand" run_worker bash "scp $ssh_host:/srv/a 10>/dev/null"
+expect_allowed "worker mode: scp with stderr sent to /dev/null" run_worker bash "scp $ssh_host:$remote_dump ./dump.sql 2>/dev/null"
 for loopback_name in localhost.localdomain ip6-localhost ip6-loopback; do
   expect_blocked "worker mode: ssh to the resolver loopback name $loopback_name" run_worker bash "ssh $loopback_name cp ./a $ops/x"
 done

@@ -759,13 +759,24 @@ def cd_moves_shell(command_text, segments, position):
 COMMAND_POSITION_CHARS = ("", ";", "&", "|", "(", "\n")
 
 
+def hash_starts_comment(opened, closed_command, prev_char):
+    if opened and opened[-1] == "${":
+        return False
+    if prev_char == "(":
+        return opened[-1] is True
+    if prev_char == ")":
+        return closed_command
+    return prev_char in COMMAND_POSITION_CHARS or prev_char in " \t"
+
+
 def drop_continuations_and_comments(text):
     out = []
     single = False
     double = False
     last_operator = ""
-    paren_opens_command = []
-    closed_paren_opened_command = True
+    opened = []
+    word_paren_seen = False
+    closed_command = True
     index = 0
     while index < len(text):
         char = text[index]
@@ -782,14 +793,23 @@ def drop_continuations_and_comments(text):
             single = not single
         elif char == '"' and not single:
             double = not double
-        elif char == "#" and not quoted and (not out or out[-1] in COMMAND_POSITION_CHARS + (" ", "\t") or out[-1] == ")" and closed_paren_opened_command):
+        elif char == "#" and not quoted and hash_starts_comment(opened, closed_command, out[-1] if out else ""):
             end = text.find("\n", index)
             index = len(text) if end < 0 else end
             continue
         elif char == "(" and not quoted:
-            paren_opens_command.append(last_operator in COMMAND_POSITION_CHARS)
+            opens_command = last_operator in COMMAND_POSITION_CHARS
+            word_paren_seen |= not opens_command
+            opened.append(opens_command)
         elif char == ")" and not quoted:
-            closed_paren_opened_command = paren_opens_command.pop() if paren_opens_command else True
+            if opened and opened[-1] != "${":
+                closed_command = opened.pop()
+            else:
+                closed_command = not word_paren_seen and not opened
+        elif char == "{" and not quoted and out and out[-1] == "$":
+            opened.append("${")
+        elif char == "}" and not quoted and opened and opened[-1] == "${":
+            opened.pop()
         if char not in " \t":
             last_operator = char if not quoted and char in COMMAND_POSITION_CHARS else "w"
         out.append(char)

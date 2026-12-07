@@ -65,6 +65,33 @@ TAG_VALUE_OPTIONS={"--contains","--no-contains","--points-at","--merged","--no-m
 TAG_OPTION_PREFIXES=("--sort=","--format=","--color","--contains=","--no-contains=","--points-at=")
 HEREDOC_OPERATOR_RE = re.compile(r"<<(?!<)(-)?\s*(?:" + SQ + r"([^" + SQ + r"]*)" + SQ + r"|\"([^\"]*)\"|\\(\S+)|([^\s<>|&;()]+))")
 COMMAND_POSITION_CHARS=("", ";", "&", "|", "(", "\n")
+class ShellNesting:
+    def __init__(self):
+        self.opened=[]
+        self.word_paren_seen=False
+        self.closed_command=True
+    def hash_meaning(self, prev_char):
+        if self.opened and self.opened[-1] == "${":
+            return "word"
+        if prev_char == "(":
+            return "comment" if self.opened[-1] is True else "deny"
+        if prev_char == ")":
+            return "comment" if self.closed_command else "deny"
+        return "comment" if prev_char in COMMAND_POSITION_CHARS or prev_char in " \t" else "word"
+    def see(self, ch, prev_char, last_operator_char):
+        if ch == "(":
+            opens_command=last_operator_char in COMMAND_POSITION_CHARS
+            self.word_paren_seen |= not opens_command
+            self.opened.append(opens_command)
+        elif ch == ")":
+            if self.opened and self.opened[-1] != "${":
+                self.closed_command=self.opened.pop()
+            else:
+                self.closed_command=not self.word_paren_seen and not self.opened
+        elif ch == "{" and prev_char == "$":
+            self.opened.append("${")
+        elif ch == "}" and self.opened and self.opened[-1] == "${":
+            self.opened.pop()
 def unquoted_mask(line):
     mask=[]
     comment_mask=[]
@@ -75,28 +102,26 @@ def unquoted_mask(line):
     prev_char=""
     prev_escaped=False
     last_operator_char=""
-    paren_opens_command=[]
-    closed_paren_opened_command=True
-    hash_after_word_paren=False
+    nesting=ShellNesting()
+    hash_denied=False
     for ch in line:
         if ch == "\n":
             in_comment=False
         if not in_single and not in_double and not in_comment and ch == "#" and not prev_escaped:
-            if prev_char in COMMAND_POSITION_CHARS or prev_char in " \t":
-                in_comment=True
-            elif prev_char == ")" and closed_paren_opened_command:
-                in_comment=True
-            elif prev_char == ")":
-                hash_after_word_paren=True
+            meaning=nesting.hash_meaning(prev_char)
+            in_comment=meaning == "comment"
+            hash_denied |= meaning == "deny"
         mask.append(not in_single and not in_double and not in_comment)
         comment_mask.append(in_comment)
-        prev_char=ch
-        prev_escaped=escaped
         if in_comment:
+            prev_char=ch
+            prev_escaped=escaped
             continue
         if escaped:
             escaped=False
             last_operator_char="w"
+            prev_char=ch
+            prev_escaped=True
             continue
         if ch == "\\" and not in_single:
             escaped=True
@@ -104,13 +129,13 @@ def unquoted_mask(line):
             in_single = not in_single
         elif ch == chr(34) and not in_single:
             in_double = not in_double
-        elif not in_single and not in_double and ch == "(":
-            paren_opens_command.append(last_operator_char in COMMAND_POSITION_CHARS)
-        elif not in_single and not in_double and ch == ")":
-            closed_paren_opened_command=paren_opens_command.pop() if paren_opens_command else True
+        elif not in_single and not in_double:
+            nesting.see(ch, prev_char, last_operator_char)
         if ch not in " \t":
-            last_operator_char=ch if not in_single and not in_double and ch in "".join(COMMAND_POSITION_CHARS) else "w"
-    return mask, comment_mask, hash_after_word_paren
+            last_operator_char=ch if not in_single and not in_double and ch in COMMAND_POSITION_CHARS else "w"
+        prev_char=ch
+        prev_escaped=False
+    return mask, comment_mask, hash_denied
 def strip_unquoted_comments(text):
     # The default shlex comment handling (commenters="#") discards the
     # newline along with the rest of the commented line, which would merge
@@ -2379,7 +2404,7 @@ if has_ansi_c_quote_opener(heredoc_stripped_command):
     print("DENY\tunparseable\tansi-c quote")
     raise SystemExit
 if unquoted_mask(heredoc_stripped_command)[2]:
-    print("DENY\tunparseable\ta # right after a ) that does not close a subshell")
+    print("DENY\tunparseable\ta # right after a parenthesis that does not open or close a subshell")
     raise SystemExit
 try:
     # A newline ends a segment the same way ; does, but only an unquoted,

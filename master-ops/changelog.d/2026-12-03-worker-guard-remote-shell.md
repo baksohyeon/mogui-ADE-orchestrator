@@ -26,9 +26,9 @@
   `ssh`, `scp`, or `rsync` segment outside the grammar is denied. In every
   mode, a `cd` that does not lead its list makes the extra pass check the rest
   of the command from both working directories the shell may be in.
-  An unquoted `#` after `;`, `&`, `|`, `(`, or a `)` that closes a subshell
-  starts a comment in both parsers, and a `#` right after any other `)` is
-  denied. A grammar denial names no remote path.
+  An unquoted `#` outside `${...}` after `;`, `&`, `|`, or a `(` or `)` of a
+  subshell starts a comment in both parsers, and a `#` right after any other
+  parenthesis is denied. A grammar denial names no remote path.
   Known limits: `ssh -G` runs a `Match exec` command from the ssh config, and a
   host resolved when the guard checks the command can resolve elsewhere when
   it runs. OpenSSH also records new host keys

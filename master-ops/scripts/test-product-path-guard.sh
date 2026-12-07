@@ -2829,9 +2829,9 @@ expect_allowed "worker mode: scp after an earlier segment with a quoted shell ch
 ln -s "$ops" "$worker_root/ops-link"
 mkdir -p "$worker_root/fetched"
 expect_blocked "worker mode: scp -r into a directory whose same-named entry links outside the root" run_worker bash "scp -r $ssh_host:/srv/ops-link ."
-expect_blocked "worker mode: a write through the copy a local scp -r makes of a link" run_worker bash "scp -r ./ops-link ./copied; cp a ./copied/y"
 grep -q "/ops is outside" "$TMP/stderr" \
   || { echo "FAIL: an scp download through a link must name the outside path" >&2; cat "$TMP/stderr" >&2; exit 1; }
+expect_blocked "worker mode: a write through the copy a local scp -r makes of a link" run_worker bash "scp -r ./ops-link ./copied; cp a ./copied/y"
 expect_blocked "worker mode: scp a file onto a same-named link outside the root" run_worker bash "scp $ssh_host:/srv/ops-link ./"
 expect_blocked "worker mode: scp -r into an existing directory" run_worker bash "scp -r $ssh_host:/srv/fetched ."
 expect_allowed "worker mode: scp -r into a new directory" run_worker bash "scp -r $ssh_host:/srv/app/ ."
@@ -2891,6 +2891,9 @@ expect_allowed "worker mode: a write after a cd that leads the command" run_work
 expect_blocked "worker mode: a write after a cd commented out right after ;" run_worker bash "true;# ; cd ./into"$'\n'"touch ../dump.sql"
 expect_blocked "worker mode: a write after a cd commented out right after a subshell" run_worker bash "(true)#; cd ./into"$'\n'"touch ../dump.sql"
 expect_blocked "worker mode: a # right after an array assignment, which zsh reads as a comment" run_worker bash "x=(a)#; cd ./into"$'\n'"touch ../dump.sql"
+expect_blocked "worker mode: a write after ;# inside \${...}, which is not a comment" run_worker bash ": \${x:-a;#b}; touch $ops/y"
+expect_blocked "worker mode: a write after a zsh (#i) glob" run_worker bash "echo (#i)A; touch $ops/y"
+expect_blocked "worker mode: a write after )# that a case pattern inside \$( hides" run_worker bash "echo \$(case a in a) :;; esac)#x; touch $ops/y"
 expect_blocked "worker mode: scp with a glob source into a directory" run_worker bash "scp '$ssh_host:srv/*' ./into/"
 expect_blocked "worker mode: scp -c, an option outside the grammar" run_worker bash "scp -c aes128-ctr $ssh_host:srv/a ./dump.sql"
 expect_blocked "worker mode: scp under a wrapper the grammar does not take" run_worker bash "time scp $ssh_host:/srv/x $ops/a"

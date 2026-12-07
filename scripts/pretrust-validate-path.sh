@@ -23,10 +23,13 @@ pretrust_collapse_slashes() {
   printf '%s' "$value"
 }
 
-# CDPATH= keeps cd from printing the directory it found through CDPATH.
+# CDPATH= keeps cd from printing the directory it found through CDPATH. The
+# external pwd asks the kernel for the directory (getcwd), so it returns the
+# on-disk case on a case-insensitive volume, as git does; the builtin keeps the
+# typed case and is only the fallback when no external pwd can run.
 pretrust_real_dir() {
   local resolved
-  resolved=$(CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P) || resolved=$1
+  resolved=$(CDPATH= cd -P -- "$1" 2>/dev/null && { env pwd -P 2>/dev/null || pwd -P; }) || resolved=$1
   pretrust_collapse_slashes "$resolved"
 }
 
@@ -39,7 +42,6 @@ pretrust_refuse_home_or_ancestor() {
   [[ -n "$home" ]] || home=$(unset HOME; printf '%s' ~)
   while [[ "$home" == */ ]]; do home=${home%/}; done
   [[ -n "$home" && "$home" == /* ]] || return 0
-  home=$(pretrust_collapse_slashes "$home")
   real_home=$(pretrust_real_dir "$home")
   for candidate in "$path" "$real_path"; do
     for home_form in "$home" "$real_home"; do
@@ -53,7 +55,7 @@ pretrust_refuse_home_or_ancestor() {
 # Accept only the top level of a git work tree (a repository root or a linked
 # worktree): git must report a top level and it must be the path itself.
 pretrust_require_git_toplevel() {
-  local path=$1 real_path=$2 top
+  local path=$1 real_path=$2 top reason
   command -v git >/dev/null 2>&1 \
     || pretrust_refuse 'git was not found on PATH, which this check needs to confirm a git work tree'
   # Clears the variables that change which repository git reads: GIT_DIR,
@@ -61,8 +63,13 @@ pretrust_require_git_toplevel() {
   # GIT_ALTERNATE_OBJECT_DIRECTORIES. GIT_CEILING_DIRECTORIES is
   # left alone: it only stops the upward search, so it can turn a subdirectory
   # into a refusal (already the verdict) and never makes a top level fail.
-  top=$(unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES; git -C "$path" rev-parse --show-toplevel 2>/dev/null) \
-    || pretrust_refuse 'must be the top level of a git work tree'
+  top=$(unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES; git -C "$path" rev-parse --show-toplevel 2>/dev/null) || {
+    # Keep one stderr line, but carry git's first line so a cause that is not the
+    # path (for example "dubious ownership") is not reported as the path's fault.
+    reason=$(unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES; git -C "$path" rev-parse --show-toplevel 2>&1 >/dev/null) || :
+    reason=${reason%%$'\n'*}
+    pretrust_refuse "must be the top level of a git work tree${reason:+ (git: $reason)}"
+  }
   [[ "$(pretrust_real_dir "$top")" == "$real_path" ]] \
     || pretrust_refuse 'must be the top level of a git work tree, not a subdirectory'
 }

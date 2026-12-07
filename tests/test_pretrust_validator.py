@@ -27,6 +27,20 @@ from windows_exec_surface import skip_windows_exec_surface
 
 pytestmark = skip_windows_exec_surface
 
+# Variables that point a pretrust script at a trust store. A direct script call
+# (one that does not go through run_pretrust) must not inherit them.
+STORE_VARIABLES = (
+    "CODEX_ACCOUNTS_DIR",
+    "CLAUDE_CONFIG_PATH",
+    "AGY_CONFIG_HOME",
+    "AGY_SETTINGS_PATH",
+    "CURSOR_PROJECTS_DIR",
+)
+
+
+def clean_environ() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k not in STORE_VARIABLES}
+
 
 def _plain_home(tmp: Path) -> Path:
     home = tmp / "plain-home"
@@ -166,7 +180,7 @@ def test_unsafe_worktree_path_is_refused_without_writing(
     store = tmp_path / "store"
     seed_store(name, store)
     env = {
-        **os.environ,
+        **clean_environ(),
         "HOME": str(home),
         "CODEX_HOME": str(tmp_path / "codex-home"),
     }
@@ -184,6 +198,8 @@ def test_unsafe_worktree_path_is_refused_without_writing(
 def store_files(store: Path) -> dict[str, bytes | None]:
     # Cursor's marker carries a trustedAt timestamp; mask it so two runs compare.
     stamp = re.compile(rb'"trustedAt": "[^"]*"')
+    if store.is_file():  # claude's store is one JSON file; os.walk would yield nothing
+        return {"": stamp.sub(b'"trustedAt": "<time>"', store.read_bytes())}
     return {
         path[len(str(store)):]: None if data is None else stamp.sub(b'"trustedAt": "<time>"', data)
         for path, data in tree_snapshot(store)
@@ -195,7 +211,7 @@ def test_double_slash_prefix_is_stored_under_the_single_slash_key(
     tmp_path: Path, name: str
 ) -> None:
     repo = git_worktree(tmp_path / "repo")
-    env = {**os.environ, "HOME": str(tmp_path / "home")}
+    env = {**clean_environ(), "HOME": str(tmp_path / "home")}
     stores = {"single": (tmp_path / "single", repo), "double": (tmp_path / "double", f"/{repo}")}
 
     for store, worktree_arg in stores.values():
@@ -212,7 +228,7 @@ def test_missing_git_is_named_as_the_cause(tmp_path: Path, name: str) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "bash").symlink_to(shutil.which("bash"))
-    env = {**os.environ, "PATH": str(bin_dir), "HOME": str(tmp_path / "home")}
+    env = {**clean_environ(), "PATH": str(bin_dir), "HOME": str(tmp_path / "home")}
     store = tmp_path / "store"
     seed_store(name, store)
     before = tree_snapshot(tmp_path)
@@ -243,7 +259,7 @@ def test_scoped_codex_run_writes_nothing_outside_accounts_dir(tmp_path: Path) ->
     codex_home.mkdir()
     host_config = codex_home / "config.toml"
     host_config.write_text('model = "host"\n', encoding="utf-8")
-    env = {**os.environ, "HOME": str(tmp_path / "home"), "CODEX_HOME": str(codex_home)}
+    env = {**clean_environ(), "HOME": str(tmp_path / "home"), "CODEX_HOME": str(codex_home)}
     before = tree_snapshot(tmp_path)
     host_bytes = host_config.read_bytes()
 
@@ -266,7 +282,7 @@ def test_include_host_config_flag_adds_the_host_config(tmp_path: Path) -> None:
     codex_home.mkdir()
     host_config = codex_home / "config.toml"
     host_config.write_text('model = "host"\n', encoding="utf-8")
-    env = {**os.environ, "HOME": str(tmp_path / "home"), "CODEX_HOME": str(codex_home)}
+    env = {**clean_environ(), "HOME": str(tmp_path / "home"), "CODEX_HOME": str(codex_home)}
 
     result = run_pretrust(
         "codex",
@@ -282,7 +298,7 @@ def test_include_host_config_flag_adds_the_host_config(tmp_path: Path) -> None:
 
 
 def test_include_host_config_without_accounts_dir_is_refused(tmp_path: Path) -> None:
-    env = {**os.environ, "HOME": str(tmp_path / "home"), "CODEX_HOME": str(tmp_path / "ch")}
+    env = {**clean_environ(), "HOME": str(tmp_path / "home"), "CODEX_HOME": str(tmp_path / "ch")}
     result = subprocess.run(
         [str(script_path("codex")), WT, "--include-host-config"],
         capture_output=True, text=True, check=False, env=env,
@@ -294,7 +310,7 @@ def test_include_host_config_without_accounts_dir_is_refused(tmp_path: Path) -> 
 
 def test_repeated_accounts_dir_is_refused(tmp_path: Path) -> None:
     accounts = str(tmp_path / "accounts")
-    env = {**os.environ, "HOME": str(tmp_path / "home"), "CODEX_HOME": str(tmp_path / "ch")}
+    env = {**clean_environ(), "HOME": str(tmp_path / "home"), "CODEX_HOME": str(tmp_path / "ch")}
     result = subprocess.run(
         [str(script_path("codex")), WT, "--accounts-dir", accounts, "--accounts-dir", accounts],
         capture_output=True, text=True, check=False, env=env,
@@ -306,7 +322,7 @@ def test_repeated_accounts_dir_is_refused(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("name", sorted(STORE_SETTINGS))
 def test_script_run_by_bare_name_finds_its_helper(tmp_path: Path, name: str) -> None:
-    env = {**os.environ, "HOME": str(tmp_path / "home"), "CODEX_HOME": str(tmp_path / "ch")}
+    env = {**clean_environ(), "HOME": str(tmp_path / "home"), "CODEX_HOME": str(tmp_path / "ch")}
     result = subprocess.run(
         ["bash", f"{name}-worker-pretrust", "/"],
         cwd=SCRIPTS_DIR, capture_output=True, text=True, check=False, env=env,
@@ -317,7 +333,7 @@ def test_script_run_by_bare_name_finds_its_helper(tmp_path: Path, name: str) -> 
 
 
 def test_codex_refuses_an_option_as_the_accounts_dir_value(tmp_path: Path) -> None:
-    env = {**os.environ, "HOME": str(tmp_path / "home"), "CODEX_HOME": str(tmp_path / "ch")}
+    env = {**clean_environ(), "HOME": str(tmp_path / "home"), "CODEX_HOME": str(tmp_path / "ch")}
     result = subprocess.run(
         [str(script_path("codex")), WT, "--accounts-dir", "--include-host-config"],
         capture_output=True, text=True, check=False, env=env,
@@ -394,7 +410,7 @@ def test_unscoped_codex_run_follows_a_symlinked_account_config(tmp_path: Path) -
     link.parent.mkdir(parents=True)
     link.symlink_to(dotfiles)
     env = {
-        **os.environ,
+        **clean_environ(),
         "HOME": str(tmp_path / "home"),
         "CODEX_HOME": str(tmp_path / "absent-codex-home"),
         "CODEX_ACCOUNTS_DIR": str(accounts_dir),
@@ -440,7 +456,7 @@ def test_unset_home_still_refuses_the_passwd_home_directory(
     passwd_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
     if not passwd_home.is_absolute() or passwd_home == Path("/"):
         pytest.skip("no usable passwd home directory")
-    env = {key: value for key, value in os.environ.items() if key != "HOME"}
+    env = {key: value for key, value in clean_environ().items() if key != "HOME"}
     env["CODEX_HOME"] = str(tmp_path / "ch")
 
     result = run_pretrust(name, str(passwd_home), tmp_path / "store", env=env)
@@ -539,7 +555,7 @@ def test_scoped_codex_run_ignores_cdpath_for_a_relative_accounts_dir(
 ) -> None:
     config = make_codex_config(tmp_path / "accounts", "primary")
     env = {
-        **os.environ,
+        **clean_environ(),
         "HOME": str(tmp_path / "home"),
         "CODEX_HOME": str(tmp_path / "absent-codex-home"),
         "CDPATH": ".",
@@ -564,7 +580,7 @@ def test_inherited_git_common_dir_does_not_change_the_verdict(
     linked = linked_worktree(repo, "linked")
     other = Path(git_worktree(tmp_path / "other"))
     common = tmp_path / "no-such-dir" if kind == "missing" else other / ".git"
-    env = {**os.environ, "GIT_COMMON_DIR": str(common)}
+    env = {**clean_environ(), "GIT_COMMON_DIR": str(common)}
 
     for worktree in (str(repo), linked):
         store = tmp_path / f"store-{Path(worktree).name}"
@@ -580,7 +596,7 @@ def test_inherited_git_object_directory_does_not_change_the_verdict(
 ) -> None:
     repo = Path(git_worktree(tmp_path / "repo"))
     linked = linked_worktree(repo, "linked")
-    env = {**os.environ, variable: str(tmp_path / "no-such-dir")}
+    env = {**clean_environ(), variable: str(tmp_path / "no-such-dir")}
 
     for worktree in (str(repo), linked):
         store = tmp_path / f"store-{Path(worktree).name}"
@@ -601,8 +617,107 @@ def test_importing_the_helpers_creates_no_repository_or_temp_directory(
         capture_output=True,
         text=True,
         check=False,
-        env={**os.environ, "TMPDIR": str(scratch), "TEMP": str(scratch), "TMP": str(scratch)},
+        env={**clean_environ(), "TMPDIR": str(scratch), "TEMP": str(scratch), "TMP": str(scratch)},
     )
 
     assert result.returncode == 0, result.stderr
     assert list(scratch.iterdir()) == []
+
+
+def _case_insensitive(tmp: Path) -> bool:
+    probe = tmp / "CaseProbe"
+    probe.mkdir()
+    return (tmp / "caseprobe").exists()
+
+
+def _case_swapped_repos(tmp_path: Path) -> tuple[Path, Path]:
+    if not _case_insensitive(tmp_path):
+        pytest.skip("the temp volume is case-sensitive, so a case-swapped path names another directory")
+    repo = Path(git_worktree(tmp_path / "HomeRepo"))
+    return repo, repo.parent / "homerepo"
+
+
+@pytest.mark.parametrize("name", sorted(STORE_SETTINGS))
+@pytest.mark.parametrize("home_below", [False, True])
+def test_home_in_another_case_is_still_refused(
+    tmp_path: Path, name: str, home_below: bool
+) -> None:
+    repo, lower = _case_swapped_repos(tmp_path)
+    home = lower / "sub" if home_below else lower
+    home.mkdir(exist_ok=True)
+    env = {**clean_environ(), "HOME": str(home)}
+    store = tmp_path / "store"
+    seed_store(name, store)
+    before = tree_snapshot(tmp_path)
+
+    result = run_pretrust(name, str(repo), store, env=env)
+
+    assert result.returncode == 2, result.stderr
+    assert "home directory" in result.stderr, result.stderr
+    assert tree_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("name", sorted(STORE_SETTINGS))
+def test_valid_repository_typed_in_another_case_is_trusted(tmp_path: Path, name: str) -> None:
+    repo, lower = _case_swapped_repos(tmp_path)
+    plain_home = tmp_path / "plain-home"
+    plain_home.mkdir()
+    env = {**clean_environ(), "HOME": str(plain_home)}
+    store = tmp_path / "store"
+    seed_store(name, store)
+
+    result = run_pretrust(name, str(lower), store, env=env)
+
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("name", sorted(STORE_SETTINGS))
+def test_link_to_a_double_slash_repository_is_trusted_without_an_external_pwd(
+    tmp_path: Path, name: str
+) -> None:
+    # With only bash and git on PATH the resolver falls back to the builtin pwd,
+    # which keeps a leading "//" that the resolver's own collapse must remove.
+    repo = git_worktree(tmp_path / "repo")
+    link = tmp_path / "link"
+    link.symlink_to(f"/{repo}")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "bash").symlink_to(shutil.which("bash"))
+    (bin_dir / "git").symlink_to(shutil.which("git"))
+    env = {**clean_environ(), "PATH": str(bin_dir), "HOME": str(tmp_path / "home")}
+    store = tmp_path / "store"
+    seed_store(name, store)
+
+    result = run_pretrust(name, str(link), store, env=env)
+
+    # Past the validator some scripts need python3, which this PATH lacks, so
+    # only the validator's own verdict is checked here.
+    assert "ERROR worktree path" not in result.stderr, result.stderr
+
+
+@pytest.mark.parametrize("name", sorted(STORE_SETTINGS))
+def test_a_git_refusal_that_is_not_about_the_path_carries_gits_first_line(
+    tmp_path: Path, name: str
+) -> None:
+    repo = git_worktree(tmp_path / "repo")
+    env = {
+        **clean_environ(),
+        "HOME": str(tmp_path / "home"),
+        "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1",  # git's switch to simulate another owner
+    }
+    probe = subprocess.run(
+        ["git", "-C", repo, "rev-parse", "--show-toplevel"],
+        capture_output=True, text=True, check=False, env=env,
+    )
+    if "dubious ownership" not in probe.stderr:
+        pytest.skip("this git does not simulate another owner")
+    store = tmp_path / "store"
+    seed_store(name, store)
+    before = tree_snapshot(tmp_path)
+
+    result = run_pretrust(name, repo, store, env=env)
+
+    assert result.returncode == 2, result.stderr
+    assert "dubious ownership" in result.stderr, result.stderr
+    assert len(result.stderr.strip().splitlines()) == 1, result.stderr
+    assert tree_snapshot(tmp_path) == before

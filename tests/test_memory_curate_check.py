@@ -189,6 +189,7 @@ def test_info_only_findings_have_a_zero_exit_code():
     blocking = [module.Violation("I4", "MEMORY.md", "index is too large")]
     assert module._violation_exit_code(info) == 0
     assert module._violation_exit_code(blocking) == 1
+    assert module._summary_line(info) == "Summary: 1 informational finding(s)"
 
 
 def test_word_elided_in_memory_is_not_a_budget_marker(tmp_path: Path):

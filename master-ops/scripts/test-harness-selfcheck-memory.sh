@@ -114,7 +114,7 @@ CURATE
 #!/bin/bash
 printf '%s\n' 'INFO I4 bd prime: SessionStart output is 7536 characters and will be cut by the host at the measured host inline size of 5897; use a compact .beads/PRIME.md to reduce workflow text'
 printf '%s\n' 'Summary: 1 violation(s)'
-exit 1
+exit 0
 CURATE
   chmod +x "$fixture_ops/scripts/memory-curate"
   harness_out=""
@@ -128,6 +128,8 @@ expect_contains "$harness_out" 'will be cut by the host' \
     'a bd-prime size warning names host truncation and the PRIME.md remedy'
 expect_contains "$harness_out" 'Self-check summary: 0 blocking warning(s), 1 informational warning(s)' \
     'a bd-prime size warning is informational'
+expect_contains "$harness_out" 'Memory: 1 informational curator finding(s)' \
+    'an INFO-only curator exit reports the finding in self-check output'
 if [ "$harness_rc" -ne 3 ]; then
   echo "  ok:   a bd-prime size warning does not exit 3 (exit $harness_rc)"
 else

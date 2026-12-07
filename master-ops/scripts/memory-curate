@@ -1379,6 +1379,21 @@ def _violation_exit_code(violations: Iterable[Violation]) -> int:
     return 1 if any(violation.severity == "WARN" for violation in violations) else 0
 
 
+def _summary_line(violations: Iterable[Violation]) -> str:
+    """Describe blocking violations and informational findings separately."""
+    values = list(violations)
+    if not values:
+        return "Summary: clean"
+    blocking = sum(violation.severity == "WARN" for violation in values)
+    informational = sum(violation.severity == "INFO" for violation in values)
+    parts: list[str] = []
+    if blocking:
+        parts.append(f"{blocking} violation(s)")
+    if informational:
+        parts.append(f"{informational} informational finding(s)")
+    return "Summary: " + ", ".join(parts)
+
+
 def _load_for_command(memory_dir: Path) -> list[Body]:
     return load_bodies(memory_dir)
 
@@ -1442,14 +1457,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.check:
             violations = check(bodies, bd, host_dir, memory_dir)
             _print_violations(violations)
-            print(f"Summary: {'clean' if not violations else f'{len(violations)} violation(s)'}")
+            print(_summary_line(violations))
             return _violation_exit_code(violations)
         if args.apply:
             result = apply(bodies, bd, host_dir, memory_dir)
             print(f"Applied: {len(result.changed)} view change(s)")
             violations = check(load_bodies(memory_dir), bd, host_dir, memory_dir)
             _print_violations(violations)
-            print(f"Summary: {'clean' if not violations else f'{len(violations)} violation(s)'}")
+            print(_summary_line(violations))
             return _violation_exit_code(violations)
         if args.report:
             proposals = write_report(bodies, bd, memory_dir, Path(args.report))

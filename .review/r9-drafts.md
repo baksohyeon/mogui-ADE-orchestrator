@@ -1,39 +1,33 @@
 # PR #463 round-nine review drafts
 
-These drafts correspond to the six unresolved cubic threads at the round-nine review head. The master posts replies and resolves threads after the final verification pass.
+These drafts correspond to the five unresolved cubic threads at the final round-nine review head. The master posts replies and resolves threads after the final verification pass.
 
-## PRRT_kwDOTaJ-eM7Akf27
+## PRRT_kwDOTaJ-eM7Alq-D
 
-File: `master-ops/onboarding/02-workspace-facts.md:76`
+File: `master-ops/scripts/memory-curate:1379`
 
-The heading now says `product_repositories` is required and `transcript_globs` is optional. This matches the body, which requires an owner-confirmed product repository and leaves an unmeasured transcript glob unset.
+The curator still returns exit 0 for INFO-only findings, and `harness-selfcheck` now inspects INFO lines in that branch. It reports the count as informational curator findings in the self-check summary while retaining clean output when no INFO line is present.
 
-## PRRT_kwDOTaJ-eM7Akf3G
+## PRRT_kwDOTaJ-eM7Alq-J
 
-File: `master-ops/scripts/test-memory-curate-i4-hook.sh:202`
+File: `master-ops/onboarding/08-settings-and-skills.md:45`
 
-The workflow fixture now trims the Beads ownership keys to the twelve copied bodies and regenerates `MEMORY.md` from those bodies. The check asserts exit 0, the INFO I4 truncation message, and no WARN I4 line, so the row isolates the informational finding.
+The onboarding text now qualifies the operations-path allowance by mode. Legacy mode allows operations paths outside the listed product paths, while fail-closed Bash mode denies unallowlisted interpreter commands regardless of cwd.
 
-## PRRT_kwDOTaJ-eM7Akf3O
+## PRRT_kwDOTaJ-eM7Alq-X
 
-File: `master-ops/scripts/test-memory-curate-i4-hook.sh:170`
+File: `master-ops/docs/runbooks/succession-boot-card.md:17`
 
-The workflow fixture now invokes the configured `"$PY"` interpreter, including the apply row. This keeps the regression portable when the test selects an interpreter other than `python3`.
+The succession card now says exit 1 covers a blocking WARN violation or a refused write, and exit 2 covers input that could not be measured or written. Operators record the named violation or stderr message before resolving the cause or waiting for the lock.
 
-## PRRT_kwDOTaJ-eM7Akf3e
+## PRRT_kwDOTaJ-eM7Alq-l
 
-File: `master-ops/scripts/worker-pane-sweep:71`
+File: `master-ops/scripts/memory-curate:1446`
 
-The finished-row matcher now retains `Worked`, `Baked`, `Cooked`, and `Finished` for glyphless and `•` summaries. Regression rows cover glyphless `Baked` and bulleted `Cooked` summaries so stale live scrollback cannot keep a completed pane classified as working.
+The summary now separates blocking `violation(s)` from informational `finding(s)`. An INFO-only run reports `Summary: 1 informational finding(s)` while returning exit 0, so the summary agrees with the exit-code contract.
 
-## PRRT_kwDOTaJ-eM7Akf3j
+## PRRT_kwDOTaJ-eM7Alq-s
 
-File: `master-ops/onboarding/06-tracker.md:27`
+File: `.review/r9-drafts.md:15`
 
-The text now separates the 12,000-byte `bd prime` cap from the measured 5,897-character host inline limit. It identifies output above the character limit as an informational warning and keeps the compact `.beads/PRIME.md` remedy.
-
-## PRRT_kwDOTaJ-eM7Akf3r
-
-File: `master-ops/scripts/test-land.sh:154`
-
-The CRLF probe now runs after a known runtime config is installed and requires the expected `land: <fixture> is not a git repository` validation error. The test also continues to reject the prior interpreter diagnostic, proving that the `allowed` probe result was accepted first.
+The workflow check draft now names only the assertions present in the test: exit 0, the host-cut and compact `.beads/PRIME.md` messages, and no WARN I4 line. The separate apply row asserts the `INFO I4` prefix and informational summary.

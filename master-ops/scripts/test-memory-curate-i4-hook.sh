@@ -211,7 +211,7 @@ workflow_apply_output="$(I4_ROW=workflow FAKE_BD_STATE="$WORKFLOW_STATE" "$PY" "
   --apply --memory-dir "$WORKFLOW_MEMORY_DIR" --config "$CONFIG" --bd-bin "$FAKE_BD" 2>&1)" || workflow_apply_rc=$?
 if [ "${workflow_apply_rc}" -eq 0 ] \
   && printf '%s\n' "$workflow_apply_output" | grep -qF 'INFO I4' \
-  && printf '%s\n' "$workflow_apply_output" | grep -qF 'Summary: 1 violation(s)'; then
+  && printf '%s\n' "$workflow_apply_output" | grep -qF 'Summary: 1 informational finding(s)'; then
   echo '  ok:   --apply keeps an INFO-only I4 finding at exit 0'
 else
   echo "  FAIL: --apply INFO-only I4 row rc=${workflow_apply_rc} output=${workflow_apply_output}"

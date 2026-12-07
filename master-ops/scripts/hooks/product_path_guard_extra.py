@@ -725,7 +725,7 @@ def cd_target(value, base):
     return resolved, os.path.isdir(resolved) and os.access(resolved, os.X_OK)
 
 
-SEPARATORS = ("&&", "||", ";", "\n", "|", "&")
+SEPARATORS = ("&&", "||", "|&", ";", "\n", "|", "&")
 
 
 def separator_after(text, index):
@@ -733,30 +733,20 @@ def separator_after(text, index):
 
 
 def separator_before(text, index):
-    before = text[:index]
-    while True:
-        before = before.rstrip(" \t")
-        if before.endswith("\\\n"):
-            before = before[:-2]
-            continue
-        if not before.endswith("\n"):
-            return next((operator for operator in SEPARATORS if before.endswith(operator)), None)
-        before = before[:-1]
-        line = before.rpartition("\n")[2]
-        if "#" in line:
-            return "#"
-        if line.strip():
-            operator = next((operator for operator in SEPARATORS if line.rstrip(" \t").endswith(operator)), None)
-            return operator if operator in ("&&", "||", "|", "&") else "\n"
+    before = text[:index].rstrip(" \t")
+    if before.endswith("\n"):
+        before = before.rstrip(" \t\n")
+        return next((operator for operator in ("&&", "||", "|&", "|") if before.endswith(operator)), "\n")
+    return next((operator for operator in SEPARATORS if before.endswith(operator)), None)
 
 
 def cd_moves_shell(command_text, segments, position):
     if "(" in segments[position][0] or ")" in segments[position][0]:
         return False
-    if separator_before(command_text, segments[position][1]) not in (None, ";", "\n"):
+    if separator_before(command_text, segments[position][1]) not in (None, ";", "\n", "&"):
         return False
     following = [separator_after(command_text, end) for _segment, _start, end in segments[position:]]
-    if following[0] == "|":
+    if following[0] in ("|", "|&"):
         return False
     for operator in following:
         if operator in (None, ";", "\n"):
@@ -766,7 +756,7 @@ def cd_moves_shell(command_text, segments, position):
     return True
 
 
-def join_continued_lines(text):
+def drop_continuations_and_comments(text):
     out = []
     single = False
     double = False
@@ -784,13 +774,17 @@ def join_continued_lines(text):
             single = not single
         elif char == '"' and not single:
             double = not double
+        elif char == "#" and not single and not double and (not out or out[-1] in (" ", "\t", "\n", ";", "&", "|", "(", ")")):
+            end = text.find("\n", index)
+            index = len(text) if end < 0 else end
+            continue
         out.append(char)
         index += 1
     return "".join(out)
 
 
 def check_failed_cd(command_text, variables):
-    command_text = join_continued_lines(command_text)
+    command_text = drop_continuations_and_comments(command_text)
     current = cwd
     segments = split_segments(command_text)
     for position, (segment, _start, end) in enumerate(segments):

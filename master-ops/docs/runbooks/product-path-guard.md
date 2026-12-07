@@ -189,8 +189,8 @@ character rule below and hold no redirection (so no expansion such as
 whose operands are `.` or start with `/`, `./`, or `~` and hold no `..` (bash
 looks up any other name in `CDPATH` first, `cd -` goes to `OLDPWD`, and `cd`
 undoes `..` as text while the guard resolves it through links) and that
-leads its list: it is the first command or follows `;` or the end of a line
-that does not end in `&&`, `||`, `|`, or `|&`, it is
+leads its list: it is the first command or follows `;`, `&`, or the end of a
+line that does not end in `&&`, `||`, `|`, or `|&`, it is
 not in a pipeline (`|&` is a pipe too) or a list run in the background with `&`, and no `||`
 follows it before the next `;` (otherwise the shell may skip it, run it in a
 subshell, or go on after it fails), or

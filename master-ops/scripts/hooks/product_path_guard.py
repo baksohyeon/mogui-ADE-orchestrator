@@ -1231,8 +1231,6 @@ def body_targets_root(value, base):
             return True
     return False
 FD_SENTINEL_RE=re.compile("^" + CD_FD_SENTINEL_OPEN + r"(\d+)" + CD_FD_SENTINEL_CLOSE + "$")
-def read_pipe_stderr_as_pipe(tokens):
-    return ["|" if token == "|&" else token for token in tokens]
 def mark_unquoted_newlines(text):
     # An unquoted, unescaped newline ends a command, so it becomes " ; " (the
     # spaces keep it from fusing with a neighbouring && or |). A backslash
@@ -1259,13 +1257,15 @@ def mark_unquoted_newlines(text):
         elif ch == chr(34) and not in_single:
             in_double=not in_double
         elif ch == "\n" and not in_single and not in_double:
-            if operator_tail.endswith(("&&", "|")) or operator_tail == "|&":
+            if operator_tail.endswith(("&&", "|")):
                 out.append(" ")
             else:
                 out.append(" ; ")
             i += 1
             continue
-        if ch in "|&" and not in_single and not in_double:
+        if ch == "&" and not in_single and not in_double and out and out[-1] == "|":
+            ch=" "
+        elif ch in "|&" and not in_single and not in_double:
             operator_tail=(operator_tail + ch)[-2:]
         elif ch not in " \t":
             operator_tail=""
@@ -1687,7 +1687,7 @@ def nested_command_targets_root(text, base, unknown_variables):
         lexing_command=mark_attached_cd_fds(mark_unquoted_newlines(strip_unquoted_comments(text)))
         lexer=shlex.shlex(lexing_command, posix=True, punctuation_chars=SHELL_PUNCTUATION_CHARS)
         lexer.commenters=""
-        nested_tokens=join_home_expansion_tokens(read_pipe_stderr_as_pipe(lexer))
+        nested_tokens=join_home_expansion_tokens(list(lexer))
     except Exception:
         return True
     nested_function_definitions, nested_function_spans, nested_function_records=parse_function_definitions(nested_tokens)
@@ -2070,7 +2070,7 @@ def lex_whole_words(text):
     lexer=shlex.shlex(text, posix=True, punctuation_chars=SHELL_PUNCTUATION_CHARS)
     lexer.whitespace_split=True
     lexer.commenters=""
-    return read_pipe_stderr_as_pipe(lexer)
+    return list(lexer)
 def whole_words_by_segment(text, token_segments):
     if HOME_TILDE in text or "\r" in text:
         return {}
@@ -2103,7 +2103,7 @@ def whole_words_by_segment(text, token_segments):
     }
 def cd_moves_shell(token_segments, position):
     _, boundary, depth, after, _ = token_segments[position]
-    if boundary not in (None, ";") or depth or after == "|":
+    if boundary not in (None, ";", "&") or depth or after == "|":
         return False
     for _, _, _, separator, _ in token_segments[position:]:
         if separator in (None, ";"):
@@ -2344,7 +2344,6 @@ try:
     lexer=shlex.shlex(lexing_command, posix=True, punctuation_chars=SHELL_PUNCTUATION_CHARS)
     lexer.commenters=""
     tokens=join_home_expansion_tokens(list(lexer))
-    tokens=read_pipe_stderr_as_pipe(tokens)
 except Exception:
     print("DENY\tunparseable\tunparseable command")
     raise SystemExit

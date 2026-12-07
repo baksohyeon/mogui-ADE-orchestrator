@@ -49,6 +49,16 @@
 set -u
 PY="${MOGUI_PYTHON:-python3}"
 
+if [[ "${PY}" == */* ]]; then
+  if [ ! -x "${PY}" ]; then
+    echo "land: configured Python interpreter is unavailable or not executable: ${PY}" >&2
+    exit 2
+  fi
+elif ! command -v "${PY}" >/dev/null 2>&1; then
+  echo "land: configured Python interpreter is unavailable or not executable: ${PY}" >&2
+  exit 2
+fi
+
 REMOTE="origin"
 BRANCH="main"
 

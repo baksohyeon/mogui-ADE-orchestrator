@@ -373,6 +373,20 @@ check "omitted product inventory keys are blocking" \
   "BLOCK: Infra: code-review-graph WARN no product repositories listed; product graph checks require product_repositories" "" 0
 check "omitted product inventory keys increment blocking summary" \
   "Self-check summary: 1 blocking warning(s), 0 informational warning(s)" "" 0
+
+# Step 2 must explain the same required product inventory that the self-check
+# enforces. The onboarding directory is template-authoring content and is not
+# present in rendered instance copies, so keep this row conditional there.
+if [ -f "./onboarding/02-workspace-facts.md" ]; then
+  if grep -qF "Collect at least one product repository" "./onboarding/02-workspace-facts.md" \
+    && grep -qF "blocks an empty or omitted product inventory" "./onboarding/02-workspace-facts.md"; then
+    echo "ok   - onboarding step 2 requires a product inventory for the blocking self-check"
+    pass=$((pass + 1))
+  else
+    echo "FAIL - onboarding step 2 omits the blocking product inventory requirement"
+    fail=$((fail + 1))
+  fi
+fi
 reset_fixture
 OMIT_INSTANCE_RUNTIME_CONFIG=1 check "missing temporary runtime config is named" \
   "BLOCK: Infra: code-review-graph WARN workspace repository inventory unavailable (instance runtime config missing:" "" 0

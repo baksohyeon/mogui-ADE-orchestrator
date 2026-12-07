@@ -73,6 +73,20 @@ WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "${WORK_DIR:?}"' EXIT
 RUNTIME_CONFIG="${WORK_DIR}/instance-runtime.json"
 
+missing_python="${WORK_DIR}/missing-python"
+set +e
+missing_python_output="$(MOGUI_PYTHON="${missing_python}" "${LAND}" \
+  --repo "${WORK_DIR}" --gate "echo pass" deadbeef 2>&1)"
+missing_python_rc=$?
+set -u
+if [ "${missing_python_rc}" -eq 2 ] \
+  && printf '%s\n' "${missing_python_output}" | grep -qF \
+    "land: configured Python interpreter is unavailable or not executable: ${missing_python}"; then
+  ok "a missing configured Python interpreter names the interpreter before config parsing"
+else
+  fail "a missing configured Python interpreter: rc=${missing_python_rc} output=${missing_python_output}"
+fi
+
 write_runtime_config() {
   local config_path="$1" gate="$2"
   "$PY" - "${config_path}" "${gate}" <<'PY'

@@ -57,10 +57,11 @@ pretrust_require_git_toplevel() {
   command -v git >/dev/null 2>&1 \
     || pretrust_refuse 'git was not found on PATH, which this check needs to confirm a git work tree'
   # Clears the variables that change which repository git reads: GIT_DIR,
-  # GIT_WORK_TREE, GIT_INDEX_FILE and GIT_COMMON_DIR. GIT_CEILING_DIRECTORIES is
+  # GIT_WORK_TREE, GIT_INDEX_FILE, GIT_COMMON_DIR, GIT_OBJECT_DIRECTORY and
+  # GIT_ALTERNATE_OBJECT_DIRECTORIES. GIT_CEILING_DIRECTORIES is
   # left alone: it only stops the upward search, so it can turn a subdirectory
   # into a refusal (already the verdict) and never makes a top level fail.
-  top=$(unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR; git -C "$path" rev-parse --show-toplevel 2>/dev/null) \
+  top=$(unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES; git -C "$path" rev-parse --show-toplevel 2>/dev/null) \
     || pretrust_refuse 'must be the top level of a git work tree'
   [[ "$(pretrust_real_dir "$top")" == "$real_path" ]] \
     || pretrust_refuse 'must be the top level of a git work tree, not a subdirectory'

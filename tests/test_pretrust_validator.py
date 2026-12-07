@@ -573,6 +573,22 @@ def test_inherited_git_common_dir_does_not_change_the_verdict(
         assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.parametrize("name", sorted(STORE_SETTINGS))
+@pytest.mark.parametrize("variable", ["GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"])
+def test_inherited_git_object_directory_does_not_change_the_verdict(
+    tmp_path: Path, name: str, variable: str
+) -> None:
+    repo = Path(git_worktree(tmp_path / "repo"))
+    linked = linked_worktree(repo, "linked")
+    env = {**os.environ, variable: str(tmp_path / "no-such-dir")}
+
+    for worktree in (str(repo), linked):
+        store = tmp_path / f"store-{Path(worktree).name}"
+        result = run_pretrust(name, worktree, store, env=env)
+
+        assert result.returncode == 0, result.stderr
+
+
 def test_importing_the_helpers_creates_no_repository_or_temp_directory(
     tmp_path: Path,
 ) -> None:

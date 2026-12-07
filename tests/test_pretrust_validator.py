@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import pwd
 import subprocess
 import tomllib
 from pathlib import Path
@@ -271,6 +270,8 @@ def test_trailing_slash_is_trusted_without_the_slash(tmp_path: Path, name: str) 
 def test_unset_home_still_refuses_the_passwd_home_directory(
     tmp_path: Path, name: str
 ) -> None:
+    import pwd  # POSIX only; this module is skipped on Windows
+
     passwd_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
     if not passwd_home.is_absolute() or passwd_home == Path("/"):
         pytest.skip("no usable passwd home directory")

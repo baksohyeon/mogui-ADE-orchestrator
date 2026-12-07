@@ -725,9 +725,36 @@ def cd_target(value, base):
     return resolved, os.path.isdir(resolved) and os.access(resolved, os.X_OK)
 
 
+SEPARATORS = ("&&", "||", ";", "\n", "|", "&")
+
+
+def separator_after(text, index):
+    return next((operator for operator in SEPARATORS if text.startswith(operator, index)), None)
+
+
+def separator_before(text, index):
+    stripped = text[:index].rstrip(" \t")
+    return next((operator for operator in SEPARATORS if stripped.endswith(operator)), None)
+
+
+def cd_moves_shell(command_text, segments, position):
+    if separator_before(command_text, segments[position][1]) not in (None, ";", "\n"):
+        return False
+    following = [separator_after(command_text, end) for _segment, _start, end in segments[position:]]
+    if following[0] == "|":
+        return False
+    for operator in following:
+        if operator in (None, ";", "\n"):
+            return True
+        if operator in ("||", "&"):
+            return False
+    return True
+
+
 def check_failed_cd(command_text, variables):
     current = cwd
-    for segment, _start, end in split_segments(command_text):
+    segments = split_segments(command_text)
+    for position, (segment, _start, end) in enumerate(segments):
         words = scan_words(segment)
         name, index = command_name(words)
         if name not in {"cd", "pushd"}:
@@ -739,7 +766,7 @@ def check_failed_cd(command_text, variables):
         unknown = not resolved or has_dynamic(target) and resolved is None
         target_value = resolved if resolved is not None else target or os.environ.get("HOME", current)
         target_cwd, enterable = cd_target(target_value, current)
-        failed = unknown or not enterable
+        failed = unknown or not enterable or not cd_moves_shell(command_text, segments, position)
         if failed:
             tail = command_text[end:].lstrip(";&| \t\n")
             if tail:

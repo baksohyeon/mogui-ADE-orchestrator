@@ -37,6 +37,8 @@ SHELL_OPERATOR_TOKENS = SEGMENT_SEPARATORS | SHELL_REDIRECTION_OPERATORS
 SHELL_PUNCTUATION_CHARS = ";&|><"
 CD_FD_SENTINEL_OPEN = "MOGUICDFDSENTINEL"
 CD_FD_SENTINEL_CLOSE = "ENDSENTINEL"
+SUBSTITUTION_MARKER = "MOGUISUBSTITUTION"
+DEFAULT_HOSTS_FILE = "/etc/hosts"
 SAFE_ASSIGNMENT_NAMES = {"LANG", "TZ", "GIT_DIR", "GIT_WORK_TREE", "REDACTION_REQUIRE_EXTRA"}
 SQ=chr(39)
 WRITE_REDIRECTION_OPERATORS={">",">>","2>","2>>","&>",">&",">|"}
@@ -1655,7 +1657,7 @@ def mask_command_substitutions(text):
     cursor=0
     for start, end, body in spans:
         masked.append(text[cursor:start])
-        marker=f"MOGUISUBSTITUTION{len(bodies)}"
+        marker=f"{SUBSTITUTION_MARKER}{len(bodies)}"
         bodies.append((marker, body))
         masked.append(marker)
         cursor=end
@@ -1925,7 +1927,7 @@ def nested_command_targets_root(text, base, unknown_variables):
         )
         if xargs_pipeline_input and not xargs_command_readonly:
             write_shape=True
-        unresolved_destination=any("MOGUISUBSTITUTION" in value for value in path_values)
+        unresolved_destination=any(SUBSTITUTION_MARKER in value for value in path_values)
         if unresolved_destination and write_shape:
             return True
         root_reference=any(
@@ -1950,7 +1952,7 @@ class RemoteShellMismatch(Exception):
     pass
 REMOTE_SHELL_PLAIN_WORD_RE=re.compile(r"(?:~/)?[A-Za-z0-9_.@:=/-]+\Z")
 REMOTE_SHELL_PATTERN_VALUE_RE=re.compile(r"\S*\Z")
-REMOTE_SHELL_EXPANSION_RE=re.compile(r"[$`]|MOGUISUBSTITUTION")
+REMOTE_SHELL_EXPANSION_RE=re.compile(r"[$`]|" + SUBSTITUTION_MARKER)
 REMOTE_SHELL_UNQUOTED_RE=re.compile(r"[A-Za-z0-9_.@:/,+%~=-]*\Z")
 REMOTE_SHELL_ENTRY_NAME_RE=re.compile(r"(?!\.\.?\Z)[A-Za-z0-9_.@:=,+%-]+\Z")
 QUOTED_CHAR="_"
@@ -1984,7 +1986,7 @@ def this_machine_names():
     short_name=host_name.partition(".")[0]
     names=RESOLVER_LOOPBACK_NAMES | {host_name, short_name, short_name + ".local"}
     try:
-        with open(os.environ["HOSTS_FILE"], encoding="utf-8", errors="replace") as hosts:
+        with open(os.environ.get("MOGUI_PRODUCT_GUARD_HOSTS_FILE") or DEFAULT_HOSTS_FILE, encoding="utf-8", errors="replace") as hosts:
             for line in hosts:
                 fields=line.partition("#")[0].split()
                 if len(fields) > 1 and is_loopback_address(fields[0]):
@@ -2088,15 +2090,27 @@ def whole_words_by_segment(text, token_segments):
         if "".join(segment[0]) == "".join(word for word, _ in pairs).replace(HOME_TILDE, "~")
         and all(shell_reads_word_as_guard_does(word, shape) for word, shape in pairs)
     }
+def cd_moves_shell(token_segments, position):
+    _, boundary, depth, after, _ = token_segments[position]
+    if boundary not in (None, ";") or depth or after == "|":
+        return False
+    for _, _, _, separator, _ in token_segments[position:]:
+        if separator in (None, ";"):
+            return True
+        if separator in ("||", "&"):
+            return False
+    return True
 def remote_shell_segment_words(text, token_segments):
     words_by_start=whole_words_by_segment(text, token_segments)
     admitted={}
-    for segment in token_segments:
+    for position, segment in enumerate(token_segments):
         words=words_by_start.get(segment[4])
         writes=words and words[0] in REMOTE_SHELL_VALUE_FLAGS and remote_shell_writes(words, words[0])
         if writes and not (writes.links_kept and segment is not token_segments[-1]):
             admitted[segment[4]]=words
-        elif writes or not words or words[0] not in REMOTE_SHELL_PRECEDING_COMMANDS or exports_function(words[0]) or cd_target_unfixed(words) or any(is_redirection_word(word) for word in words):
+        elif writes or not words or words[0] not in REMOTE_SHELL_PRECEDING_COMMANDS or exports_function(words[0]) or any(is_redirection_word(word) for word in words):
+            break
+        elif words[0] == "cd" and (cd_target_unfixed(words) or not cd_moves_shell(token_segments, position)):
             break
     return admitted
 def is_this_machine(host):
@@ -2185,7 +2199,7 @@ def take_redirections(words, index):
         if index + 1 >= len(words):
             raise RemoteShellMismatch
         target=words[index + 1]
-        if not (operator in (">&", "<&") and (target.isdigit() or target == "-")):
+        if ">" in operator and not (operator == ">&" and (target.isdigit() or target == "-")):
             targets.append(plain_word(target, colon=False))
         index += 2
     return targets
@@ -2273,7 +2287,7 @@ def remote_shell_writes(words, name):
         links_kept=links_kept and remote_path_of(destination) is None
         if links_kept and (len(operands) != 2 or not all(REMOTE_SHELL_UNQUOTED_RE.match(remote_path) for remote_path in remote_paths)):
             raise RemoteShellMismatch
-        return RemoteShellWrites(local + redirections, destination, entry_names, recursive, links_kept)
+        return RemoteShellWrites((local[-1:] if local and local[-1] == destination else []) + redirections, destination, entry_names, recursive, links_kept)
     except RemoteShellMismatch:
         return None
 heredoc_stripped_command, heredoc_forced_deny_name=strip_heredocs(command)
@@ -2438,7 +2452,7 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
                     exported_assignments[variable_name]=shell_variables[variable_name]
                 elif variable_name in leading_assignments:
                     resolved_value=resolve_assignment_value(leading_assignments[variable_name], shell_variables)
-                    if "$(" in resolved_value or "`" in resolved_value or "MOGUISUBSTITUTION" in resolved_value or VARIABLE_REF_RE.search(resolved_value):
+                    if "$(" in resolved_value or "`" in resolved_value or SUBSTITUTION_MARKER in resolved_value or VARIABLE_REF_RE.search(resolved_value):
                         unknown_variables.add(variable_name)
                         exported_assignments.pop(variable_name, None)
                     else:
@@ -2447,7 +2461,7 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
         if top_level_assignment:
             for variable_name, variable_value in leading_assignments.items():
                 resolved_value=resolve_assignment_value(variable_value, shell_variables)
-                if "$(" in resolved_value or "`" in resolved_value or "MOGUISUBSTITUTION" in resolved_value or VARIABLE_REF_RE.search(resolved_value):
+                if "$(" in resolved_value or "`" in resolved_value or SUBSTITUTION_MARKER in resolved_value or VARIABLE_REF_RE.search(resolved_value):
                     unknown_variables.add(variable_name)
                     shell_variables.pop(variable_name, None)
                 elif variable_name not in unknown_variables:
@@ -2702,6 +2716,7 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
     last_command_class=command_class
     remote_shell_words=whole_words.get(segment_start) if name in REMOTE_SHELL_VALUE_FLAGS and parts == raw_parts else None
     remote_shell_targets=remote_shell_writes(remote_shell_words, name) if remote_shell_words else None
+    remote_shell_unfit=WORKER_MODE and name in REMOTE_SHELL_VALUE_FLAGS and remote_shell_targets is None
     target_hits=[]
     redirect_hits=[]
     write_hits=[]
@@ -2872,7 +2887,7 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
                     write_targets.append(token)
         for value in write_targets:
             unknown_path_reference |= has_unknown_variable(value, unknown_variables)
-            unknown_path_reference |= "MOGUISUBSTITUTION" in value
+            unknown_path_reference |= SUBSTITUTION_MARKER in value
             target_hits.append(resolve(current_cwd, value))
             write_hits.append(target_hits[-1])
         touches=under(target) or git_dir_touches or any(under(x) for x in target_hits)
@@ -2924,7 +2939,7 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
         previous_segment_touches = previous_segment_touches or touches
     else:
         previous_segment_touches = touches
-    if not touches:
+    if not touches and not remote_shell_unfit:
         continue
     if WORKER_MODE:
         # Name a path only where the deny below rests on it: a write target for
@@ -2946,6 +2961,9 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
         raise SystemExit
     if any(redirection_is_writing(parts, index) for index in range(1, len(parts))):
         print("DENY\t"+command_class+"\tshell redirection is a write")
+        raise SystemExit
+    if remote_shell_unfit:
+        print("DENY\t" + command_class + "\tremote-shell command does not fit the worker grammar")
         raise SystemExit
     if os.environ["FAIL_CLOSED"] == "1" and (not prefix_allowed or not bare_name):
         print("DENY\t"+command_class+"\tcommand prefix is not admitted")

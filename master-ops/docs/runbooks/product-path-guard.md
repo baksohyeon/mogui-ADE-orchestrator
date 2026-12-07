@@ -188,7 +188,11 @@ character rule below and hold no redirection (so no expansion such as
 `$((PATH=1))`), whose name no exported bash function takes, and, for `cd`,
 whose operands are `.` or start with `/`, `./`, or `~` and hold no `..` (bash
 looks up any other name in `CDPATH` first, `cd -` goes to `OLDPWD`, and `cd`
-undoes `..` as text while the guard resolves it through links), or
+undoes `..` as text while the guard resolves it through links) and that
+leads its list: it is the first command or follows `;` or a newline, it is
+not in a pipeline or a list run in the background with `&`, and no `||`
+follows it before the next `;` (otherwise the shell may skip it, run it in a
+subshell, or go on after it fails), or
 another `ssh`, `scp`, or `rsync` segment that fits the grammar itself: anything
 else before it, such as a `PATH` assignment, `hash`, `alias`, or `source`,
 could change what the name runs. For the same reason it does not apply while
@@ -198,8 +202,9 @@ the hook's environment exports a bash function of that name
 path holds only the characters listed below, and only as the last segment:
 a link one source creates could redirect a file from another source or a
 later write, both checked before it ran, and the remote shell splits and
-expands a path with spaces, globs, or braces into several sources. A segment that does
-not fit gets the same token-level check as before these rules.
+expands a path with spaces, globs, or braces into several sources. In worker
+mode an `ssh`, `scp`, or `rsync` segment that does not fit is denied, also
+when a path or a wrapper such as `env` runs it.
 
 The grammar:
 
@@ -251,8 +256,8 @@ The grammar:
   does not fit: `localhost`, a name ending in `.localhost`, this machine's
   host name (also as `<short name>.local`), `localhost.localdomain`,
   `ip6-localhost`, `ip6-loopback`, a name the hosts file maps to a
-  loopback address (`/etc/hosts`, or the file
-  `MOGUI_PRODUCT_GUARD_HOSTS_FILE` names), `0.0.0.0`, or any `127.0.0.0/8` address, including short
+  loopback address (the file `MOGUI_PRODUCT_GUARD_HOSTS_FILE` names, or
+  `DEFAULT_HOSTS_FILE` in `product_path_guard.py` when it is unset), `0.0.0.0`, or any `127.0.0.0/8` address, including short
   and numeric forms such as `127.1` or `2130706433`. IPv6 addresses such as
   `::1` hold a `:` and do not fit either. No name is looked up in DNS.
 - `ssh`: the destination holds no `/` or `:`. Options after it are still
@@ -265,8 +270,11 @@ The grammar:
   `2` in `2 >` is an operand, and a segment with a longer number touching an
   operator (`10>`) does not fit, because zsh passes that number as an operand.
 
-In a segment that fits, the local operands and the redirection targets are
-the write targets, each resolved as one path against the working directory;
+In a segment that fits, a local destination and the targets of redirections
+that write (any operator with `>`, `<>` included, except a descriptor
+duplication) are the write targets, each resolved as one path against the
+working directory; a local source and an input redirection (`<`, `<<<`, a
+heredoc) are read, so they may be outside the root;
 `/dev/null` and the other writable devices stay exempt. When `scp`
 copies into an existing local directory, the name each source gets there
 (the last part of its path, remote or local) is a write target too, so a link
@@ -282,11 +290,16 @@ DNS (for example a wildcard DNS name for `127.0.0.1`) or through a name the
 system resolver makes itself (such as systemd's `_gateway` or the macOS
 LocalHostName), a `HostName` line in
 `~/.ssh/config`, or one of this machine's network addresses writes here; both run local commands the guard
-does not see, as `ssh -F ./cfg` already could before these rules. OpenSSH also records new
-host keys in `~/.ssh/known_hosts`. The guard reads `cd -` as a directory
+does not see. OpenSSH also records new
+host keys in `~/.ssh/known_hosts`. The guard reads only its own
+environment: an alias or function for `ssh`, `scp`, `rsync`, `cd`, `ls`, or
+another command that the user's shell profile defines, and that the agent's
+shell loads, can change what a command that fits runs. The guard reads `cd -` as a directory
 named `-` and does not follow `CDPATH`, so after such a `cd` a relative path
 in any command is checked against a directory the shell may not be in; the
-grammar does not apply after such a `cd`. The grammar applies in worker mode only.
+grammar does not apply after such a `cd`. A `cd` that does not lead its list
+leaves two working directories the shell may be in, so the extra pass checks
+the rest of the command from both, in every mode. The grammar applies in worker mode only.
 
 In every mode every Python the hook starts runs with `-I`, so neither the
 working directory nor `PYTHONPATH` nor the user site directory is on its

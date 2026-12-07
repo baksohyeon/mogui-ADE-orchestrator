@@ -43,7 +43,6 @@ PY_GUARD="$HOOK_DIR/product_path_guard.py"
 PY_EXTRA="$HOOK_DIR/product_path_guard_extra.py"
 DISPATCH_WRAPPER="$HOOK_DIR/../dispatch"
 ALLOWLIST="${MOGUI_PRODUCT_GUARD_ALLOWLIST:-$HOOK_DIR/product-path-guard-readonly-allowlist.txt}"
-HOSTS_FILE="${MOGUI_PRODUCT_GUARD_HOSTS_FILE:-/etc/hosts}"
 FIRE_LOG="${MOGUI_HOOK_FIRE_LOG:-${HOME:-$(cd ~ && pwd)}/.mogui/hook-fire-log.jsonl}"
 FAIL_CLOSED="${MOGUI_PRODUCT_GUARD_FAIL_CLOSED:-0}"
 
@@ -303,14 +302,14 @@ check_extra_verdict() {
 
 run_extra_pass() {
   local skip_cd="$1" extra_result extra_status
-  extra_result=$(PRODUCT_ROOTS="$repos" WORKER_MODE="${WORKER_ROOT:+1}" MOGUI_EXTRA_SKIP_CD="$skip_cd" ALLOWLIST="$ALLOWLIST" HOSTS_FILE="$HOSTS_FILE" FAIL_CLOSED="$FAIL_CLOSED" DISPATCH_WRAPPER="$DISPATCH_WRAPPER" run_parser_with_timeout "$PY_EXTRA" <<<"$input")
+  extra_result=$(PRODUCT_ROOTS="$repos" WORKER_MODE="${WORKER_ROOT:+1}" MOGUI_EXTRA_SKIP_CD="$skip_cd" ALLOWLIST="$ALLOWLIST" FAIL_CLOSED="$FAIL_CLOSED" DISPATCH_WRAPPER="$DISPATCH_WRAPPER" run_parser_with_timeout "$PY_EXTRA" <<<"$input")
   extra_status=$?
   check_extra_verdict "$extra_result" "$extra_status"
 }
 
 run_extra_pass 1
 
-result=$(PRODUCT_ROOTS="$repos" WORKER_MODE="${WORKER_ROOT:+1}" ALLOWLIST="$ALLOWLIST" HOSTS_FILE="$HOSTS_FILE" FAIL_CLOSED="$FAIL_CLOSED" DISPATCH_WRAPPER="$DISPATCH_WRAPPER" run_parser_with_timeout "$PY_GUARD" <<<"$input")
+result=$(PRODUCT_ROOTS="$repos" WORKER_MODE="${WORKER_ROOT:+1}" ALLOWLIST="$ALLOWLIST" FAIL_CLOSED="$FAIL_CLOSED" DISPATCH_WRAPPER="$DISPATCH_WRAPPER" run_parser_with_timeout "$PY_GUARD" <<<"$input")
 parser_status=$?
 if [ "$parser_status" -ne 0 ]; then
   blocked "cannot safely parse Bash command" "" unresolved_target

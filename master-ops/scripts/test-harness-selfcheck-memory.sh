@@ -34,6 +34,13 @@ if [[ -f "$ROOT/scripts/harness-selfcheck.sh" ]]; then
   fixture_home="$WORK/home"
   mkdir -p "$fixture_ops/scripts" "$fixture_workspace/.claude" "$fixture_home"
   printf '%s\n' '{}' >"$fixture_workspace/.claude/settings.json"
+  harness_python_path="$(python3 -c 'import sys; print(sys.executable)')"
+  harness_python="${MOGUI_PYTHON:-$harness_python_path}"
+  if [ -x "$harness_python" ]; then
+    ln -s "$harness_python" "$fixture_ops/scripts/python3"
+  else
+    ln -s "$harness_python_path" "$fixture_ops/scripts/python3"
+  fi
   cp "$ROOT/scripts/harness-selfcheck.sh" "$fixture_ops/scripts/harness-selfcheck.sh"
   cp "$FAKE_BD" "$fixture_ops/scripts/bd"
   chmod +x "$fixture_ops/scripts/bd"
@@ -83,13 +90,26 @@ CRG
   printf '%s\n' '{"mcpServers":{"code-review-graph":{"command":"code-review-graph","args":["code-review-graph@2.4.0","serve"]}}}' >"$fixture_home/mcp-servers.json"
   printf '%s\n' '{"memories":{},"kv":{},"audit":{}}' >"$WORK/harness-state.json"
   export MOGUI_MASTER_HOST_RUNTIME=claude
+  export CURATE_ARGS_FILE="$WORK/curate-args"
+  harness_cmd=(
+    env
+    "OPS_DIR=$fixture_ops"
+    "OPS_REPO=$fixture_ops"
+    "WORKSPACE_ROOT=$fixture_workspace"
+    "HOME=$fixture_home"
+    "CLAUDE_MCP_CONFIG=$fixture_home/.claude.json"
+    "CODE_REVIEW_GRAPH_REGISTRY=$fixture_home/registry.json"
+    "MCP_SERVERS_CONFIG=$fixture_home/mcp-servers.json"
+    "FAKE_BD_STATE=$WORK/harness-state.json"
+    "CURATE_ARGS_FILE=$CURATE_ARGS_FILE"
+    "MOGUI_PYTHON=$harness_python"
+    "PATH=$fixture_ops/scripts:$PATH"
+    "$fixture_ops/scripts/harness-selfcheck.sh"
+  )
+  harness_config="$fixture_ops/config/instance-runtime.json"
   harness_out=""
   harness_rc=0
-  harness_out=$(OPS_DIR="$fixture_ops" OPS_REPO="$fixture_ops" WORKSPACE_ROOT="$fixture_workspace" HOME="$fixture_home" \
-    CLAUDE_MCP_CONFIG="$fixture_home/.claude.json" CODE_REVIEW_GRAPH_REGISTRY="$fixture_home/registry.json" MCP_SERVERS_CONFIG="$fixture_home/mcp-servers.json" \
-    MOGUI_INSTANCE_RUNTIME_CONFIG="$fixture_ops/config/instance-runtime.json" \
-    FAKE_BD_STATE="$WORK/harness-state.json" PATH="$fixture_ops/scripts:$PATH" \
-    "$fixture_ops/scripts/harness-selfcheck.sh" 2>&1) || harness_rc=$?
+  harness_out=$(MOGUI_INSTANCE_RUNTIME_CONFIG="$harness_config" "${harness_cmd[@]}" 2>&1) || harness_rc=$?
   expect_contains "$harness_out" 'Memory: not migrated (INFO)' 'self-check executes the absent-memory branch'
   [[ "$harness_rc" -ne 0 ]] && echo "  ok:   isolated self-check reports other fixture gaps (exit $harness_rc)" || \
     echo '  ok:   isolated self-check completed'
@@ -102,11 +122,7 @@ CURATE
   chmod +x "$fixture_ops/scripts/memory-curate"
   harness_out=""
   harness_rc=0
-  harness_out=$(OPS_DIR="$fixture_ops" OPS_REPO="$fixture_ops" WORKSPACE_ROOT="$fixture_workspace" HOME="$fixture_home" \
-    CLAUDE_MCP_CONFIG="$fixture_home/.claude.json" CODE_REVIEW_GRAPH_REGISTRY="$fixture_home/registry.json" MCP_SERVERS_CONFIG="$fixture_home/mcp-servers.json" \
-    MOGUI_INSTANCE_RUNTIME_CONFIG="$fixture_ops/config/instance-runtime.json" \
-    FAKE_BD_STATE="$WORK/harness-state.json" PATH="$fixture_ops/scripts:$PATH" \
-    "$fixture_ops/scripts/harness-selfcheck.sh" 2>&1) || harness_rc=$?
+  harness_out=$(MOGUI_INSTANCE_RUNTIME_CONFIG="$harness_config" "${harness_cmd[@]}" 2>&1) || harness_rc=$?
   expect_contains "$harness_out" 'Self-check summary: 1 blocking warning(s), 0 informational warning(s)' \
     'unmeasurable memory curator contributes to the warning summary'
 
@@ -119,11 +135,7 @@ CURATE
   chmod +x "$fixture_ops/scripts/memory-curate"
   harness_out=""
   harness_rc=0
-  harness_out=$(OPS_DIR="$fixture_ops" OPS_REPO="$fixture_ops" WORKSPACE_ROOT="$fixture_workspace" HOME="$fixture_home" \
-    CLAUDE_MCP_CONFIG="$fixture_home/.claude.json" CODE_REVIEW_GRAPH_REGISTRY="$fixture_home/registry.json" MCP_SERVERS_CONFIG="$fixture_home/mcp-servers.json" \
-    MOGUI_INSTANCE_RUNTIME_CONFIG="$fixture_ops/config/instance-runtime.json" \
-    FAKE_BD_STATE="$WORK/harness-state.json" PATH="$fixture_ops/scripts:$PATH" \
-    "$fixture_ops/scripts/harness-selfcheck.sh" 2>&1) || harness_rc=$?
+  harness_out=$(MOGUI_INSTANCE_RUNTIME_CONFIG="$harness_config" "${harness_cmd[@]}" 2>&1) || harness_rc=$?
 expect_contains "$harness_out" 'will be cut by the host' \
     'a bd-prime size warning names host truncation and the PRIME.md remedy'
 expect_contains "$harness_out" 'Self-check summary: 0 blocking warning(s), 1 informational warning(s)' \
@@ -141,15 +153,27 @@ CURATE
 chmod +x "$fixture_ops/scripts/memory-curate"
 harness_out=""
 harness_rc=0
-harness_out=$(OPS_DIR="$fixture_ops" OPS_REPO="$fixture_ops" WORKSPACE_ROOT="$fixture_workspace" HOME="$fixture_home" \
-  CLAUDE_MCP_CONFIG="$fixture_home/.claude.json" CODE_REVIEW_GRAPH_REGISTRY="$fixture_home/registry.json" MCP_SERVERS_CONFIG="$fixture_home/mcp-servers.json" \
-  MOGUI_INSTANCE_RUNTIME_CONFIG="$fixture_ops/config/instance-runtime.json" \
-  FAKE_BD_STATE="$WORK/harness-state.json" PATH="$fixture_ops/scripts:$PATH" \
-  "$fixture_ops/scripts/harness-selfcheck.sh" 2>&1) || harness_rc=$?
+harness_out=$(MOGUI_INSTANCE_RUNTIME_CONFIG="$harness_config" "${harness_cmd[@]}" 2>&1) || harness_rc=$?
 expect_contains "$harness_out" 'Memory: WARN curator found invariant drift; boot continues for owner review' \
   'a WARN-plus-INFO curator run matches the installed summary pattern'
 expect_contains "$harness_out" 'Self-check summary: 0 blocking warning(s), 1 informational warning(s)' \
   'a WARN-plus-INFO curator run remains an informational self-check result'
+
+cat >"$fixture_ops/scripts/memory-curate" <<'CURATE'
+#!/bin/bash
+printf '%s\n' 'WARN I2 memory/MEMORY.md: derived index differs from Git bodies'
+printf '%s\n' 'INFO I4 bd prime: SessionStart output is 7536 characters and will be cut by the host at the measured host inline size of 5897; use a compact .beads/PRIME.md to reduce workflow text'
+printf '%s\n' 'Summary: 1 violation(s) trailing text'
+exit 1
+CURATE
+chmod +x "$fixture_ops/scripts/memory-curate"
+harness_out=""
+harness_rc=0
+harness_out=$(MOGUI_INSTANCE_RUNTIME_CONFIG="$harness_config" "${harness_cmd[@]}" 2>&1) || harness_rc=$?
+expect_contains "$harness_out" 'BLOCK: Memory: curator exited unexpectedly (1)' \
+  'a stub summary with trailing text remains blocking'
+expect_contains "$harness_out" 'Self-check summary: 1 blocking warning(s), 0 informational warning(s)' \
+  'a stub summary with trailing text updates the blocking summary'
 
 cat >"$fixture_ops/scripts/memory-curate" <<'CURATE'
 #!/bin/bash
@@ -160,11 +184,7 @@ CURATE
 chmod +x "$fixture_ops/scripts/memory-curate"
 harness_out=""
 harness_rc=0
-harness_out=$(OPS_DIR="$fixture_ops" OPS_REPO="$fixture_ops" WORKSPACE_ROOT="$fixture_workspace" HOME="$fixture_home" \
-  CLAUDE_MCP_CONFIG="$fixture_home/.claude.json" CODE_REVIEW_GRAPH_REGISTRY="$fixture_home/registry.json" MCP_SERVERS_CONFIG="$fixture_home/mcp-servers.json" \
-  MOGUI_INSTANCE_RUNTIME_CONFIG="$fixture_ops/config/instance-runtime.json" \
-  FAKE_BD_STATE="$WORK/harness-state.json" PATH="$fixture_ops/scripts:$PATH" \
-  "$fixture_ops/scripts/harness-selfcheck.sh" 2>&1) || harness_rc=$?
+harness_out=$(MOGUI_INSTANCE_RUNTIME_CONFIG="$harness_config" "${harness_cmd[@]}" 2>&1) || harness_rc=$?
 expect_contains "$harness_out" 'BLOCK: Memory: curator found an injection-budget violation' \
   'a missing-heading I4 violation remains blocking'
 expect_contains "$harness_out" 'Self-check summary: 1 blocking warning(s), 0 informational warning(s)' \
@@ -180,11 +200,8 @@ CURATE
   chmod +x "$fixture_ops/scripts/memory-curate"
   harness_out=""
   harness_rc=0
-  harness_out=$(OPS_DIR="$fixture_ops" OPS_REPO="$fixture_ops" WORKSPACE_ROOT="$fixture_workspace" HOME="$fixture_home" \
-    CLAUDE_MCP_CONFIG="$fixture_home/.claude.json" CODE_REVIEW_GRAPH_REGISTRY="$fixture_home/registry.json" MCP_SERVERS_CONFIG="$fixture_home/mcp-servers.json" \
-    FAKE_BD_STATE="$WORK/harness-state.json" CURATE_ARGS_FILE="$WORK/curate-args" \
-    MOGUI_INSTANCE_RUNTIME_CONFIG="$config_override" PATH="$fixture_ops/scripts:$PATH" \
-    "$fixture_ops/scripts/harness-selfcheck.sh" 2>&1) || harness_rc=$?
+  harness_config="$config_override"
+  harness_out=$(MOGUI_INSTANCE_RUNTIME_CONFIG="$harness_config" "${harness_cmd[@]}" 2>&1) || harness_rc=$?
   expect_contains "$(cat "$WORK/curate-args")" "--config $config_override" \
     'self-check passes the selected instance runtime config to memory curator'
 fi

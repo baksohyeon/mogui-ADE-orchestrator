@@ -1380,7 +1380,7 @@ def _violation_exit_code(violations: Iterable[Violation]) -> int:
 
 
 def _summary_line(violations: Iterable[Violation]) -> str:
-    """Describe blocking violations and informational findings separately."""
+    """Return the WARN count when any WARN exists and the INFO count otherwise; INFO findings print one per line above it."""
     values = list(violations)
     if not values:
         return "Summary: clean"

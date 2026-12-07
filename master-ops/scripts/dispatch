@@ -1478,7 +1478,7 @@ snapshot_agy_brain_dirs() {
 
 terminal_worktree_path() {
   local terminal="$1" placement_raw
-  placement_raw=$(orca terminal list --json 2>/dev/null || true)
+  placement_raw=$("${ORCA_BIN:-orca}" terminal list --json 2>/dev/null || true)
   PLACEMENT_JSON="$placement_raw" python3 - "$terminal" <<'EOF'
 import json
 import os

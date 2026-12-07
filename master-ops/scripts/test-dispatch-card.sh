@@ -72,6 +72,8 @@ make_harness() {
         printf 'PARENT="epic-warn"; PARENT_ARG_SET=1; BD_SHOW_MODE=epic-warning; export BD_SHOW_MODE\nresolve_tracker_card\nprintf "CARD=%%s REASON=%%s\\n" "$CARD" "$CARD_REASON"\n';;
       terminal-selector-conflict)
         printf 'PARENT="epic-1"; PARENT_ARG_SET=1; TERMINAL="pane-a"; WORKTREE="path:%s/selected-worktree"; PANE_WORKTREE="%s/pane-worktree"; export PANE_WORKTREE\nresolve_tracker_card\n' "$T" "$T";;
+      terminal-orca-bin)
+        printf 'PARENT="epic-1"; PARENT_ARG_SET=1; TERMINAL="pane-a"; WORKTREE="path:%s/selected-worktree"; PANE_WORKTREE="%s/pane-worktree"; ORCA_BIN="%s/bin/orca-bin"; ORCA_BIN_ONLY=1; export PANE_WORKTREE ORCA_BIN ORCA_BIN_ONLY\nresolve_tracker_card\n' "$T" "$T" "$T";;
       terminal-unmeasured)
         printf 'PARENT="epic-1"; PARENT_ARG_SET=1; TERMINAL="pane-a"; WORKTREE="path:%s/selected-worktree"; PANE_WORKTREE=""; export PANE_WORKTREE\nresolve_tracker_card\n' "$T";;
       selector-unresolved)
@@ -266,7 +268,9 @@ chmod +x "$T/bin/bd"
 cat > "$T/bin/orca" <<'EOF'
 #!/usr/bin/env bash
 if [ "$1:$2:$3" = "terminal:list:--json" ]; then
-  if [ -n "${PANE_WORKTREE:-}" ]; then
+  if [ "${ORCA_BIN_ONLY:-}" = 1 ]; then
+    printf '{"result":{"terminals":[{"handle":"term-placement","worktreePath":"%s"}]}}\n' "${PLACEMENT_WORKTREE:-}"
+  elif [ -n "${PANE_WORKTREE:-}" ]; then
     printf '{"result":{"terminals":[{"handle":"pane-a","worktreePath":"%s"}]}}\n' "$PANE_WORKTREE"
   else
     printf '{"result":{"terminals":[{"handle":"term-placement","worktreePath":"%s"}]}}\n' "$PLACEMENT_WORKTREE"
@@ -291,6 +295,15 @@ fi
 printf '{}\n'
 EOF
 chmod +x "$T/bin/orca"
+cat > "$T/bin/orca-bin" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1:$2:$3" = "terminal:list:--json" ]; then
+  printf '{"result":{"terminals":[{"handle":"pane-a","worktreePath":"%s"}]}}\n' "$PANE_WORKTREE"
+  exit 0
+fi
+exec "$(dirname "$0")/orca" "$@"
+EOF
+chmod +x "$T/bin/orca-bin"
 
 make_harness card
 out=$(bash "$T/harness-card.sh")
@@ -388,6 +401,16 @@ if grep -Fq "worktree_path=$T/pane-worktree --json" "$BD_LOG" \
   ok "card notes record the measured pane worktree, not a conflicting path selector"
 else
   fail "terminal-selector conflict case: calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+: > "$BD_LOG"
+make_harness terminal-orca-bin
+CARD_LOG="$BD_LOG" bash "$T/harness-terminal-orca-bin.sh" >/dev/null 2>&1
+if grep -Fq "worktree_path=$T/pane-worktree --json" "$BD_LOG" \
+    && ! grep -Fq "$T/selected-worktree" "$BD_LOG"; then
+  ok "card notes use the configured Orca binary for pane worktree measurement"
+else
+  fail "terminal-orca-bin case: calls=$(tr '\n' ';' < "$BD_LOG")"
 fi
 
 : > "$BD_LOG"

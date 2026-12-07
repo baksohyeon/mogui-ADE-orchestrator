@@ -10,7 +10,15 @@ from pathlib import Path
 
 import pytest
 
-from pretrust_helpers import SCRIPTS_DIR, STORE_SETTINGS, run_pretrust, script_path
+from pretrust_helpers import (
+    SCRIPTS_DIR,
+    STORE_SETTINGS,
+    WORKTREE as WT,
+    git_worktree,
+    linked_worktree,
+    run_pretrust,
+    script_path,
+)
 from windows_exec_surface import skip_windows_exec_surface
 
 pytestmark = skip_windows_exec_surface
@@ -128,10 +136,10 @@ def test_scoped_codex_run_writes_nothing_outside_accounts_dir(tmp_path: Path) ->
     before = tree_snapshot(tmp_path)
     host_bytes = host_config.read_bytes()
 
-    result = run_pretrust("codex", "/tmp/worktree", accounts_dir, env=env)
+    result = run_pretrust("codex", WT, accounts_dir, env=env)
 
     assert result.returncode == 0, result.stderr
-    assert trust_level(account_config, "/tmp/worktree") == "trusted"
+    assert trust_level(account_config, WT) == "trusted"
     assert host_config.read_bytes() == host_bytes
     # Only the account config under accounts_dir may differ from the snapshot.
     def outside_accounts(snapshot: list[tuple[str, bytes | None]]) -> list[tuple[str, bytes | None]]:
@@ -151,21 +159,21 @@ def test_include_host_config_flag_adds_the_host_config(tmp_path: Path) -> None:
 
     result = run_pretrust(
         "codex",
-        "/tmp/worktree",
+        WT,
         accounts_dir,
         env=env,
         extra_args=("--include-host-config",),
     )
 
     assert result.returncode == 0, result.stderr
-    assert trust_level(account_config, "/tmp/worktree") == "trusted"
-    assert trust_level(host_config, "/tmp/worktree") == "trusted"
+    assert trust_level(account_config, WT) == "trusted"
+    assert trust_level(host_config, WT) == "trusted"
 
 
 def test_include_host_config_without_accounts_dir_is_refused(tmp_path: Path) -> None:
     env = {**os.environ, "HOME": str(tmp_path / "home"), "CODEX_HOME": str(tmp_path / "ch")}
     result = subprocess.run(
-        [str(script_path("codex")), "/tmp/worktree", "--include-host-config"],
+        [str(script_path("codex")), WT, "--include-host-config"],
         capture_output=True, text=True, check=False, env=env,
     )
 
@@ -177,7 +185,7 @@ def test_repeated_accounts_dir_is_refused(tmp_path: Path) -> None:
     accounts = str(tmp_path / "accounts")
     env = {**os.environ, "HOME": str(tmp_path / "home"), "CODEX_HOME": str(tmp_path / "ch")}
     result = subprocess.run(
-        [str(script_path("codex")), "/tmp/worktree", "--accounts-dir", accounts, "--accounts-dir", accounts],
+        [str(script_path("codex")), WT, "--accounts-dir", accounts, "--accounts-dir", accounts],
         capture_output=True, text=True, check=False, env=env,
     )
 
@@ -200,7 +208,7 @@ def test_script_run_by_bare_name_finds_its_helper(tmp_path: Path, name: str) -> 
 def test_codex_refuses_an_option_as_the_accounts_dir_value(tmp_path: Path) -> None:
     env = {**os.environ, "HOME": str(tmp_path / "home"), "CODEX_HOME": str(tmp_path / "ch")}
     result = subprocess.run(
-        [str(script_path("codex")), "/tmp/worktree", "--accounts-dir", "--include-host-config"],
+        [str(script_path("codex")), WT, "--accounts-dir", "--include-host-config"],
         capture_output=True, text=True, check=False, env=env,
     )
 
@@ -220,12 +228,12 @@ def test_scoped_codex_run_skips_a_config_that_is_a_symlink_outside_accounts_dir(
     inside = make_codex_config(accounts_dir, "primary")
     outside_bytes = outside.read_bytes()
 
-    result = run_pretrust("codex", "/tmp/worktree", accounts_dir)
+    result = run_pretrust("codex", WT, accounts_dir)
 
     assert result.returncode == 0, result.stderr
     assert "resolves outside the accounts directory" in result.stderr
     assert outside.read_bytes() == outside_bytes
-    assert trust_level(inside, "/tmp/worktree") == "trusted"
+    assert trust_level(inside, WT) == "trusted"
 
 
 def test_codex_skips_an_account_whose_home_directory_is_a_symlink_outside(
@@ -241,11 +249,11 @@ def test_codex_skips_an_account_whose_home_directory_is_a_symlink_outside(
     inside = make_codex_config(accounts_dir, "primary")
     outside_bytes = outside.read_bytes()
 
-    result = run_pretrust("codex", "/tmp/worktree", accounts_dir)
+    result = run_pretrust("codex", WT, accounts_dir)
 
     assert result.returncode == 0, result.stderr
     assert outside.read_bytes() == outside_bytes
-    assert trust_level(inside, "/tmp/worktree") == "trusted"
+    assert trust_level(inside, WT) == "trusted"
 
 
 def test_scoped_codex_run_trusts_a_symlinked_config_that_stays_inside(
@@ -259,12 +267,12 @@ def test_scoped_codex_run_trusts_a_symlinked_config_that_stays_inside(
     link.parent.mkdir(parents=True)
     link.symlink_to(shared)
 
-    result = run_pretrust("codex", "/tmp/worktree", accounts_dir)
+    result = run_pretrust("codex", WT, accounts_dir)
 
     assert result.returncode == 0, result.stderr
     assert "SKIP" not in result.stderr
     assert link.is_symlink()
-    assert trust_level(shared, "/tmp/worktree") == "trusted"
+    assert trust_level(shared, WT) == "trusted"
 
 
 def test_unscoped_codex_run_follows_a_symlinked_account_config(tmp_path: Path) -> None:
@@ -282,18 +290,18 @@ def test_unscoped_codex_run_follows_a_symlinked_account_config(tmp_path: Path) -
     }
 
     result = subprocess.run(
-        [str(script_path("codex")), "/tmp/worktree"],
+        [str(script_path("codex")), WT],
         capture_output=True, text=True, check=False, env=env,
     )
 
     assert result.returncode == 0, result.stderr
-    assert trust_level(dotfiles, "/tmp/worktree") == "trusted"
+    assert trust_level(dotfiles, WT) == "trusted"
 
 
 @pytest.mark.parametrize("name", ["claude", "codex", "cursor"])
 def test_trailing_slash_is_trusted_without_the_slash(tmp_path: Path, name: str) -> None:
     worktree = tmp_path / "wt"
-    worktree.mkdir()
+    git_worktree(worktree)
     store = tmp_path / "store"
     seed_store(name, store)
 
@@ -328,3 +336,109 @@ def test_unset_home_still_refuses_the_passwd_home_directory(
 
     assert result.returncode == 2, result.stderr
     assert "home directory" in result.stderr
+
+
+@pytest.mark.parametrize("name", sorted(STORE_SETTINGS))
+def test_plain_directory_is_refused_as_not_a_git_work_tree(
+    tmp_path: Path, name: str
+) -> None:
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    store = tmp_path / "store"
+    seed_store(name, store)
+    before = tree_snapshot(tmp_path)
+
+    result = run_pretrust(name, str(plain), store)
+
+    assert result.returncode == 2, result.stderr
+    assert "top level of a git work tree" in result.stderr
+    assert len(result.stderr.strip().splitlines()) == 1, result.stderr
+    assert tree_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("name", sorted(STORE_SETTINGS))
+def test_subdirectory_of_a_repository_is_refused(tmp_path: Path, name: str) -> None:
+    repo = Path(git_worktree(tmp_path / "repo"))
+    subdirectory = repo / "src" / "pkg"
+    subdirectory.mkdir(parents=True)
+    store = tmp_path / "store"
+    seed_store(name, store)
+    before = tree_snapshot(tmp_path)
+
+    result = run_pretrust(name, str(subdirectory), store)
+
+    assert result.returncode == 2, result.stderr
+    assert "top level of a git work tree" in result.stderr
+    assert len(result.stderr.strip().splitlines()) == 1, result.stderr
+    assert tree_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("name", sorted(STORE_SETTINGS))
+def test_repository_top_level_is_trusted(tmp_path: Path, name: str) -> None:
+    repo = git_worktree(tmp_path / "repo")
+    store = tmp_path / "store"
+    seed_store(name, store)
+    before = tree_snapshot(tmp_path)
+
+    result = run_pretrust(name, repo, store)
+
+    assert result.returncode == 0, result.stderr
+    assert tree_snapshot(tmp_path) != before
+
+
+@pytest.mark.parametrize("name", sorted(STORE_SETTINGS))
+def test_linked_worktree_is_trusted(tmp_path: Path, name: str) -> None:
+    repo = Path(git_worktree(tmp_path / "repo"))
+    linked = linked_worktree(repo, "linked")
+    store = tmp_path / "store"
+    seed_store(name, store)
+    before = tree_snapshot(tmp_path)
+
+    result = run_pretrust(name, linked, store)
+
+    assert result.returncode == 0, result.stderr
+    assert tree_snapshot(tmp_path) != before
+
+
+def test_scoped_codex_run_resolves_a_symlink_target_ending_in_a_newline(
+    tmp_path: Path,
+) -> None:
+    accounts_dir = tmp_path / "accounts"
+    outside = tmp_path / "outside.toml"
+    outside.write_text('model = "outside"\n', encoding="utf-8")
+    accounts_dir.mkdir()
+    # accounts/shared.toml is a regular file, but the link below points at the
+    # name "shared.toml\n", which is a symlink to a file outside accounts/.
+    (accounts_dir / "shared.toml").write_text('model = "shared"\n', encoding="utf-8")
+    (accounts_dir / "shared.toml\n").symlink_to(outside)
+    link = accounts_dir / "linked" / "home" / "config.toml"
+    link.parent.mkdir(parents=True)
+    link.symlink_to("../../shared.toml\n")
+    outside_bytes = outside.read_bytes()
+
+    result = run_pretrust("codex", WT, accounts_dir)
+
+    assert result.returncode == 0, result.stderr
+    assert "resolves outside the accounts directory" in result.stderr
+    assert outside.read_bytes() == outside_bytes
+
+
+def test_scoped_codex_run_ignores_cdpath_for_a_relative_accounts_dir(
+    tmp_path: Path,
+) -> None:
+    config = make_codex_config(tmp_path / "accounts", "primary")
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path / "home"),
+        "CODEX_HOME": str(tmp_path / "absent-codex-home"),
+        "CDPATH": ".",
+    }
+
+    result = subprocess.run(
+        [str(script_path("codex")), WT, "--accounts-dir", "accounts"],
+        cwd=tmp_path, capture_output=True, text=True, check=False, env=env,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "SKIP" not in result.stderr
+    assert trust_level(config, WT) == "trusted"

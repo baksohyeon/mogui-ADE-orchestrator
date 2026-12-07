@@ -17,10 +17,6 @@ fi
 worktree_path=$1
 pretrust_require_worktree_path "$worktree_path"
 worktree_path=$PRETRUST_WORKTREE_PATH
-if [[ ! -d "$worktree_path" ]]; then
-  printf 'ERROR worktree path does not exist: %s\n' "$worktree_path" >&2
-  exit 2
-fi
 
 if [[ $# -eq 3 ]]; then
   if [[ "$2" != "--projects-dir" || -z "$3" ]]; then

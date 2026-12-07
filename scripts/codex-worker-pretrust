@@ -69,36 +69,16 @@ escaped_path=${worktree_path//\\/\\\\}
 escaped_path=${escaped_path//\"/\\\"}
 project_header="[projects.\"$escaped_path\"]"
 
-# Print the physical path of a file after following its symlinks (up to 20 hops).
-real_file_path() {
-  local file=$1 hops=0 target dir
-  while [[ -L "$file" ]]; do
-    hops=$((hops + 1))
-    [[ "$hops" -le 20 ]] || return 1
-    target=$(readlink "$file") || return 1
-    [[ "$target" == /* ]] || target=${file%/*}/$target
-    file=$target
-  done
-  dir=$(cd -P -- "${file%/*}" 2>/dev/null && pwd -P) || return 1
-  printf '%s/%s' "${dir%/}" "${file##*/}"
-}
-
 shopt -s nullglob
 config_files=()
+config_scopes=()
 if [[ -d "$accounts_dir" ]]; then
-  # An explicit --accounts-dir bounds the edit: a config whose real location
-  # (following symlinks) is outside that directory is left alone. Unscoped runs
-  # keep following account configs wherever they point, as before.
-  accounts_real=$(cd -P -- "$accounts_dir" 2>/dev/null && pwd -P) || accounts_real=""
+  # With an explicit --accounts-dir each account config carries that directory as
+  # its scope, and the writer below refuses a config whose real location is
+  # outside it. Unscoped runs keep following account configs, as before.
   for candidate in "$accounts_dir"/*/home/config.toml; do
-    if [[ -n "$scoped" ]]; then
-      candidate_real=$(real_file_path "$candidate") || candidate_real=""
-      if [[ -z "$accounts_real" || "$candidate_real" != "${accounts_real%/}"/* ]]; then
-        printf 'SKIP %s: it resolves outside the accounts directory\n' "$candidate" >&2
-        continue
-      fi
-    fi
     config_files+=("$candidate")
+    config_scopes+=("${scoped:+$accounts_dir}")
   done
 else
   printf 'INFO accounts directory not found: %s\n' "$accounts_dir"
@@ -115,6 +95,7 @@ if [[ -z "$include_host_config" ]]; then
   :
 elif [[ -n "$host_config" && -f "$host_config" ]]; then
   config_files+=("$host_config")
+  config_scopes+=("")
 elif [[ -z "$host_config" ]]; then
   printf 'INFO Codex host config not found: CODEX_HOME and HOME are unset; not creating it\n'
 else
@@ -155,10 +136,13 @@ if [[ -z "$python_bin" ]]; then
   exit 0
 fi
 
-for config_file in "${config_files[@]}"; do
+for index in "${!config_files[@]}"; do
+  config_file=${config_files[$index]}
+  scope_root=${config_scopes[$index]}
   status=$(
-    "$python_bin" - "$config_file" "$worktree_path" "$project_header" <<'PY'
+    "$python_bin" - "$config_file" "$worktree_path" "$project_header" "$scope_root" <<'PY'
 import copy
+import os
 import re
 import sys
 from pathlib import Path
@@ -167,13 +151,34 @@ from pathlib import Path
 config_path = Path(sys.argv[1])
 worktree_path = sys.argv[2]
 project_header = sys.argv[3].encode("utf-8")
+scope_root = sys.argv[4]
+
+# Resolve the config once. A scoped run edits only a file whose real location is
+# inside the accounts directory, and every open below uses that resolved path
+# with O_NOFOLLOW, so a link swapped in after this check is refused, not followed.
+resolved_path = os.path.realpath(config_path)
+if scope_root:
+    root = os.path.realpath(scope_root)
+    if resolved_path == root or os.path.commonpath([root, resolved_path]) != root:
+        print("outside")
+        raise SystemExit(0)
+
+
+def read_nofollow(path: str) -> bytes:
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as handle:
+        return handle.read()
+
+
+def write_nofollow(path: str, content: bytes) -> None:
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW), "wb") as handle:
+        handle.write(content)
 
 # The resolver already probed this interpreter with `import tomllib` in the
 # same environment, so a bare import suffices; if it ever fails anyway, the
 # traceback plus the caller's check for unexpected status values make that loud.
 import tomllib
 
-original_content = config_path.read_bytes()
+original_content = read_nofollow(resolved_path)
 
 
 def abort(message: str) -> None:
@@ -310,12 +315,15 @@ if proposed_project.get("trust_level") != "trusted":
 if proposed_document != expected_document:
     abort("proposed pre-trust edit changed unrelated TOML data")
 
-config_path.write_bytes(proposed_content)
+write_nofollow(resolved_path, proposed_content)
 print("added" if project_status == "missing" else "updated")
 PY
   )
 
   case "$status" in
+    outside)
+      printf 'SKIP %s: it resolves outside the accounts directory\n' "$config_file" >&2
+      ;;
     already)
       printf '%s: already trusted\n' "$config_file"
       already_trusted=$((already_trusted + 1))

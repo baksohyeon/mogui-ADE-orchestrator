@@ -7,7 +7,7 @@ from pathlib import Path
 
 from functools import partial
 
-from pretrust_helpers import run_pretrust as shared_run_pretrust
+from pretrust_helpers import git_worktree, run_pretrust as shared_run_pretrust
 from windows_exec_surface import skip_windows_exec_surface
 
 
@@ -26,7 +26,7 @@ def settings_path(config_home: Path) -> Path:
 
 def make_worktree(tmp_path: Path, name: str = "worktree") -> Path:
     worktree = tmp_path / name
-    worktree.mkdir()
+    git_worktree(worktree)
     return worktree
 
 
@@ -180,11 +180,11 @@ def test_trailing_slash_is_stripped_and_stored_once(tmp_path: Path) -> None:
     ]
 
 
-def test_nonexistent_directory_is_rejected(tmp_path: Path) -> None:
+def test_nonexistent_directory_is_refused_as_not_a_git_work_tree(tmp_path: Path) -> None:
     result = run_pretrust(str(tmp_path / "missing"), tmp_path / ".gemini")
 
     assert result.returncode == 2
-    assert "must be an existing directory" in result.stderr
+    assert "top level of a git work tree" in result.stderr
 
 
 def test_concurrent_runs_preserve_all_entries_and_catch_unlocked_mutant(

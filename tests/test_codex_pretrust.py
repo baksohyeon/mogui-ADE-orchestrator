@@ -6,7 +6,8 @@ import tomllib
 
 from functools import partial
 
-from pretrust_helpers import run_pretrust as shared_run_pretrust
+from pretrust_helpers import WORKTREE as WT
+from pretrust_helpers import git_worktree, run_pretrust as shared_run_pretrust
 from windows_exec_surface import skip_windows_exec_surface
 pytestmark = skip_windows_exec_surface
 
@@ -30,13 +31,15 @@ def test_fresh_add_trusts_every_account(tmp_path: Path) -> None:
         make_config(accounts_dir, "second"),
     ]
 
-    result = run_pretrust("/tmp/orca worker", accounts_dir)
+    worktree = git_worktree(tmp_path / "orca worker")
+
+    result = run_pretrust(worktree, accounts_dir)
 
     assert result.returncode == 0
     assert result.stdout.count("trusted (added)") == 2
     assert "Summary: 2 added, 0 updated, 0 already trusted" in result.stdout
     for config in configs:
-        assert '[projects."/tmp/orca worker"]\ntrust_level = "trusted"\n' in config.read_text()
+        assert f'[projects."{worktree}"]\ntrust_level = "trusted"\n' in config.read_text()
 
 
 def test_regular_case_ignores_developer_codex_home(
@@ -51,12 +54,12 @@ def test_regular_case_ignores_developer_codex_home(
     host_config.write_bytes(host_original)
     monkeypatch.setenv("CODEX_HOME", str(developer_codex_home))
 
-    result = run_pretrust("/tmp/worktree", accounts_dir)
+    result = run_pretrust(WT, accounts_dir)
 
     assert result.returncode == 0
     assert "Summary: 1 added, 0 updated, 0 already trusted" in result.stdout
     assert tomllib.loads(account_config.read_text(encoding="utf-8"))["projects"][
-        "/tmp/worktree"
+        WT
     ]["trust_level"] == "trusted"
     assert host_config.read_bytes() == host_original
 
@@ -65,9 +68,9 @@ def test_second_run_is_idempotent(tmp_path: Path) -> None:
     accounts_dir = tmp_path / "accounts"
     config = make_config(accounts_dir, "primary", b'model = "gpt"\n')
 
-    first = run_pretrust("/tmp/worktree", accounts_dir)
+    first = run_pretrust(WT, accounts_dir)
     after_first = config.read_bytes()
-    second = run_pretrust("/tmp/worktree", accounts_dir)
+    second = run_pretrust(WT, accounts_dir)
 
     assert first.returncode == 0
     assert second.returncode == 0
@@ -80,21 +83,21 @@ def test_existing_project_without_trust_level_is_updated_in_place(tmp_path: Path
     accounts_dir = tmp_path / "accounts"
     original = (
         b'model = "gpt"\n'
-        b'[projects."/tmp/worktree"]\n'
+        b'[projects."' + WT.encode() + b'"]\n'
         b'model_reasoning_effort = "high"\n'
         b'[projects."/tmp/other"]\n'
         b'trust_level = "trusted"\n'
     )
     config = make_config(accounts_dir, "primary", original)
 
-    result = run_pretrust("/tmp/worktree", accounts_dir)
+    result = run_pretrust(WT, accounts_dir)
 
     assert result.returncode == 0
     assert result.stdout.count("trusted (updated)") == 1
     assert "Summary: 0 added, 1 updated, 0 already trusted" in result.stdout
     assert config.read_bytes() == original.replace(
-        b'[projects."/tmp/worktree"]\n',
-        b'[projects."/tmp/worktree"]\ntrust_level = "trusted"\n',
+        b'[projects."' + WT.encode() + b'"]\n',
+        b'[projects."' + WT.encode() + b'"]\ntrust_level = "trusted"\n',
         1,
     )
 
@@ -105,7 +108,7 @@ def test_existing_untrusted_project_is_updated_without_touching_other_lines(
     accounts_dir = tmp_path / "accounts"
     original = (
         b'# preserve before\n'
-        b'[projects."/tmp/worktree"]\n'
+        b'[projects."' + WT.encode() + b'"]\n'
         b'feature = "preserve in table"\n'
         b'  trust_level = "untrusted"\n'
         b'[notice]\n'
@@ -113,7 +116,7 @@ def test_existing_untrusted_project_is_updated_without_touching_other_lines(
     )
     config = make_config(accounts_dir, "primary", original)
 
-    result = run_pretrust("/tmp/worktree", accounts_dir)
+    result = run_pretrust(WT, accounts_dir)
 
     assert result.returncode == 0
     assert "trusted (updated)" in result.stdout
@@ -136,14 +139,14 @@ def test_host_config_is_trusted_when_accounts_directory_is_absent(
     env = os.environ.copy()
     env["CODEX_HOME"] = str(codex_home)
 
-    result = run_pretrust("/tmp/worktree", missing, env=env, extra_args=HOST)
+    result = run_pretrust(WT, missing, env=env, extra_args=HOST)
 
     assert result.returncode == 0
     assert "accounts directory not found" in result.stdout
     assert "trusted (added)" in result.stdout
     assert "Summary: 1 added, 0 updated, 0 already trusted" in result.stdout
     assert tomllib.loads(config.read_text(encoding="utf-8"))["projects"][
-        "/tmp/worktree"
+        WT
     ]["trust_level"] == "trusted"
 
 
@@ -158,9 +161,9 @@ def test_host_config_second_run_is_idempotent_without_accounts(
     env = os.environ.copy()
     env["CODEX_HOME"] = str(codex_home)
 
-    first = run_pretrust("/tmp/worktree", missing, env=env, extra_args=HOST)
+    first = run_pretrust(WT, missing, env=env, extra_args=HOST)
     after_first = config.read_bytes()
-    second = run_pretrust("/tmp/worktree", missing, env=env, extra_args=HOST)
+    second = run_pretrust(WT, missing, env=env, extra_args=HOST)
 
     assert first.returncode == 0
     assert second.returncode == 0
@@ -179,14 +182,14 @@ def test_account_and_host_configs_are_both_trusted(tmp_path: Path) -> None:
     env = os.environ.copy()
     env["CODEX_HOME"] = str(codex_home)
 
-    result = run_pretrust("/tmp/worktree", accounts_dir, env=env, extra_args=HOST)
+    result = run_pretrust(WT, accounts_dir, env=env, extra_args=HOST)
 
     assert result.returncode == 0
     assert result.stdout.count("trusted (added)") == 2
     assert "Summary: 2 added, 0 updated, 0 already trusted" in result.stdout
     for config in (account_config, host_config):
         assert tomllib.loads(config.read_text(encoding="utf-8"))["projects"][
-            "/tmp/worktree"
+            WT
         ]["trust_level"] == "trusted"
 
 
@@ -200,7 +203,7 @@ def test_absent_accounts_and_host_config_are_informational_without_creation(
     env = os.environ.copy()
     env["CODEX_HOME"] = str(codex_home)
 
-    result = run_pretrust("/tmp/worktree", missing, env=env, extra_args=HOST)
+    result = run_pretrust(WT, missing, env=env, extra_args=HOST)
 
     assert result.returncode == 0
     assert "nothing to pre-trust" in result.stdout
@@ -216,7 +219,7 @@ def test_accounts_only_without_home_or_codex_home_is_informational(
     config = make_config(accounts_dir, "primary", b'model = "account"\n')
     env = {"PATH": os.environ["PATH"], "CODEX_HOME": ""}
 
-    result = run_pretrust("/tmp/worktree", accounts_dir, env=env, extra_args=HOST)
+    result = run_pretrust(WT, accounts_dir, env=env, extra_args=HOST)
 
     assert result.returncode == 0
     assert len(result.stdout.splitlines()) == 3
@@ -226,7 +229,7 @@ def test_accounts_only_without_home_or_codex_home_is_informational(
     ) in result.stdout
     assert "trusted (added)" in result.stdout
     assert tomllib.loads(config.read_text(encoding="utf-8"))["projects"][
-        "/tmp/worktree"
+        WT
     ]["trust_level"] == "trusted"
 
 
@@ -242,12 +245,15 @@ def test_unrelated_content_is_preserved_byte_for_byte(tmp_path: Path) -> None:
     original = b'# keep this exactly\nmodel = "gpt-5"\nsetting = [1, 2, 3]'
     config = make_config(accounts_dir, "primary", original)
 
-    result = run_pretrust('/tmp/quoted "worker"', accounts_dir)
+    worktree = git_worktree(tmp_path / 'quoted "worker"')
+
+    result = run_pretrust(worktree, accounts_dir)
 
     assert result.returncode == 0
+    escaped = worktree.replace("\\", "\\\\").replace('"', '\\"')
     assert config.read_bytes() == (
         original
-        + b'\n[projects."/tmp/quoted \\"worker\\""]\n'
+        + f'\n[projects."{escaped}"]\n'.encode()
         + b'trust_level = "trusted"\n'
     )
 
@@ -258,10 +264,10 @@ def test_multiline_strings_with_table_like_lines_are_not_edited(
     accounts_dir = tmp_path / "accounts"
     basic_original = (
         b'banner = """\n'
-        b'[projects."/tmp/worktree"]\n'
+        b'[projects."' + WT.encode() + b'"]\n'
         b'trust_level = "untrusted"\n'
         b'"""\n'
-        b'[projects."/tmp/worktree"]\n'
+        b'[projects."' + WT.encode() + b'"]\n'
         b'note = """\n'
         b'[not.a.real.table]\n'
         b'keep this basic string intact\n'
@@ -270,10 +276,10 @@ def test_multiline_strings_with_table_like_lines_are_not_edited(
     )
     literal_original = (
         b"banner = '''\n"
-        b'[projects."/tmp/worktree"]\n'
+        b'[projects."' + WT.encode() + b'"]\n'
         b'trust_level = "untrusted"\n'
         b"'''\n"
-        b'[projects."/tmp/worktree"]\n'
+        b'[projects."' + WT.encode() + b'"]\n'
         b"note = '''\n"
         b"[not.a.real.table]\n"
         b"keep this literal string intact\n"
@@ -285,7 +291,7 @@ def test_multiline_strings_with_table_like_lines_are_not_edited(
         (make_config(accounts_dir, "literal", literal_original), literal_original),
     )
 
-    result = run_pretrust("/tmp/worktree", accounts_dir)
+    result = run_pretrust(WT, accounts_dir)
 
     assert result.returncode == 0
     assert "Summary: 0 added, 2 updated, 0 already trusted" in result.stdout
@@ -295,10 +301,10 @@ def test_multiline_strings_with_table_like_lines_are_not_edited(
             b'trust_level = "untrusted"', 1
         )[0] + b'trust_level = "trusted"\n'
         parsed = tomllib.loads(updated.decode("utf-8"))
-        assert parsed["projects"]["/tmp/worktree"]["trust_level"] == "trusted"
+        assert parsed["projects"][WT]["trust_level"] == "trusted"
         assert parsed["banner"] == tomllib.loads(original.decode("utf-8"))["banner"]
-        assert parsed["projects"]["/tmp/worktree"]["note"] == (
-            tomllib.loads(original.decode("utf-8"))["projects"]["/tmp/worktree"][
+        assert parsed["projects"][WT]["note"] == (
+            tomllib.loads(original.decode("utf-8"))["projects"][WT][
                 "note"
             ]
         )
@@ -309,7 +315,7 @@ def test_unparseable_config_aborts_without_writing(tmp_path: Path) -> None:
     original = b'model = "unterminated\n'
     config = make_config(accounts_dir, "primary", original)
 
-    result = run_pretrust("/tmp/worktree", accounts_dir)
+    result = run_pretrust(WT, accounts_dir)
 
     assert result.returncode == 2
     assert f"ERROR {config}: cannot parse TOML" in result.stderr
@@ -329,7 +335,7 @@ def test_no_tomllib_interpreter_skips_without_writing(tmp_path: Path) -> None:
     env = os.environ.copy()
     env["PYTHONPATH"] = str(import_shim)
 
-    result = run_pretrust("/tmp/worktree", accounts_dir, env=env)
+    result = run_pretrust(WT, accounts_dir, env=env)
 
     assert result.returncode == 0
     assert "SKIP no Python with tomllib found" in result.stdout
@@ -371,7 +377,7 @@ def test_resolver_skips_disqualified_candidate_and_first_qualifier_wins(
     env = os.environ.copy()
     env["PATH"] = f"{shim_bin}:/usr/bin:/bin"
 
-    result = run_pretrust("/tmp/worktree", accounts_dir, env=env)
+    result = run_pretrust(WT, accounts_dir, env=env)
 
     assert result.returncode == 0, result.stderr
     assert "trusted (added)" in result.stdout
@@ -381,15 +387,15 @@ def test_resolver_skips_disqualified_candidate_and_first_qualifier_wins(
     # first four entries pin the exact candidate order.
     assert probes[:4] == ["python3", "python3.14", "python3.13", "python3.12"], probes
     parsed = tomllib.loads(config.read_bytes().decode("utf-8"))
-    assert parsed["projects"]["/tmp/worktree"]["trust_level"] == "trusted"
+    assert parsed["projects"][WT]["trust_level"] == "trusted"
 
 
 def test_unverifiable_byte_edit_aborts_without_writing(tmp_path: Path) -> None:
     accounts_dir = tmp_path / "accounts"
-    original = b"[ projects . '/tmp/worktree' ]\nsetting = 'keep'\n"
+    original = f"[ projects . '{WT}' ]\nsetting = 'keep'\n".encode()
     config = make_config(accounts_dir, "primary", original)
 
-    result = run_pretrust("/tmp/worktree", accounts_dir)
+    result = run_pretrust(WT, accounts_dir)
 
     assert result.returncode == 2
     assert "could not produce exactly one verified pre-trust edit" in result.stderr

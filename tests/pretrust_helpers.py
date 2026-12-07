@@ -7,9 +7,12 @@ test can reach a real trust store. Each test module binds its own script with
 
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).parents[1] / "scripts"
@@ -63,3 +66,39 @@ def run_pretrust(
         check=False,
         env=run_env,
     )
+
+
+# The scripts trust only the top level of a git work tree, so tests that expect
+# a trusted path need a real repository. These helpers build them in temp dirs.
+GIT_IDENTITY = ("-c", "user.name=pretrust-test", "-c", "user.email=pretrust@example.invalid")
+
+
+def git(path: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-C", str(path), *GIT_IDENTITY, *args],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+
+def git_worktree(path: Path) -> str:
+    """Make ``path`` the top level of a fresh git repository and return it as text."""
+    path.mkdir(parents=True, exist_ok=True)
+    if not (path / ".git").exists():
+        git(path, "init", "-q")
+    return str(path)
+
+
+def linked_worktree(repo: Path, name: str) -> str:
+    """Add a linked worktree next to ``repo`` (needs one commit) and return its path."""
+    git(repo, "commit", "-q", "--allow-empty", "-m", "init")
+    target = repo.parent / name
+    git(repo, "worktree", "add", "-q", str(target))
+    return str(target)
+
+
+# One shared repository for tests whose worktree path is only a trust-store key.
+_SHARED_ROOT = Path(tempfile.mkdtemp(prefix="pretrust-wt-")).resolve()
+atexit.register(shutil.rmtree, _SHARED_ROOT, ignore_errors=True)
+WORKTREE = git_worktree(_SHARED_ROOT / "worktree")

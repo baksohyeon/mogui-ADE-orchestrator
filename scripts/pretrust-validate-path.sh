@@ -2,9 +2,12 @@
 # Source this file; call pretrust_require_worktree_path before touching any file.
 # Refuses (exit 2, one stderr line) an empty or relative path, a line break,
 # glob characters, "." or ".." segments, the filesystem root (typed or reached
-# through a symlink), and the home directory or any ancestor of it (typed or by
-# real path). Existence is not checked here: each script keeps its own
-# host-specific checks. A full worktree-root allowlist is not enforced here.
+# through a symlink), the home directory or any ancestor of it (typed or by real
+# path), and any path that is not the top level of a git work tree. The last
+# check is measured with `git rev-parse --show-toplevel`, so a plain directory
+# or a subdirectory of a repository is refused, while a repository root and a
+# linked worktree are accepted. Existence of the directory is part of that
+# measurement; each script keeps its other host-specific checks.
 
 pretrust_refuse() {
   printf 'ERROR worktree path %s\n' "$1" >&2
@@ -19,14 +22,45 @@ pretrust_collapse_slashes() {
   printf '%s' "$value"
 }
 
+# CDPATH= keeps cd from printing the directory it found through CDPATH.
 pretrust_real_dir() {
   local resolved
-  resolved=$(cd -P -- "$1" 2>/dev/null && pwd -P) || resolved=$1
+  resolved=$(CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P) || resolved=$1
   pretrust_collapse_slashes "$resolved"
 }
 
+# Refuse the home directory and every ancestor of it. With HOME unset or empty,
+# bash resolves ~ through the passwd entry, so there is still a directory to
+# compare against; with no absolute home at all there is nothing to refuse.
+pretrust_refuse_home_or_ancestor() {
+  local path=$1 real_path=$2 home real_home candidate home_form
+  home=${HOME:-}
+  [[ -n "$home" ]] || home=$(unset HOME; printf '%s' ~)
+  while [[ "$home" == */ ]]; do home=${home%/}; done
+  [[ -n "$home" && "$home" == /* ]] || return 0
+  home=$(pretrust_collapse_slashes "$home")
+  real_home=$(pretrust_real_dir "$home")
+  for candidate in "$path" "$real_path"; do
+    for home_form in "$home" "$real_home"; do
+      if [[ "$home_form/" == "$candidate/"* ]]; then
+        pretrust_refuse 'must not be the home directory or one of its ancestors'
+      fi
+    done
+  done
+}
+
+# Accept only the top level of a git work tree (a repository root or a linked
+# worktree): git must report a top level and it must be the path itself.
+pretrust_require_git_toplevel() {
+  local path=$1 real_path=$2 top
+  top=$(unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; git -C "$path" rev-parse --show-toplevel 2>/dev/null) \
+    || pretrust_refuse 'must be the top level of a git work tree'
+  [[ "$(pretrust_real_dir "$top")" == "$real_path" ]] \
+    || pretrust_refuse 'must be the top level of a git work tree, not a subdirectory'
+}
+
 pretrust_require_worktree_path() {
-  local path=$1 home real_home real_path candidate home_form
+  local path=$1 real_path
   [[ -n "$path" ]] || pretrust_refuse 'must not be empty'
   [[ "$path" != *$'\n'* && "$path" != *$'\r'* ]] || pretrust_refuse 'must not contain a line break'
   [[ "$path" == /* ]] || pretrust_refuse "must be absolute: $path"
@@ -41,21 +75,6 @@ pretrust_require_worktree_path() {
   [[ "$path" != / && "$real_path" != / ]] || pretrust_refuse 'must not be the filesystem root'
   PRETRUST_WORKTREE_PATH=$path
 
-  home=${HOME:-}
-  # With HOME unset or empty, bash resolves ~ through the passwd entry, so the
-  # home refusal still has a directory to compare against.
-  [[ -n "$home" ]] || home=$(unset HOME; printf '%s' ~)
-  while [[ "$home" == */ ]]; do home=${home%/}; done
-  [[ -z "$home" || "$home" != /* ]] && return 0
-  home=$(pretrust_collapse_slashes "$home")
-  real_home=$(pretrust_real_dir "$home")
-  # A path equal to home, or a prefix of it, is the home directory or an ancestor.
-  for candidate in "$path" "$real_path"; do
-    for home_form in "$home" "$real_home"; do
-      if [[ "$home_form/" == "$candidate/"* ]]; then
-        pretrust_refuse 'must not be the home directory or one of its ancestors'
-      fi
-    done
-  done
-  return 0
+  pretrust_refuse_home_or_ancestor "$path" "$real_path"
+  pretrust_require_git_toplevel "$path" "$real_path"
 }

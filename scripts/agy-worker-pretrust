@@ -17,10 +17,6 @@ fi
 worktree_path=$1
 pretrust_require_worktree_path "$worktree_path"
 worktree_path=$PRETRUST_WORKTREE_PATH
-if [[ ! -d "$worktree_path" ]]; then
-  printf 'ERROR worktree path must be an existing directory: %s\n' "$worktree_path" >&2
-  exit 2
-fi
 
 config_home=${AGY_CONFIG_HOME:-${HOME:+$HOME/.gemini}}
 if [[ -n "${AGY_SETTINGS_PATH:-}" ]]; then

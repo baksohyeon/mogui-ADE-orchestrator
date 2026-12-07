@@ -75,7 +75,8 @@ def _is_bad_heading(path: Path) -> bool:
     """True unless the first non-blank line is a fold-safe level-one heading."""
     for line in path.read_text(encoding="utf-8").splitlines():
         if line.strip():
-            return not (line.startswith("# ") and line[2:].strip())
+            title = line[2:].strip().strip("#").strip()
+            return not (line.startswith("# ") and title)
     return True
 
 

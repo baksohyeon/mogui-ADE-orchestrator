@@ -53,11 +53,15 @@ The installed `.github/workflows/labeler.yml` uses `pull_request_target` so it c
 apply labels to pull requests from forks. A public repository needs an Actions
 event policy that allows this event for this workflow; without it, the installer
 sees the labeler run end in `startup_failure` with zero jobs, pull requests
-receive no size or area labels, and the assignee does not follow the turn.
+receive no size or area labels, and the pull request's assignee is not updated.
 
 Create the policy once from the repository root as a repository administrator
 with a token that has `Administration: write` permission. Replace `OWNER/REPO`
 with the repository's owner and name, then run:
+
+Repository policies do not override organization policies that block
+`pull_request_target`; inspect applicable organization policies and coordinate
+any required change with the organization owner.
 
 ```console
 $ gh api -X POST "repos/OWNER/REPO/actions/policies" \

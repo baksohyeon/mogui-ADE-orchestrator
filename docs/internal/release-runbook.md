@@ -101,14 +101,17 @@ reusing a stale value:
 ```console
 set -e
 set -o pipefail
+template_changelog="master-ops/CHANGELOG.md"
+root_changelog="CHANGELOG.md"
 git fetch origin main --tags
 version="$(./scripts/next-version)"
 printf '%s\n' "${version}"
-if ! git show "origin/main:master-ops/CHANGELOG.md" |
+commit="$(git rev-parse origin/main)"
+if ! git show "${commit}:${template_changelog}" |
      grep -Fx "## v${version}" >/dev/null ||
-   ! git show "origin/main:CHANGELOG.md" |
+   ! git show "${commit}:${root_changelog}" |
      grep -F "## [${version}] - " >/dev/null ||
-   ! git show "origin/main:master-ops/CHANGELOG.md" |
+   ! git show "${commit}:${template_changelog}" |
      awk -v ver="${version}" '
        $0 == "## v" ver { in_release=1; next }
        in_release && /^## / { past_release=1 }
@@ -137,13 +140,14 @@ set -o pipefail
 template_changelog="master-ops/CHANGELOG.md"
 root_changelog="CHANGELOG.md"
 git fetch origin main --tags
+commit="$(git rev-parse origin/main)"
 version="$(./scripts/next-version)"
 printf '%s\n' "${version}"
-if ! git show "origin/main:${template_changelog}" |
+if ! git show "${commit}:${template_changelog}" |
      grep -Fx "## v${version}" >/dev/null ||
-   ! git show "origin/main:${root_changelog}" |
+   ! git show "${commit}:${root_changelog}" |
      grep -F "## [${version}] - " >/dev/null ||
-   ! git show "origin/main:${template_changelog}" |
+   ! git show "${commit}:${template_changelog}" |
      awk -v ver="${version}" '
        $0 == "## v" ver { in_release=1; found=1; next }
        in_release && /^## / { in_release=0 }
@@ -155,18 +159,17 @@ if ! git show "origin/main:${template_changelog}" |
 fi
 repo="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
 tag="v${version}"
-commit="$(git rev-parse origin/main)"
 status="$(gh api "repos/${repo}/compare/${commit}...main" -q '.status')"
 case "${status}" in
   ahead|identical) ;;
   *) printf '%s\n' "release commit ${commit} is not an ancestor of main; stop for review" >&2; exit 1 ;;
 esac
 notes_path="$(mktemp)"
-if ! git show "${commit}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0} $0=="## v"ver{p=1; found=1; print; next} p && /^## /{p=0} p; END{exit !found}' > "${notes_path}"; then
+if ! git show "${commit}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0; fenced=0} $0=="## v"ver{p=1; found=1; fenced=0; print; next} p && /^[[:space:]]*```/{fenced=!fenced; print; next} p && !fenced && ($0 ~ /^## v[0-9]/ || $0 ~ /^## \[/){p=0} p; END{exit !found}' > "${notes_path}"; then
   printf '%s\n' "could not extract release notes for ${tag}; stop for review" >&2
   exit 1
 fi
-if ! git show "${commit}:${root_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0} $0 ~ "^## \\[" ver "\\] - "{p=1; found=1; print; next} p && /^## /{p=0} p; END{exit !found}' >> "${notes_path}"; then
+if ! git show "${commit}:${root_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0; fenced=0} $0 ~ "^## \\[" ver "\\] - "{p=1; found=1; fenced=0; print; next} p && /^[[:space:]]*```/{fenced=!fenced; print; next} p && !fenced && ($0 ~ /^## v[0-9]/ || $0 ~ /^## \[/){p=0} p; END{exit !found}' >> "${notes_path}"; then
   printf '%s\n' "could not extract public release notes for ${tag}; stop for review" >&2
   exit 1
 fi
@@ -218,8 +221,8 @@ set -e
 template_changelog="master-ops/CHANGELOG.md"
 root_changelog="CHANGELOG.md"
 notes_path="$(mktemp)"
-git show "v${version}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0} $0=="## v"ver{p=1; found=1; print; next} p && /^## /{p=0} p; END{exit !found}' > "${notes_path}" && \
-git show "v${version}:${root_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0} $0 ~ "^## \\[" ver "\\] - "{p=1; found=1; print; next} p && /^## /{p=0} p; END{exit !found}' >> "${notes_path}" && \
+git show "v${version}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0; fenced=0} $0=="## v"ver{p=1; found=1; fenced=0; print; next} p && /^[[:space:]]*```/{fenced=!fenced; print; next} p && !fenced && ($0 ~ /^## v[0-9]/ || $0 ~ /^## \[/){p=0} p; END{exit !found}' > "${notes_path}" && \
+git show "v${version}:${root_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0; fenced=0} $0 ~ "^## \\[" ver "\\] - "{p=1; found=1; fenced=0; print; next} p && /^[[:space:]]*```/{fenced=!fenced; print; next} p && !fenced && ($0 ~ /^## v[0-9]/ || $0 ~ /^## \[/){p=0} p; END{exit !found}' >> "${notes_path}" && \
 gh release create "v${version}" --title "v${version}" --notes-file "${notes_path}" --verify-tag --generate-notes
 ```
 
@@ -246,7 +249,7 @@ template_changelog="master-ops/CHANGELOG.md"
 version="0.5.249"
 previous_version="0.5.239"
 notes_path="$(mktemp)"
-if ! git show "v${version}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0} $0=="## v"ver{p=1; found=1; print; next} p && /^## /{p=0} p; END{exit !found}' > "${notes_path}"; then
+if ! git show "v${version}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0; fenced=0} $0=="## v"ver{p=1; found=1; fenced=0; print; next} p && /^[[:space:]]*```/{fenced=!fenced; print; next} p && !fenced && ($0 ~ /^## v[0-9]/ || $0 ~ /^## \[/){p=0} p; END{exit !found}' > "${notes_path}"; then
   printf '%s\n' "could not extract release notes for v${version}; stop for review" >&2
   exit 1
 fi
@@ -254,7 +257,7 @@ gh release create "v${version}" --title "v${version}" --notes-file "${notes_path
 version="0.5.254"
 previous_version="0.5.249"
 notes_path="$(mktemp)"
-if ! git show "v${version}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0} $0=="## v"ver{p=1; found=1; print; next} p && /^## /{p=0} p; END{exit !found}' > "${notes_path}"; then
+if ! git show "v${version}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0; fenced=0} $0=="## v"ver{p=1; found=1; fenced=0; print; next} p && /^[[:space:]]*```/{fenced=!fenced; print; next} p && !fenced && ($0 ~ /^## v[0-9]/ || $0 ~ /^## \[/){p=0} p; END{exit !found}' > "${notes_path}"; then
   printf '%s\n' "could not extract release notes for v${version}; stop for review" >&2
   exit 1
 fi
@@ -262,7 +265,7 @@ gh release create "v${version}" --title "v${version}" --notes-file "${notes_path
 version="0.5.258"
 previous_version="0.5.254"
 notes_path="$(mktemp)"
-if ! git show "v${version}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0} $0=="## v"ver{p=1; found=1; print; next} p && /^## /{p=0} p; END{exit !found}' > "${notes_path}"; then
+if ! git show "v${version}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0; fenced=0} $0=="## v"ver{p=1; found=1; fenced=0; print; next} p && /^[[:space:]]*```/{fenced=!fenced; print; next} p && !fenced && ($0 ~ /^## v[0-9]/ || $0 ~ /^## \[/){p=0} p; END{exit !found}' > "${notes_path}"; then
   printf '%s\n' "could not extract release notes for v${version}; stop for review" >&2
   exit 1
 fi
@@ -270,7 +273,7 @@ gh release create "v${version}" --title "v${version}" --notes-file "${notes_path
 version="0.5.265"
 previous_version="0.5.258"
 notes_path="$(mktemp)"
-if ! git show "v${version}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0} $0=="## v"ver{p=1; found=1; print; next} p && /^## /{p=0} p; END{exit !found}' > "${notes_path}"; then
+if ! git show "v${version}:${template_changelog}" | awk -v ver="${version}" 'BEGIN{p=0; found=0; fenced=0} $0=="## v"ver{p=1; found=1; fenced=0; print; next} p && /^[[:space:]]*```/{fenced=!fenced; print; next} p && !fenced && ($0 ~ /^## v[0-9]/ || $0 ~ /^## \[/){p=0} p; END{exit !found}' > "${notes_path}"; then
   printf '%s\n' "could not extract release notes for v${version}; stop for review" >&2
   exit 1
 fi

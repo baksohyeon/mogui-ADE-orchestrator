@@ -658,6 +658,32 @@ def test_home_in_another_case_is_still_refused(
 
 
 @pytest.mark.parametrize("name", sorted(STORE_SETTINGS))
+@pytest.mark.parametrize("kind", ["other-case", "through-link"])
+@pytest.mark.parametrize("missing", ["nonexist", "a/b"])
+def test_home_that_does_not_exist_is_resolved_through_its_existing_parent(
+    tmp_path: Path, name: str, kind: str, missing: str
+) -> None:
+    if kind == "other-case":
+        repo, parent = _case_swapped_repos(tmp_path)
+    else:
+        repo = Path(git_worktree(tmp_path / "HomeRepo"))
+        parent = tmp_path / "home-link"
+        parent.symlink_to(repo)
+    home = parent / missing
+    assert not home.exists()
+    env = {**clean_environ(), "HOME": str(home)}
+    store = tmp_path / "store"
+    seed_store(name, store)
+    before = tree_snapshot(tmp_path)
+
+    result = run_pretrust(name, str(repo), store, env=env)
+
+    assert result.returncode == 2, result.stderr
+    assert "home directory" in result.stderr, result.stderr
+    assert tree_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("name", sorted(STORE_SETTINGS))
 def test_valid_repository_typed_in_another_case_is_trusted(tmp_path: Path, name: str) -> None:
     repo, lower = _case_swapped_repos(tmp_path)
     plain_home = tmp_path / "plain-home"

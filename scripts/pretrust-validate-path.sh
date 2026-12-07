@@ -33,6 +33,19 @@ pretrust_real_dir() {
   pretrust_collapse_slashes "$resolved"
 }
 
+# Resolve the deepest existing ancestor of a path with pretrust_real_dir and put
+# the missing tail back, so a home that does not exist yet is still compared by
+# the on-disk spelling of the directory it would live in.
+pretrust_real_path_or_prefix() {
+  local probe=$1 tail=""
+  while [[ "$probe" != / && ! -d "$probe" ]]; do
+    tail="/${probe##*/}$tail"
+    probe=${probe%/*}
+    [[ -n "$probe" ]] || probe=/
+  done
+  pretrust_collapse_slashes "$(pretrust_real_dir "$probe")$tail"
+}
+
 # Refuse the home directory and every ancestor of it. With HOME unset or empty,
 # bash resolves ~ through the passwd entry, so there is still a directory to
 # compare against; with no absolute home at all there is nothing to refuse.
@@ -42,7 +55,7 @@ pretrust_refuse_home_or_ancestor() {
   [[ -n "$home" ]] || home=$(unset HOME; printf '%s' ~)
   while [[ "$home" == */ ]]; do home=${home%/}; done
   [[ -n "$home" && "$home" == /* ]] || return 0
-  real_home=$(pretrust_real_dir "$home")
+  real_home=$(pretrust_real_path_or_prefix "$home")
   for candidate in "$path" "$real_path"; do
     for home_form in "$home" "$real_home"; do
       if [[ "$home_form/" == "$candidate/"* ]]; then

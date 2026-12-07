@@ -2272,12 +2272,14 @@ def take_redirections(words, index):
             targets.append(plain_word(target, colon=False))
         index += 2
     return targets
-def remote_path_of(word, hosts):
+def remote_path_of(word, hosts, name):
     host, colon, remote_path=word.partition(":")
     if not colon:
         plain_word(word)
         return None
     if remote_path.startswith("//"):
+        if (name, host) != ("scp", "scp"):
+            raise RemoteShellMismatch
         authority, _, remote_path=remote_path[2:].partition("/")
         user, at, authority=plain_word(authority).rpartition("@")
         if ":" in user or authority.startswith("[") or "%" in remote_path or "+" in remote_path:
@@ -2292,6 +2294,8 @@ def entry_name(source_path):
     if not REMOTE_SHELL_ENTRY_NAME_RE.match(name):
         raise RemoteShellMismatch
     return name
+def names_user(lookup_args):
+    return lookup_args[:1] == ["-l"] or lookup_args[:1] == ["-o"] and lookup_args[1].partition("=")[0].lower() == "user"
 def remote_shell_writes(words, name):
     try:
         if words[0] != name or exports_function(name):
@@ -2317,7 +2321,10 @@ def remote_shell_writes(words, name):
                 if not options_done and word == "--":
                     options_done=True
                 elif not options_done and word.startswith("-"):
+                    given=len(ssh_args)
                     index=take_option(words, index, name, ssh_args)
+                    if names_user(ssh_args[given:]):
+                        raise RemoteShellMismatch
                     continue
                 else:
                     options_done=True
@@ -2351,7 +2358,7 @@ def remote_shell_writes(words, name):
                 operands.append(word)
             else:
                 operands.append(word)
-                remote_path=remote_path_of(word, hosts)
+                remote_path=remote_path_of(word, hosts, name)
                 if remote_path is None:
                     local.append(word)
                 else:

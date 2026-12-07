@@ -275,7 +275,10 @@ The grammar:
   quoted, escaped, or attached `~`, or one inside an `-e` value, would name a
   `~` directory under the working directory. Forwarding flags
   (`-A`, `-X`, `-Y`, `-g`, `-L`, `-R`, `-D`) do not fit.
-- Operands: `[user@]host:path`, with no `/` in the host part, is remote; an
+- Operands: `[user@]host:path`, with no `/` in the host part, is remote. A
+  path starting with `//` fits only in the lowercase `scp://` form of an
+  `scp` operand, since scp and rsync connect to the host before the colon of
+  any other `host://...`. An
   `scp://` path with `%` or `+`, which scp decodes, or with a `:` in its
   user, does not fit; its
   path may hold any characters but space and is the server's to expand. An
@@ -293,7 +296,7 @@ The grammar:
   `127.0.0.0/8` address, including short and numeric forms such as `127.1`
   or `2130706433`. IPv6 addresses such as `::1` hold a `:` and do not fit
   either. It then runs `ssh -G` with the segment's own `-F`, `-o`, `-p`
-  (`scp -P`), `-l`, and `-i` values and the operand's user, `scp://` included,
+  (`scp -P`), `ssh -l`, and `-i` values and the operand's user, `scp://` included,
   which reads the ssh configuration
   without connecting. A host does not fit when `ssh -G` fails or takes more
   than `SSH_LOOKUP_SECONDS`, when the configuration sets `ProxyCommand`,
@@ -308,7 +311,9 @@ The grammar:
   Behavior change: an earlier revision of this change admitted `-J` and
   checked each jump host; it no longer fits.
 - `ssh`: the destination holds no `/` or `:`. Options after it are still
-  options, as OpenSSH parses them. The first word after them starts the
+  options, as OpenSSH parses them, except `-l` and `-o User=`, which do not
+  fit there: ssh keeps the destination's user, while `ssh -G` would take
+  theirs. The first word after them starts the
   remote command, whose words meet the character rule and are otherwise not
   checked.
 - Redirections: after the first redirection, the rest is redirections whose

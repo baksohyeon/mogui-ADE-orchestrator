@@ -2764,6 +2764,9 @@ expect_allowed "worker mode: ssh to a config alias whose ProxyJump is none" run_
 expect_blocked "worker mode: scp URI whose user a ProxyJump block matches" run_worker bash "scp -F ~/.ssh/config scp://guard-jump-user@${ssh_host#*@}/x ./x"
 expect_blocked "worker mode: rsync whose second -e drops the user the first one set" run_worker bash "rsync -e 'ssh -F $ssh_config -l other' -e 'ssh -F $ssh_config' guard-jump-user@${ssh_host#*@}:/x ./x"
 expect_blocked "worker mode: rsync with -e and --rsh" run_worker bash "rsync -e ssh --rsh=ssh $ssh_host:/x ./x"
+expect_blocked "worker mode: ssh -l after a destination whose user a ProxyJump block matches" run_worker bash "ssh -F ~/.ssh/config guard-jump-user@${ssh_host#*@} -l other true"
+expect_blocked "worker mode: scp to a host:// operand whose host is this machine" run_worker bash "scp ./a localhost://${ssh_host#*@}/$ops/x"
+expect_blocked "worker mode: rsync to a host:// operand whose host is this machine" run_worker bash "rsync -e ssh ./a localhost://${ssh_host#*@}/$ops/x"
 this_machine_address=$(python3 -c 'import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(("192.0.2.1", 9)); print(s.getsockname()[0])' 2>/dev/null || true)
 if [ -n "$this_machine_address" ]; then
   expect_blocked "worker mode: ssh to one of this machine's network addresses" run_worker bash "ssh $this_machine_address cp ./a $ops/x"

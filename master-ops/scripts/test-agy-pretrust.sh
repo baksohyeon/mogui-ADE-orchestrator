@@ -17,6 +17,9 @@ settings_path="$settings_dir/settings.json"
 workspace="$work/worktree"
 existing_workspace="$work/existing"
 mkdir -p "$settings_dir" "$workspace" "$existing_workspace"
+# The pretrust scripts trust only the top level of a git work tree.
+git init -q "$workspace"
+git init -q "$existing_workspace"
 printf '{\n  "keep": true,\n  "trustedWorkspaces": [%s]\n}\n' \
   "$(printf '%s' "$existing_workspace" | jq -Rsa .)" >"$settings_path"
 

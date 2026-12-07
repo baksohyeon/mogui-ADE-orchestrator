@@ -158,7 +158,7 @@ esac
 gh api "repos/${repo}/git/refs" \
   -f "ref=refs/tags/${tag}" \
   -f "sha=${commit}"
-notes_path="${TMPDIR:-/tmp}/release-notes-${tag}.md"
+notes_path="$(mktemp "${TMPDIR:-/tmp}/release-notes-${tag}.XXXXXX")"
 if ! git show "${commit}:master-ops/CHANGELOG.md" | awk -v ver="${version}" 'BEGIN{p=0} $0=="## v"ver{p=1; print; next} p && /^## /{exit} p; END{if (!p) exit 1}' > "${notes_path}"; then
   printf '%s\n' "could not extract release notes for ${tag}; stop for review" >&2
   exit 1

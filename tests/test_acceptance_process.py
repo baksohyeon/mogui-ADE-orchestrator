@@ -45,7 +45,42 @@ def test_run_process_maps_a_permission_error_onto_an_exit_code(tmp_path: Path) -
     result = run_process([str(script)], tmp_path)
 
     assert result.returncode == PERMISSION_DENIED_RETURNCODE
+    assert result.launched is False
     assert result.tail()
+
+
+def test_run_process_does_not_mislabel_an_unrelated_os_error_as_permission_denied(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A bare `except OSError` would also catch something like "too many open
+    # files" and report it as a permission problem it is not; only
+    # `PermissionError` maps onto PERMISSION_DENIED_RETURNCODE.
+    def fake_run(*args, **kwargs):
+        raise OSError(24, "Too many open files")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    with pytest.raises(OSError):
+        run_process(["true"], tmp_path)
+
+
+def test_run_process_marks_a_real_exit_as_launched_even_with_a_synthetic_looking_code(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A real child that happens to exit 124 (its own meaning, not a timeout)
+    # must still be marked `launched=True` so a caller like worker-reap can
+    # tell it apart from the runner's own synthetic timeout/not-found marks.
+    def fake_run(*args, **kwargs):
+        return subprocess.CompletedProcess(args[0], TIMEOUT_RETURNCODE, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    result = run_process(["some-tool"], tmp_path)
+
+    assert result.returncode == TIMEOUT_RETURNCODE
+    assert result.launched is True
 
 
 def test_run_process_maps_a_timeout_onto_an_exit_code(

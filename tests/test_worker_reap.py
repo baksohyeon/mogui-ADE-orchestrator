@@ -1093,6 +1093,20 @@ class WorkerReaperTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(stdout, "")
 
+    def test_run_subprocess_passes_through_a_real_124_or_127_exit_unchanged(self) -> None:
+        # A child that actually ran and exited 124 or 127 on its own must not
+        # be relabeled as a runner-synthesized timeout or missing binary:
+        # `run_process`'s `launched` flag, not the numeric code alone, is
+        # what tells the two apart.
+        def fake_run(command, **kwargs):
+            return subprocess.CompletedProcess(command, 124, stdout="", stderr="")
+
+        with mock.patch("master_runtime.core.acceptance.process.subprocess.run", fake_run):
+            code, stdout, stderr = WorkerReaper()._run_subprocess(["git", "status"])
+
+        self.assertEqual(code, 124)
+        self.assertNotIn("Command timed out", stderr)
+
     def test_run_subprocess_strips_git_index_and_object_env_vars(self) -> None:
         # An inherited index or object-store path would make a git call
         # read/write the caller's repository state instead of the one named

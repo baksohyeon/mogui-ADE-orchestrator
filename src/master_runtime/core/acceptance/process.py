@@ -26,12 +26,20 @@ PERMISSION_DENIED_RETURNCODE = 126
 
 @dataclass(frozen=True)
 class ProcessResult:
-    """Outcome of one subprocess invocation."""
+    """Outcome of one subprocess invocation.
+
+    ``returncode`` is a synthetic NOT_FOUND/TIMEOUT/PERMISSION_DENIED value
+    when ``launched`` is False: the child never ran, so there is no real exit
+    code to confuse it with. A caller that must tell a real child exit of
+    124/126/127 apart from the runner's own markers checks ``launched``
+    instead of matching the numeric code alone.
+    """
 
     argv: Tuple[str, ...]
     returncode: int
     stdout: str = ""
     stderr: str = ""
+    launched: bool = True
 
     @property
     def ok(self) -> bool:
@@ -94,16 +102,25 @@ def run_process(
             env=dict(env) if env is not None else None,
         )
     except FileNotFoundError as exc:
-        return ProcessResult(argv=frozen_argv, returncode=NOT_FOUND_RETURNCODE, stderr=str(exc))
-    except OSError as exc:
         return ProcessResult(
-            argv=frozen_argv, returncode=PERMISSION_DENIED_RETURNCODE, stderr=str(exc)
+            argv=frozen_argv, returncode=NOT_FOUND_RETURNCODE, stderr=str(exc), launched=False
+        )
+    except PermissionError as exc:
+        # Narrowed to the one launch failure this maps onto 126: a bare
+        # `except OSError` here would also catch unrelated resource errors
+        # (e.g. too many open files) and mislabel them "permission denied".
+        return ProcessResult(
+            argv=frozen_argv,
+            returncode=PERMISSION_DENIED_RETURNCODE,
+            stderr=str(exc),
+            launched=False,
         )
     except subprocess.TimeoutExpired as exc:
         return ProcessResult(
             argv=frozen_argv,
             returncode=TIMEOUT_RETURNCODE,
             stderr="timed out after {0}s".format(exc.timeout),
+            launched=False,
         )
     return ProcessResult(
         argv=frozen_argv,

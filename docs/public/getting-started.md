@@ -37,6 +37,52 @@ WARN (does not exit 1 alone; still called out when labelled essential):
 | Methodology / restraint skill packs (`superpowers`, `ponytail`) | WARN on `skill-stack` per missing pack; master runs without them but with different behaviour. | Skill directory under a known skills root, or the agent plugin manifest |
 | `gh` authentication | WARN on `gh-auth` when `gh` is present but not logged in, or logged in without `workflow` scope. | `gh auth status`; `gh auth login` or `gh auth refresh -h github.com -s workflow` as the message directs |
 
+### Labeler workflow on public repositories
+
+The installed `.github/workflows/labeler.yml` uses `pull_request_target` so it can
+apply labels to pull requests from forks. A public repository needs an Actions
+event policy that allows this event for this workflow; without it, the installer
+sees the labeler run end in `startup_failure` with zero jobs, and pull requests
+receive no size, area, or turn-assignee labels.
+
+Create the policy once from the repository root. Replace `OWNER/REPO` with the
+repository's owner and name, then run:
+
+```console
+$ gh api -X POST "repos/OWNER/REPO/actions/policies" \
+    -H "X-GitHub-Api-Version: 2026-03-10" \
+    --input policy.json
+```
+
+Use this exact `policy.json` content. The `enforcement: active` setting scopes
+the `restrict_action_events` rule to `.github/workflows/labeler.yml` and allows
+`pull_request_target` only:
+
+```json
+{
+  "name": "Allow pull_request_target for labeler.yml",
+  "enforcement": "active",
+  "conditions": {
+    "workflow_path": {
+      "include": [".github/workflows/labeler.yml"],
+      "exclude": []
+    }
+  },
+  "rules": [
+    {
+      "type": "restrict_action_events",
+      "parameters": {
+        "allowed_events": ["pull_request_target"]
+      }
+    }
+  ]
+}
+```
+
+The workflow reads pull-request metadata through GitHub's API and applies labels;
+it does not check out or execute pull-request code. This keeps fork pull requests
+eligible for labels while the policy remains limited to the one labeler workflow.
+
 From the clone of this repository, one command measures the full set including session state:
 
 ```console

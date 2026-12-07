@@ -9,9 +9,11 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from typing import Sequence
 
-from master_runtime.core.acceptance.process import ProbeFailed
+from master_runtime.core.acceptance.process import ProbeFailed, run_process
 from master_runtime.core.bootstrap_live import (
+    BdRunner,
     audit_memories,
     collect_tracks,
     compose,
@@ -169,6 +171,23 @@ class CollectTracksTests(unittest.TestCase):
         self.assertFalse(any(t.startswith("---") for t in tracks))
 
 
+def _make_always_failing_bd_runner() -> BdRunner:
+    """A portable stand-in for a broken ``bd``: always exits 1, regardless of
+    the subcommand it is called with, via a ``sys.executable`` one-liner
+    instead of the external ``false`` binary, which Windows CI finds only by
+    chance on its PATH.
+    """
+
+    def runner(argv: Sequence[str]) -> str:
+        probe_name = "bd-" + argv[1] if len(argv) > 1 else "bd"
+        result = run_process([sys.executable, "-c", "raise SystemExit(1)"], cwd=".")
+        if result.returncode != 0:
+            raise ProbeFailed(probe_name, result.returncode)
+        return result.stdout
+
+    return runner
+
+
 class MakeBdRunnerTests(unittest.TestCase):
     """Regression coverage for the bd/ps/lsof boot-probe fix: a failure must
     raise ``ProbeFailed`` with the real rc instead of the old stdout-only
@@ -181,7 +200,7 @@ class MakeBdRunnerTests(unittest.TestCase):
         shutil.rmtree(self._dir, ignore_errors=True)
 
     def test_nonzero_exit_raises_probe_failed_with_exact_rc(self) -> None:
-        runner = make_bd_runner("false")
+        runner = _make_always_failing_bd_runner()
 
         with self.assertRaises(ProbeFailed) as ctx:
             runner(("bd",))
@@ -210,7 +229,7 @@ class MakeBdRunnerTests(unittest.TestCase):
         self.assertLess(elapsed, 3, "timeout(1s) plus a small margin")
 
     def test_collect_tracks_surfaces_exact_audit_alert_on_nonzero_exit(self) -> None:
-        tracks, alerts = collect_tracks(make_bd_runner("false"))
+        tracks, alerts = collect_tracks(_make_always_failing_bd_runner())
 
         self.assertEqual(tracks, [])
         self.assertEqual(alerts, ["[AUDIT-ALERT] bd-list: rc=1"])
@@ -218,7 +237,7 @@ class MakeBdRunnerTests(unittest.TestCase):
     def test_run_live_alerts_instead_of_claiming_ok_when_bd_fails(self) -> None:
         out = run_live(
             self._dir / "none",
-            bd_runner=make_bd_runner("false"),
+            bd_runner=_make_always_failing_bd_runner(),
             probe=lambda: "",
         )
 

@@ -2754,6 +2754,8 @@ expect_blocked "worker mode: scp to a config alias whose HostName is this machin
 expect_blocked "worker mode: ssh to a config alias with a ProxyCommand" run_worker bash "ssh -F ~/.ssh/config $proxied_alias true"
 expect_blocked "worker mode: ssh through a jump host with a ProxyCommand" run_worker bash "ssh -F ~/.ssh/config -J $proxied_alias $ssh_host true"
 expect_blocked "worker mode: ssh through a jump whose user matches a ProxyCommand" run_worker bash "ssh -F ~/.ssh/config -J guard-jump-user@${ssh_host#*@} $ssh_host true"
+printf 'Host guard-token-jump\n  ProxyJump %%r@guard-jump-target\n' >>"$ssh_config"
+expect_blocked "worker mode: ssh to a host whose ProxyJump holds a % token" run_worker bash "ssh -F ~/.ssh/config guard-token-jump true"
 ! grep -q "config is outside" "$TMP/stderr" \
   || { echo "FAIL: a grammar denial must not name the -F file it only reads" >&2; cat "$TMP/stderr" >&2; exit 1; }
 this_machine_address=$(python3 -c 'import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(("192.0.2.1", 9)); print(s.getsockname()[0])' 2>/dev/null || true)
@@ -2907,6 +2909,7 @@ expect_blocked "worker mode: a write after ;# inside \${...}, which is not a com
 expect_blocked "worker mode: a write in an arithmetic \$(( (1)#... ))" run_worker bash "echo \$(( (1)#\$(touch $ops/y) ))"
 expect_blocked "worker mode: a write after a # inside \${...} that follows a blank" run_worker bash "echo \${x:- #}; touch $ops/a"
 expect_blocked "worker mode: a backslash-newline between ; and #" run_worker bash "true;\\"$'\n'"#; cd ./into"$'\n'"touch ../dump.sql"
+expect_blocked "worker mode: a backslash-newline before # inside ((" run_worker bash "(( 1 \\"$'\n'"#x )); touch $ops/y"
 expect_blocked "worker mode: a write after \\\${ that does not open an expansion" run_worker bash "echo \\\${x #; cd ./into"$'\n'"touch ../dump.sql"
 expect_blocked "worker mode: a write after a zsh (#i) glob" run_worker bash "echo (#i)A; touch $ops/y"
 expect_blocked "worker mode: a write after )# that a case pattern inside \$( hides" run_worker bash "echo \$(case a in a) :;; esac)#x; touch $ops/y"

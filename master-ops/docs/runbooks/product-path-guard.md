@@ -83,9 +83,11 @@ comment, but `x=(a)#x` only in zsh, and `$(( (1)#x ))`, `${x:-a;#b}`, and a
 zsh `(#i)` glob as words, so a guard that guessed could hide a `cd` the
 shell skips or a write the shell runs. A `#` after a blank inside an unquoted
 `${`, counted to its closing `}`, is denied for the same reason
-(`echo ${x:- #}; touch y` runs `touch`). A backslash-newline is removed
-before these checks, as the shell removes it, so `true;\` and a `#` on the
-next line count as `true;#`.
+(`echo ${x:- #}; touch y` runs `touch`). A `#` right after a
+backslash-newline is denied too: the shell removes the backslash-newline and
+then reads the `#` by what comes before it, so `true;\` and a `#` on the next
+line count as `true;#`, and `(( 1 \` and a `#` on the next line hide a later
+`touch` the shell runs.
 
 Known limits: the guard reads a `#` after a blank as a comment to the end
 of the line even where the shell runs what comes after it. Inside `((`,
@@ -300,7 +302,8 @@ The grammar:
   that `ssh -G` reports, from `-J` or the configuration, is checked the same
   way for a local command, with the arguments OpenSSH starts it with: the
   jump's own user and port, `-F`, the earlier jumps as `-J`, and `-W` to the
-  next host.
+  next host. A `ProxyJump` that holds a `%` token (`%r@jump`, `jump-%h`) does
+  not fit: `ssh -G` prints it unexpanded, and ssh expands it when it runs.
 - `ssh`: the destination holds no `/` or `:`. Options after it are still
   options, as OpenSSH parses them. The first word after them starts the
   remote command, whose words meet the character rule and are otherwise not

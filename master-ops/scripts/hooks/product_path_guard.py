@@ -75,6 +75,7 @@ def unquoted_mask(line):
     prev_escaped=False
     brace_depth=0
     hash_denied=False
+    after_continuation=False
     index=0
     while index < len(line):
         ch=line[index]
@@ -82,11 +83,12 @@ def unquoted_mask(line):
             mask.extend([not in_double] * 2)
             comment_mask.extend([False] * 2)
             index+=2
+            after_continuation=True
             continue
         if ch == "\n":
             in_comment=False
         if not in_single and not in_double and not in_comment and ch == "#" and not prev_escaped:
-            if prev_char in (";", "&", "|", "(", ")") or brace_depth and prev_char in ("", " ", "\t", "\n"):
+            if after_continuation or prev_char in (";", "&", "|", "(", ")") or brace_depth and prev_char in ("", " ", "\t", "\n"):
                 hash_denied=True
             elif prev_char in ("", " ", "\t", "\n"):
                 in_comment=True
@@ -99,6 +101,7 @@ def unquoted_mask(line):
                 brace_depth-=1
         prev_char=ch
         prev_escaped=escaped
+        after_continuation=False
         index+=1
         if in_comment:
             continue
@@ -2185,6 +2188,8 @@ def runs_local_command(host, ssh_args, depth=0):
     jumps=settings.get("proxyjump", "none")
     if jumps == "none":
         return False
+    if "%" in jumps:
+        return True
     config_args=tuple(word for flag, value in zip(ssh_args[::2], ssh_args[1::2]) if flag == "-F" for word in (flag, value))
     *earlier_jumps, last_jump=jumps.split(",")
     return runs_local_command(*jump_command(last_jump, earlier_jumps, config_args, settings), depth + 1)

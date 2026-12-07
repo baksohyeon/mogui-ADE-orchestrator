@@ -6,11 +6,12 @@
   name with nothing earlier in the command that could rebind it (such as a `PATH`
   assignment, `hash`, or an expansion like `$((PATH=1))`), a host that is not
   this machine (by name, by the `HostName`, `ProxyCommand`, `LocalCommand`, or
-  `KnownHostsCommand` that `ssh -G` reports for it or a `ProxyJump` host, or by
-  an address this machine can bind), and a `-F` file spelled `~/.ssh/...` or
-  as the absolute path under `HOME/.ssh/`, whose real path stays under
-  `~/.ssh`. Every word, the `ssh` remote command's too, must be
-  one the shell leaves unchanged outside quotes, so zsh `=cmd`, `=(...)`, and glob qualifiers do not fit. An
+  `KnownHostsCommand` that `ssh -G` reports for it or a `ProxyJump` host, a
+  `ProxyJump` with a `%` token, or an address this machine can bind), and a
+  `-F` file spelled `~/.ssh/...` or as the absolute path under `HOME/.ssh/`,
+  whose real path stays under `~/.ssh`. Every word, the `ssh` remote
+  command's too, must be one the shell leaves unchanged outside quotes, so zsh
+  `=cmd`, `=(...)`, and glob qualifiers do not fit. An
   `scp` copy into a directory also checks the name each source, remote or
   local, gets there, `scp -r` is denied when that name is already a directory
   there, and `rsync -K`, `rsync -R`, `scp -T`, a quoted `>`, a spaced file descriptor
@@ -28,8 +29,8 @@
   of the command from both working directories the shell may be in.
   In every mode, a `#` right after `;`, `&`, `|`, `(`, or `)` is denied: the
   shell reads it as a comment in some positions and as a word in others, and
-  so is a `#` after a blank inside `${...}`. A backslash-newline is removed
-  before this check. A grammar denial names no remote path and no `-i` or
+  so is a `#` after a blank inside `${...}` or right after a
+  backslash-newline. A grammar denial names no remote path and no `-i` or
   `-F` file.
   Known limits: `ssh -G` runs a `Match exec` command from the ssh config, a
   `Match command` or `Match sessiontype` block for the target host is not

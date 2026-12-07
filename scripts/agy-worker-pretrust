@@ -16,9 +16,7 @@ fi
 
 worktree_path=$1
 pretrust_require_worktree_path "$worktree_path"
-if [[ "$worktree_path" == */ ]]; then
-  worktree_path=${worktree_path%/}
-fi
+worktree_path=$PRETRUST_WORKTREE_PATH
 if [[ ! -d "$worktree_path" ]]; then
   printf 'ERROR worktree path must be an existing directory: %s\n' "$worktree_path" >&2
   exit 2

@@ -47,7 +47,7 @@ def run_pretrust(
         run_env["PATH"] = os.pathsep.join(
             [str(Path(sys.executable).parent), run_env.get("PATH", "")]
         )
-    if run_env.get("HOME") == os.environ.get("HOME"):
+    if "HOME" in run_env and run_env["HOME"] == os.environ.get("HOME"):
         run_env["HOME"] = str(store.parent / "isolated-home")
     if name == "codex" and run_env.get("CODEX_HOME") in (None, os.environ.get("CODEX_HOME")):
         run_env["CODEX_HOME"] = str(store.parent / "absent-codex-home")

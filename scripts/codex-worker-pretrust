@@ -21,7 +21,7 @@ include_host_config=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --accounts-dir)
-      if [[ $# -lt 2 || -z "$2" || -n "$accounts_dir" ]]; then usage; exit 2; fi
+      if [[ $# -lt 2 || -z "$2" || "$2" == --* || -n "$accounts_dir" ]]; then usage; exit 2; fi
       accounts_dir=$2
       shift 2
       ;;
@@ -40,6 +40,7 @@ if [[ -n "$include_host_config" && -z "$accounts_dir" ]]; then
   exit 2
 fi
 pretrust_require_worktree_path "$worktree_path"
+worktree_path=$PRETRUST_WORKTREE_PATH
 
 # A scoped run (--accounts-dir) edits only that directory's account configs;
 # the host config joins only on --include-host-config. An unscoped run keeps
@@ -69,7 +70,17 @@ project_header="[projects.\"$escaped_path\"]"
 shopt -s nullglob
 config_files=()
 if [[ -d "$accounts_dir" ]]; then
-  config_files=("$accounts_dir"/*/home/config.toml)
+  # Only edit a config whose real location is inside the accounts directory, so
+  # a symlinked entry cannot reach a file the scope was meant to exclude.
+  accounts_real=$(cd -P -- "$accounts_dir" 2>/dev/null && pwd -P) || accounts_real=""
+  for candidate in "$accounts_dir"/*/home/config.toml; do
+    candidate_dir=$(cd -P -- "${candidate%/*}" 2>/dev/null && pwd -P) || candidate_dir=""
+    if [[ -L "$candidate" || -z "$accounts_real" || "$candidate_dir" != "$accounts_real"/*/home ]]; then
+      printf 'WARN skipping %s: it resolves outside the accounts directory\n' "$candidate" >&2
+      continue
+    fi
+    config_files+=("$candidate")
+  done
 else
   printf 'INFO accounts directory not found: %s\n' "$accounts_dir"
 fi

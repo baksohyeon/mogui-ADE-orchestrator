@@ -16,6 +16,7 @@ fi
 
 worktree_path=$1
 pretrust_require_worktree_path "$worktree_path"
+worktree_path=$PRETRUST_WORKTREE_PATH
 
 config_path=${CLAUDE_CONFIG_PATH:-$HOME/.claude.json}
 

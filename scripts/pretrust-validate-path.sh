@@ -39,10 +39,14 @@ pretrust_require_worktree_path() {
   path=$(pretrust_collapse_slashes "$path")
   real_path=$(pretrust_real_dir "$path")
   [[ "$path" != / && "$real_path" != / ]] || pretrust_refuse 'must not be the filesystem root'
+  PRETRUST_WORKTREE_PATH=$path
 
   home=${HOME:-}
+  # With HOME unset or empty, bash resolves ~ through the passwd entry, so the
+  # home refusal still has a directory to compare against.
+  [[ -n "$home" ]] || home=$(unset HOME; printf '%s' ~)
   while [[ "$home" == */ ]]; do home=${home%/}; done
-  [[ -z "$home" ]] && return 0
+  [[ -z "$home" || "$home" != /* ]] && return 0
   home=$(pretrust_collapse_slashes "$home")
   real_home=$(pretrust_real_dir "$home")
   # A path equal to home, or a prefix of it, is the home directory or an ancestor.

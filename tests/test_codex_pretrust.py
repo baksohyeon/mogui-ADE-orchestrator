@@ -4,28 +4,16 @@ import subprocess
 import tomllib
 
 
+from functools import partial
+
+from pretrust_helpers import run_pretrust as shared_run_pretrust
 from windows_exec_surface import skip_windows_exec_surface
 pytestmark = skip_windows_exec_surface
 
-SCRIPT = Path(__file__).parents[1] / "scripts" / "codex-worker-pretrust"
 
 
-def run_pretrust(
-    worktree_path: str,
-    accounts_dir: Path,
-    *,
-    env: dict[str, str] | None = None,
-) -> subprocess.CompletedProcess[str]:
-    child_env = os.environ.copy() if env is None else env.copy()
-    if env is None or env.get("CODEX_HOME") in (None, os.environ.get("CODEX_HOME")):
-        child_env["CODEX_HOME"] = str(accounts_dir.parent / "absent-codex-home")
-    return subprocess.run(
-        [str(SCRIPT), worktree_path, "--accounts-dir", str(accounts_dir)],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=child_env,
-    )
+run_pretrust = partial(shared_run_pretrust, "codex")
+HOST = ("--include-host-config",)
 
 
 def make_config(accounts_dir: Path, account: str, content: bytes = b"") -> Path:
@@ -148,7 +136,7 @@ def test_host_config_is_trusted_when_accounts_directory_is_absent(
     env = os.environ.copy()
     env["CODEX_HOME"] = str(codex_home)
 
-    result = run_pretrust("/tmp/worktree", missing, env=env)
+    result = run_pretrust("/tmp/worktree", missing, env=env, extra_args=HOST)
 
     assert result.returncode == 0
     assert "accounts directory not found" in result.stdout
@@ -170,9 +158,9 @@ def test_host_config_second_run_is_idempotent_without_accounts(
     env = os.environ.copy()
     env["CODEX_HOME"] = str(codex_home)
 
-    first = run_pretrust("/tmp/worktree", missing, env=env)
+    first = run_pretrust("/tmp/worktree", missing, env=env, extra_args=HOST)
     after_first = config.read_bytes()
-    second = run_pretrust("/tmp/worktree", missing, env=env)
+    second = run_pretrust("/tmp/worktree", missing, env=env, extra_args=HOST)
 
     assert first.returncode == 0
     assert second.returncode == 0
@@ -191,7 +179,7 @@ def test_account_and_host_configs_are_both_trusted(tmp_path: Path) -> None:
     env = os.environ.copy()
     env["CODEX_HOME"] = str(codex_home)
 
-    result = run_pretrust("/tmp/worktree", accounts_dir, env=env)
+    result = run_pretrust("/tmp/worktree", accounts_dir, env=env, extra_args=HOST)
 
     assert result.returncode == 0
     assert result.stdout.count("trusted (added)") == 2
@@ -212,7 +200,7 @@ def test_absent_accounts_and_host_config_are_informational_without_creation(
     env = os.environ.copy()
     env["CODEX_HOME"] = str(codex_home)
 
-    result = run_pretrust("/tmp/worktree", missing, env=env)
+    result = run_pretrust("/tmp/worktree", missing, env=env, extra_args=HOST)
 
     assert result.returncode == 0
     assert "nothing to pre-trust" in result.stdout
@@ -228,7 +216,7 @@ def test_accounts_only_without_home_or_codex_home_is_informational(
     config = make_config(accounts_dir, "primary", b'model = "account"\n')
     env = {"PATH": os.environ["PATH"], "CODEX_HOME": ""}
 
-    result = run_pretrust("/tmp/worktree", accounts_dir, env=env)
+    result = run_pretrust("/tmp/worktree", accounts_dir, env=env, extra_args=HOST)
 
     assert result.returncode == 0
     assert len(result.stdout.splitlines()) == 3

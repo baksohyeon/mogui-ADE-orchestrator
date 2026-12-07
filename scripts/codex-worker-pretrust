@@ -1,47 +1,61 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+source "${BASH_SOURCE[0]%/*}/pretrust-validate-path.sh"
+
 usage() {
-  printf 'Usage: %s <worktree-path> [--accounts-dir <dir>]\n' "${0##*/}" >&2
+  printf 'Usage: %s <worktree-path> [--accounts-dir <dir> [--include-host-config]]\n' "${0##*/}" >&2
 }
 
-if [[ $# -ne 1 && $# -ne 3 ]]; then
+if [[ $# -lt 1 ]]; then
   usage
   exit 2
 fi
 
 worktree_path=$1
-if [[ "$worktree_path" != /* ]]; then
-  printf 'ERROR worktree path must be absolute: %s\n' "$worktree_path" >&2
-  usage
-  exit 2
-fi
-
-if [[ $# -eq 3 ]]; then
-  if [[ "$2" != "--accounts-dir" || -z "$3" ]]; then
-    usage
-    exit 2
-  fi
-  accounts_dir=$3
-elif [[ -n "${CODEX_ACCOUNTS_DIR:-}" ]]; then
-  accounts_dir=$CODEX_ACCOUNTS_DIR
-else
-  case "$(uname -s 2>/dev/null || printf unknown)" in
-    Darwin)
-      accounts_dir="$HOME/Library/Application Support/orca/codex-accounts"
+shift
+accounts_dir=""
+include_host_config=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --accounts-dir)
+      if [[ $# -lt 2 || -z "$2" ]]; then usage; exit 2; fi
+      accounts_dir=$2
+      shift 2
+      ;;
+    --include-host-config)
+      include_host_config=1
+      shift
       ;;
     *)
-      accounts_dir="$HOME/.local/share/orca/codex-accounts"
+      usage
+      exit 2
       ;;
   esac
+done
+pretrust_require_worktree_path "$worktree_path"
+
+# A scoped run (--accounts-dir) edits only that directory's account configs;
+# the host config joins only on --include-host-config. An unscoped run keeps
+# the long-standing behaviour: accounts directory plus host config.
+if [[ -z "$accounts_dir" ]]; then
+  include_host_config=1
+  if [[ -n "${CODEX_ACCOUNTS_DIR:-}" ]]; then
+    accounts_dir=$CODEX_ACCOUNTS_DIR
+  else
+    case "$(uname -s 2>/dev/null || printf unknown)" in
+      Darwin)
+        accounts_dir="$HOME/Library/Application Support/orca/codex-accounts"
+        ;;
+      *)
+        accounts_dir="$HOME/.local/share/orca/codex-accounts"
+        ;;
+    esac
+  fi
 fi
 
-# TOML basic strings escape backslashes and double quotes. Worktree paths with
-# line breaks cannot be represented safely as a single-line table name.
-if [[ "$worktree_path" == *$'\n'* || "$worktree_path" == *$'\r'* ]]; then
-  printf 'ERROR worktree path must not contain a line break\n' >&2
-  exit 2
-fi
+# TOML basic strings escape backslashes and double quotes (line breaks were
+# already refused by the shared validator).
 escaped_path=${worktree_path//\\/\\\\}
 escaped_path=${escaped_path//\"/\\\"}
 project_header="[projects.\"$escaped_path\"]"
@@ -61,7 +75,9 @@ elif [[ -n "${HOME:-}" ]]; then
   host_config="${HOME:-}/.codex/config.toml"
 fi
 
-if [[ -n "$host_config" && -f "$host_config" ]]; then
+if [[ -z "$include_host_config" ]]; then
+  :
+elif [[ -n "$host_config" && -f "$host_config" ]]; then
   config_files+=("$host_config")
 elif [[ -z "$host_config" ]]; then
   printf 'INFO Codex host config not found: CODEX_HOME and HOME are unset; not creating it\n'

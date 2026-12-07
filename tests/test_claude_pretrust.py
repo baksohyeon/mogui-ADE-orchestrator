@@ -4,27 +4,15 @@ import subprocess
 from pathlib import Path
 
 
+from functools import partial
+
+from pretrust_helpers import run_pretrust as shared_run_pretrust
 from windows_exec_surface import skip_windows_exec_surface
 pytestmark = skip_windows_exec_surface
 
-SCRIPT = Path(__file__).parents[1] / "scripts" / "claude-worker-pretrust"
 
 
-def run_pretrust(
-    worktree_path: str,
-    config_path: Path,
-    *,
-    env: dict[str, str] | None = None,
-) -> subprocess.CompletedProcess[str]:
-    run_env = os.environ.copy() if env is None else env
-    run_env["CLAUDE_CONFIG_PATH"] = str(config_path)
-    return subprocess.run(
-        [str(SCRIPT), worktree_path],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=run_env,
-    )
+run_pretrust = partial(shared_run_pretrust, "claude")
 
 
 def test_fresh_add_to_existing_config(tmp_path: Path) -> None:

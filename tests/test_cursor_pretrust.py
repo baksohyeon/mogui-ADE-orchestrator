@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from functools import partial
+
+from pretrust_helpers import run_pretrust as shared_run_pretrust
 from windows_exec_surface import skip_windows_exec_surface
 import json
 import os
@@ -7,22 +10,9 @@ from pathlib import Path
 import subprocess
 
 
-SCRIPT = Path(__file__).parents[1] / "scripts" / "cursor-worker-pretrust"
 
 
-def run_pretrust(
-    worktree_path: str,
-    projects_dir: Path,
-    *,
-    env: dict[str, str] | None = None,
-) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [str(SCRIPT), worktree_path, "--projects-dir", str(projects_dir)],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=env,
-    )
+run_pretrust = partial(shared_run_pretrust, "cursor")
 
 
 def trusted_file(projects_dir: Path, worktree_path: str) -> Path:

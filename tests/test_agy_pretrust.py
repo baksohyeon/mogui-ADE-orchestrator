@@ -1,9 +1,13 @@
 import json
 import os
+import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from functools import partial
+
+from pretrust_helpers import run_pretrust as shared_run_pretrust
 from windows_exec_surface import skip_windows_exec_surface
 
 
@@ -13,24 +17,7 @@ pytestmark = skip_windows_exec_surface
 SCRIPT = Path(__file__).parents[1] / "scripts" / "agy-worker-pretrust"
 
 
-def run_pretrust(
-    worktree_path: str,
-    config_home: Path,
-    *,
-    env: dict[str, str] | None = None,
-    script: Path | None = None,
-) -> subprocess.CompletedProcess[str]:
-    run_env = os.environ.copy() if env is None else env.copy()
-    if env is None:
-        run_env.pop("AGY_SETTINGS_PATH", None)
-    run_env["AGY_CONFIG_HOME"] = str(config_home)
-    return subprocess.run(
-        [str(SCRIPT if script is None else script), worktree_path],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=run_env,
-    )
+run_pretrust = partial(shared_run_pretrust, "agy")
 
 
 def settings_path(config_home: Path) -> Path:
@@ -193,46 +180,11 @@ def test_trailing_slash_is_stripped_and_stored_once(tmp_path: Path) -> None:
     ]
 
 
-def test_dot_component_is_rejected(tmp_path: Path) -> None:
-    result = run_pretrust(f"{tmp_path}/./worktree", tmp_path / ".gemini")
-
-    assert result.returncode == 2
-    assert "must not contain . or .. components" in result.stderr
-
-
-def test_dot_dot_component_is_rejected(tmp_path: Path) -> None:
-    result = run_pretrust(f"{tmp_path}/../worktree", tmp_path / ".gemini")
-
-    assert result.returncode == 2
-    assert "must not contain . or .. components" in result.stderr
-
-
-def test_glob_character_is_rejected(tmp_path: Path) -> None:
-    result = run_pretrust(f"{tmp_path}/worktree*", tmp_path / ".gemini")
-
-    assert result.returncode == 2
-    assert "must not contain glob characters" in result.stderr
-
-
 def test_nonexistent_directory_is_rejected(tmp_path: Path) -> None:
     result = run_pretrust(str(tmp_path / "missing"), tmp_path / ".gemini")
 
     assert result.returncode == 2
     assert "must be an existing directory" in result.stderr
-
-
-def test_filesystem_root_is_rejected(tmp_path: Path) -> None:
-    result = run_pretrust("/", tmp_path / ".gemini")
-
-    assert result.returncode == 2
-    assert "must not be the filesystem root" in result.stderr
-
-
-def test_home_directory_is_rejected(tmp_path: Path) -> None:
-    result = run_pretrust(str(Path.home()), tmp_path / ".gemini")
-
-    assert result.returncode == 2
-    assert "must not be the home directory" in result.stderr
 
 
 def test_concurrent_runs_preserve_all_entries_and_catch_unlocked_mutant(
@@ -293,6 +245,8 @@ def test_concurrent_runs_preserve_all_entries_and_catch_unlocked_mutant(
     mutant = tmp_path / "agy-worker-pretrust-mutant"
     mutant.write_text(mutant_source, encoding="utf-8")
     mutant.chmod(0o755)
+    # The mutant sources its path validator from beside itself.
+    shutil.copy(SCRIPT.with_name("pretrust-validate-path.sh"), tmp_path)
     barrier = tmp_path / "mutant-barrier"
     barrier.mkdir()
     mutant_env = os.environ.copy()

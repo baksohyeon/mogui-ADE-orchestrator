@@ -31,9 +31,20 @@ if re.search(r'\$PY"\s+(?!-I(?:\s|$))', source):
     raise SystemExit("FAIL: every embedded Python step must use isolated mode -I")
 print(f"PASS: hook -c program size maximum {maximum} bytes")
 PY
-TMP=$(mktemp -d)
+TMP=$(mktemp -d) || {
+  echo "FAIL: could not create test temporary directory" >&2
+  exit 1
+}
 PRIVATE_FOLDED_SEPARATE=""
-trap 'rm -rf "${TMP:?}"; if [ -n "$PRIVATE_FOLDED_SEPARATE" ]; then rm -rf "${PRIVATE_FOLDED_SEPARATE:?}"; fi' EXIT
+trap 'if [ -n "${TMP:-}" ]; then rm -rf "$TMP"; fi' EXIT
+TMP_CANONICAL=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$TMP") || {
+  echo "FAIL: could not canonicalize test temporary directory" >&2
+  exit 1
+}
+if [ -z "$TMP_CANONICAL" ] || [ ! -d "$TMP_CANONICAL" ]; then
+  echo "FAIL: canonical test temporary directory is empty or not a directory" >&2
+  exit 1
+fi
 
 product="$TMP/workspace/product"
 product2="$TMP/workspace/product-two"
@@ -525,12 +536,57 @@ make_delayed_extra_hook "$EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK" "$ROOT/scripts/h
 expect_blocked extra-timeout-before-classification run_bash_hook "$EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK" "touch $product/extra-timeout-before-classification" "$ops"
 expect_verdict block extra-timeout-before-classification
 
+private_folded_fixture_is_safe() {
+  local candidate="$1"
+  if [ -z "$candidate" ]; then
+    echo "FAIL: private-folded fixture path is empty" >&2
+    return 1
+  fi
+  if [ ! -d "$candidate" ]; then
+    echo "FAIL: private-folded fixture path is not a directory: $candidate" >&2
+    return 1
+  fi
+  case "$candidate/" in
+    "$TMP_CANONICAL"/*)
+      return 0
+      ;;
+    *)
+      echo "FAIL: private-folded fixture path is outside the test temporary directory: $candidate" >&2
+      return 1
+      ;;
+  esac
+}
+
+expect_private_folded_fixture_rejection() {
+  if private_folded_fixture_is_safe "" >/dev/null 2>&1; then
+    echo "FAIL: private-folded fixture accepted an empty path" >&2
+    exit 1
+  fi
+  if private_folded_fixture_is_safe "$ROOT" >/dev/null 2>&1; then
+    echo "FAIL: private-folded fixture accepted a path outside the test temporary directory" >&2
+    exit 1
+  fi
+  echo "PASS: private-folded fixture rejects empty and out-of-root paths"
+}
+
+expect_private_folded_fixture_rejection
+
 # The configured root is "/private" + a real directory D, so its folded spelling
 # is D itself: a separate directory that is not the root (template #449 item 2).
-PRIVATE_FOLDED_SEPARATE=$(mktemp -d "$TMP/private-folded.XXXXXX")
+private_folded_candidate=$(mktemp -d "$TMP/private-folded.XXXXXX") || {
+  echo "FAIL: private-folded fixture directory creation failed" >&2
+  exit 1
+}
 # Canonicalize D so the configured root "/private" + D folds back to D;
 # this test directory remains separate from the root and is not its realpath alias.
-PRIVATE_FOLDED_SEPARATE=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$PRIVATE_FOLDED_SEPARATE")
+private_folded_canonical=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$private_folded_candidate") || {
+  echo "FAIL: private-folded fixture canonicalization failed" >&2
+  exit 1
+}
+if ! private_folded_fixture_is_safe "$private_folded_canonical"; then
+  exit 1
+fi
+PRIVATE_FOLDED_SEPARATE="$private_folded_canonical"
 PRIVATE_ROOT_TARGET="/private$PRIVATE_FOLDED_SEPARATE"
 PRIVATE_FOLDED_RUNTIME_CONFIG="$TMP/runtime-private-folded.json"
 printf '{"product_repositories":["%s"]}\n' "$PRIVATE_ROOT_TARGET" >"$PRIVATE_FOLDED_RUNTIME_CONFIG"

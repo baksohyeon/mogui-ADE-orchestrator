@@ -548,8 +548,9 @@ design deliverable carries:
 - the reason for the verdict.
 
 When the only reason for a verdict is a tooling constraint, mark it "owner check
-needed". When that constraint is a missing field in the installation's own tooling,
-say so explicitly and name the field.
+needed". A tooling constraint alone is a reason to ask the owner; defer or drop
+requires an additional reason. When that constraint is a missing field in the
+installation's own tooling, say so explicitly and name the field.
 
 For example:
 
@@ -565,11 +566,22 @@ For example:
 - Verdict: owner check needed. Reason: the installation's tracker lacks the evidence_uri field, so the tooling constraint is the only basis for this verdict.
 ```
 
-## Grade distribution (2026-10-23, clause 15 added; 2026-11-09, clause 16 added; 2026-11-14, clause 17 added; 2026-12-01, clauses 18-24 added)
+End every research or design deliverable with a short **Questions for the owner** list
+that collects every judgment row marked "owner check needed" and states the decision
+the owner must make.
+
+Reviewer check for this clause:
+
+- Every judgment row has all four required lines: what the item does, sources with retrieval dates, owner relation, and verdict reason.
+- Every row marked "owner check needed" appears in the Questions for the owner list.
+- No verdict is deferred or dropped when a tooling constraint is its only reason.
+- Each tooling-only constraint names the missing field or capability.
+
+## Grade distribution (2026-10-23, clause 15 added; 2026-11-09, clause 16 added; 2026-11-14, clause 17 added; 2026-12-01, clauses 18-24 added; 2026-12-07, clause 25 added)
 
 - machine-enforced: 2
 - measured: 15
-- prose: 7
+- prose: 8
 
 Distribution is non-uniform, so these grades are based on enforceability and
 observable evidence rather than intent.
@@ -595,6 +607,9 @@ observable evidence rather than intent.
   and flags any missing live-input or gated-write measurement.
 - Clause 24 (`Minor findings`): add a review check that records every in-scope Minor
   finding and names the follow-up and reason for any item deferred.
+- Clause 25 (`Prior measurements`): add a measurement check that requires repository and
+  tracker baseline citations with paths and dates before re-measuring, and names both
+  values when a new measurement disagrees with a recorded one.
 - Honest limit: these clauses remain prose today because no current gate in this repository
   reads those artifacts during dispatch or merge flow.
 
@@ -680,3 +695,15 @@ findings in the same round. The master's review pass after completion remains.
 A final review fixes Critical, Important, and every Minor that fits within the pull request's
 scope. A finding that needs another file family, design decision, or owner decision becomes a
 follow-up. The pull request body lists each follow-up and the reason it could not land there.
+
+## 25. Prior measurements clause: cite the baseline before measuring again [prose]
+
+Measured on 2026-11-29 in the peer report described by issue #375: a worker re-measured tempo and
+frame count already recorded in a song folder. The contract required a preservation-table
+measurement but did not require a search for earlier measurements, so the new values could
+contradict the recorded values without naming either one as the baseline.
+
+Before measuring, search the repository and tracker for earlier measurements of the same thing.
+Cite each earlier measurement by path and date as the baseline, then re-measure only what is
+missing, stale, or in doubt. When a new measurement disagrees with a recorded one, name both
+values and the evidence that supports the conclusion.

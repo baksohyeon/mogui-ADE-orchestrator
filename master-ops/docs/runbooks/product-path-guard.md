@@ -226,11 +226,14 @@ The grammar:
   `Key=Value` for `BatchMode`, `Compression`, `ConnectTimeout`,
   `ConnectionAttempts`, `IdentitiesOnly`, `LogLevel`, `Port`, `RequestTTY`,
   `ServerAliveCountMax`, `ServerAliveInterval`, `StrictHostKeyChecking`,
-  `TCPKeepAlive`, and `User`. `rsync` takes its single-letter flags without a
-  value except `-K`, which writes through a link to a directory in the root,
-  and `-R`, which recreates the sender's path, links in it included. It also
-  takes a short list of long options, `--exclude`, `--include`, `--chmod`,
-  and `-e` or `--rsh` only when the value is `ssh` with options that fit.
+  `TCPKeepAlive`, and `User`. `rsync` takes single-letter flags without a
+  value. It refuses `-K`, which writes through a link to a directory in the
+  root, and `-R`, which recreates the sender's path, links in it included.
+  Its long options are the sets `RSYNC_FLAG_LONG_OPTIONS` (such as
+  `--archive`, `--delete`, `--links`), `RSYNC_PATTERN_LONG_OPTIONS`
+  (`--exclude`, `--include`, `--chmod`), and `RSYNC_PLAIN_LONG_OPTIONS`
+  (`--bwlimit`, `--timeout`) in `product_path_guard.py`, and `-e` or `--rsh`
+  only when the value is `ssh` with options that fit.
   The `-i` and `-F` values are files under `~/.ssh/`. OpenSSH expands a
   leading `~` in `-i` itself but not in `-F`, so a `-F` value fits only as
   its own unquoted word starting with `~/.ssh/`, which the shell expands; a

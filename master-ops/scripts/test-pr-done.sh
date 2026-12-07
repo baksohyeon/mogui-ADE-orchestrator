@@ -19,6 +19,11 @@ CARD_OK="mg""m-okp1"
 CARD_FOLLOWUP="mg""m-followup"
 CARD_MIGRATION="mg""m-migration"
 CARD_LEDGER_A="mg""m-ledger-a"
+CARD_UNRELATED="mg""m-unrelated"
+CARD_SHOW_FAIL="mg""m-show-fail"
+CARD_LEDGER_B="mg""m-ledger-b"
+CARD_OTHER="mg""m-other"
+CARD_CLOSED="mg""m-closed"
 
 F=0
 ok() { echo "ok: $*"; }
@@ -175,41 +180,41 @@ unset BD_HOLDER MOGUI_INSTANCE_RUNTIME_CONFIG
 make_repo unrelated-holder
 printf '%s\n' "$ACTOR_JSON" >"$CFG"
 export MOGUI_INSTANCE_RUNTIME_CONFIG="$CFG"
-BD_HOLDER=unrelated BEADS_ACTOR=master-gen45 GH_STATE=MERGED run_done unrelated-holder 2 "--card mgm-unrelated"
+BD_HOLDER=unrelated BEADS_ACTOR=master-gen45 GH_STATE=MERGED run_done unrelated-holder 2 "--card $CARD_UNRELATED"
 [ -d "$TEST_WORKTREE" ] || fail "unrelated holder failure removed the worktree before card recovery"
 grep -q '^FAIL card close: worktree is retained for recovery$' "$T/unrelated-holder.out" \
   || fail "unrelated holder failure did not report that the worktree was retained"
 if grep -q '^orca ' "$TEST_LOG"; then fail "unrelated holder failure ran destructive cleanup before card close"; fi
-[ "$(grep -c 'bd close mgm-unrelated ' "$TEST_LOG")" -eq 1 ] \
+[ "$(grep -c "bd close $CARD_UNRELATED " "$TEST_LOG")" -eq 1 ] \
   || fail "unrelated holder was retried"
 unset BD_HOLDER MOGUI_INSTANCE_RUNTIME_CONFIG
 
 make_repo show-fail
 printf '%s\n' "$ACTOR_JSON" >"$CFG"
 export MOGUI_INSTANCE_RUNTIME_CONFIG="$CFG"
-BD_HOLDER=old-dispatch BD_SHOW_FAIL=1 BEADS_ACTOR=master-gen46 GH_STATE=MERGED run_done show-fail 2 "--card mgm-show-fail"
-grep -q 'cannot close mgm-show-fail: assignee is "old-dispatch", actor is "fixed-dispatch"' "$T/show-fail.out" \
+BD_HOLDER=old-dispatch BD_SHOW_FAIL=1 BEADS_ACTOR=master-gen46 GH_STATE=MERGED run_done show-fail 2 "--card $CARD_SHOW_FAIL"
+grep -q "cannot close $CARD_SHOW_FAIL: assignee is \"old-dispatch\", actor is \"fixed-dispatch\"" "$T/show-fail.out" \
   || fail "bd show failure did not preserve the original close refusal"
-[ "$(grep -c 'bd close mgm-show-fail ' "$TEST_LOG")" -eq 1 ] \
+[ "$(grep -c "bd close $CARD_SHOW_FAIL " "$TEST_LOG")" -eq 1 ] \
   || fail "bd show failure retried close"
 unset BD_HOLDER BD_SHOW_FAIL MOGUI_INSTANCE_RUNTIME_CONFIG
 
 make_repo ledger-cards
 printf '%s\n' \
-  '{"card":"mgm-ledger-a","worktree_branch":"'"$TEST_PR_HEAD_NAME"'","git_common_dir":"'"$TEST_GIT_COMMON_DIR"'"}' \
-  '{"card":"mgm-ledger-a","worktree_branch":"'"$TEST_PR_HEAD_NAME"'","git_common_dir":"'"$TEST_GIT_COMMON_DIR"'"}' \
-  '{"card":"mgm-ledger-b","worktree_branch":"other-branch","git_common_dir":"'"$TEST_GIT_COMMON_DIR"'"}' \
-  '{"card":"mgm-other","worktree_branch":"'"$TEST_PR_HEAD_NAME"'","git_common_dir":"'"$T/another-repo/.git"'"}' \
-  '{"card":"mgm-closed","worktree_branch":"'"$TEST_PR_HEAD_NAME"'","git_common_dir":"'"$TEST_GIT_COMMON_DIR"'"}' >"$TEST_LEDGER"
-BD_CLOSED_CARD=mgm-closed
+  '{"card":"'"$CARD_LEDGER_A"'","worktree_branch":"'"$TEST_PR_HEAD_NAME"'","git_common_dir":"'"$TEST_GIT_COMMON_DIR"'"}' \
+  '{"card":"'"$CARD_LEDGER_A"'","worktree_branch":"'"$TEST_PR_HEAD_NAME"'","git_common_dir":"'"$TEST_GIT_COMMON_DIR"'"}' \
+  '{"card":"'"$CARD_LEDGER_B"'","worktree_branch":"other-branch","git_common_dir":"'"$TEST_GIT_COMMON_DIR"'"}' \
+  '{"card":"'"$CARD_OTHER"'","worktree_branch":"'"$TEST_PR_HEAD_NAME"'","git_common_dir":"'"$T/another-repo/.git"'"}' \
+  '{"card":"'"$CARD_CLOSED"'","worktree_branch":"'"$TEST_PR_HEAD_NAME"'","git_common_dir":"'"$TEST_GIT_COMMON_DIR"'"}' >"$TEST_LEDGER"
+BD_CLOSED_CARD="$CARD_CLOSED"
 export BD_CLOSED_CARD
 GH_STATE=MERGED run_done ledger-cards 0
 grep -Fq "bd close $CARD_LEDGER_A --reason ${TEST_REPOSITORY}#7 merged $TEST_MERGE_SHA" "$TEST_LOG" || fail "ledger card A was not closed"
-[ "$(grep -c 'bd close mgm-ledger-a ' "$TEST_LOG")" -eq 1 ] || fail "duplicate ledger card A was closed more than once"
-if grep -q 'bd close mgm-ledger-b ' "$TEST_LOG"; then fail "ledger card from another branch was closed"; fi
-if grep -q 'bd close mgm-other ' "$TEST_LOG"; then fail "ledger card from another repository was closed"; fi
-grep -q 'skip card mgm-closed: already closed' "$T/ledger-cards.out" || fail "closed ledger card was not skipped"
-if grep -q 'bd close mgm-closed ' "$TEST_LOG"; then fail "closed ledger card was closed again"; fi
+[ "$(grep -c "bd close $CARD_LEDGER_A " "$TEST_LOG")" -eq 1 ] || fail "duplicate ledger card A was closed more than once"
+if grep -q "bd close $CARD_LEDGER_B " "$TEST_LOG"; then fail "ledger card from another branch was closed"; fi
+if grep -q "bd close $CARD_OTHER " "$TEST_LOG"; then fail "ledger card from another repository was closed"; fi
+grep -q "skip card $CARD_CLOSED: already closed" "$T/ledger-cards.out" || fail "closed ledger card was not skipped"
+if grep -q "bd close $CARD_CLOSED " "$TEST_LOG"; then fail "closed ledger card was closed again"; fi
 unset BD_CLOSED_CARD
 
 make_repo no-ledger-card

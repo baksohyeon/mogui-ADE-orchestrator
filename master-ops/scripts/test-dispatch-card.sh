@@ -35,6 +35,8 @@ make_harness() {
     extract_function reuse_tracker_card_from_pane
     extract_function validate_tracker_selection
     extract_function terminal_worktree_path
+    extract_function terminal_worktree_identity
+    extract_function validate_reused_worktree_alignment
     extract_function resolve_dispatch_worktree_path
     extract_function tracker_worktree_path_note
     extract_function bd_show_split
@@ -74,6 +76,8 @@ make_harness() {
         printf 'PARENT="epic-1"; PARENT_ARG_SET=1; TERMINAL="pane-a"; WORKTREE="path:%s/selected-worktree"; PANE_WORKTREE="%s/pane-worktree"; export PANE_WORKTREE\nresolve_tracker_card\n' "$T" "$T";;
       terminal-orca-bin)
         printf 'PARENT="epic-1"; PARENT_ARG_SET=1; TERMINAL="pane-a"; WORKTREE="path:%s/selected-worktree"; PANE_WORKTREE="%s/pane-worktree"; ORCA_BIN="%s/bin/orca-bin"; ORCA_BIN_ONLY=1; export PANE_WORKTREE ORCA_BIN ORCA_BIN_ONLY\nresolve_tracker_card\n' "$T" "$T" "$T";;
+      terminal-identity-orca-bin)
+        printf 'TERMINAL="pane-a"; WORKTREE="id:worktree-id"; RUNTIME=codex; ORCA_BIN="%s/bin/orca-identity"; ORCA_BIN_ONLY=1; export ORCA_BIN ORCA_BIN_ONLY\nvalidate_reused_worktree_alignment\nprintf "UNMEASURED=%%s\\n" "$REUSED_WORKTREE_ALIGNMENT_UNMEASURED"\n' "$T";;
       terminal-unmeasured)
         printf 'PARENT="epic-1"; PARENT_ARG_SET=1; TERMINAL="pane-a"; WORKTREE="path:%s/selected-worktree"; PANE_WORKTREE=""; export PANE_WORKTREE\nresolve_tracker_card\n' "$T";;
       selector-unresolved)
@@ -304,6 +308,15 @@ fi
 exec "$(dirname "$0")/orca" "$@"
 EOF
 chmod +x "$T/bin/orca-bin"
+cat > "$T/bin/orca-identity" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1:$2:$3" = "terminal:list:--json" ]; then
+  printf '{"result":{"terminals":[{"handle":"pane-a","worktreeId":"worktree-id"}]}}\n'
+  exit 0
+fi
+exec "$(dirname "$0")/orca" "$@"
+EOF
+chmod +x "$T/bin/orca-identity"
 
 make_harness card
 out=$(bash "$T/harness-card.sh")
@@ -411,6 +424,14 @@ if grep -Fq "worktree_path=$T/pane-worktree --json" "$BD_LOG" \
   ok "card notes use the configured Orca binary for pane worktree measurement"
 else
   fail "terminal-orca-bin case: calls=$(tr '\n' ';' < "$BD_LOG")"
+fi
+
+make_harness terminal-identity-orca-bin
+out=$(bash "$T/harness-terminal-identity-orca-bin.sh")
+if [ "$out" = "UNMEASURED=0" ]; then
+  ok "reused-worktree alignment uses the configured Orca binary for identity measurement"
+else
+  fail "terminal-identity-orca-bin case: $out"
 fi
 
 : > "$BD_LOG"

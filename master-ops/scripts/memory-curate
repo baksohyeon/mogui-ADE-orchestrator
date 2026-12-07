@@ -720,6 +720,11 @@ def check(bodies: list[Body], bd: BdClient, host_dir: Path | None = None, memory
         elif key in owned and key not in expected and key in memories:
             violations.append(Violation("I2", f"bd:{key}", "curator-owned Beads value exists for a non-pointer body"))
     violations.extend(_budget_violations(memories, bd))
+    bounded_output, max_memories, max_memory_chars = bd.prime()
+    for name in _budget_dropped_names(memories, bounded_output, max_memories, max_memory_chars):
+        violations.append(
+            Violation("I4", "bd prime", f"bounded SessionStart output omits memory: {name}")
+        )
     violations.extend(_check_index(memory_dir, bodies))
     if host_dir is not None:
         violations.extend(_check_host(host_dir, bodies))

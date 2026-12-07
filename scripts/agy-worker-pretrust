@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-source "${BASH_SOURCE[0]%/*}/pretrust-validate-path.sh"
+pretrust_dir=${BASH_SOURCE[0]%/*}
+[[ "$pretrust_dir" != "${BASH_SOURCE[0]}" ]] || pretrust_dir=.
+source "$pretrust_dir/pretrust-validate-path.sh"
 
 usage() {
   printf 'Usage: %s <worktree-path>\n' "${0##*/}" >&2

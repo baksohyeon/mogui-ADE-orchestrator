@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-source "${BASH_SOURCE[0]%/*}/pretrust-validate-path.sh"
+pretrust_dir=${BASH_SOURCE[0]%/*}
+[[ "$pretrust_dir" != "${BASH_SOURCE[0]}" ]] || pretrust_dir=.
+source "$pretrust_dir/pretrust-validate-path.sh"
 
 usage() {
   printf 'Usage: %s <worktree-path> [--accounts-dir <dir> [--include-host-config]]\n' "${0##*/}" >&2
@@ -19,7 +21,7 @@ include_host_config=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --accounts-dir)
-      if [[ $# -lt 2 || -z "$2" ]]; then usage; exit 2; fi
+      if [[ $# -lt 2 || -z "$2" || -n "$accounts_dir" ]]; then usage; exit 2; fi
       accounts_dir=$2
       shift 2
       ;;
@@ -33,6 +35,10 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+if [[ -n "$include_host_config" && -z "$accounts_dir" ]]; then
+  usage
+  exit 2
+fi
 pretrust_require_worktree_path "$worktree_path"
 
 # A scoped run (--accounts-dir) edits only that directory's account configs;

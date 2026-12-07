@@ -35,6 +35,7 @@ scripts/codex-worker-pretrust
 scripts/claude-worker-pretrust
 scripts/agy-worker-pretrust
 scripts/cursor-worker-pretrust
+scripts/pretrust-validate-path.sh
 master-ops/model-tier-policy.json
 master-ops/rules/standing-rules.md
 master-ops/templates/mcp-servers.json

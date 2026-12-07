@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import tomllib
 from pathlib import Path
 
 import pytest
 
-from pretrust_helpers import STORE_SETTINGS, run_pretrust
+from pretrust_helpers import SCRIPTS_DIR, STORE_SETTINGS, run_pretrust, script_path
 from windows_exec_surface import skip_windows_exec_surface
 
 pytestmark = skip_windows_exec_surface
@@ -30,11 +31,30 @@ REFUSALS = {
     "trailing-dot": lambda home, work: f"{work}/worktree/.",
     "trailing-dot-dot": lambda home, work: f"{work}/worktree/..",
     "line-break": lambda home, work: f"{work}/work\ntree",
+    "relative-line-break": lambda home, work: "rel\nx",
+    "double-slash-home": lambda home, work: f"/{home}",
+    "double-slash-real-home": lambda home, work: f"/{work}/real-home",
+    "symlink-to-root": lambda home, work: str(work / "root-link"),
+    "symlink-to-home": lambda home, work: str(work / "home-alias"),
+    "ancestor-of-home": lambda home, work: str(work),
+    "ancestor-of-home-slash": lambda home, work: f"{work}/",
+    "parent-ancestor-of-home": lambda home, work: str(work.parent),
+    "top-level-ancestor": lambda home, work: f"/{work.parts[1]}",
 }
 
 
 def tree_snapshot(root: Path) -> list[str]:
-    return sorted(str(path) for path in root.rglob("*"))
+    # os.walk does not follow symlinks, so a link to "/" is listed, not crawled.
+    return sorted(
+        os.path.join(directory, entry)
+        for directory, subdirs, files in os.walk(root)
+        for entry in [*subdirs, *files]
+    )
+
+
+def test_every_pretrust_script_on_disk_is_covered() -> None:
+    scripts = {path.name.removesuffix("-worker-pretrust") for path in SCRIPTS_DIR.glob("*-worker-pretrust")}
+    assert scripts == set(STORE_SETTINGS)
 
 
 @pytest.mark.parametrize("name", sorted(STORE_SETTINGS))
@@ -47,6 +67,8 @@ def test_unsafe_worktree_path_is_refused_without_writing(
     home = tmp_path / "home-link"
     home.symlink_to(real_home)
     (tmp_path / "worktree").mkdir()
+    (tmp_path / "root-link").symlink_to("/")
+    (tmp_path / "home-alias").symlink_to(real_home)
     store = tmp_path / "store"
     env = {
         **os.environ,
@@ -114,3 +136,38 @@ def test_include_host_config_flag_adds_the_host_config(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert trust_level(account_config, "/tmp/worktree") == "trusted"
     assert trust_level(host_config, "/tmp/worktree") == "trusted"
+
+
+def test_include_host_config_without_accounts_dir_is_refused(tmp_path: Path) -> None:
+    env = {**os.environ, "HOME": str(tmp_path / "home"), "CODEX_HOME": str(tmp_path / "ch")}
+    result = subprocess.run(
+        [str(script_path("codex")), "/tmp/worktree", "--include-host-config"],
+        capture_output=True, text=True, check=False, env=env,
+    )
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+
+
+def test_repeated_accounts_dir_is_refused(tmp_path: Path) -> None:
+    accounts = str(tmp_path / "accounts")
+    env = {**os.environ, "HOME": str(tmp_path / "home"), "CODEX_HOME": str(tmp_path / "ch")}
+    result = subprocess.run(
+        [str(script_path("codex")), "/tmp/worktree", "--accounts-dir", accounts, "--accounts-dir", accounts],
+        capture_output=True, text=True, check=False, env=env,
+    )
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+
+
+@pytest.mark.parametrize("name", sorted(STORE_SETTINGS))
+def test_script_run_by_bare_name_finds_its_helper(tmp_path: Path, name: str) -> None:
+    env = {**os.environ, "HOME": str(tmp_path / "home"), "CODEX_HOME": str(tmp_path / "ch")}
+    result = subprocess.run(
+        ["bash", f"{name}-worker-pretrust", "/"],
+        cwd=SCRIPTS_DIR, capture_output=True, text=True, check=False, env=env,
+    )
+
+    assert result.returncode == 2
+    assert result.stderr.startswith("ERROR worktree path "), result.stderr

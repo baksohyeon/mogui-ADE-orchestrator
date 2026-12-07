@@ -6,15 +6,18 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
+from master_runtime.core.acceptance.process import ProbeFailed
 from master_runtime.core.bootstrap_live import (
     audit_memories,
     collect_tracks,
     compose,
     latest_handoff,
     load_role_state,
+    make_bd_runner,
     run_live,
 )
 
@@ -164,6 +167,65 @@ class CollectTracksTests(unittest.TestCase):
         self.assertNotIn("Total:", joined)
         self.assertNotIn("Status:", joined)
         self.assertFalse(any(t.startswith("---") for t in tracks))
+
+
+class MakeBdRunnerTests(unittest.TestCase):
+    """Regression coverage for the bd/ps/lsof boot-probe fix: a failure must
+    raise ``ProbeFailed`` with the real rc instead of the old stdout-only
+    runner reporting an empty, success-shaped result."""
+
+    def setUp(self) -> None:
+        self._dir = Path(tempfile.mkdtemp())
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self._dir, ignore_errors=True)
+
+    def test_nonzero_exit_raises_probe_failed_with_exact_rc(self) -> None:
+        runner = make_bd_runner("false")
+
+        with self.assertRaises(ProbeFailed) as ctx:
+            runner(("bd",))
+
+        self.assertEqual(ctx.exception.probe_name, "bd")
+        self.assertEqual(ctx.exception.returncode, 1)
+        self.assertEqual(ctx.exception.alert_line(), "[AUDIT-ALERT] bd: rc=1")
+
+    def test_missing_binary_raises_probe_failed_with_rc_127(self) -> None:
+        runner = make_bd_runner("mogui-no-such-bd-binary")
+
+        with self.assertRaises(ProbeFailed) as ctx:
+            runner(("bd",))
+
+        self.assertEqual(ctx.exception.returncode, 127)
+
+    def test_timeout_raises_probe_failed_with_rc_124_within_bound(self) -> None:
+        runner = make_bd_runner(sys.executable, timeout_seconds=1)
+        started = time.monotonic()
+
+        with self.assertRaises(ProbeFailed) as ctx:
+            runner(("ignored", "-c", "import time; time.sleep(5)"))
+
+        elapsed = time.monotonic() - started
+        self.assertEqual(ctx.exception.returncode, 124)
+        self.assertLess(elapsed, 3, "timeout(1s) plus a small margin")
+
+    def test_collect_tracks_surfaces_exact_audit_alert_on_nonzero_exit(self) -> None:
+        tracks, alerts = collect_tracks(make_bd_runner("false"))
+
+        self.assertEqual(tracks, [])
+        self.assertEqual(alerts, ["[AUDIT-ALERT] bd: rc=1"])
+
+    def test_run_live_alerts_instead_of_claiming_ok_when_bd_fails(self) -> None:
+        out = run_live(
+            self._dir / "none",
+            bd_runner=make_bd_runner("false"),
+            probe=lambda: "",
+        )
+
+        self.assertIn("(unavailable: bd probe failed)", out)
+        self.assertNotIn("(none)", out)
+        self.assertIn("[AUDIT-ALERT] bd: rc=1", out)
+        self.assertIn("[BD-PRIME-AUDIT] unavailable (rc=1)", out)
 
 
 class ComposeTests(unittest.TestCase):

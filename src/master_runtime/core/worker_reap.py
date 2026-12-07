@@ -12,12 +12,13 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Optional
 from urllib.parse import urlparse
+
+from master_runtime.core.acceptance.process import run_process
 
 
 # Agent CLI comm names worth refusing a reap over — a live process here means
@@ -1608,16 +1609,7 @@ class WorkerReaper:
             if key not in GIT_REPOSITORY_ENV_VARS
         }
         try:
-            result = subprocess.run(
-                command,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                timeout=30,
-                env=env,
-            )
-            return result.returncode, result.stdout, result.stderr
-        except subprocess.TimeoutExpired:
-            return 1, "", f"Command timed out: {' '.join(command)}"
+            result = run_process(command, cwd=".", env=env, encoding="utf-8")
         except Exception as e:
             return 1, "", str(e)
+        return result.returncode, result.stdout, result.stderr

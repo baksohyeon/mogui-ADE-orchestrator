@@ -4,11 +4,18 @@ from __future__ import annotations
 
 import subprocess
 from dataclasses import dataclass
-from typing import Callable, Dict, Optional, Sequence, Tuple, Union
+from typing import Callable, Dict, Mapping, Optional, Sequence, Tuple, Union
 from pathlib import Path
 
 
 DEFAULT_PROCESS_TIMEOUT_SECONDS = 15 * 60
+# A boot or ops probe (bd, ps, lsof, orca, git) runs synchronously before a
+# human can act on the session it blocks; 30s matches the bound this codebase
+# already proved workable for the same class of call (dispatch_timeline.py,
+# worker_reap.py), long enough for a cold fork/exec under load, short enough
+# to fail within a user's patience rather than hang the acceptance-case
+# default's full 15 minutes.
+DEFAULT_PROBE_TIMEOUT_SECONDS = 30
 NOT_FOUND_RETURNCODE = 127
 TIMEOUT_RETURNCODE = 124
 
@@ -46,10 +53,26 @@ class ProcessResult:
 ProcessRunner = Callable[[Sequence[str], str, int], ProcessResult]
 
 
+class ProbeFailed(OSError):
+    """Raised by a default boot/ops probe when its subprocess fails or times out."""
+
+    def __init__(self, probe_name: str, returncode: int) -> None:
+        super().__init__(probe_name + ": rc=" + str(returncode))
+        self.probe_name = probe_name
+        self.returncode = returncode
+
+    def alert_line(self) -> str:
+        """Render the exact ``[AUDIT-ALERT] <probe>: rc=<n>`` boot-alert line."""
+
+        return "[AUDIT-ALERT] " + self.probe_name + ": rc=" + str(self.returncode)
+
+
 def run_process(
     argv: Sequence[str],
     cwd: Union[str, Path],
-    timeout_seconds: int = DEFAULT_PROCESS_TIMEOUT_SECONDS,
+    timeout_seconds: int = DEFAULT_PROBE_TIMEOUT_SECONDS,
+    env: Optional[Mapping[str, str]] = None,
+    encoding: Optional[str] = None,
 ) -> ProcessResult:
     """Run one command, mapping a missing binary and a timeout onto exit codes."""
 
@@ -61,8 +84,10 @@ def run_process(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding=encoding,
             check=False,
             timeout=timeout_seconds,
+            env=dict(env) if env is not None else None,
         )
     except FileNotFoundError as exc:
         return ProcessResult(argv=frozen_argv, returncode=NOT_FOUND_RETURNCODE, stderr=str(exc))

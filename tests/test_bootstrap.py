@@ -7,9 +7,16 @@ from pathlib import Path
 
 import pytest
 
+from master_runtime.core.acceptance.process import (
+    NOT_FOUND_RETURNCODE,
+    ProbeFailed,
+    ProcessResult,
+)
 from master_runtime.core.bootstrap import (
     BootstrapConfig,
     BootstrapError,
+    _default_cwd_probe,
+    _default_process_probe,
     _detect_dual_instances,
     bootstrap,
 )
@@ -248,6 +255,70 @@ def test_seat_peer_skips_pid_when_cwd_probe_raises(tmp_path: Path) -> None:
     )
 
     assert warnings == []
+
+
+def test_default_process_probe_raises_probe_failed_on_nonzero_exit(monkeypatch) -> None:
+    def fake_run_process(argv, cwd):
+        return ProcessResult(argv=tuple(argv), returncode=1, stderr="boom")
+
+    monkeypatch.setattr("master_runtime.core.bootstrap.run_process", fake_run_process)
+
+    with pytest.raises(ProbeFailed) as excinfo:
+        _default_process_probe()
+
+    assert excinfo.value.probe_name == "ps"
+    assert excinfo.value.returncode == 1
+    assert excinfo.value.alert_line() == "[AUDIT-ALERT] ps: rc=1"
+
+
+def test_detect_dual_instances_surfaces_ps_probe_failure_as_exact_alert() -> None:
+    def failing_probe():
+        raise ProbeFailed("ps", 127)
+
+    warnings = _detect_dual_instances(None, failing_probe)
+
+    assert warnings == ["[AUDIT-ALERT] ps: rc=127"]
+
+
+def test_default_cwd_probe_raises_on_missing_binary(monkeypatch) -> None:
+    def fake_run_process(argv, cwd):
+        return ProcessResult(
+            argv=tuple(argv), returncode=NOT_FOUND_RETURNCODE, stderr="no lsof"
+        )
+
+    monkeypatch.setattr("master_runtime.core.bootstrap.run_process", fake_run_process)
+
+    with pytest.raises(ProbeFailed) as excinfo:
+        _default_cwd_probe(123)
+
+    assert excinfo.value.alert_line() == "[AUDIT-ALERT] lsof: rc=127"
+
+
+def test_default_cwd_probe_tolerates_a_routine_no_match(monkeypatch) -> None:
+    # rc=1 with no output here means "nothing found for this pid", the
+    # ordinary case for a candidate that already exited, not an infra
+    # failure worth alerting on.
+    def fake_run_process(argv, cwd):
+        return ProcessResult(argv=tuple(argv), returncode=1, stdout="")
+
+    monkeypatch.setattr("master_runtime.core.bootstrap.run_process", fake_run_process)
+
+    assert _default_cwd_probe(123) is None
+
+
+def test_detect_dual_instances_surfaces_lsof_probe_failure_as_exact_alert() -> None:
+    ps_output = "40400 claude --dangerously-skip-permissions\n"
+
+    def failing_cwd_probe(pid: int):
+        raise ProbeFailed("lsof", 124)
+
+    warnings = _detect_dual_instances(
+        "session-abc",
+        lambda: ps_output,
+        cwd_probe=failing_cwd_probe,
+    )
+
+    assert warnings == ["[AUDIT-ALERT] lsof: rc=124"]
 
 
 @skip_windows_exec_surface

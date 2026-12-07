@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple, Union
+
+from master_runtime.core.acceptance.process import (
+    NOT_FOUND_RETURNCODE,
+    TIMEOUT_RETURNCODE,
+    ProbeFailed,
+    run_process,
+)
 
 
 DEFAULT_BUDGET_CHARS = 24_000
@@ -230,6 +236,8 @@ def _detect_dual_instances(
     probe = process_probe or _default_process_probe
     try:
         output = probe()
+    except ProbeFailed as exc:
+        return [exc.alert_line()]
     except OSError as exc:
         return ["PROCESS_PROBE_FAILED:" + exc.__class__.__name__]
 
@@ -263,6 +271,9 @@ def _detect_dual_instances(
             continue
         try:
             cwd = resolve_cwd(pid)
+        except ProbeFailed as exc:
+            warnings.append(exc.alert_line())
+            continue
         except OSError:
             continue
         if cwd is None:
@@ -293,22 +304,19 @@ def _resolve_seat_root(seat_root: Optional[Union[str, Path]]) -> str:
 
 
 def _default_process_probe() -> str:
-    result = subprocess.run(
-        ("ps", "-axo", "pid=,command="),
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    result = run_process(("ps", "-axo", "pid=,command="), cwd=".")
+    if result.returncode != 0:
+        raise ProbeFailed("ps", result.returncode)
     return result.stdout
 
 
 def _default_cwd_probe(pid: int) -> Optional[str]:
-    result = subprocess.run(
-        ("lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"),
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    result = run_process(("lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"), cwd=".")
+    if result.returncode in (NOT_FOUND_RETURNCODE, TIMEOUT_RETURNCODE):
+        # A plain no-match rc (the pid has no resolvable cwd, or already
+        # exited) is routine here, not a probe failure: only a missing
+        # binary or a hang is worth an alert.
+        raise ProbeFailed("lsof", result.returncode)
     for line in result.stdout.splitlines():
         if line.startswith("n"):
             return line[1:]
@@ -319,12 +327,7 @@ def _default_ancestor_probe() -> Optional[int]:
     own_pid = os.getpid()
     pid = own_pid
     for _ in range(64):
-        result = subprocess.run(
-            ("ps", "-o", "ppid=,command=", "-p", str(pid)),
-            check=False,
-            capture_output=True,
-            text=True,
-        )
+        result = run_process(("ps", "-o", "ppid=,command=", "-p", str(pid)), cwd=".")
         line = result.stdout.strip()
         if not line:
             return None

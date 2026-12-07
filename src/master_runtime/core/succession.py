@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Sequence, Tuple, Union
 
+from master_runtime.core.acceptance.process import run_process
 from master_runtime.core.bootstrap import RoleState
 from master_runtime.core.instance_runtime_config import (
     InstanceRuntimeConfigError,
@@ -1444,13 +1445,8 @@ def _retirement_match_fields(session: SessionInfo) -> Tuple[Tuple[str, str], ...
 
 
 def _default_orca_runner(command: Sequence[str]) -> Tuple[int, str, str]:
-    completed = subprocess.run(
-        list(command),
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    return completed.returncode, completed.stdout, completed.stderr
+    result = run_process(command, cwd=".")
+    return result.returncode, result.stdout, result.stderr
 
 
 _PROBE_TIMEOUT_SEC = 5

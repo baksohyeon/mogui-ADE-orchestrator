@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import os
 import shlex
-import subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable, List, Mapping, Optional, Sequence, Tuple
 
+from master_runtime.core.acceptance.process import run_process
 from master_runtime.core.bootstrap import (
     BootstrapConfig,
     BootstrapError,
@@ -530,13 +530,8 @@ def _track_to_dict(track: TrackState) -> Mapping[str, object]:
 
 
 def _default_command_runner(command: Sequence[str]) -> Tuple[int, str, str]:
-    completed = subprocess.run(
-        list(command),
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    return completed.returncode, completed.stdout, completed.stderr
+    result = run_process(command, cwd=".")
+    return result.returncode, result.stdout, result.stderr
 
 
 def _default_process_probe(pattern: str) -> Tuple[int, str, str]:

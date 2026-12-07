@@ -1086,7 +1086,9 @@ class WorkerReaperTests(unittest.TestCase):
             return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
         try:
-            with mock.patch("master_runtime.core.worker_reap.subprocess.run", fake_run):
+            with mock.patch(
+                "master_runtime.core.acceptance.process.subprocess.run", fake_run
+            ):
                 WorkerReaper()._run_subprocess(["git", "status"])
         finally:
             for key, previous in previous_values.items():

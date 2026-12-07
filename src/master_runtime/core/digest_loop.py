@@ -6,7 +6,6 @@ import argparse
 import copy
 import glob
 import json
-import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
@@ -14,6 +13,8 @@ from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, TextIO, Tuple
+
+from master_runtime.core.acceptance.process import ProcessResult, run_process
 
 
 SHORT_INTERVAL_SECONDS = 600
@@ -630,17 +631,7 @@ def _has_finished_marker(lines: Sequence[str], markers: Sequence[str]) -> bool:
 def _collect_processes(patterns: Sequence[str]) -> List[ProcessObservation]:
     processes: List[ProcessObservation] = []
     for pattern in patterns:
-        try:
-            result = _run(["pgrep", "-f", pattern])
-        except OSError as exc:
-            processes.append(
-                ProcessObservation(
-                    pattern=pattern,
-                    status=ProcessStatus.IDLE,
-                    error=str(exc),
-                )
-            )
-            continue
+        result = _run(["pgrep", "-f", pattern])
         processes.append(
             ProcessObservation(
                 pattern=pattern,
@@ -800,13 +791,8 @@ def _compact_entry(entry: Mapping[str, Any]) -> str:
     return json.dumps(entry, sort_keys=True, separators=(",", ":"))
 
 
-def _run(args: Sequence[str]) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        list(args),
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+def _run(args: Sequence[str]) -> ProcessResult:
+    return run_process(args, cwd=".")
 
 
 def _utc_timestamp(value: float) -> str:

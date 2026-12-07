@@ -13,7 +13,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 from pathlib import Path
+
+import pytest
 
 SCRIPTS_DIR = Path(__file__).parents[1] / "scripts"
 
@@ -73,12 +76,28 @@ def run_pretrust(
 GIT_IDENTITY = ("-c", "user.name=pretrust-test", "-c", "user.email=pretrust@example.invalid")
 
 
+# Variables that make git act on a repository other than the one named by -C.
+# An inherited value (for example from a git hook) must not redirect a test's
+# commit or `worktree add` to the caller's repository.
+GIT_LOCATION_VARIABLES = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_PREFIX",
+)
+
+
 def git(path: Path, *args: str) -> None:
+    env = {k: v for k, v in os.environ.items() if k not in GIT_LOCATION_VARIABLES}
     subprocess.run(
         ["git", "-C", str(path), *GIT_IDENTITY, *args],
         capture_output=True,
         text=True,
         check=True,
+        env=env,
     )
 
 
@@ -99,6 +118,15 @@ def linked_worktree(repo: Path, name: str) -> str:
 
 
 # One shared repository for tests whose worktree path is only a trust-store key.
-_SHARED_ROOT = Path(tempfile.mkdtemp(prefix="pretrust-wt-")).resolve()
-atexit.register(shutil.rmtree, _SHARED_ROOT, ignore_errors=True)
-WORKTREE = git_worktree(_SHARED_ROOT / "worktree")
+# Importing this module only computes the path; `shared_worktree` (autouse in
+# the modules that use WORKTREE) creates the repository on the first test run.
+_SHARED_ROOT = (Path(tempfile.gettempdir()) / f"pretrust-wt-{uuid.uuid4().hex}").resolve()
+WORKTREE = str(_SHARED_ROOT / "worktree")
+
+
+@pytest.fixture(autouse=True)
+def shared_worktree() -> str:
+    if not (_SHARED_ROOT / "worktree" / ".git").exists():
+        atexit.register(shutil.rmtree, _SHARED_ROOT, ignore_errors=True)
+        git_worktree(_SHARED_ROOT / "worktree")
+    return WORKTREE

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from pretrust_helpers import (
     SCRIPTS_DIR,
     STORE_SETTINGS,
     WORKTREE as WT,
+    shared_worktree,  # noqa: F401  (autouse fixture)
     git_worktree,
     linked_worktree,
     run_pretrust,
@@ -442,3 +444,40 @@ def test_scoped_codex_run_ignores_cdpath_for_a_relative_accounts_dir(
     assert result.returncode == 0, result.stderr
     assert "SKIP" not in result.stderr
     assert trust_level(config, WT) == "trusted"
+
+
+@pytest.mark.parametrize("name", sorted(STORE_SETTINGS))
+@pytest.mark.parametrize("kind", ["missing", "other_repository"])
+def test_inherited_git_common_dir_does_not_change_the_verdict(
+    tmp_path: Path, name: str, kind: str
+) -> None:
+    repo = Path(git_worktree(tmp_path / "repo"))
+    linked = linked_worktree(repo, "linked")
+    other = Path(git_worktree(tmp_path / "other"))
+    common = tmp_path / "no-such-dir" if kind == "missing" else other / ".git"
+    env = {**os.environ, "GIT_COMMON_DIR": str(common)}
+
+    for worktree in (str(repo), linked):
+        store = tmp_path / f"store-{Path(worktree).name}"
+        result = run_pretrust(name, worktree, store, env=env)
+
+        assert result.returncode == 0, result.stderr
+
+
+def test_importing_the_helpers_creates_no_repository_or_temp_directory(
+    tmp_path: Path,
+) -> None:
+    scratch = tmp_path / "tmp"
+    scratch.mkdir()
+
+    result = subprocess.run(
+        [sys.executable, "-c", "import pretrust_helpers"],
+        cwd=Path(__file__).parent,
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "TMPDIR": str(scratch), "TEMP": str(scratch), "TMP": str(scratch)},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert list(scratch.iterdir()) == []

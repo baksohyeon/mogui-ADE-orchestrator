@@ -7,6 +7,7 @@ import tomllib
 from functools import partial
 
 from pretrust_helpers import WORKTREE as WT
+from pretrust_helpers import shared_worktree  # noqa: F401  (autouse fixture)
 from pretrust_helpers import git_worktree, run_pretrust as shared_run_pretrust
 from windows_exec_surface import skip_windows_exec_surface
 pytestmark = skip_windows_exec_surface
@@ -42,9 +43,7 @@ def test_fresh_add_trusts_every_account(tmp_path: Path) -> None:
         assert f'[projects."{worktree}"]\ntrust_level = "trusted"\n' in config.read_text()
 
 
-def test_regular_case_ignores_developer_codex_home(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_regular_case_ignores_developer_codex_home(tmp_path: Path) -> None:
     accounts_dir = tmp_path / "accounts"
     account_config = make_config(accounts_dir, "primary", b'model = "account"\n')
     developer_codex_home = tmp_path / "developer-codex-home"
@@ -52,9 +51,11 @@ def test_regular_case_ignores_developer_codex_home(
     host_config = developer_codex_home / "config.toml"
     host_original = b'model = "developer"\n'
     host_config.write_bytes(host_original)
-    monkeypatch.setenv("CODEX_HOME", str(developer_codex_home))
+    # Passed through env, a value that differs from the process value is kept
+    # by the runner, so the script really sees a developer host config.
+    env = {**os.environ, "CODEX_HOME": str(developer_codex_home)}
 
-    result = run_pretrust(WT, accounts_dir)
+    result = run_pretrust(WT, accounts_dir, env=env)
 
     assert result.returncode == 0
     assert "Summary: 1 added, 0 updated, 0 already trusted" in result.stdout

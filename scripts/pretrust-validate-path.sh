@@ -53,7 +53,11 @@ pretrust_refuse_home_or_ancestor() {
 # worktree): git must report a top level and it must be the path itself.
 pretrust_require_git_toplevel() {
   local path=$1 real_path=$2 top
-  top=$(unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; git -C "$path" rev-parse --show-toplevel 2>/dev/null) \
+  # Clears the variables that change which repository git reads: GIT_DIR,
+  # GIT_WORK_TREE, GIT_INDEX_FILE and GIT_COMMON_DIR. GIT_CEILING_DIRECTORIES is
+  # left alone: it only stops the upward search, so it can turn a subdirectory
+  # into a refusal (already the verdict) and never makes a top level fail.
+  top=$(unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR; git -C "$path" rev-parse --show-toplevel 2>/dev/null) \
     || pretrust_refuse 'must be the top level of a git work tree'
   [[ "$(pretrust_real_dir "$top")" == "$real_path" ]] \
     || pretrust_refuse 'must be the top level of a git work tree, not a subdirectory'

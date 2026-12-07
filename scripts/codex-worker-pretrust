@@ -169,6 +169,10 @@ def read_nofollow(path: str) -> bytes:
         return handle.read()
 
 
+# O_NOFOLLOW refuses only a link in the final component. A parent directory
+# swapped for a link after the check above is still followed; that needs a
+# process running as the same user writing inside the accounts directory during
+# the run, and that user can already edit these configs directly.
 def write_nofollow(path: str, content: bytes) -> None:
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW), "wb") as handle:
         handle.write(content)

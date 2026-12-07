@@ -7,6 +7,7 @@ from pathlib import Path
 from functools import partial
 
 from pretrust_helpers import WORKTREE as WT
+from pretrust_helpers import shared_worktree  # noqa: F401  (autouse fixture)
 from pretrust_helpers import git_worktree, run_pretrust as shared_run_pretrust
 from windows_exec_surface import skip_windows_exec_surface
 pytestmark = skip_windows_exec_surface

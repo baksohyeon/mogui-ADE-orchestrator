@@ -68,7 +68,7 @@ while IFS= read -r h; do
   working_marker_re='(\([^()]*esc to interrupt\)|^esc:cancel|^[[:space:]]*(•|✳)[[:space:]]+working[[:space:]]*\()'
   # A finished turn leaves a past-tense summary ("Baked for 7s", "Worked for 1h 27m"); a live-looking
   # row behind it is scrollback.
-  finished_re='^[[:space:]]*(✻[[:space:]]*[^[:space:]]+|•?[[:space:]]*(Worked|Finished))[[:space:]]+for[[:space:]]+[0-9]+[hms]([[:space:]]+[0-9]+[hms])*([[:space:]].*)?$'
+  finished_re='^[[:space:]]*(✻[[:space:]]*[^[:space:]]+|•?[[:space:]]*(Worked|Baked|Cooked|Finished))[[:space:]]+for[[:space:]]+[0-9]+[hms]([[:space:]]+[0-9]+[hms])*([[:space:]].*)?$'
   if [ -n "${last_prompt_line:-}" ]; then
     above_no=$(( last_prompt_line - 1 ))
     while [ "$above_no" -ge 1 ]; do

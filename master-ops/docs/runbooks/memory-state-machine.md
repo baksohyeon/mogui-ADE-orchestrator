@@ -36,7 +36,7 @@ copy (for Claude Code: the auto-memory directory, pointer files plus index).
 - I4 the always-loaded set fits every host's limit: the Git and marked host indexes each stay within 200 lines and
   25 KB; the SessionStart hook text follows bd's default output policy, whose configured `prime.max-memories` and
   `prime.max-memory-chars` keys apply with MCP adaptation. I4 checks every curator memory heading and reports a
-  missing heading as a blocking warning; output beyond the measured host inline size of 5,897 characters is an
+  missing heading or an oversized `MEMORY.md` index as a blocking warning; output beyond the measured host inline size of 5,897 characters is an
   informational warning because the host will cut it, with a compact `.beads/PRIME.md` as the workflow-text remedy.
   I4 does not re-read the `prime.max-*` keys. L2 items are on-demand only and have no bd pointer.
 - I5 session state is not memory: an item whose content is execution state (active tracks, in-flight PRs) with
@@ -107,6 +107,6 @@ $ cd "{{OPS_REPO}}" && bd config set prime.max-memory-chars 12000
 
 These commands are optional. The curator reads the configured values for ordinary apply and proposal work.
 The I4 check measures the text the bd SessionStart hook emits after bd applies its default output policy; it does not
-re-read the `prime.max-*` keys. Missing headings remain blocking warnings. Output longer than 5,897 characters is
+re-read the `prime.max-*` keys. Missing headings and an oversized `MEMORY.md` index remain blocking warnings. Output longer than 5,897 characters is
 an informational warning because the host will cut it; the message names the measured size and recommends a compact
 `.beads/PRIME.md` for workflow text.

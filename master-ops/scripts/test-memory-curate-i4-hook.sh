@@ -82,14 +82,25 @@ row = os.environ.get("I4_ROW", "complete")
 if len(sys.argv) < 2:
     raise SystemExit(2)
 command = sys.argv[1]
+state_file = Path(os.environ["FAKE_BD_STATE"])
 if command == "memories" and "--json" in sys.argv:
     print(json.dumps({"memories": state["memories"]}))
+elif command == "remember" and "--key" in sys.argv:
+    key_index = sys.argv.index("--key")
+    state["memories"][sys.argv[key_index + 1]] = " ".join(sys.argv[2:key_index])
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+elif command == "forget" and len(sys.argv) >= 3:
+    state["memories"].pop(sys.argv[2], None)
+    state_file.write_text(json.dumps(state), encoding="utf-8")
 elif command == "kv" and len(sys.argv) >= 3 and sys.argv[2] == "get":
     value = state.get("kv", {}).get(sys.argv[3])
     if value is None:
         print(f"{sys.argv[3]} (not set)", file=sys.stderr)
         raise SystemExit(1)
     print(value, end="")
+elif command == "kv" and len(sys.argv) >= 5 and sys.argv[2] == "set":
+    state.setdefault("kv", {})[sys.argv[3]] = " ".join(sys.argv[4:])
+    state_file.write_text(json.dumps(state), encoding="utf-8")
 elif command == "config" and len(sys.argv) >= 3 and sys.argv[2] == "get":
     print(f"{sys.argv[3]} (not set in config.yaml)")
 elif command == "rules" and len(sys.argv) >= 3 and sys.argv[2] == "audit":
@@ -151,41 +162,63 @@ run_row() {
 run_row complete 0 ""
 run_row compact 0 ""
 run_row missing 1 "item-24"
-run_row over 1 "measured host inline size"
+run_row over 0 "measured host inline size"
 run_row exact 0 ""
 
 WORKFLOW_MEMORY_DIR="$WORK/workflow-memory"
 WORKFLOW_STATE="$WORK/workflow-state.json"
-python3 - "$STATE" "$WORKFLOW_STATE" "$MEMORY_DIR" "$WORKFLOW_MEMORY_DIR" <<'PY'
+"$PY" - "$STATE" "$WORKFLOW_STATE" "$MEMORY_DIR" "$WORKFLOW_MEMORY_DIR" "$MODULE_PATH" <<'PY'
+import importlib.util
 import json
 import shutil
 import sys
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
-state_path, workflow_state, source_dir, workflow_dir = map(Path, sys.argv[1:])
+state_path, workflow_state, source_dir, workflow_dir, module_path = map(Path, sys.argv[1:])
+loader = SourceFileLoader("memory_curate_i4_workflow", str(module_path))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+assert spec and spec.loader
+module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = module
+spec.loader.exec_module(module)
 data = json.loads(state_path.read_text(encoding="utf-8"))
 names = sorted(data["memories"])[:12]
 data["memories"] = {name: data["memories"][name] for name in names}
+data["kv"]["memory-curator.keys"] = json.dumps(names)
 workflow_state.write_text(json.dumps(data), encoding="utf-8")
 workflow_dir.mkdir(parents=True, exist_ok=True)
 for name in names:
     shutil.copy2(source_dir / f"{name}.md", workflow_dir / f"{name}.md")
-shutil.copy2(source_dir / "MEMORY.md", workflow_dir / "MEMORY.md")
+workflow_bodies = module.load_bodies(workflow_dir)
+(workflow_dir / "MEMORY.md").write_text(module.render_index(workflow_bodies), encoding="utf-8")
 PY
 workflow_rc=0
 workflow_output="$(I4_ROW=workflow FAKE_BD_STATE="$WORKFLOW_STATE" "$PY" "$MODULE_PATH" \
   --check --memory-dir "$WORKFLOW_MEMORY_DIR" --config "$CONFIG" --bd-bin "$FAKE_BD" 2>&1)" || workflow_rc=$?
-if [ "${workflow_rc}" -eq 1 ] \
+if [ "${workflow_rc}" -eq 0 ] \
   && printf '%s\n' "$workflow_output" | grep -qF 'will be cut by the host' \
   && printf '%s\n' "$workflow_output" | grep -qF '.beads/PRIME.md' \
   && ! printf '%s\n' "$workflow_output" | grep -qE '^WARN I4 '; then
-  echo '  ok:   workflow text plus twelve memories is an informational I4 warning'
+  echo '  ok:   workflow text plus twelve memories is an informational I4 warning with exit 0'
 else
   echo "  FAIL: workflow-size row rc=${workflow_rc} output=${workflow_output}"
   FAILED=1
 fi
 
+workflow_apply_rc=0
+workflow_apply_output="$(I4_ROW=workflow FAKE_BD_STATE="$WORKFLOW_STATE" "$PY" "$MODULE_PATH" \
+  --apply --memory-dir "$WORKFLOW_MEMORY_DIR" --config "$CONFIG" --bd-bin "$FAKE_BD" 2>&1)" || workflow_apply_rc=$?
+if [ "${workflow_apply_rc}" -eq 0 ] \
+  && printf '%s\n' "$workflow_apply_output" | grep -qF 'INFO I4' \
+  && printf '%s\n' "$workflow_apply_output" | grep -qF 'Summary: 1 violation(s)'; then
+  echo '  ok:   --apply keeps an INFO-only I4 finding at exit 0'
+else
+  echo "  FAIL: --apply INFO-only I4 row rc=${workflow_apply_rc} output=${workflow_apply_output}"
+  FAILED=1
+fi
+
 if [ "$FAILED" -eq 0 ]; then
-  echo 'test-memory-curate-i4-hook: OK (6 rows through --check)'
+  echo 'test-memory-curate-i4-hook: OK (7 rows through --check and --apply)'
 fi
 exit "$FAILED"

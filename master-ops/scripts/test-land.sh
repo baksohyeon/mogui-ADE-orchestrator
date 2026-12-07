@@ -121,17 +121,6 @@ cat >"${crlf_python}" <<'PYTHON'
 printf 'allowed\r\n'
 PYTHON
 chmod +x "${crlf_python}"
-set +e
-crlf_probe_output="$(MOGUI_PYTHON="${crlf_python}" "${LAND}" \
-  --repo "${WORK_DIR}" --gate "${PROBE_GATE}" "${PROBE_COMMIT}" 2>&1)"
-crlf_probe_rc=$?
-set -u
-if [ "${crlf_probe_rc}" -eq 2 ] \
-  && ! printf '%s\n' "${crlf_probe_output}" | grep -qF 'did not produce allowed'; then
-  ok "a carriage return after allowed is accepted before repository validation"
-else
-  fail "a carriage return after allowed is rejected: rc=${crlf_probe_rc} output=${crlf_probe_output}"
-fi
 
 write_runtime_config() {
   local config_path="$1" gate="$2"
@@ -161,6 +150,19 @@ PY
 
 printf '{"land_allowed_gates": []}\n' >"${RUNTIME_CONFIG}"
 export MOGUI_INSTANCE_RUNTIME_CONFIG="${RUNTIME_CONFIG}"
+
+set +e
+crlf_probe_output="$(MOGUI_PYTHON="${crlf_python}" "${LAND}" \
+  --repo "${WORK_DIR}" --gate "${PROBE_GATE}" "${PROBE_COMMIT}" 2>&1)"
+crlf_probe_rc=$?
+set -u
+if [ "${crlf_probe_rc}" -eq 2 ] \
+  && printf '%s\n' "${crlf_probe_output}" | grep -qF "land: ${WORK_DIR} is not a git repository" \
+  && ! printf '%s\n' "${crlf_probe_output}" | grep -qF 'did not produce allowed'; then
+  ok "a carriage return after allowed is accepted before repository validation"
+else
+  fail "a carriage return after allowed is rejected: rc=${crlf_probe_rc} output=${crlf_probe_output}"
+fi
 
 # Isolate git from the operator's own global config (signing, default
 # branch, aliases) so the fixture behaves the same on every machine.

@@ -515,8 +515,9 @@ fi
 # --- Memory curator check ---
 # Git bodies are optional until an installation has migrated. Once the memory
 # directory exists, ordinary curator WARN findings are reported without
-# stopping boot; an unmeasurable curator run or an injection-cap violation is
-# a blocking warning so it cannot look like a clean measurement.
+# stopping boot; an unmeasurable run or blocking I4 findings such as missing
+# headings or an oversized MEMORY.md index stop boot so measurement is not
+# mistaken for a clean result.
 MEMORY_DIR="${MEMORY_DIR:-$OPS_DIR/memory}"
 MEMORY_CURATE="$OPS_DIR/scripts/memory-curate"
 INSTANCE_RUNTIME_CONFIG="${MOGUI_INSTANCE_RUNTIME_CONFIG:-${INSTANCE_RUNTIME_CONFIG:-$OPS_DIR/config/instance-runtime.json}}"

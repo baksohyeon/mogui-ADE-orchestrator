@@ -38,9 +38,11 @@ Wire every shipped hook and skill this template documents, without offering an o
   target territory under any listed product repository; unresolved targets
   and unmeasured product-targeting commands are denied. If the owner declines
   naming any product repository, onboarding remains deferred before the instance
-  runtime and guard are written; after a path is configured, its fail-closed
-  behavior intentionally blocks all matching tool calls, including
-  operations-repository paths that cannot be classified without a product root.
+  runtime and guard are written. If the guard runs without a configured product
+  repository, it blocks all matching tool calls because no target can be
+  classified. After a product path is configured, it blocks product-repository
+  territory and unresolved or unmeasured product-targeting commands; operations
+  paths outside the listed product paths remain allowed.
 - PostToolUse: non-sensitive audit markers when locally approved
 - SessionStart: tracker reachability from `{{WORKSPACE_ROOT}}`
 - Shipped skills under `master-ops/skills/` (for example blame-agent) and the recommended methodology / restraint / tracker skill layers named in the stack table below

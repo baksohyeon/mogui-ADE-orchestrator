@@ -183,6 +183,14 @@ def test_i7_exact_time_is_not_masked(tmp_path: Path):
     assert "I7" not in result.stdout
 
 
+def test_info_only_findings_have_a_zero_exit_code():
+    module = import_module()
+    info = [module.Violation("I4", "bd prime", "host output is over the measured limit", "INFO")]
+    blocking = [module.Violation("I4", "MEMORY.md", "index is too large")]
+    assert module._violation_exit_code(info) == 0
+    assert module._violation_exit_code(blocking) == 1
+
+
 def test_word_elided_in_memory_is_not_a_budget_marker(tmp_path: Path):
     memory = tmp_path / "memory"
     memory.mkdir()

@@ -24,7 +24,7 @@ $ { [ -e "{{WORKSPACE_ROOT}}/.beads" ] || [ -L "{{WORKSPACE_ROOT}}/.beads" ]; } 
 $ cd "{{WORKSPACE_ROOT}}" && bd where
 ```
 
-The caps limit what `bd prime` injects to 15 memories and 12,000 bytes in total, applied at whole-memory boundaries; one oversized memory can still exceed the byte budget, and at least one memory is always emitted. The curator measures the text the SessionStart hook emits separately: an output over its measured host inline size is an informational warning, and a compact `.beads/PRIME.md` is the remedy for workflow text that will be cut.
+The caps limit what `bd prime` injects to 15 memories and 12,000 bytes in total, applied at whole-memory boundaries; one oversized memory can still exceed the byte budget, and at least one memory is always emitted. Separately, the curator checks the SessionStart hook text against the measured host inline limit of 5,897 characters: output over that limit is an informational warning, and a compact `.beads/PRIME.md` is the remedy for workflow text that will be cut.
 
 After the tracker setup commands above, compare the **ops repository agent instruction pair** (`{{OPS_REPO}}/CLAUDE.md` and `{{OPS_REPO}}/AGENTS.md` only) before continuing. Do not compare either file to `workspace-card/CLAUDE.md` or to the deployed workspace-root session card; those are a different document. **Announce-and-proceed — do not open a choice for the byte-only case.**
 

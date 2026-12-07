@@ -67,6 +67,7 @@ DEFAULT_MAX_MEMORY_CHARS = 12000
 # whole up to a size it does not publish. Largest inline value measured at a real boot on
 # 2026-12-06: 5,897 characters (stripped), so growth past the measured size is unsafe.
 HOST_INLINE_BUDGET_CHARS = 5897
+COMPACT_PRIME_PATH = ".beads/PRIME.md"
 MAX_INDEX_LINES = 200
 MAX_INDEX_BYTES = 25000
 STALE_DAYS = 30
@@ -648,7 +649,7 @@ def _budget_violations(memories: dict[str, str], bd: BdClient) -> list[Violation
             Violation(
                 "I4",
                 "bd prime",
-                f"SessionStart output is {len(output)} characters and will be cut by the host at the measured host inline size of {HOST_INLINE_BUDGET_CHARS}; use a compact .beads/PRIME.md to reduce workflow text",
+                f"SessionStart output is {len(output)} characters and will be cut by the host at the measured host inline size of {HOST_INLINE_BUDGET_CHARS}; use a compact {COMPACT_PRIME_PATH} to reduce workflow text",
                 "INFO",
             )
         )
@@ -1005,7 +1006,7 @@ def _proposals(bodies: list[Body], bd: BdClient, memory_dir: Path) -> list[dict[
                 "names": [name],
                 "path": by_name[name].path.name,
                 "updates": {"tier": "L2"},
-                "reason": "the Beads entry is beyond bd's configured always-loaded count or character budget; host-size warnings require a compact .beads/PRIME.md",
+                "reason": f"the Beads entry is beyond bd's configured always-loaded count or character budget; host-size warnings require a compact {COMPACT_PRIME_PATH}",
             })
     today = dt.date.today()
     for body in sorted(by_name.values(), key=lambda item: item.name):
@@ -1373,6 +1374,11 @@ def _print_violations(violations: Iterable[Violation]) -> None:
         print(f"{violation.severity} {violation.invariant} {violation.path}: {violation.message}")
 
 
+def _violation_exit_code(violations: Iterable[Violation]) -> int:
+    """Return failure only when a blocking curator finding remains."""
+    return 1 if any(violation.severity == "WARN" for violation in violations) else 0
+
+
 def _load_for_command(memory_dir: Path) -> list[Body]:
     return load_bodies(memory_dir)
 
@@ -1437,14 +1443,14 @@ def main(argv: list[str] | None = None) -> int:
             violations = check(bodies, bd, host_dir, memory_dir)
             _print_violations(violations)
             print(f"Summary: {'clean' if not violations else f'{len(violations)} violation(s)'}")
-            return 0 if not violations else 1
+            return _violation_exit_code(violations)
         if args.apply:
             result = apply(bodies, bd, host_dir, memory_dir)
             print(f"Applied: {len(result.changed)} view change(s)")
             violations = check(load_bodies(memory_dir), bd, host_dir, memory_dir)
             _print_violations(violations)
             print(f"Summary: {'clean' if not violations else f'{len(violations)} violation(s)'}")
-            return 0 if not violations else 1
+            return _violation_exit_code(violations)
         if args.report:
             proposals = write_report(bodies, bd, memory_dir, Path(args.report))
             print(f"Report: {len(proposals)} proposal(s) written to {args.report}")

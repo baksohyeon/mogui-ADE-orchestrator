@@ -8,6 +8,11 @@ FAKE_BD="$ROOT/scripts/fixtures/fake_bd.py"
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK:?}"' EXIT
 FAILED=0
+requested_python="${MOGUI_PYTHON:-}"
+if [[ -n "$requested_python" && ! -x "$requested_python" ]]; then
+  echo "FAIL: MOGUI_PYTHON is not executable: $requested_python" >&2
+  exit 1
+fi
 
 expect_contains() {
   local haystack="$1" needle="$2" label="$3"
@@ -35,7 +40,7 @@ if [[ -f "$ROOT/scripts/harness-selfcheck.sh" ]]; then
   mkdir -p "$fixture_ops/scripts" "$fixture_workspace/.claude" "$fixture_home"
   printf '%s\n' '{}' >"$fixture_workspace/.claude/settings.json"
   harness_python_path="$(python3 -c 'import sys; print(sys.executable)')"
-  harness_python="${MOGUI_PYTHON:-$harness_python_path}"
+  harness_python="${requested_python:-$harness_python_path}"
   if [ -x "$harness_python" ]; then
     ln -s "$harness_python" "$fixture_ops/scripts/python3"
   else

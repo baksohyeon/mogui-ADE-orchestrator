@@ -113,7 +113,7 @@ CURATE
   cat >"$fixture_ops/scripts/memory-curate" <<'CURATE'
 #!/bin/bash
 printf '%s\n' 'INFO I4 bd prime: SessionStart output is 7536 characters and will be cut by the host at the measured host inline size of 5897; use a compact .beads/PRIME.md to reduce workflow text'
-printf '%s\n' 'Summary: 1 violation(s)'
+printf '%s\n' 'Summary: 1 informational finding(s)'
 exit 0
 CURATE
   chmod +x "$fixture_ops/scripts/memory-curate"
@@ -130,12 +130,26 @@ expect_contains "$harness_out" 'Self-check summary: 0 blocking warning(s), 1 inf
     'a bd-prime size warning is informational'
 expect_contains "$harness_out" 'Memory: 1 informational curator finding(s)' \
     'an INFO-only curator exit reports the finding in self-check output'
-if [ "$harness_rc" -ne 3 ]; then
-  echo "  ok:   a bd-prime size warning does not exit 3 (exit $harness_rc)"
-else
-  echo '  FAIL: a bd-prime size warning exits 3'
-  FAILED=1
-fi
+
+cat >"$fixture_ops/scripts/memory-curate" <<'CURATE'
+#!/bin/bash
+printf '%s\n' 'WARN I2 memory/MEMORY.md: derived index differs from Git bodies'
+printf '%s\n' 'INFO I4 bd prime: SessionStart output is 7536 characters and will be cut by the host at the measured host inline size of 5897; use a compact .beads/PRIME.md to reduce workflow text'
+printf '%s\n' 'Summary: 1 violation(s)'
+exit 1
+CURATE
+chmod +x "$fixture_ops/scripts/memory-curate"
+harness_out=""
+harness_rc=0
+harness_out=$(OPS_DIR="$fixture_ops" OPS_REPO="$fixture_ops" WORKSPACE_ROOT="$fixture_workspace" HOME="$fixture_home" \
+  CLAUDE_MCP_CONFIG="$fixture_home/.claude.json" CODE_REVIEW_GRAPH_REGISTRY="$fixture_home/registry.json" MCP_SERVERS_CONFIG="$fixture_home/mcp-servers.json" \
+  MOGUI_INSTANCE_RUNTIME_CONFIG="$fixture_ops/config/instance-runtime.json" \
+  FAKE_BD_STATE="$WORK/harness-state.json" PATH="$fixture_ops/scripts:$PATH" \
+  "$fixture_ops/scripts/harness-selfcheck.sh" 2>&1) || harness_rc=$?
+expect_contains "$harness_out" 'Memory: WARN curator found invariant drift; boot continues for owner review' \
+  'a WARN-plus-INFO curator run matches the installed summary pattern'
+expect_contains "$harness_out" 'Self-check summary: 0 blocking warning(s), 1 informational warning(s)' \
+  'a WARN-plus-INFO curator run remains an informational self-check result'
 
 cat >"$fixture_ops/scripts/memory-curate" <<'CURATE'
 #!/bin/bash

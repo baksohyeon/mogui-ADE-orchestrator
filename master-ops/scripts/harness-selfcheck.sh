@@ -539,7 +539,7 @@ else
     if printf '%s\n' "$memory_output" | grep -qE '^WARN I4 '; then
       echo "BLOCK: Memory: curator found an injection-budget violation"
       blocking_warnings=$((blocking_warnings + 1))
-    elif printf '%s\n' "$memory_output" | grep -qE '^Summary: [1-9][0-9]* violation\(s\)'; then
+    elif printf '%s\n' "$memory_output" | grep -qE '^Summary: [1-9][0-9]* violation\(s\)$'; then
       echo "Memory: WARN curator found invariant drift; boot continues for owner review"
       informational_warnings=$((informational_warnings + 1))
     else

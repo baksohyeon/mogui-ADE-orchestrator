@@ -41,7 +41,9 @@ Wire every shipped hook and skill this template documents, without offering an o
   runtime and guard are written. If the guard runs without a configured product
   repository, it blocks all matching tool calls because no target can be
   classified. After a product path is configured, it blocks product-repository
-  territory and unresolved or unmeasured product-targeting commands. In legacy
+  territory and unresolved product-targeting commands. With
+  `MOGUI_PRODUCT_GUARD_FAIL_CLOSED=1`, it also denies unmeasured
+  product-targeting commands. In legacy
   mode, operations paths outside the listed product paths remain allowed;
   fail-closed Bash mode still denies unallowlisted interpreter commands
   regardless of cwd.

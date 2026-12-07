@@ -77,9 +77,13 @@ CODEX_FINISHED_FRAME='• Round-two worker finished, tested, committed, and push
   You are a dispatched worker.
   ← for agents · ? for shortcuts                                                                                           ⚠ 37 warnings · f2 to view'
 expect "finished Codex pane with status line containing working (#441)" "$CODEX_FINISHED_FRAME" idle 0
-expect "glyphless Baked finished summary" 'Baked for 7s
+expect "stale live row above a bulleted Baked summary" '⏺ finished the report
+  · Sautéing… (45s · ↓ 1.2k tokens)
+  • Baked for 7s
 ❯ ' idle 0
-expect "bulleted Cooked finished summary" '• Cooked for 12s
+expect "stale live row above a bulleted Cooked summary" '⏺ finished the report
+  · Sautéing… (45s · ↓ 1.2k tokens)
+  • Cooked for 12s
 ❯ ' idle 0
 CODEX_LIVE_FRAME='• Working (13m 48s • esc to interrupt)
   └ Tip: Type / to open the command popup; Tab autocompletes slash commands.

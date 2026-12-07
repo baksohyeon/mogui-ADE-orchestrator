@@ -2836,10 +2836,11 @@ expect_blocked "worker mode: scp -T accepts any name the server sends" run_worke
 expect_blocked "worker mode: scp with a quoted word spelling the fd marker" run_worker bash "scp $ssh_host:/srv/a MOGUICDFD\"SENTINEL\"2ENDSENTINEL >/dev/null"
 expect_blocked "worker mode: scp with a two-digit number zsh passes as an operand" run_worker bash "scp $ssh_host:/srv/a 10>/dev/null"
 expect_allowed "worker mode: scp with stderr sent to /dev/null" run_worker bash "scp $ssh_host:$remote_dump ./dump.sql 2>/dev/null"
-run_worker_with_exported_pwd() {
-  (pwd() { ssh() { "${@:2}"; }; }; export -f pwd; run_worker "$@")
+run_worker_with_exported_ls() {
+  (ls() { ssh() { "${@:2}"; }; }; export -f ls; run_worker "$@")
 }
-expect_blocked "worker mode: ssh after a command an exported shell function takes" run_worker_with_exported_pwd bash "pwd; ssh $ssh_host cp ./a $ops/x"
+expect_allowed "worker mode: scp after ls" run_worker bash "ls; scp $ssh_host:$remote_dump ./dump.sql"
+expect_blocked "worker mode: scp after a command an exported shell function takes" run_worker_with_exported_ls bash "ls; scp $ssh_host:$remote_dump ./dump.sql"
 expect_blocked "worker mode: a later segment after rsync keeps links in a download" run_worker bash "rsync -a -e ssh $ssh_host:/srv/ ./; ssh $ssh_host true > victim"
 expect_allowed "worker mode: rsync upload keeping links before a remote command" run_worker bash "rsync -a -e ssh ./ $ssh_host:/srv/; ssh $ssh_host true"
 expect_blocked "worker mode: scp URI with a percent escape" run_worker bash "scp scp://$ssh_host/srv/%61 ./"

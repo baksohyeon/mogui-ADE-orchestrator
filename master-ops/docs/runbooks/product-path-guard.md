@@ -228,8 +228,8 @@ The grammar:
   `ServerAliveCountMax`, `ServerAliveInterval`, `StrictHostKeyChecking`,
   `TCPKeepAlive`, and `User`. `rsync` takes its single-letter flags without a
   value except `-K`, which writes through a link to a directory in the root,
-  and `-R`, which recreates the sender's path, links in it included,
-  a short list of long options, `--exclude`, `--include`, `--chmod`,
+  and `-R`, which recreates the sender's path, links in it included. It also
+  takes a short list of long options, `--exclude`, `--include`, `--chmod`,
   and `-e` or `--rsh` only when the value is `ssh` with options that fit.
   The `-i` and `-F` values are files under `~/.ssh/`. OpenSSH expands a
   leading `~` in `-i` itself but not in `-F`, so a `-F` value fits only as

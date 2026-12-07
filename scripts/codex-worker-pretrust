@@ -76,7 +76,7 @@ if [[ -d "$accounts_dir" ]]; then
   for candidate in "$accounts_dir"/*/home/config.toml; do
     candidate_dir=$(cd -P -- "${candidate%/*}" 2>/dev/null && pwd -P) || candidate_dir=""
     if [[ -L "$candidate" || -z "$accounts_real" || "$candidate_dir" != "$accounts_real"/*/home ]]; then
-      printf 'WARN skipping %s: it resolves outside the accounts directory\n' "$candidate" >&2
+      printf 'SKIP %s: it resolves outside the accounts directory\n' "$candidate" >&2
       continue
     fi
     config_files+=("$candidate")

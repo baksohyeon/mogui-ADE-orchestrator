@@ -1975,6 +1975,7 @@ def nested_command_targets_root(text, base, unknown_variables):
 class RemoteShellMismatch(Exception):
     pass
 REMOTE_SHELL_PLAIN_WORD_RE=re.compile(r"(?:~/)?[A-Za-z0-9_.@:=/-]+\Z")
+SSH_JUMP_SPEC_RE=re.compile(r"(?:ssh://)?(?:[A-Za-z0-9_.-]+@)?(?:[A-Za-z0-9_.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?\Z")
 REMOTE_SHELL_PATTERN_VALUE_RE=re.compile(r"\S*\Z")
 REMOTE_SHELL_EXPANSION_RE=re.compile(r"[$`]|" + SUBSTITUTION_MARKER)
 REMOTE_SHELL_UNQUOTED_RE=re.compile(r"[A-Za-z0-9_.@:/,+%~=-]*\Z")
@@ -2188,7 +2189,7 @@ def runs_local_command(host, ssh_args, depth=0):
     jumps=settings.get("proxyjump", "none")
     if jumps == "none":
         return False
-    if "%" in jumps:
+    if not all(SSH_JUMP_SPEC_RE.match(jump) for jump in jumps.split(",")):
         return True
     config_args=tuple(word for flag, value in zip(ssh_args[::2], ssh_args[1::2]) if flag == "-F" for word in (flag, value))
     *earlier_jumps, last_jump=jumps.split(",")

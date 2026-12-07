@@ -205,10 +205,7 @@ a link one source creates could redirect a file from another source or a
 later write, both checked before it ran, and the remote shell splits and
 expands a path with spaces, globs, or braces into several sources. In worker
 mode an `ssh`, `scp`, or `rsync` segment that does not fit is denied, also
-when a path or a wrapper such as `env` runs it. Inside an interpreter `-c`
-string or an `eval` body it gets the earlier token check, which does not read
-a bare `..` as a path, so `eval 'scp host:f ..'` passes, as `eval 'cp a ..'`
-does on `main`.
+when a path or a wrapper such as `env` runs it.
 
 The grammar:
 
@@ -298,7 +295,11 @@ remote command to this machine, where its writes are not checked. OpenSSH also r
 host keys in `~/.ssh/known_hosts`. The guard reads only its own
 environment: an alias or function for `ssh`, `scp`, `rsync`, `cd`, `ls`, or
 another command that the user's shell profile defines, and that the agent's
-shell loads, can change what a command that fits runs. The guard reads `cd -` as a directory
+shell loads, can change what a command that fits runs. Inside an interpreter
+`-c` string or an `eval` body, an `ssh`, `scp`, or `rsync` segment gets the
+older token check instead of the grammar, and that check does not read a bare
+`..` as a path, so `eval 'scp host:f ..'` writes outside the root, as
+`eval 'cp a ..'` does on `main`. The guard reads `cd -` as a directory
 named `-` and does not follow `CDPATH`, so after such a `cd` a relative path
 in any command is checked against a directory the shell may not be in; the
 grammar does not apply after such a `cd`. A `cd` that does not lead its list,

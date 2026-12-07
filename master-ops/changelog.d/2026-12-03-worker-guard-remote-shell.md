@@ -17,16 +17,17 @@
   `cd` whose operand bash may look up in `CDPATH` or holds `..`, after `cd -`,
   after a `cd` that does not lead its list (after `&&` or `||`, also on the
   next line, before `||`, in a pipeline, `|&` included, or in the background),
-  or after a command an exported bash
-  function takes. In worker mode an `ssh`, `scp`, or `rsync` segment outside
-  the grammar is denied; inside an interpreter `-c` string or an `eval` body
-  the earlier check still applies. In every mode, a `cd` that does not lead its list
-  makes the extra pass check the rest of the command from both working
-  directories the shell may be in.
+  or after a command an exported bash function takes. In worker mode an
+  `ssh`, `scp`, or `rsync` segment outside the grammar is denied. In every
+  mode, a `cd` that does not lead its list makes the extra pass check the rest
+  of the command from both working directories the shell may be in.
   Known limits: an `~/.ssh` config can set `ProxyCommand` or `LocalCommand`, and a
   host name that resolves to this machine only through DNS, a name the system
   resolver makes itself, `~/.ssh/config`, or
   one of this machine's network addresses runs its remote command here. OpenSSH also records new host keys
   in `~/.ssh/known_hosts`, outside the root. An alias or function from the
-  user's shell profile can change what a command that fits runs. The guard reads `cd -` as a
+  user's shell profile can change what a command that fits runs. Inside an
+  interpreter `-c` string or an `eval` body, an `ssh`, `scp`, or `rsync`
+  segment gets the older token check instead of the grammar, and that check
+  does not deny a bare `..` destination. The guard reads `cd -` as a
   directory named `-` and does not follow `CDPATH`, for every command.

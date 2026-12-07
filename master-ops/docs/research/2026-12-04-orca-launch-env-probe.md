@@ -91,4 +91,5 @@ was unloaded, and all probe terminals and throwaway worktrees were removed after
 1. The plugin's unit test passes; `orca plugin validate orca-plugins/launch-env` passes.
 2. The probe table has a measured value in every cell, each with its command and log line.
 3. After the run: no dev plugin loaded, plugin system state as found, no probe worktrees or terminals left.
-4. Verify the allowed write set with `git diff --name-only origin/main...HEAD`; record the resulting file list and pushed head sha in the pull request.
+4. Verify the allowed write set with `git diff --name-only origin/main...HEAD`. Observed value: every changed path is in
+   `writes`; the pushed head sha is recorded in the pull request.

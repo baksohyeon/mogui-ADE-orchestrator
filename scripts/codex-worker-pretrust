@@ -164,8 +164,14 @@ if scope_root:
         raise SystemExit(0)
 
 
+# Native Windows Python has no os.O_NOFOLLOW, so there the open flag is 0 and the
+# final-component link check is absent; the real-path scope check above still
+# applies.
+NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+
+
 def read_nofollow(path: str) -> bytes:
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as handle:
+    with os.fdopen(os.open(path, os.O_RDONLY | NOFOLLOW), "rb") as handle:
         return handle.read()
 
 
@@ -174,7 +180,7 @@ def read_nofollow(path: str) -> bytes:
 # process running as the same user writing inside the accounts directory during
 # the run, and that user can already edit these configs directly.
 def write_nofollow(path: str, content: bytes) -> None:
-    with os.fdopen(os.open(path, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW), "wb") as handle:
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_TRUNC | NOFOLLOW), "wb") as handle:
         handle.write(content)
 
 # The resolver already probed this interpreter with `import tomllib` in the

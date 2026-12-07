@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -25,32 +27,100 @@ from windows_exec_surface import skip_windows_exec_surface
 
 pytestmark = skip_windows_exec_surface
 
-# name -> builder(home, work) -> worktree path argument
+
+def _plain_home(tmp: Path) -> Path:
+    home = tmp / "plain-home"
+    home.mkdir()
+    return home
+
+
+def _repo_target(name: str, rewrite=lambda repo, tmp: str(repo)):
+    """A refusal target that IS a git work tree top level, so only its own rule stops it."""
+
+    def build(tmp: Path) -> tuple[str, Path]:
+        repo = Path(git_worktree(tmp / name))
+        return rewrite(repo, tmp), _plain_home(tmp)
+
+    return build
+
+
+def _home_target(rewrite, home_is_link: bool = False):
+    """HOME is a git work tree top level, so the home rule is the only guard."""
+
+    def build(tmp: Path) -> tuple[str, Path]:
+        repo = Path(git_worktree(tmp / "home-repo"))
+        link = tmp / "home-link"
+        link.symlink_to(repo)
+        (tmp / "alias").symlink_to(repo)
+        return rewrite(repo, link, tmp), (link if home_is_link else repo)
+
+    return build
+
+
+def _ancestor_target(top_is_tmp: bool, rewrite=lambda top: str(top)):
+    """The target is a git top level that contains HOME."""
+
+    def build(tmp: Path) -> tuple[str, Path]:
+        top = Path(git_worktree(tmp if top_is_tmp else tmp / "base"))
+        home = top / "sub" / "home"
+        home.mkdir(parents=True)
+        return rewrite(top), home
+
+    return build
+
+
+def _plain(arg: str):
+    return lambda tmp: (arg, _plain_home(tmp))
+
+
+def _root_link(tmp: Path) -> tuple[str, Path]:
+    (tmp / "root-link").symlink_to("/")
+    return str(tmp / "root-link"), _plain_home(tmp)
+
+
+
+def _dot_dot(repo: Path, tmp: Path) -> str:
+    (tmp / "sub").mkdir()
+    return f"{tmp}/sub/../{repo.name}"
+
+
+def _trailing_dot_dot(repo: Path, tmp: Path) -> str:
+    (repo / "sub").mkdir()
+    return f"{repo}/sub/.."
+
+
+# case -> (builder(tmp) -> (path argument, HOME), the rule's own stderr text).
+# A case whose rule could be masked by the git work tree check targets a real
+# top level, so removing that one rule lets the path through and the row fails.
 REFUSALS = {
-    "empty": lambda home, work: "",
-    "relative": lambda home, work: "relative/worktree",
-    "root": lambda home, work: "/",
-    "double-slash-root": lambda home, work: "//",
-    "home": lambda home, work: str(home),
-    "home-trailing-slash": lambda home, work: f"{home}/",
-    "home-real-path": lambda home, work: str(work / "real-home"),
-    "star": lambda home, work: f"{work}/worktree*",
-    "question-mark": lambda home, work: f"{work}/worktree?",
-    "bracket": lambda home, work: f"{work}/worktree[1]",
-    "dot-segment": lambda home, work: f"{work}/./worktree",
-    "dot-dot-segment": lambda home, work: f"{work}/../worktree",
-    "trailing-dot": lambda home, work: f"{work}/worktree/.",
-    "trailing-dot-dot": lambda home, work: f"{work}/worktree/..",
-    "line-break": lambda home, work: f"{work}/work\ntree",
-    "relative-line-break": lambda home, work: "rel\nx",
-    "double-slash-home": lambda home, work: f"/{home}",
-    "double-slash-real-home": lambda home, work: f"/{work}/real-home",
-    "symlink-to-root": lambda home, work: str(work / "root-link"),
-    "symlink-to-home": lambda home, work: str(work / "home-alias"),
-    "ancestor-of-home": lambda home, work: str(work),
-    "ancestor-of-home-slash": lambda home, work: f"{work}/",
-    "parent-ancestor-of-home": lambda home, work: str(work.parent),
-    "top-level-ancestor": lambda home, work: f"/{work.parts[1]}",
+    "empty": (_plain(""), "must not be empty"),
+    "relative": (_plain("relative/worktree"), "must be absolute"),
+    "relative-line-break": (_plain("rel\nx"), "line break"),
+    "root": (_plain("/"), "filesystem root"),
+    "double-slash-root": (_plain("//"), "filesystem root"),
+    "symlink-to-root": (_root_link, "filesystem root"),
+    "star": (_repo_target("wt*"), "glob characters"),
+    "question-mark": (_repo_target("wt?"), "glob characters"),
+    "bracket": (_repo_target("wt[1]"), "glob characters"),
+    "line-break": (_repo_target("wor\nktree"), "line break"),
+    "dot-segment": (_repo_target("repo", lambda r, t: f"{t}/./{r.name}"), ". or .. components"),
+    "dot-dot-segment": (_repo_target("repo", _dot_dot), ". or .. components"),
+    "trailing-dot": (_repo_target("repo", lambda r, t: f"{r}/."), ". or .. components"),
+    "trailing-dot-dot": (_repo_target("repo", _trailing_dot_dot), ". or .. components"),
+    "home": (_home_target(lambda r, link, t: str(r)), "home directory"),
+    "home-trailing-slash": (_home_target(lambda r, link, t: f"{r}/"), "home directory"),
+    "home-typed-link": (_home_target(lambda r, link, t: str(link), True), "home directory"),
+    "home-real-path": (_home_target(lambda r, link, t: str(r), True), "home directory"),
+    "symlink-to-home": (_home_target(lambda r, link, t: str(t / "alias")), "home directory"),
+    "double-slash-home": (_home_target(lambda r, link, t: f"/{r}"), "home directory"),
+    "double-slash-real-home": (_home_target(lambda r, link, t: f"/{r}", True), "home directory"),
+    "ancestor-of-home": (_ancestor_target(False), "home directory"),
+    "ancestor-of-home-slash": (_ancestor_target(False, lambda top: f"{top}/"), "home directory"),
+    "parent-ancestor-of-home": (_ancestor_target(True), "home directory"),
+    "top-level-ancestor": (
+        lambda tmp: (f"/{tmp.parts[1]}", _plain_home(tmp)),
+        "home directory",
+    ),
 }
 
 
@@ -91,13 +161,8 @@ def test_every_pretrust_script_on_disk_is_covered() -> None:
 def test_unsafe_worktree_path_is_refused_without_writing(
     tmp_path: Path, name: str, case: str
 ) -> None:
-    real_home = tmp_path / "real-home"
-    real_home.mkdir()
-    home = tmp_path / "home-link"
-    home.symlink_to(real_home)
-    (tmp_path / "worktree").mkdir()
-    (tmp_path / "root-link").symlink_to("/")
-    (tmp_path / "home-alias").symlink_to(real_home)
+    build, message = REFUSALS[case]
+    worktree_arg, home = build(tmp_path)
     store = tmp_path / "store"
     seed_store(name, store)
     env = {
@@ -107,11 +172,55 @@ def test_unsafe_worktree_path_is_refused_without_writing(
     }
     before = tree_snapshot(tmp_path)
 
-    result = run_pretrust(name, REFUSALS[case](home, tmp_path), store, env=env)
+    result = run_pretrust(name, worktree_arg, store, env=env)
 
     assert result.returncode == 2, result.stderr
     assert result.stderr.startswith("ERROR worktree path "), result.stderr
+    assert message in result.stderr, result.stderr
     assert len(result.stderr.strip().splitlines()) == 1, result.stderr
+    assert tree_snapshot(tmp_path) == before
+
+
+def store_files(store: Path) -> dict[str, bytes | None]:
+    # Cursor's marker carries a trustedAt timestamp; mask it so two runs compare.
+    stamp = re.compile(rb'"trustedAt": "[^"]*"')
+    return {
+        path[len(str(store)):]: None if data is None else stamp.sub(b'"trustedAt": "<time>"', data)
+        for path, data in tree_snapshot(store)
+    }
+
+
+@pytest.mark.parametrize("name", sorted(STORE_SETTINGS))
+def test_double_slash_prefix_is_stored_under_the_single_slash_key(
+    tmp_path: Path, name: str
+) -> None:
+    repo = git_worktree(tmp_path / "repo")
+    env = {**os.environ, "HOME": str(tmp_path / "home")}
+    stores = {"single": (tmp_path / "single", repo), "double": (tmp_path / "double", f"/{repo}")}
+
+    for store, worktree_arg in stores.values():
+        seed_store(name, store)
+        result = run_pretrust(name, worktree_arg, store, env=env)
+        assert result.returncode == 0, result.stderr
+
+    assert store_files(stores["double"][0]) == store_files(stores["single"][0])
+
+
+@pytest.mark.parametrize("name", sorted(STORE_SETTINGS))
+def test_missing_git_is_named_as_the_cause(tmp_path: Path, name: str) -> None:
+    repo = git_worktree(tmp_path / "repo")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "bash").symlink_to(shutil.which("bash"))
+    env = {**os.environ, "PATH": str(bin_dir), "HOME": str(tmp_path / "home")}
+    store = tmp_path / "store"
+    seed_store(name, store)
+    before = tree_snapshot(tmp_path)
+
+    result = run_pretrust(name, repo, store, env=env)
+
+    assert result.returncode == 2, result.stderr
+    assert "git was not found" in result.stderr, result.stderr
     assert tree_snapshot(tmp_path) == before
 
 

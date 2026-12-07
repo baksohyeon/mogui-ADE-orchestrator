@@ -7,7 +7,8 @@
 # check is measured with `git rev-parse --show-toplevel`, so a plain directory
 # or a subdirectory of a repository is refused, while a repository root and a
 # linked worktree are accepted. Existence of the directory is part of that
-# measurement; each script keeps its other host-specific checks.
+# measurement and needs `git` on PATH (a missing git is named as the cause);
+# each script keeps its other host-specific checks.
 
 pretrust_refuse() {
   printf 'ERROR worktree path %s\n' "$1" >&2
@@ -53,6 +54,8 @@ pretrust_refuse_home_or_ancestor() {
 # worktree): git must report a top level and it must be the path itself.
 pretrust_require_git_toplevel() {
   local path=$1 real_path=$2 top
+  command -v git >/dev/null 2>&1 \
+    || pretrust_refuse 'git was not found on PATH, which this check needs to confirm a git work tree'
   # Clears the variables that change which repository git reads: GIT_DIR,
   # GIT_WORK_TREE, GIT_INDEX_FILE and GIT_COMMON_DIR. GIT_CEILING_DIRECTORIES is
   # left alone: it only stops the upward search, so it can turn a subdirectory

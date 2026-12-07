@@ -308,12 +308,7 @@ def _resolve_seat_root(seat_root: Optional[Union[str, Path]]) -> str:
 
 def _default_process_probe() -> str:
     result = run_process(("ps", "-axo", "pid=,command="), cwd=".")
-    if result.returncode in (NOT_FOUND_RETURNCODE, TIMEOUT_RETURNCODE):
-        # Mirrors _default_ancestor_probe below: a missing binary or a hang is
-        # a real probe failure worth an alert. Any other nonzero exit (e.g. a
-        # ps dialect that rejects this flag combination) is the same kind of
-        # routine, non-fatal result _default_cwd_probe already tolerates for
-        # lsof, not evidence the probe itself failed.
+    if result.returncode != 0:
         raise ProbeFailed("ps", result.returncode)
     return result.stdout
 

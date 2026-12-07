@@ -88,6 +88,16 @@ class _SubprocessCallFinder(ast.NodeVisitor):
 def _forbidden_calls_in(path: Path) -> List[Tuple[int, str, Optional[str]]]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     finder = _SubprocessCallFinder()
+    # A single top-down pass would miss a call inside a function defined
+    # before the module's `import subprocess` line: the function body isn't
+    # resolved until it's called, by which point the import has already run,
+    # so that's legal, executable code a real single-pass walk would miss.
+    # Collect every import first, then walk calls against the complete set.
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            finder.visit_Import(node)
+        elif isinstance(node, ast.ImportFrom):
+            finder.visit_ImportFrom(node)
     finder.visit(tree)
     return finder.calls
 
@@ -122,6 +132,23 @@ def test_forbidden_calls_resolves_direct_imports(tmp_path: Path) -> None:
     source.write_text("from subprocess import run\ndef helper():\n    run(['echo', 'hi'])\n")
 
     assert _forbidden_calls_in(source) == [(3, "run", "helper")]
+
+
+def test_forbidden_calls_found_even_when_the_import_follows_the_call_lexically(
+    tmp_path: Path,
+) -> None:
+    # Legal, executable Python: `probe`'s body isn't resolved until it is
+    # called, by which point the trailing `import subprocess` has already run.
+    source = tmp_path / "late_import.py"
+    source.write_text(
+        "def probe():\n"
+        "    subprocess.run(['ps'])\n"
+        "\n"
+        "import subprocess\n"
+        "probe()\n"
+    )
+
+    assert _forbidden_calls_in(source) == [(2, "run", "probe")]
 
 
 def test_allowlist_scoping_still_flags_a_call_outside_the_allowed_function(

@@ -645,7 +645,17 @@ def _has_finished_marker(lines: Sequence[str], markers: Sequence[str]) -> bool:
 def _collect_processes(patterns: Sequence[str]) -> List[ProcessObservation]:
     processes: List[ProcessObservation] = []
     for pattern in patterns:
-        result = _run(["pgrep", "-f", pattern])
+        try:
+            result = _run(["pgrep", "-f", pattern])
+        except OSError as exc:
+            # run_process deliberately lets a launch-time OSError other than
+            # FileNotFoundError/PermissionError/TimeoutExpired propagate
+            # (e.g. EMFILE); one pattern's launch failure shouldn't stop the
+            # remaining patterns from being observed.
+            processes.append(
+                ProcessObservation(pattern=pattern, status=ProcessStatus.IDLE, error=str(exc))
+            )
+            continue
         processes.append(
             ProcessObservation(
                 pattern=pattern,

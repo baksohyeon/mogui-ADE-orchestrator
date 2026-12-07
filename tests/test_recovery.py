@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 from typing import Sequence, Tuple
 
+from master_runtime.core.bootstrap import bootstrap
 from master_runtime.core.recovery import (
     RecoveryConfig,
     _process_probe_from_runner,
@@ -57,6 +58,10 @@ def test_recovery_all_steps_ok_with_active_track_checklist(tmp_path: Path, monke
             }
         ),
         process_probe=lambda pattern: (1, "", ""),
+        # Step 0's bootstrap call has no seam of its own for this monitor
+        # process_probe; inject its dual-instance probe directly so this
+        # test doesn't depend on the ambient system `ps`.
+        bootstrap_fn=lambda cfg: bootstrap(cfg, process_probe=lambda: ""),
     )
 
     payload = report.to_dict()

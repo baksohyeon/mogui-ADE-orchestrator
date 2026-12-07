@@ -25,7 +25,7 @@ you build on it.
 
 ### Changed
 
-- Every boot and ops subprocess call (bootstrap's dual-instance `ps`/`lsof` probes, `master-bootstrap-live`'s `bd` runner, digest loop, recovery, succession, dispatch timeline, worker reap, and adapter doctor) now goes through one shared runner with a bounded timeout, instead of each caller re-running `subprocess.run` with no timeout and, for `bd`, discarding the exit code. A boot probe that fails, is missing, or times out now prints an `[AUDIT-ALERT] <probe>: rc=<n>` line and the tracks section reports the probe failure instead of claiming there are none. An AST-based test keeps every future subprocess call confined to the shared runner or an explicit, reasoned allowlist entry (#468).
+- Boot and ops subprocess calls (bootstrap's dual-instance `ps`/`lsof` probes, `master-bootstrap-live`'s `bd` runner, digest loop, recovery, succession, dispatch timeline, worker reap, and adapter doctor) now go through one shared runner with a bounded timeout, instead of each caller re-running `subprocess.run` with no timeout and, for `bd`, discarding the exit code; succession's tty-scoped `ps` probe remains the one documented exception, since it needs distinct timeout semantics the shared runner doesn't expose. A boot probe that fails, is missing, or times out now prints an `[AUDIT-ALERT] <probe>: rc=<n>` line and the tracks section reports the probe failure instead of claiming there are none. An AST-based test keeps every future subprocess call confined to the shared runner or an explicit, reasoned allowlist entry (#468).
 
 ## [0.5.355] - 2026-12-04
 

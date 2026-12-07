@@ -42,7 +42,7 @@ Wire every shipped hook and skill this template documents, without offering an o
   repository, it blocks all matching tool calls because no target can be
   classified. After a product path is configured, it blocks product-repository
   territory and unresolved product-targeting commands. With
-  `MOGUI_PRODUCT_GUARD_FAIL_CLOSED=1`, it also denies unmeasured
+  `MOGUI_PRODUCT_GUARD_FAIL_CLOSED=1`, it also rejects unmeasured
   product-targeting commands. In legacy
   mode, operations paths outside the listed product paths remain allowed;
   fail-closed Bash mode still denies unallowlisted interpreter commands

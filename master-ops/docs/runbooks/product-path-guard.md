@@ -304,9 +304,11 @@ The grammar:
   jump's own user and port, `-F`, the earlier jumps as `-J`, and `-W` to the
   next host. A `ProxyJump` entry that is not a plain `[ssh://][user@]host[:port]`
   of letters, digits, `.`, `_`, and `-` (the host not starting with `-`), or
-  with the host a bracketed IPv6 address, does not fit: ssh expands a `%` token
+  with the host a bracketed IPv6 address in the last entry only, does not
+  fit: ssh expands a `%` token
   (`%r@jump`) that `ssh -G` prints unexpanded, and runs the jump through a
-  shell that splits a user with a space (`u x@jump`).
+  shell that splits a user with a space (`u x@jump`) and globs a bracketed
+  earlier entry (`[ab]:22,jump` reaches host `a` when a file `a:22` exists).
 - `ssh`: the destination holds no `/` or `:`. Options after it are still
   options, as OpenSSH parses them. The first word after them starts the
   remote command, whose words meet the character rule and are otherwise not

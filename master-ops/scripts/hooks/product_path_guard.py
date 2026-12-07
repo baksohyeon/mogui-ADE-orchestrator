@@ -2189,10 +2189,10 @@ def runs_local_command(host, ssh_args, depth=0):
     jumps=settings.get("proxyjump", "none")
     if jumps == "none":
         return False
-    if not all(SSH_JUMP_SPEC_RE.match(jump) for jump in jumps.split(",")):
+    *earlier_jumps, last_jump=jumps.split(",")
+    if not all(SSH_JUMP_SPEC_RE.match(jump) for jump in [*earlier_jumps, last_jump]) or any("[" in jump for jump in earlier_jumps):
         return True
     config_args=tuple(word for flag, value in zip(ssh_args[::2], ssh_args[1::2]) if flag == "-F" for word in (flag, value))
-    *earlier_jumps, last_jump=jumps.split(",")
     return runs_local_command(*jump_command(last_jump, earlier_jumps, config_args, settings), depth + 1)
 def reaches_this_machine(host, ssh_args):
     if is_this_machine(host) or runs_local_command(host, ssh_args):

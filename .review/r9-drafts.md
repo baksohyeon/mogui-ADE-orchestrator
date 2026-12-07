@@ -1,6 +1,6 @@
 # PR #463 round-nine review drafts
 
-These drafts correspond to the two unresolved cubic threads at the final round-nine review head. The master posts replies and resolves threads after the final verification pass.
+This draft corresponds to the one unresolved cubic thread at the final round-nine review head. The master posts the reply and resolves the thread after the final verification pass.
 
 ## PRRT_kwDOTaJ-eM7Alq-X
 

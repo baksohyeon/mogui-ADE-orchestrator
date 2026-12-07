@@ -76,17 +76,12 @@ from the heredoc is.
 
 ## Comments
 
-An unquoted `#` outside `${...}` starts a comment where a word starts: after
-a blank, a newline, `;`, `&`, `|`, a `(` that opens a subshell where a
-command starts, or the `)` that closes one. A `)` that closes nothing, such
-as a `case` pattern, counts as closing a subshell until a `(` has opened
-anywhere else in the command. Both parsers drop the comment to the end of the line, so
-`true;# ; cd ./into` does not move the working directory, while
-`: ${x:-a;#b}; touch y` still runs `touch`. A `#` right after any other
-parenthesis, one of `$(`, `$((`, `<(`, an array such as `x=(a)`, or a zsh
-glob such as `(#i)`, is denied as unparseable: zsh reads `x=(a)#` as a
-comment and bash does not, and a `case` pattern inside `$(` hides which `(`
-a `)` closes.
+An unquoted `#` starts a comment after a blank, a newline, or at the start
+of the command. A `#` right after `;`, `&`, `|`, `(`, or `)` is denied as
+unparseable, in every mode: the shell reads `true;#x` and `(true)#x` as a
+comment, but `x=(a)#x` only in zsh, and `$(( (1)#x ))`, `${x:-a;#b}`, and a
+zsh `(#i)` glob as words, so a guard that guessed could hide a `cd` the
+shell skips or a write the shell runs.
 
 ## Interpreter arguments
 

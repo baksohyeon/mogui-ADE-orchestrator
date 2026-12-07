@@ -87,10 +87,13 @@ shell skips or a write the shell runs. A `#` after a blank inside an unquoted
 before these checks, as the shell removes it, so `true;\` and a `#` on the
 next line count as `true;#`.
 
-Known limits: a `#` after a blank inside `((`, `$((`, `$[`, or backquotes,
-or inside a `${` that holds nested double quotes (`"${x:-" #"}"`), is read
-as a comment, while the shell reads it as a word. `(( 1 #x )); touch y`
-therefore hides the `touch` from the guard, as it does on `main`.
+Known limits: the guard reads a `#` after a blank as a comment to the end
+of the line even where the shell runs what comes after it. Inside `((`,
+`$[`, and zsh `$((`, the shell expands the rest (`(( 1 #$(touch y) ))` runs
+`touch`), and after `((` it goes on to the next command. Inside backquotes
+the comment ends at the closing backquote, and inside a `${` that holds
+nested double quotes (`"${x:-" #"}"`) the `#` is text. Each of these hides a
+write from the guard, as it does on `main`.
 
 ## Interpreter arguments
 

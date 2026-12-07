@@ -7,9 +7,9 @@
   assignment, `hash`, or an expansion like `$((PATH=1))`), a host that is not
   this machine (by name, by the `HostName`, `ProxyCommand`, `LocalCommand`, or
   `KnownHostsCommand` that `ssh -G` reports for it or a `ProxyJump` host, or by
-  an address this machine can bind), and a `-F` file whose `~` the shell
-  expands or that is named by its absolute path under `HOME`, whose real path
-  stays under `~/.ssh`. Every word, the `ssh` remote command's too, must be
+  an address this machine can bind), and a `-F` file spelled `~/.ssh/...` or
+  as the absolute path under `HOME/.ssh/`, whose real path stays under
+  `~/.ssh`. Every word, the `ssh` remote command's too, must be
   one the shell leaves unchanged outside quotes, so zsh `=cmd`, `=(...)`, and glob qualifiers do not fit. An
   `scp` copy into a directory also checks the name each source, remote or
   local, gets there, `scp -r` is denied when that name is already a directory
@@ -35,9 +35,10 @@
   `Match command` or `Match sessiontype` block for the target host is not
   checked, and a host resolved when the guard checks the command can resolve
   elsewhere when it runs. OpenSSH also records new host keys in
-  `~/.ssh/known_hosts`, outside the root. A `#` after a blank inside `((`,
-  `$((`, `$[`, backquotes, or a `${` with nested quotes is read as a
-  comment, as on `main`. An alias or function from the
+  `~/.ssh/known_hosts`, outside the root. As on `main`, the guard reads a `#`
+  after a blank inside `((`, `$[`, zsh `$((`, backquotes, or a `${` with
+  nested quotes as a comment to the end of the line, while the shell runs
+  what comes after it. An alias or function from the
   user's shell profile can change what a command that fits runs. Inside an
   interpreter `-c` string or an `eval` body, an `ssh`, `scp`, or `rsync`
   segment gets the older token check instead of the grammar, and that check

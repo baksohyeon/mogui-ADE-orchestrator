@@ -41,11 +41,7 @@ if [[ -f "$ROOT/scripts/harness-selfcheck.sh" ]]; then
   printf '%s\n' '{}' >"$fixture_workspace/.claude/settings.json"
   harness_python_path="$(python3 -c 'import sys; print(sys.executable)')"
   harness_python="${requested_python:-$harness_python_path}"
-  if [ -x "$harness_python" ]; then
-    ln -s "$harness_python" "$fixture_ops/scripts/python3"
-  else
-    ln -s "$harness_python_path" "$fixture_ops/scripts/python3"
-  fi
+  ln -s "$harness_python" "$fixture_ops/scripts/python3"
   cp "$ROOT/scripts/harness-selfcheck.sh" "$fixture_ops/scripts/harness-selfcheck.sh"
   cp "$FAKE_BD" "$fixture_ops/scripts/bd"
   chmod +x "$fixture_ops/scripts/bd"

@@ -31,8 +31,20 @@ if re.search(r'\$PY"\s+(?!-I(?:\s|$))', source):
     raise SystemExit("FAIL: every embedded Python step must use isolated mode -I")
 print(f"PASS: hook -c program size maximum {maximum} bytes")
 PY
-TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+TMP=$(mktemp -d) || {
+  echo "FAIL: could not create test temporary directory" >&2
+  exit 1
+}
+PRIVATE_FOLDED_SEPARATE=""
+trap 'if [ -n "${TMP:-}" ]; then rm -rf "$TMP"; fi' EXIT
+TMP_CANONICAL=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$TMP") || {
+  echo "FAIL: could not canonicalize test temporary directory" >&2
+  exit 1
+}
+if [ -z "$TMP_CANONICAL" ] || [ ! -d "$TMP_CANONICAL" ]; then
+  echo "FAIL: canonical test temporary directory is empty or not a directory" >&2
+  exit 1
+fi
 
 product="$TMP/workspace/product"
 product2="$TMP/workspace/product-two"
@@ -96,6 +108,7 @@ run_bash_mode() {
   local allowlist="$3"
   local command="$4"
   local working_directory="${5:-.}"
+  local config="${6:-$TMP/runtime.json}"
   local case_root case_hook hook_dir extra_parser case_extra_parser command_for_case script
   hook_dir=$(dirname "$hook")
   extra_parser="$hook_dir/$EXTRA_PARSER_NAME"
@@ -123,7 +136,7 @@ run_bash_mode() {
     case_hook="$hook"
     command_for_case="$command"
   fi
-  python3 - "$command_for_case" "$working_directory" <<'PY' | HOME="$TMP/home" MOGUI_INLINE_EDIT_OVERRIDE=0 MOGUI_PRODUCT_GUARD_FAIL_CLOSED="$fail_closed" MOGUI_PRODUCT_GUARD_ALLOWLIST="$allowlist" MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_INSTANCE_RUNTIME_CONFIG="$TMP/runtime.json" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$case_hook" >/dev/null 2>"$TMP/stderr"
+  python3 - "$command_for_case" "$working_directory" <<'PY' | HOME="$TMP/home" MOGUI_INLINE_EDIT_OVERRIDE=0 MOGUI_PRODUCT_GUARD_FAIL_CLOSED="$fail_closed" MOGUI_PRODUCT_GUARD_ALLOWLIST="$allowlist" MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_INSTANCE_RUNTIME_CONFIG="$config" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$case_hook" >/dev/null 2>"$TMP/stderr"
 import json, sys
 print(json.dumps({"tool_input": {"command": sys.argv[1], "working_directory": sys.argv[2] if len(sys.argv) > 2 else "."}}))
 PY
@@ -157,6 +170,14 @@ run_bash_hook() {
   local command="$2"
   local working_directory="${3:-.}"
   run_bash_mode "$hook" 0 /dev/null "$command" "$working_directory"
+}
+
+run_bash_hook_config() {
+  local hook="$1"
+  local config="$2"
+  local command="$3"
+  local working_directory="${4:-.}"
+  run_bash_mode "$hook" 0 /dev/null "$command" "$working_directory" "$config"
 }
 
 # Same shape as run_bash_hook, but fail-closed; needed by the cd-redirection-
@@ -491,6 +512,91 @@ write_allow_stub "$EXTRA_VERDICT_CONTROL_HOOK.parser"
 printf '%s\n' 'print("ABSTAIN")' >"$EXTRA_VERDICT_CONTROL_HOOK.extra"
 expect_allowed extra-verdict-abstain-control run_bash_hook "$EXTRA_VERDICT_CONTROL_HOOK" "touch $product/extra-control" "$ops"
 expect_verdict pass extra-verdict-abstain-control
+
+make_delayed_extra_hook() {
+  local hook="$1" source="$2" extra="$3"
+  [ -e "$hook" ] || cp "$HOOK" "$hook"
+  chmod +x "$hook"
+  write_allow_stub "$hook.parser"
+  python3 - "$source" "$extra" <<'PY'
+from pathlib import Path
+import sys
+
+source = Path(sys.argv[1]).read_text(encoding="utf-8")
+needle = "_budget_candidate = bool(re.search("
+replacement = "time.sleep(0.9)\n\n_budget_candidate = bool(re.search("
+if source.count(needle) != 1:
+    raise SystemExit("pre-classification timeout delay anchor not found exactly once")
+Path(sys.argv[2]).write_text(source.replace(needle, replacement, 1), encoding="utf-8")
+PY
+}
+
+EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK="$TMP/extra-preclassification-timeout.sh"
+make_delayed_extra_hook "$EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK" "$ROOT/scripts/hooks/$EXTRA_PARSER_NAME" "$EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK.extra"
+expect_blocked extra-timeout-before-classification run_bash_hook "$EXTRA_PRECLASSIFICATION_TIMEOUT_HOOK" "touch $product/extra-timeout-before-classification" "$ops"
+expect_verdict block extra-timeout-before-classification
+
+private_folded_fixture_is_safe() {
+  local candidate="$1"
+  if [ -z "$candidate" ]; then
+    echo "FAIL: private-folded fixture path is empty" >&2
+    return 1
+  fi
+  if [ ! -d "$candidate" ]; then
+    echo "FAIL: private-folded fixture path is not a directory: $candidate" >&2
+    return 1
+  fi
+  case "$candidate/" in
+    "$TMP_CANONICAL"/*)
+      return 0
+      ;;
+    *)
+      echo "FAIL: private-folded fixture path is outside the test temporary directory: $candidate" >&2
+      return 1
+      ;;
+  esac
+}
+
+expect_private_folded_fixture_rejection() {
+  if private_folded_fixture_is_safe "" >/dev/null 2>&1; then
+    echo "FAIL: private-folded fixture accepted an empty path" >&2
+    exit 1
+  fi
+  if private_folded_fixture_is_safe "$ROOT" >/dev/null 2>&1; then
+    echo "FAIL: private-folded fixture accepted a path outside the test temporary directory" >&2
+    exit 1
+  fi
+  echo "PASS: private-folded fixture rejects empty and out-of-root paths"
+}
+
+expect_private_folded_fixture_rejection
+
+# The configured root is "/private" + a real directory D, so its folded spelling
+# is D itself: a separate directory that is not the root (template #449 item 2).
+private_folded_candidate=$(mktemp -d "$TMP/private-folded.XXXXXX") || {
+  echo "FAIL: private-folded fixture directory creation failed" >&2
+  exit 1
+}
+# Canonicalize D so the configured root "/private" + D folds back to D;
+# this test directory remains separate from the root and is not its realpath alias.
+private_folded_canonical=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$private_folded_candidate") || {
+  echo "FAIL: private-folded fixture canonicalization failed" >&2
+  exit 1
+}
+if ! private_folded_fixture_is_safe "$private_folded_canonical"; then
+  exit 1
+fi
+PRIVATE_FOLDED_SEPARATE="$private_folded_canonical"
+PRIVATE_ROOT_TARGET="/private$PRIVATE_FOLDED_SEPARATE"
+PRIVATE_FOLDED_RUNTIME_CONFIG="$TMP/runtime-private-folded.json"
+printf '{"product_repositories":["%s"]}\n' "$PRIVATE_ROOT_TARGET" >"$PRIVATE_FOLDED_RUNTIME_CONFIG"
+PRIVATE_FOLDED_COMMAND='touch "'$PRIVATE_FOLDED_SEPARATE'/$UNSET"'
+expect_allowed private-folded-separate-directory run_bash_hook_config "$HOOK" "$PRIVATE_FOLDED_RUNTIME_CONFIG" "$PRIVATE_FOLDED_COMMAND" "$TMP"
+expect_verdict pass private-folded-separate-directory
+expect_blocked leading-expansion-before-root run_bash_hook "$HOOK" 'touch "$p'"$product"'/leading-expansion"' "$ops"
+expect_verdict block leading-expansion-before-root
+expect_blocked expansion-before-root-with-suffix run_bash_hook "$HOOK" 'touch $p'"$product"'x/y' "$ops"
+expect_verdict block expansion-before-root-with-suffix
 
 WINDOWS_SIGNAL_HOOK="$TMP/windows-signal-timer-absent.sh"
 cp "$HOOK" "$WINDOWS_SIGNAL_HOOK"
@@ -1282,6 +1388,61 @@ expect_blocked composition-direct-log-redirection run_bash "git -C $product log 
 expect_verdict block composition-direct-log-redirection
 expect_blocked composition-substitution-commit run_bash "echo \$(git -C $product commit -m x)" "$ops"
 expect_verdict block composition-substitution-commit
+# Segment-position coverage pins the current policy until a deliberate parser
+# change updates these rows. The first three shapes reach the measured-wrapper
+# branch at product_path_guard.py:2154-2158 and finish at the ALLOW line at
+# product_path_guard.py:2836. The last three lose cwd trust at
+# product_path_guard.py:2190-2195, so the same wrapper is refused at
+# product_path_guard.py:2833-2835.
+POSITION_SEAT="$TMP/position-seat"
+POSITION_OPS="$POSITION_SEAT/mogui""-master-ops"
+POSITION_PRODUCT="$POSITION_SEAT/mogui-ADE-orchestrator"
+POSITION_HOOK_DIR="$POSITION_OPS/scripts/hooks"
+POSITION_HOOK="$POSITION_HOOK_DIR/product-path-guard.sh"
+POSITION_RUNTIME_CONFIG="$TMP/runtime-position.json"
+mkdir -p "$POSITION_HOOK_DIR" "$POSITION_PRODUCT/scripts"
+cp "$HOOK" "$POSITION_HOOK"
+cp "$ROOT/scripts/hooks/product_path_guard.py" "$POSITION_HOOK_DIR/product_path_guard.py"
+cp "$ROOT/scripts/hooks/$EXTRA_PARSER_NAME" "$POSITION_HOOK_DIR/$EXTRA_PARSER_NAME"
+cp "$ROOT/scripts/hooks/product-path-guard-readonly-allowlist.txt" "$POSITION_HOOK_DIR/product-path-guard-readonly-allowlist.txt"
+cp "$ROOT/scripts/dispatch" "$POSITION_OPS/scripts/dispatch"
+cp "$ROOT/scripts/measure" "$POSITION_OPS/scripts/measure"
+printf '#!/bin/sh\nexit 0\n' >"$POSITION_PRODUCT/scripts/master-succeed"
+chmod +x "$POSITION_HOOK" "$POSITION_PRODUCT/scripts/master-succeed"
+printf '{"product_repositories":["%s"]}\n' "$POSITION_PRODUCT" >"$POSITION_RUNTIME_CONFIG"
+run_position_command() {
+  local command="$1"
+  python3 - "$command" "$POSITION_SEAT" <<'PY' | HOME="$TMP/home" MOGUI_INLINE_EDIT_OVERRIDE=0 MOGUI_PRODUCT_GUARD_FAIL_CLOSED=0 MOGUI_PRODUCT_GUARD_ALLOWLIST=/dev/null MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_INSTANCE_RUNTIME_CONFIG="$POSITION_RUNTIME_CONFIG" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$POSITION_HOOK" >/dev/null 2>"$TMP/stderr"
+import json, sys
+print(json.dumps({"tool_input": {"command": sys.argv[1], "working_directory": sys.argv[2]}, "cwd": sys.argv[2]}))
+PY
+}
+POSITION_R='mogui'"-master-ops"'/scripts/measure mogui-ADE-orchestrator/scripts/master-succeed retire --self-handle a --target-handle b --json'
+# First segment: product_path_guard.py:2154-2158 accepts the measured wrapper;
+# the final verdict comes from product_path_guard.py:2836.
+expect_allowed position-first-segment run_position_command "$POSITION_R"
+expect_verdict pass position-first-segment
+# A modeled cd reaches product_path_guard.py:2198-2228, then the same measured
+# wrapper and ALLOW paths at product_path_guard.py:2154-2158 and :2836 apply.
+expect_allowed position-after-modeled-cd run_position_command "cd $POSITION_SEAT && $POSITION_R"
+expect_verdict pass position-after-modeled-cd
+# The first measured segment is admitted at product_path_guard.py:2154-2158;
+# the trailing ps is outside the product root and the run closes at :2836.
+expect_allowed position-before-read-segment run_position_command "$POSITION_R; ps -o pid= -p 1"
+expect_verdict pass position-before-read-segment
+# The true segment clears cwd trust at product_path_guard.py:2190-2195, so the
+# later measure path fails that gate and reaches the denial at :2833-2835.
+expect_blocked position-after-true-segment run_position_command "true; $POSITION_R"
+expect_verdict block position-after-true-segment
+# date is handled like true: cwd trust is cleared at product_path_guard.py:2190-2195,
+# and the measure command is refused at product_path_guard.py:2833-2835.
+expect_blocked position-after-date-segment run_position_command "date; $POSITION_R"
+expect_verdict block position-after-date-segment
+# ps is read-only, then cwd trust is cleared before measure reaches the same
+# denial path at product_path_guard.py:2833-2835.
+expect_blocked position-after-read-segment run_position_command "ps -o pid= -p 1 && $POSITION_R"
+expect_verdict block position-after-read-segment
+
 expect_blocked composition-assignment-rm run_bash "X=\$(echo $product); rm \$X/a" "$ops"
 expect_verdict block composition-assignment-rm
 

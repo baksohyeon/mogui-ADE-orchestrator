@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -51,6 +52,7 @@ def _fake_priority_bin(
     *,
     platform: str = "Linux",
     available: bool = True,
+    ionice_available: bool = True,
 ) -> Path:
     priority_log = tmp_path / "priority.log"
     _write_executable(bin_dir / "uname", f"#!/bin/sh\nprintf '{platform}\\n'\n")
@@ -78,6 +80,9 @@ def _fake_priority_bin(
                 "shift 2\n"
                 "exec \"$@\"\n"
             )
+        else:
+            nice = "#!/bin/sh\nexit 1\n"
+        if available and ionice_available:
             ionice = (
                 "#!/bin/sh\n"
                 "printf 'ionice %s\\n' \"$*\" >> \"$FAKE_PRIORITY_LOG\"\n"
@@ -85,7 +90,6 @@ def _fake_priority_bin(
                 "exec \"$@\"\n"
             )
         else:
-            nice = "#!/bin/sh\nexit 1\n"
             ionice = "#!/bin/sh\nexit 1\n"
         _write_executable(bin_dir / "nice", nice)
         _write_executable(bin_dir / "ionice", ionice)
@@ -157,7 +161,6 @@ def test_oversized_range_stops_before_starting_the_engine(tmp_path: Path) -> Non
     assert result.returncode == 3, output
     assert "range preflight" in output, output
     assert "files=1" in output, output
-    assert "binary-files=1" in output, output
     assert "bytes=32" in output, output
     assert "--allow-large" in output, output
     assert not engine_log.exists(), output
@@ -199,6 +202,138 @@ def test_allow_large_runs_with_background_priority_wrapper(
     assert "git" in engine_log.read_text(encoding="utf-8"), output
     priority = priority_log.read_text(encoding="utf-8")
     assert expected_invocation in priority, priority
+
+
+def test_linux_nice_only_fallback_wraps_the_engine(tmp_path: Path) -> None:
+    repo, base = _range_repo(tmp_path)
+    bin_dir, engine_log = _fake_engine_bin(tmp_path)
+    priority_log = _fake_priority_bin(
+        tmp_path,
+        bin_dir,
+        platform="Linux",
+        available=True,
+        ionice_available=False,
+    )
+
+    result = _scan(
+        repo,
+        "--range",
+        f"{base}..HEAD",
+        "--allow-large",
+        env_extra={
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_ENGINE_LOG": str(engine_log),
+            "FAKE_PRIORITY_LOG": str(priority_log),
+            "REDACTION_MAX_RANGE_BYTES": "8",
+        },
+    )
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 0, output
+    priority = priority_log.read_text(encoding="utf-8")
+    assert "nice -n 19 gitleaks git" in priority, priority
+    assert "ionice -c3 gitleaks git" not in priority, priority
+
+
+def test_oversized_range_skips_the_informational_numstat_pass(tmp_path: Path) -> None:
+    repo, base = _range_repo(tmp_path)
+    bin_dir, engine_log = _fake_engine_bin(tmp_path)
+    real_git = shutil.which("git")
+    assert real_git is not None
+    numstat_marker = tmp_path / "numstat-called"
+    (bin_dir / "git").write_text(
+        "#!/bin/sh\n"
+        "for arg do\n"
+        "  if [ \"$arg\" = \"--numstat\" ]; then\n"
+        f"    : > {shlex.quote(str(numstat_marker))}\n"
+        "    exit 99\n"
+        "  fi\n"
+        "done\n"
+        f"exec {shlex.quote(real_git)} \"$@\"\n",
+        encoding="utf-8",
+    )
+    (bin_dir / "git").chmod(0o755)
+
+    result = _scan(
+        repo,
+        "--range",
+        f"{base}..HEAD",
+        env_extra={
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_ENGINE_LOG": str(engine_log),
+            "REDACTION_MAX_RANGE_BYTES": "8",
+        },
+    )
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 3, output
+    assert not numstat_marker.exists(), output
+
+
+def test_batch_check_missing_blob_fails_closed(tmp_path: Path) -> None:
+    repo, base = _range_repo(tmp_path)
+    bin_dir, engine_log = _fake_engine_bin(tmp_path)
+    real_git = shutil.which("git")
+    assert real_git is not None
+    (bin_dir / "git").write_text(
+        "#!/bin/sh\n"
+        "if [ \"${1:-}\" = \"cat-file\" ] && [ \"${2:-}\" = \"--batch-check\" ]; then\n"
+        "  cat >/dev/null\n"
+        "  printf 'deadbeef missing\\n'\n"
+        "  exit 0\n"
+        "fi\n"
+        f"exec {shlex.quote(real_git)} \"$@\"\n",
+        encoding="utf-8",
+    )
+    (bin_dir / "git").chmod(0o755)
+
+    result = _scan(
+        repo,
+        "--range",
+        f"{base}..HEAD",
+        env_extra={
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_ENGINE_LOG": str(engine_log),
+        },
+    )
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 2, output
+    assert "could not resolve blob size" in output, output
+    assert not engine_log.exists(), output
+
+
+def test_batch_check_failure_fails_closed(tmp_path: Path) -> None:
+    repo, base = _range_repo(tmp_path)
+    bin_dir, engine_log = _fake_engine_bin(tmp_path)
+    real_git = shutil.which("git")
+    assert real_git is not None
+    (bin_dir / "git").write_text(
+        "#!/bin/sh\n"
+        "if [ \"${1:-}\" = \"cat-file\" ] && [ \"${2:-}\" = \"--batch-check\" ]; then\n"
+        "  cat >/dev/null\n"
+        "  printf 'batch check failed\\n' >&2\n"
+        "  exit 99\n"
+        "fi\n"
+        f"exec {shlex.quote(real_git)} \"$@\"\n",
+        encoding="utf-8",
+    )
+    (bin_dir / "git").chmod(0o755)
+
+    result = _scan(
+        repo,
+        "--range",
+        f"{base}..HEAD",
+        env_extra={
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_ENGINE_LOG": str(engine_log),
+        },
+    )
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 2, output
+    assert "could not inspect range blobs: batch check failed" in output, output
+    assert not engine_log.exists(), output
 
 
 def test_environment_allow_large_continues_the_range_scan(tmp_path: Path) -> None:

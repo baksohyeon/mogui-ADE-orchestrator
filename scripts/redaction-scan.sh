@@ -61,6 +61,8 @@ LEGACY_ALLOWLIST="${REDACTION_ALLOWLIST:-${SCRIPT_DIR}/redaction-allowlist.txt}"
 MODE="tracked"
 RANGE=""
 RANGE_BASE=""
+RANGE_RIGHT=""
+RANGE_TIP=""
 RANGE_DIFF_MERGES="--diff-merges=first-parent"
 COMMIT_RANGE=""
 VERBOSE=0
@@ -288,6 +290,8 @@ if [[ "${MODE}" == "range" ]]; then
     fi
   else
     RANGE_LEFT="${RANGE%%..*}"
+    RANGE_RIGHT="${RANGE#*..}"
+    [[ -z "${RANGE_RIGHT}" ]] && RANGE_RIGHT="HEAD"
     if [[ -z "${RANGE_LEFT}" ]]; then
       echo "redaction-scan: FAIL — could not resolve the base revision for range ${RANGE}" >&2
       exit 2
@@ -297,6 +301,11 @@ if [[ "${MODE}" == "range" ]]; then
       echo "redaction-scan: FAIL — could not resolve the base revision for range ${RANGE}" >&2
       exit 2
     fi
+  fi
+  if ! RANGE_TIP="$(git rev-parse --verify "${RANGE_RIGHT}^{commit}" 2>/dev/null)" \
+    || [[ -z "${RANGE_TIP}" ]]; then
+    echo "redaction-scan: FAIL — could not resolve the tip revision for range ${RANGE}" >&2
+    exit 2
   fi
 
   if [[ ! "${MAX_RANGE_BYTES}" =~ ^[0-9]+$ ]]; then
@@ -357,28 +366,6 @@ for index in range(0, len(raw_parts), 2):
         blob_oids.add(old_oid)
         blob_paths.setdefault(old_oid, set()).add(path)
 
-numstat = subprocess.run(
-    ["git", "log", "--numstat", "--no-renames", "--no-abbrev", "-z", "--format=", diff_merges, range_spec],
-    capture_output=True,
-    check=False,
-)
-if numstat.returncode != 0:
-    detail = numstat.stderr.decode("utf-8", errors="replace").strip()
-    print(f"{ENUMERATION_ERROR}{(': ' + detail) if detail else ''}", file=sys.stderr)
-    raise SystemExit(1)
-
-binary_paths = set()
-for record in numstat.stdout.split(b"\0"):
-    if not record:
-        continue
-    try:
-        additions, deletions, path_bytes = record.split(b"\t", 2)
-        if additions == b"-" or deletions == b"-":
-            binary_paths.add(path_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        print("could not parse range numstat output", file=sys.stderr)
-        raise SystemExit(1)
-
 blob_sizes = {}
 if blob_oids:
     cat_file = subprocess.run(
@@ -406,11 +393,10 @@ if blob_oids:
         raise SystemExit(1)
 
 file_count = len(regular_paths)
-binary_count = len(binary_paths & regular_paths)
 total_bytes = sum(blob_sizes.values())
 
 is_large = int(total_bytes > int(limit))
-print(file_count, binary_count, total_bytes, is_large)
+print(file_count, total_bytes, is_large)
 for size, oid in sorted(
     ((blob_sizes[oid], oid) for oid in blob_oids), reverse=True
 )[:5]:
@@ -422,14 +408,14 @@ PY
   }
   RANGE_SUMMARY="${RANGE_STATS%%$'\n'*}"
   RANGE_LARGEST="${RANGE_STATS#*$'\n'}"
-  read -r RANGE_FILE_COUNT RANGE_BINARY_COUNT RANGE_BYTES RANGE_IS_LARGE <<< "${RANGE_SUMMARY}"
-  echo "redaction-scan: range preflight: files=${RANGE_FILE_COUNT}, binary-files=${RANGE_BINARY_COUNT}, bytes=${RANGE_BYTES}, limit=${MAX_RANGE_BYTES}"
+  read -r RANGE_FILE_COUNT RANGE_BYTES RANGE_IS_LARGE <<< "${RANGE_SUMMARY}"
+  echo "redaction-scan: range preflight: files=${RANGE_FILE_COUNT}, bytes=${RANGE_BYTES}, limit=${MAX_RANGE_BYTES}"
   if [[ "${RANGE_IS_LARGE}" != "0" && "${RANGE_IS_LARGE}" != "1" ]]; then
     echo "redaction-scan: FAIL — range preflight returned an invalid size result: ${RANGE_IS_LARGE}" >&2
     exit 2
   fi
   if [[ "${RANGE_IS_LARGE}" == "1" && "${ALLOW_LARGE}" == "0" ]]; then
-    echo "redaction-scan: FAIL — range preflight blocked ${RANGE_FILE_COUNT} file(s), ${RANGE_BINARY_COUNT} binary file(s), ${RANGE_BYTES} bytes (limit ${MAX_RANGE_BYTES} from REDACTION_MAX_RANGE_BYTES); review the range, then pass --allow-large or set REDACTION_ALLOW_LARGE=1 to continue (exit 3)" >&2
+    echo "redaction-scan: FAIL — range preflight blocked ${RANGE_FILE_COUNT} file(s), ${RANGE_BYTES} bytes (limit ${MAX_RANGE_BYTES} from REDACTION_MAX_RANGE_BYTES); review the range, then pass --allow-large or set REDACTION_ALLOW_LARGE=1 to continue (exit 3)" >&2
     echo "redaction-scan: largest blobs:" >&2
     while IFS=$'\t' read -r largest_size largest_paths; do
       [[ -z "${largest_size}" ]] && continue
@@ -445,6 +431,43 @@ PY
       echo "redaction-scan: range size limit bypassed by REDACTION_ALLOW_LARGE=1" >&2
     fi
   fi
+
+  # The binary count is informational. Run it only after the size gate has
+  # accepted the range, so counting every changed blob cannot add work to the
+  # bounded rejection path.
+  RANGE_BINARY_COUNT="$(${PYTHON} -I - "${RANGE}" "${RANGE_DIFF_MERGES}" <<'PY'
+import subprocess
+import sys
+
+range_spec, diff_merges = sys.argv[1:]
+numstat = subprocess.run(
+    ["git", "log", "--numstat", "--no-renames", "--no-abbrev", "-z", "--format=", diff_merges, range_spec],
+    capture_output=True,
+    check=False,
+)
+if numstat.returncode != 0:
+    detail = numstat.stderr.decode("utf-8", errors="replace").strip()
+    print(f"could not enumerate range{(': ' + detail) if detail else ''}", file=sys.stderr)
+    raise SystemExit(1)
+
+binary_paths = set()
+for record in numstat.stdout.split(b"\0"):
+    if not record:
+        continue
+    try:
+        additions, deletions, path_bytes = record.split(b"\t", 2)
+        if additions == b"-" or deletions == b"-":
+            binary_paths.add(path_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        print("could not parse range numstat output", file=sys.stderr)
+        raise SystemExit(1)
+print(len(binary_paths))
+PY
+  )" || {
+    echo "redaction-scan: FAIL — could not count binary files in range ${RANGE}" >&2
+    exit 2
+  }
+  echo "redaction-scan: range preflight: binary-files=${RANGE_BINARY_COUNT}"
 fi
 
 WORK_DIR="$(mktemp -d)"
@@ -507,10 +530,20 @@ run_engine() {
 if [[ -n "${REDACTION_EXTRA_PATTERNS:-}" && -f "${REDACTION_EXTRA_PATTERNS}" ]]; then
   ORG_CONFIG="${WORK_DIR}/org.toml"
   if "${PYTHON}" -I - "${REDACTION_EXTRA_PATTERNS}" "${BASE_CONFIG}" "${ORG_CONFIG}" "${REDACTION_PROFILE}" > "${WORK_DIR}/counts" <<'PY'
+import json
+import os
 import re
 import sys
 
 source, base, target, profile = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+
+
+def toml_string(value):
+    # TOML basic strings preserve regex backslashes and can represent a regex
+    # containing three single quotes, which a TOML literal cannot hold.
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
 rules, unusable, considered, export_only_skipped = [], 0, 0, 0
 with open(source, encoding="utf-8") as handle:
     for line in handle:
@@ -533,14 +566,28 @@ with open(source, encoding="utf-8") as handle:
             continue
         rules.append((rule_id or f"org_rule_{len(rules)}", description, regex))
 
+
+def rule_block(rule_id, description, regex):
+    return "[[rules]]\nid = %s\ndescription = %s\nregex = %s\n\n" % (
+        toml_string(rule_id), toml_string(description), toml_string(regex)
+    )
+
+
 with open(target, "w", encoding="utf-8") as out:
     out.write('title = "organization rules"\n\n')
-    out.write('[extend]\npath = "%s"\n\n' % base)
+    out.write("[extend]\npath = %s\n\n" % toml_string(base))
     for rule_id, description, regex in rules:
-        out.write("[[rules]]\n")
-        out.write('id = "%s"\n' % rule_id.replace('"', ""))
-        out.write('description = "%s"\n' % description.replace('"', ""))
-        out.write("regex = '''%s'''\n\n" % regex)
+        out.write(rule_block(rule_id, description, regex))
+
+# The self-test uses the same writer so its result isolates engine rejection
+# without reintroducing a second TOML format.
+probe_dir = os.path.join(os.path.dirname(target), "probes")
+os.makedirs(probe_dir, exist_ok=True)
+for index, (rule_id, description, regex) in enumerate(rules):
+    with open(os.path.join(probe_dir, "%04d.toml" % index), "w", encoding="utf-8") as out:
+        out.write('title = "single rule probe"\n\n' + rule_block(rule_id, description, regex))
+    with open(os.path.join(probe_dir, "%04d.id" % index), "w", encoding="utf-8") as out:
+        out.write(rule_id)
 
 # Only literal characters can express native script in a rule that actually
 # scans: this loader's re.compile gate rejects RE2's brace and property forms
@@ -589,49 +636,48 @@ fi
 # names the rule ids only, never the patterns they protect.
 if [[ "${CONFIG}" != "${BASE_CONFIG}" ]]; then
   engine_rc=0
+  SELFTEST_ERROR="${WORK_DIR}/selftest.err"
   printf 'redaction-scan engine self-test\n' \
-    | run_engine gitleaks stdin --config "${CONFIG}" --no-banner --exit-code 0 >/dev/null 2>&1 \
+    | run_engine gitleaks stdin --config "${CONFIG}" --no-banner --exit-code 0 >/dev/null 2>"${SELFTEST_ERROR}" \
     || engine_rc=$?
   if [[ "${engine_rc}" -ne 0 ]]; then
-    # One Python pass isolates the offending rules: it reuses the same parse
-    # the translator applied and probes each rule alone through gitleaks, so
-    # the rules file format lives in one shape and an id indented with a tab cannot
-    # slip the net. Ids only, never patterns.
-    bad_ids=$("${PYTHON}" -I - "${REDACTION_EXTRA_PATTERNS}" "${WORK_DIR}" "${REDACTION_PROFILE}" "${ENGINE_WRAPPER}" "${ENGINE_SHELL}" <<'PY'
+    if grep -q 'While parsing config' "${SELFTEST_ERROR}"; then
+      echo "redaction-scan: FAIL — the merged config does not parse as TOML (not a regex problem); check ${BASE_CONFIG}" >&2
+      exit 2
+    fi
+    # Each rule was written alone beside the merged config; probing them one
+    # by one isolates the rules the engine rejects. Ids only, never patterns.
+    re2_ids=$("${PYTHON}" -I - "${WORK_DIR}/probes" "${ENGINE_WRAPPER}" "${ENGINE_SHELL}" <<'PY'
+import pathlib
 import subprocess
 import sys
 
-source, work_dir, profile, engine, engine_shell = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+probe_dir, engine, engine_shell = sys.argv[1:]
 bad = []
-with open(source, encoding="utf-8") as handle:
-    for line in handle:
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        parts = line.split("|", 2)
-        if len(parts) != 3:
-            continue
-        rule_id, _description, regex = (part.strip() for part in parts)
-        if profile == "internal" and rule_id.startswith("workspace_"):
-            continue
-        single = f"{work_dir}/single-rule.toml"
-        with open(single, "w", encoding="utf-8") as out:
-            out.write('title = "single rule probe"\n\n')
-            out.write("[[rules]]\n")
-            out.write('id = "%s"\n' % rule_id.replace('"', ""))
-            out.write('description = "probe"\n')
-            out.write("regex = '''%s'''\n" % regex)
-        probe = subprocess.run(
-            [engine_shell, engine, "gitleaks", "stdin", "--config", single, "--no-banner", "--exit-code", "0"],
-            input="x\n", capture_output=True, text=True,
-        )
-        if probe.returncode != 0:
-            bad.append(rule_id)
+for probe in sorted(pathlib.Path(probe_dir).glob("*.toml")):
+    result = subprocess.run(
+        [
+            engine_shell,
+            engine,
+            "gitleaks",
+            "stdin",
+            "--config",
+            str(probe),
+            "--no-banner",
+            "--exit-code",
+            "0",
+        ],
+        input="x\n",
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        bad.append(probe.with_suffix(".id").read_text(encoding="utf-8"))
 print(" ".join(bad))
 PY
-)
-    bad_ids="${bad_ids:+ ${bad_ids}}"
-    echo "redaction-scan: FAIL — the merged config crashes the engine; organization rule(s) not supported by RE2:${bad_ids:- (rule not isolated; test the file rule by rule)}" >&2
+    )
+    re2_ids="${re2_ids:+ ${re2_ids}}"
+    echo "redaction-scan: FAIL — the merged config crashes the engine; organization rule(s) not supported by RE2:${re2_ids:- (rule not isolated; test the file rule by rule)}" >&2
     echo "redaction-scan: rewrite those regexes without lookarounds or other non-RE2 constructs, then re-run." >&2
     exit 2
   fi
@@ -659,6 +705,8 @@ fi
 REPORTS="${WORK_DIR}/reports"
 mkdir -p "${REPORTS}"
 report_index=0
+RANGE_IGNORE_SCANNED=0
+GITLEAKS_IGNORE_ARGS=()
 
 annotate_report() {
   local report_path="$1"
@@ -680,19 +728,266 @@ with open(path, "w", encoding="utf-8") as handle:
 PY
 }
 
+IGNORE_SCAN_ROOT="${WORK_DIR}/ignore-scan"
+
+# The root .gitleaksignore holds path:rule:line fingerprints. A rule whose id
+# embeds the literal it matches would flag its own exemption line, so the rule
+# id of a fingerprint line is not scanned when that id is loaded. The commit and
+# path parts remain scan content. Comments, blank lines, malformed fingerprints,
+# and fingerprints naming an unknown rule are scanned or reported as findings.
+scan_fingerprint_file() {
+  local scan_root="${1:-}"
+  local source_path="${TARGET_ROOT}/.gitleaksignore"
+  [[ -n "${scan_root}" ]] && source_path="${scan_root}/.gitleaksignore"
+  [[ -f "${source_path}" ]] || return 0
+  mkdir -p "${IGNORE_SCAN_ROOT}"
+  report_index=$((report_index + 1))
+  if ! "${PYTHON}" - "${source_path}" "${IGNORE_SCAN_ROOT}/.gitleaksignore" "${REPORTS}/${report_index}.json" "${CONFIG}" "${ENGINE_WRAPPER}" "${ENGINE_SHELL}" <<'PY'
+import json
+import re
+import subprocess
+import sys
+
+source, filtered, report, config, engine, engine_shell = sys.argv[1:]
+FINGERPRINT = re.compile(
+    r"^(?:(?P<commit>[0-9a-f]{7,64}):)?(?P<path>[^\s:]*):(?P<rule>[^\s:]+):[0-9]+$"
+)
+loaded = {}
+
+
+def rule_is_loaded(rule_id):
+    if "," in rule_id:
+        return False
+    if rule_id not in loaded:
+        probe = subprocess.run(
+            [
+                engine_shell,
+                engine,
+                "gitleaks",
+                "stdin",
+                "--config",
+                config,
+                "--no-banner",
+                "--exit-code",
+                "0",
+                "--enable-rule=" + rule_id,
+            ],
+            input="x\n",
+            capture_output=True,
+            text=True,
+        )
+        loaded[rule_id] = probe.returncode == 0
+    return loaded[rule_id]
+
+
+def finding(number, rule, description):
+    return {
+        "File": ".gitleaksignore",
+        "StartLine": number,
+        "RuleID": rule,
+        "Description": description,
+        "Match": "",
+        "Origin": "file_content",
+    }
+
+
+kept, findings = [], []
+with open(source, "rb") as handle:
+    lines = handle.read().decode("utf-8", errors="replace").splitlines()
+for number, line in enumerate(lines, start=1):
+    text = line.strip()
+    parsed = FINGERPRINT.match(text) if text and not text.startswith("#") else None
+    if not text or text.startswith("#"):
+        kept.append(line)
+    elif parsed is None:
+        kept.append("")
+        findings.append(
+            finding(
+                number,
+                "gitleaksignore_format",
+                "line is neither a comment nor a path:rule:line fingerprint",
+            )
+        )
+    elif not rule_is_loaded(parsed.group("rule")):
+        kept.append("")
+        findings.append(
+            finding(
+                number,
+                "gitleaksignore_unknown_rule",
+                "fingerprint names a rule id that is not loaded for this scan",
+            )
+        )
+    else:
+        kept.append(
+            " ".join(
+                part for part in (parsed.group("commit"), parsed.group("path")) if part
+            )
+        )
+with open(filtered, "w", encoding="utf-8") as out:
+    out.write("".join(line + "\n" for line in kept))
+with open(report, "w", encoding="utf-8") as out:
+    json.dump(findings, out)
+PY
+  then
+    echo "redaction-scan: FAIL — could not check .gitleaksignore" >&2
+    exit 2
+  fi
+  scan_path ".gitleaksignore" "${IGNORE_SCAN_ROOT}"
+}
+
+apply_tip_fingerprints() {
+  [[ "${RANGE_TIP_IGNORE_TYPE:-}" == "blob" ]] || return 0
+  if ! "${PYTHON}" - "${RANGE_GIT_REPORT}" "${REPORTS}" "${RANGE_TIP_IGNORE_ROOT}/.gitleaksignore" "${RANGE_TIP}" "${CONFIG}" "${ENGINE_WRAPPER}" "${ENGINE_SHELL}" "${RANGE_EMPTY_IGNORE}" "${WORK_DIR}/tip-check" <<'PY'
+import json
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+
+report_path, reports, ignore_path, tip, config, engine, engine_shell, empty_ignore, work = sys.argv[1:]
+FINGERPRINT = re.compile(
+    r"^(?:(?P<commit>[0-9a-f]{7,64}):)?(?P<path>[^\s:]+):(?P<rule>[^\s:]+):(?P<line>[0-9]+)$"
+)
+ignore_file = pathlib.Path(ignore_path)
+work_root = pathlib.Path(work)
+fingerprints = []
+for raw in ignore_file.read_text(encoding="utf-8", errors="replace").splitlines():
+    text = raw.strip()
+    parsed = FINGERPRINT.match(text) if text and not text.startswith("#") else None
+    if parsed:
+        fingerprints.append(
+            (
+                parsed.group("commit"),
+                parsed.group("path").replace("\\", "/").removeprefix("./"),
+                parsed.group("rule"),
+                int(parsed.group("line")),
+            )
+        )
+
+tip_findings = {}
+
+
+def tip_has(path):
+    """Return (rule, line, secret) triples present in the committed tip path."""
+    if path in tip_findings:
+        return tip_findings[path]
+    found = set()
+    relative = pathlib.PurePosixPath(path)
+    if relative.is_absolute() or ".." in relative.parts:
+        tip_findings[path] = found
+        return found
+    blob = subprocess.run(
+        ["git", "show", f"{tip}:{path}"], capture_output=True, check=False
+    )
+    if blob.returncode == 0:
+        if work_root.exists():
+            shutil.rmtree(work_root)
+        target = work_root / pathlib.Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(blob.stdout)
+        report = work_root / "report.json"
+        run = subprocess.run(
+            [
+                engine_shell,
+                engine,
+                "gitleaks",
+                "dir",
+                "--gitleaks-ignore-path",
+                empty_ignore,
+                "--config",
+                config,
+                "--no-banner",
+                "--exit-code",
+                "0",
+                "--report-format",
+                "json",
+                "--report-path",
+                str(report),
+                "--",
+                path,
+            ],
+            cwd=work_root,
+            capture_output=True,
+            check=False,
+        )
+        if run.returncode != 0 or not report.is_file():
+            print(
+                f"redaction-scan: FAIL — gitleaks failed on tip copy of {path} (engine error, not a finding)",
+                file=sys.stderr,
+            )
+            raise SystemExit(2)
+        for row in json.loads(report.read_text(encoding="utf-8")):
+            found.add((row.get("RuleID"), row.get("StartLine"), row.get("Secret", "")))
+        shutil.rmtree(work_root)
+    tip_findings[path] = found
+    return found
+
+
+def commit_matches(expected, actual):
+    if not expected:
+        return True
+    observed = str(actual or "").lower()
+    expected = expected.lower()
+    return bool(observed) and (expected.startswith(observed) or observed.startswith(expected))
+
+
+report_paths = [pathlib.Path(report_path)] + sorted(
+    path for path in pathlib.Path(reports).glob("*.json")
+    if path != pathlib.Path(report_path)
+)
+for report in report_paths:
+    rows = json.loads(report.read_text(encoding="utf-8"))
+    kept = []
+    for row in rows:
+        path = str(row.get("File", "")).replace("\\", "/").removeprefix("./")
+        if path.startswith("commit:") or path == ".gitleaksignore":
+            kept.append(row)
+            continue
+        key = (path, row.get("RuleID"), row.get("StartLine"))
+        tip_values = tip_has(path)
+        exempt = False
+        for commit, fingerprint_path, rule, line in fingerprints:
+            if (
+                key == (fingerprint_path, rule, line)
+                and commit_matches(commit, row.get("Commit"))
+                and (row.get("RuleID"), row.get("StartLine"), row.get("Secret", ""))
+                in tip_values
+            ):
+                exempt = True
+                break
+        if not exempt:
+            kept.append(row)
+    if len(kept) != len(rows):
+        report.write_text(json.dumps(kept), encoding="utf-8")
+PY
+  then
+    echo "redaction-scan: FAIL — could not apply the tip's .gitleaksignore" >&2
+    exit 2
+  fi
+}
+
 scan_path() {
   # One path per invocation. gitleaks scopes a single path argument reliably and
   # falls back to the whole directory when given several, which would drag in
   # untracked files and make a tracked scan depend on local scratch.
   local path="$1"
-  [[ -f "${path}" ]] || return 0
+  local scan_root="${2:-}"
+  if [[ "${path}" == ".gitleaksignore" && "${scan_root}" != "${IGNORE_SCAN_ROOT}" ]]; then
+    [[ "${MODE}" == "range" && "${RANGE_IGNORE_SCANNED}" == "1" ]] && return 0
+    scan_fingerprint_file "${scan_root}"
+    return 0
+  fi
+  local source_path="${path}"
+  [[ -n "${scan_root}" ]] && source_path="${scan_root}/${path}"
+  [[ -f "${source_path}" ]] || return 0
   report_index=$((report_index + 1))
 
   # Git's -diff attribute makes gitleaks dir treat a text path as a binary
   # patch. Read the working-tree bytes through stdin for that path so the tip
   # scan still observes the content, while preserving the real path in output.
   local diff_attribute=""
-  if [[ "${MODE}" == "range" ]]; then
+  if [[ -z "${scan_root}" && "${MODE}" == "range" ]]; then
     if ! diff_attribute="$(git check-attr diff -- "${path}" 2>/dev/null)"; then
       echo "redaction-scan: FAIL — could not determine diff attribute for ${path}" >&2
       exit 2
@@ -700,14 +995,26 @@ scan_path() {
   fi
   if [[ "${diff_attribute}" == *": diff: unset" ]]; then
     engine_rc=0
-    run_engine gitleaks stdin \
-      --config "${CONFIG}" \
-      --no-banner \
-      --exit-code 0 \
-      --report-format json \
-      --report-path "${REPORTS}/${report_index}.json" \
-      < "${path}" \
-      >/dev/null 2>&1 || engine_rc=$?
+    if [[ "${#GITLEAKS_IGNORE_ARGS[@]}" -gt 0 ]]; then
+      run_engine gitleaks stdin \
+        "${GITLEAKS_IGNORE_ARGS[@]}" \
+        --config "${CONFIG}" \
+        --no-banner \
+        --exit-code 0 \
+        --report-format json \
+        --report-path "${REPORTS}/${report_index}.json" \
+        < "${source_path}" \
+        >/dev/null 2>&1 || engine_rc=$?
+    else
+      run_engine gitleaks stdin \
+        --config "${CONFIG}" \
+        --no-banner \
+        --exit-code 0 \
+        --report-format json \
+        --report-path "${REPORTS}/${report_index}.json" \
+        < "${source_path}" \
+        >/dev/null 2>&1 || engine_rc=$?
+    fi
     if [[ "${engine_rc}" -ne 0 ]]; then
       echo "redaction-scan: FAIL — gitleaks failed on ${path} (engine error, not a finding)" >&2
       exit 2
@@ -719,13 +1026,45 @@ scan_path() {
   fi
 
   engine_rc=0
-  run_engine gitleaks dir "${path}" \
-    --config "${CONFIG}" \
-    --no-banner \
-    --exit-code 0 \
-    --report-format json \
-    --report-path "${REPORTS}/${report_index}.json" \
-    >/dev/null 2>&1 || engine_rc=$?
+  if [[ -n "${scan_root}" ]]; then
+    if [[ "${#GITLEAKS_IGNORE_ARGS[@]}" -gt 0 ]]; then
+      ( cd "${scan_root}" && run_engine gitleaks dir "${path}" \
+        "${GITLEAKS_IGNORE_ARGS[@]}" \
+        --config "${CONFIG}" \
+        --no-banner \
+        --exit-code 0 \
+        --report-format json \
+        --report-path "${REPORTS}/${report_index}.json" \
+        >/dev/null 2>&1 ) || engine_rc=$?
+    else
+      ( cd "${scan_root}" && run_engine gitleaks dir "${path}" \
+        --config "${CONFIG}" \
+        --no-banner \
+        --exit-code 0 \
+        --report-format json \
+        --report-path "${REPORTS}/${report_index}.json" \
+        >/dev/null 2>&1 ) || engine_rc=$?
+    fi
+  else
+    if [[ "${#GITLEAKS_IGNORE_ARGS[@]}" -gt 0 ]]; then
+      run_engine gitleaks dir "${path}" \
+        "${GITLEAKS_IGNORE_ARGS[@]}" \
+        --config "${CONFIG}" \
+        --no-banner \
+        --exit-code 0 \
+        --report-format json \
+        --report-path "${REPORTS}/${report_index}.json" \
+        >/dev/null 2>&1 || engine_rc=$?
+    else
+      run_engine gitleaks dir "${path}" \
+        --config "${CONFIG}" \
+        --no-banner \
+        --exit-code 0 \
+        --report-format json \
+        --report-path "${REPORTS}/${report_index}.json" \
+        >/dev/null 2>&1 || engine_rc=$?
+    fi
+  fi
   if [[ "${engine_rc}" -ne 0 ]]; then
     # --exit-code 0 makes findings exit 0, so nonzero here is the engine
     # failing, and a failed engine must not read as a clean file.
@@ -735,6 +1074,49 @@ scan_path() {
   if grep -q '"RuleID"' "${REPORTS}/${report_index}.json"; then
     annotate_report "${REPORTS}/${report_index}.json" "file_content"
   fi
+}
+
+scan_commit_tree() {
+  local sha="$1"
+  local tree_root="${WORK_DIR}/tree-${sha}"
+  local files_path="${WORK_DIR}/tree-${sha}.files"
+  local path object_type target_path
+  mkdir -p "${tree_root}"
+  if ! git diff-tree -r --root --no-commit-id -m -z --diff-filter=AMT --name-only "${sha}" > "${files_path}"; then
+    echo "redaction-scan: FAIL — cannot list changed blobs for commit ${sha:0:12}" >&2
+    exit 2
+  fi
+  while IFS= read -r -d '' path; do
+    [[ -z "${path}" ]] && continue
+    object_type="$(git cat-file -t "${sha}:${path}" 2>/dev/null)" || {
+      echo "redaction-scan: FAIL — cannot inspect ${sha:0:12}:${path}" >&2
+      exit 2
+    }
+    [[ "${object_type}" == "blob" ]] || continue
+    target_path="${tree_root}/${path}"
+    mkdir -p "$(dirname "${target_path}")"
+    if ! git show "${sha}:${path}" > "${target_path}"; then
+      echo "redaction-scan: FAIL — cannot extract ${sha:0:12}:${path}" >&2
+      exit 2
+    fi
+    scan_path "${path}" "${tree_root}"
+  done < "${files_path}"
+  rm -rf "${tree_root:?}"
+}
+
+scan_commit_trees() {
+  local range="$1"
+  local sha_list="${WORK_DIR}/commits-to-scan-trees"
+  local list_rc=0 sha
+  git log --format=%H "${range}" > "${sha_list}" 2>/dev/null || list_rc=$?
+  if [[ "${list_rc}" -ne 0 ]]; then
+    echo "redaction-scan: FAIL — cannot list commit trees for range=${range} (git exit ${list_rc})" >&2
+    exit 2
+  fi
+  while IFS= read -r sha; do
+    [[ -z "${sha}" ]] && continue
+    scan_commit_tree "${sha}"
+  done < "${sha_list}"
 }
 
 scan_commit_messages() {
@@ -794,9 +1176,29 @@ fi
 # in the same path at the range base revision.
 RANGE_GIT_REPORT="${WORK_DIR}/range-git.json"
 if [[ "${MODE}" == "range" ]]; then
+  RANGE_EMPTY_IGNORE="${WORK_DIR}/empty.gitleaksignore"
+  : > "${RANGE_EMPTY_IGNORE}"
+  GITLEAKS_IGNORE_ARGS=(--gitleaks-ignore-path "${RANGE_EMPTY_IGNORE}")
+  RANGE_TIP_IGNORE_ROOT="${WORK_DIR}/range-tip-ignore"
+  RANGE_TIP_IGNORE_TYPE="$(git cat-file -t "${RANGE_TIP}:.gitleaksignore" 2>/dev/null || true)"
+  if [[ "${RANGE_TIP_IGNORE_TYPE}" == "blob" ]]; then
+    if [[ "$(git ls-tree "${RANGE_TIP}" -- .gitleaksignore | cut -c1-6)" == "120000" ]]; then
+      echo "redaction-scan: FAIL — range tip .gitleaksignore is a symlink; commit fingerprints as a regular file" >&2
+      exit 1
+    fi
+    mkdir -p "${RANGE_TIP_IGNORE_ROOT}"
+    if ! git show "${RANGE_TIP}:.gitleaksignore" > "${RANGE_TIP_IGNORE_ROOT}/.gitleaksignore"; then
+      echo "redaction-scan: FAIL — could not read the range tip .gitleaksignore blob" >&2
+      exit 2
+    fi
+  elif [[ -n "${RANGE_TIP_IGNORE_TYPE}" ]]; then
+    echo "redaction-scan: FAIL — range tip .gitleaksignore is not a blob" >&2
+    exit 2
+  fi
   engine_rc=0
   run_engine gitleaks git \
     --log-opts="${RANGE} ${RANGE_DIFF_MERGES} --text --no-textconv" \
+    --gitleaks-ignore-path "${RANGE_EMPTY_IGNORE}" \
     --config "${CONFIG}" \
     --no-banner \
     --exit-code 0 \
@@ -877,6 +1279,53 @@ PY
     cat "${DIFF_ATTRIBUTE_PATHS}" >&2
     exit 2
   fi
+  scan_commit_trees "${RANGE}"
+fi
+
+if [[ "${MODE}" == "range" ]]; then
+  # gitleaks git reads the root ignore file as an exemption list, so its range
+  # report can contain a finding from the file itself even when a loaded-rule
+  # fingerprint should converge. Validate the selected tip blob through the
+  # same filtered scan as tracked mode, then drop only that commit's rows for
+  # this path. Earlier range-history rows remain blocking findings.
+  if [[ "${RANGE_TIP_IGNORE_TYPE}" == "blob" ]]; then
+    scan_fingerprint_file "${RANGE_TIP_IGNORE_ROOT}"
+    if ! "${PYTHON}" - "${RANGE_GIT_REPORT}" "${RANGE_TIP}" <<'PY'
+import json
+import sys
+
+report = sys.argv[1]
+tip = sys.argv[2].lower()
+with open(report, encoding="utf-8") as handle:
+    rows = json.load(handle)
+if not isinstance(rows, list):
+    raise SystemExit(1)
+
+
+def is_tip_commit(value):
+    commit = str(value or "").lower()
+    return bool(commit) and (tip.startswith(commit) or commit.startswith(tip))
+
+
+rows = [
+    row
+    for row in rows
+    if not (
+        isinstance(row, dict)
+        and str(row.get("File", "")).replace("\\", "/").removeprefix("./")
+        == ".gitleaksignore"
+        and is_tip_commit(row.get("Commit"))
+    )
+]
+with open(report, "w", encoding="utf-8") as handle:
+    json.dump(rows, handle)
+PY
+    then
+      echo "redaction-scan: FAIL — could not filter the range tip .gitleaksignore report" >&2
+      exit 2
+    fi
+  fi
+  RANGE_IGNORE_SCANNED=1
 fi
 
 file_count=0
@@ -885,6 +1334,10 @@ while IFS= read -r -d '' path; do
   file_count=$((file_count + 1))
   scan_path "${path}"
 done < "${FILES_LIST}"
+
+if [[ "${MODE}" == "range" && "${RANGE_TIP_IGNORE_TYPE}" == "blob" ]]; then
+  apply_tip_fingerprints
+fi
 
 # Stale .gitleaksignore fingerprints (tracked mode only; a staged or range
 # subset would make an untouched file's still-valid fingerprint read as

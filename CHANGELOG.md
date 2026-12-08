@@ -29,7 +29,7 @@ you build on it.
 
 ### Fixed
 
-- Redaction scans now write organization rules through one TOML-safe serializer, distinguish TOML parse failures from engine rejection, validate `.gitleaksignore` content from the tracked or staged target and the selected range-tip blob while retaining earlier range-history findings, and defer range binary counting until after the size gate (#426, #467).
+- Redaction scans now write organization rules through one TOML-safe serializer, distinguish TOML parse failures from engine rejection, and defer range binary counting until after the size gate (#426). Range scans now follow the operations rule from #181: they use an empty engine ignore path, scan changed commit trees, reject a tip `.gitleaksignore` symlink, and apply only tip fingerprints whose path, rule, line, and secret still match the selected committed tip while retaining earlier range-history findings (#467).
 - A `bd list` or `bd prime` call that fails, is missing, or times out now prints an `[AUDIT-ALERT] bd-list: rc=<n>` or `[AUDIT-ALERT] bd-prime: rc=<n>` line, and the tracks section reports the probe failure instead of claiming there are none. A `ps` or `lsof` probe failure in the dual-instance check prints its own `[AUDIT-ALERT] <probe>: rc=<n>` line there, except an `lsof` rc=1 (a routine no-match, no cwd to report) stays silent (#468).
 
 ## [0.5.355] - 2026-12-04

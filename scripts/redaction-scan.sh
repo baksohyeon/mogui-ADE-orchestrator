@@ -706,6 +706,7 @@ REPORTS="${WORK_DIR}/reports"
 mkdir -p "${REPORTS}"
 report_index=0
 RANGE_IGNORE_SCANNED=0
+GITLEAKS_IGNORE_ARGS=()
 
 annotate_report() {
   local report_path="$1"
@@ -834,6 +835,138 @@ PY
   scan_path ".gitleaksignore" "${IGNORE_SCAN_ROOT}"
 }
 
+apply_tip_fingerprints() {
+  [[ "${RANGE_TIP_IGNORE_TYPE:-}" == "blob" ]] || return 0
+  if ! "${PYTHON}" - "${RANGE_GIT_REPORT}" "${REPORTS}" "${RANGE_TIP_IGNORE_ROOT}/.gitleaksignore" "${RANGE_TIP}" "${CONFIG}" "${ENGINE_WRAPPER}" "${ENGINE_SHELL}" "${RANGE_EMPTY_IGNORE}" "${WORK_DIR}/tip-check" <<'PY'
+import json
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+
+report_path, reports, ignore_path, tip, config, engine, engine_shell, empty_ignore, work = sys.argv[1:]
+FINGERPRINT = re.compile(
+    r"^(?:(?P<commit>[0-9a-f]{7,64}):)?(?P<path>[^\s:]+):(?P<rule>[^\s:]+):(?P<line>[0-9]+)$"
+)
+ignore_file = pathlib.Path(ignore_path)
+work_root = pathlib.Path(work)
+fingerprints = []
+for raw in ignore_file.read_text(encoding="utf-8", errors="replace").splitlines():
+    text = raw.strip()
+    parsed = FINGERPRINT.match(text) if text and not text.startswith("#") else None
+    if parsed:
+        fingerprints.append(
+            (
+                parsed.group("commit"),
+                parsed.group("path").replace("\\", "/").removeprefix("./"),
+                parsed.group("rule"),
+                int(parsed.group("line")),
+            )
+        )
+
+tip_findings = {}
+
+
+def tip_has(path):
+    """Return (rule, line, secret) triples present in the committed tip path."""
+    if path in tip_findings:
+        return tip_findings[path]
+    found = set()
+    relative = pathlib.PurePosixPath(path)
+    if relative.is_absolute() or ".." in relative.parts:
+        tip_findings[path] = found
+        return found
+    blob = subprocess.run(
+        ["git", "show", f"{tip}:{path}"], capture_output=True, check=False
+    )
+    if blob.returncode == 0:
+        if work_root.exists():
+            shutil.rmtree(work_root)
+        target = work_root / pathlib.Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(blob.stdout)
+        report = work_root / "report.json"
+        run = subprocess.run(
+            [
+                engine_shell,
+                engine,
+                "gitleaks",
+                "dir",
+                "--gitleaks-ignore-path",
+                empty_ignore,
+                "--config",
+                config,
+                "--no-banner",
+                "--exit-code",
+                "0",
+                "--report-format",
+                "json",
+                "--report-path",
+                str(report),
+                "--",
+                path,
+            ],
+            cwd=work_root,
+            capture_output=True,
+            check=False,
+        )
+        if run.returncode != 0 or not report.is_file():
+            print(
+                f"redaction-scan: FAIL — gitleaks failed on tip copy of {path} (engine error, not a finding)",
+                file=sys.stderr,
+            )
+            raise SystemExit(2)
+        for row in json.loads(report.read_text(encoding="utf-8")):
+            found.add((row.get("RuleID"), row.get("StartLine"), row.get("Secret", "")))
+        shutil.rmtree(work_root)
+    tip_findings[path] = found
+    return found
+
+
+def commit_matches(expected, actual):
+    if not expected:
+        return True
+    observed = str(actual or "").lower()
+    expected = expected.lower()
+    return bool(observed) and (expected.startswith(observed) or observed.startswith(expected))
+
+
+report_paths = [pathlib.Path(report_path)] + sorted(
+    path for path in pathlib.Path(reports).glob("*.json")
+    if path != pathlib.Path(report_path)
+)
+for report in report_paths:
+    rows = json.loads(report.read_text(encoding="utf-8"))
+    kept = []
+    for row in rows:
+        path = str(row.get("File", "")).replace("\\", "/").removeprefix("./")
+        if path.startswith("commit:") or path == ".gitleaksignore":
+            kept.append(row)
+            continue
+        key = (path, row.get("RuleID"), row.get("StartLine"))
+        tip_values = tip_has(path)
+        exempt = False
+        for commit, fingerprint_path, rule, line in fingerprints:
+            if (
+                key == (fingerprint_path, rule, line)
+                and commit_matches(commit, row.get("Commit"))
+                and (row.get("RuleID"), row.get("StartLine"), row.get("Secret", ""))
+                in tip_values
+            ):
+                exempt = True
+                break
+        if not exempt:
+            kept.append(row)
+    if len(kept) != len(rows):
+        report.write_text(json.dumps(kept), encoding="utf-8")
+PY
+  then
+    echo "redaction-scan: FAIL — could not apply the tip's .gitleaksignore" >&2
+    exit 2
+  fi
+}
+
 scan_path() {
   # One path per invocation. gitleaks scopes a single path argument reliably and
   # falls back to the whole directory when given several, which would drag in
@@ -862,14 +995,26 @@ scan_path() {
   fi
   if [[ "${diff_attribute}" == *": diff: unset" ]]; then
     engine_rc=0
-    run_engine gitleaks stdin \
-      --config "${CONFIG}" \
-      --no-banner \
-      --exit-code 0 \
-      --report-format json \
-      --report-path "${REPORTS}/${report_index}.json" \
-      < "${source_path}" \
-      >/dev/null 2>&1 || engine_rc=$?
+    if [[ "${#GITLEAKS_IGNORE_ARGS[@]}" -gt 0 ]]; then
+      run_engine gitleaks stdin \
+        "${GITLEAKS_IGNORE_ARGS[@]}" \
+        --config "${CONFIG}" \
+        --no-banner \
+        --exit-code 0 \
+        --report-format json \
+        --report-path "${REPORTS}/${report_index}.json" \
+        < "${source_path}" \
+        >/dev/null 2>&1 || engine_rc=$?
+    else
+      run_engine gitleaks stdin \
+        --config "${CONFIG}" \
+        --no-banner \
+        --exit-code 0 \
+        --report-format json \
+        --report-path "${REPORTS}/${report_index}.json" \
+        < "${source_path}" \
+        >/dev/null 2>&1 || engine_rc=$?
+    fi
     if [[ "${engine_rc}" -ne 0 ]]; then
       echo "redaction-scan: FAIL — gitleaks failed on ${path} (engine error, not a finding)" >&2
       exit 2
@@ -882,21 +1027,43 @@ scan_path() {
 
   engine_rc=0
   if [[ -n "${scan_root}" ]]; then
-    ( cd "${scan_root}" && run_engine gitleaks dir "${path}" \
-      --config "${CONFIG}" \
-      --no-banner \
-      --exit-code 0 \
-      --report-format json \
-      --report-path "${REPORTS}/${report_index}.json" \
-      >/dev/null 2>&1 ) || engine_rc=$?
+    if [[ "${#GITLEAKS_IGNORE_ARGS[@]}" -gt 0 ]]; then
+      ( cd "${scan_root}" && run_engine gitleaks dir "${path}" \
+        "${GITLEAKS_IGNORE_ARGS[@]}" \
+        --config "${CONFIG}" \
+        --no-banner \
+        --exit-code 0 \
+        --report-format json \
+        --report-path "${REPORTS}/${report_index}.json" \
+        >/dev/null 2>&1 ) || engine_rc=$?
+    else
+      ( cd "${scan_root}" && run_engine gitleaks dir "${path}" \
+        --config "${CONFIG}" \
+        --no-banner \
+        --exit-code 0 \
+        --report-format json \
+        --report-path "${REPORTS}/${report_index}.json" \
+        >/dev/null 2>&1 ) || engine_rc=$?
+    fi
   else
-    run_engine gitleaks dir "${path}" \
-      --config "${CONFIG}" \
-      --no-banner \
-      --exit-code 0 \
-      --report-format json \
-      --report-path "${REPORTS}/${report_index}.json" \
-      >/dev/null 2>&1 || engine_rc=$?
+    if [[ "${#GITLEAKS_IGNORE_ARGS[@]}" -gt 0 ]]; then
+      run_engine gitleaks dir "${path}" \
+        "${GITLEAKS_IGNORE_ARGS[@]}" \
+        --config "${CONFIG}" \
+        --no-banner \
+        --exit-code 0 \
+        --report-format json \
+        --report-path "${REPORTS}/${report_index}.json" \
+        >/dev/null 2>&1 || engine_rc=$?
+    else
+      run_engine gitleaks dir "${path}" \
+        --config "${CONFIG}" \
+        --no-banner \
+        --exit-code 0 \
+        --report-format json \
+        --report-path "${REPORTS}/${report_index}.json" \
+        >/dev/null 2>&1 || engine_rc=$?
+    fi
   fi
   if [[ "${engine_rc}" -ne 0 ]]; then
     # --exit-code 0 makes findings exit 0, so nonzero here is the engine
@@ -907,6 +1074,49 @@ scan_path() {
   if grep -q '"RuleID"' "${REPORTS}/${report_index}.json"; then
     annotate_report "${REPORTS}/${report_index}.json" "file_content"
   fi
+}
+
+scan_commit_tree() {
+  local sha="$1"
+  local tree_root="${WORK_DIR}/tree-${sha}"
+  local files_path="${WORK_DIR}/tree-${sha}.files"
+  local path object_type target_path
+  mkdir -p "${tree_root}"
+  if ! git diff-tree -r --root --no-commit-id -m -z --diff-filter=AMT --name-only "${sha}" > "${files_path}"; then
+    echo "redaction-scan: FAIL — cannot list changed blobs for commit ${sha:0:12}" >&2
+    exit 2
+  fi
+  while IFS= read -r -d '' path; do
+    [[ -z "${path}" ]] && continue
+    object_type="$(git cat-file -t "${sha}:${path}" 2>/dev/null)" || {
+      echo "redaction-scan: FAIL — cannot inspect ${sha:0:12}:${path}" >&2
+      exit 2
+    }
+    [[ "${object_type}" == "blob" ]] || continue
+    target_path="${tree_root}/${path}"
+    mkdir -p "$(dirname "${target_path}")"
+    if ! git show "${sha}:${path}" > "${target_path}"; then
+      echo "redaction-scan: FAIL — cannot extract ${sha:0:12}:${path}" >&2
+      exit 2
+    fi
+    scan_path "${path}" "${tree_root}"
+  done < "${files_path}"
+  rm -rf "${tree_root:?}"
+}
+
+scan_commit_trees() {
+  local range="$1"
+  local sha_list="${WORK_DIR}/commits-to-scan-trees"
+  local list_rc=0 sha
+  git log --format=%H "${range}" > "${sha_list}" 2>/dev/null || list_rc=$?
+  if [[ "${list_rc}" -ne 0 ]]; then
+    echo "redaction-scan: FAIL — cannot list commit trees for range=${range} (git exit ${list_rc})" >&2
+    exit 2
+  fi
+  while IFS= read -r sha; do
+    [[ -z "${sha}" ]] && continue
+    scan_commit_tree "${sha}"
+  done < "${sha_list}"
 }
 
 scan_commit_messages() {
@@ -966,9 +1176,29 @@ fi
 # in the same path at the range base revision.
 RANGE_GIT_REPORT="${WORK_DIR}/range-git.json"
 if [[ "${MODE}" == "range" ]]; then
+  RANGE_EMPTY_IGNORE="${WORK_DIR}/empty.gitleaksignore"
+  : > "${RANGE_EMPTY_IGNORE}"
+  GITLEAKS_IGNORE_ARGS=(--gitleaks-ignore-path "${RANGE_EMPTY_IGNORE}")
+  RANGE_TIP_IGNORE_ROOT="${WORK_DIR}/range-tip-ignore"
+  RANGE_TIP_IGNORE_TYPE="$(git cat-file -t "${RANGE_TIP}:.gitleaksignore" 2>/dev/null || true)"
+  if [[ "${RANGE_TIP_IGNORE_TYPE}" == "blob" ]]; then
+    if [[ "$(git ls-tree "${RANGE_TIP}" -- .gitleaksignore | cut -c1-6)" == "120000" ]]; then
+      echo "redaction-scan: FAIL — range tip .gitleaksignore is a symlink; commit fingerprints as a regular file" >&2
+      exit 1
+    fi
+    mkdir -p "${RANGE_TIP_IGNORE_ROOT}"
+    if ! git show "${RANGE_TIP}:.gitleaksignore" > "${RANGE_TIP_IGNORE_ROOT}/.gitleaksignore"; then
+      echo "redaction-scan: FAIL — could not read the range tip .gitleaksignore blob" >&2
+      exit 2
+    fi
+  elif [[ -n "${RANGE_TIP_IGNORE_TYPE}" ]]; then
+    echo "redaction-scan: FAIL — range tip .gitleaksignore is not a blob" >&2
+    exit 2
+  fi
   engine_rc=0
   run_engine gitleaks git \
     --log-opts="${RANGE} ${RANGE_DIFF_MERGES} --text --no-textconv" \
+    --gitleaks-ignore-path "${RANGE_EMPTY_IGNORE}" \
     --config "${CONFIG}" \
     --no-banner \
     --exit-code 0 \
@@ -1049,6 +1279,7 @@ PY
     cat "${DIFF_ATTRIBUTE_PATHS}" >&2
     exit 2
   fi
+  scan_commit_trees "${RANGE}"
 fi
 
 if [[ "${MODE}" == "range" ]]; then
@@ -1057,14 +1288,7 @@ if [[ "${MODE}" == "range" ]]; then
   # fingerprint should converge. Validate the selected tip blob through the
   # same filtered scan as tracked mode, then drop only that commit's rows for
   # this path. Earlier range-history rows remain blocking findings.
-  RANGE_TIP_IGNORE_ROOT="${WORK_DIR}/range-tip-ignore"
-  RANGE_TIP_IGNORE_TYPE="$(git cat-file -t "${RANGE_TIP}:.gitleaksignore" 2>/dev/null || true)"
   if [[ "${RANGE_TIP_IGNORE_TYPE}" == "blob" ]]; then
-    mkdir -p "${RANGE_TIP_IGNORE_ROOT}"
-    if ! git show "${RANGE_TIP}:.gitleaksignore" > "${RANGE_TIP_IGNORE_ROOT}/.gitleaksignore"; then
-      echo "redaction-scan: FAIL — could not read the range tip .gitleaksignore blob" >&2
-      exit 2
-    fi
     scan_fingerprint_file "${RANGE_TIP_IGNORE_ROOT}"
     if ! "${PYTHON}" - "${RANGE_GIT_REPORT}" "${RANGE_TIP}" <<'PY'
 import json
@@ -1100,9 +1324,6 @@ PY
       echo "redaction-scan: FAIL — could not filter the range tip .gitleaksignore report" >&2
       exit 2
     fi
-  elif [[ -n "${RANGE_TIP_IGNORE_TYPE}" ]]; then
-    echo "redaction-scan: FAIL — range tip .gitleaksignore is not a blob" >&2
-    exit 2
   fi
   RANGE_IGNORE_SCANNED=1
 fi
@@ -1113,6 +1334,10 @@ while IFS= read -r -d '' path; do
   file_count=$((file_count + 1))
   scan_path "${path}"
 done < "${FILES_LIST}"
+
+if [[ "${MODE}" == "range" && "${RANGE_TIP_IGNORE_TYPE}" == "blob" ]]; then
+  apply_tip_fingerprints
+fi
 
 # Stale .gitleaksignore fingerprints (tracked mode only; a staged or range
 # subset would make an untouched file's still-valid fingerprint read as

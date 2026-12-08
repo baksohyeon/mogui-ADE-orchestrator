@@ -311,7 +311,10 @@ The grammar:
   resolved `HostName` is a name above, or when any address the resolver
   gives for it within `SSH_LOOKUP_SECONDS` is one this machine can bind, which
   covers its network addresses and a DNS name for one of them. A name that
-  does not resolve in time counts as another machine. A host for which
+  does not resolve in time counts as another machine. After a `cd` that fails
+  or does not lead its list, the extra pass looks the name up again within its
+  own shorter time limit, so a name that does not resolve within that limit is
+  denied there. A host for which
   `ssh -G` reports a `ProxyJump` other than `none` does not fit, and neither
   do `-J` and `-o ProxyJump=...`: ssh runs each jump through a shell and
   expands `%` tokens in it.

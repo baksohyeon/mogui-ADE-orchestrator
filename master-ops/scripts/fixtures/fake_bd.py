@@ -31,6 +31,10 @@ def main(argv: list[str]) -> int:
     if not argv:
         return 2
     command = argv[0]
+    if argv[:3] == ["dolt", "remote", "list"]:
+        remote = os.environ.get("FAKE_BD_DOLT_REMOTE", "")
+        print(f"origin               {remote}" if remote else "No remotes configured.")
+        return 0
     if command == "show" and len(argv) >= 2 and "--json" in argv:
         issue = state.get("issues", {}).get(argv[1])
         if not isinstance(issue, dict):

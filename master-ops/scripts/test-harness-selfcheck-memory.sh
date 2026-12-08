@@ -66,6 +66,16 @@ if [[ -f "$ROOT/scripts/harness-selfcheck.sh" ]]; then
   cp "$ROOT/scripts/harness-selfcheck.sh" "$fixture_ops/scripts/harness-selfcheck.sh"
   cp "$FAKE_BD" "$fixture_ops/scripts/bd"
   chmod +x "$fixture_ops/scripts/bd"
+  # The Dolt remote check needs a reachable remote holding refs/dolt/data.
+  dolt_remote="$WORK/dolt-remote.git"
+  git init -q --bare "$dolt_remote"
+  # A commit, as Dolt writes that ref, not an empty blob.
+  dolt_seed="$WORK/dolt-seed"
+  git init -q "$dolt_seed"
+  git -C "$dolt_seed" -c user.email=t@example.invalid -c user.name=t commit -q --allow-empty -m seed
+  git -C "$dolt_seed" push -q "$dolt_remote" HEAD:refs/dolt/data
+  mkdir -p "$fixture_ops/.beads"
+  export FAKE_BD_DOLT_REMOTE="git+file://$dolt_remote"
   cat >"$fixture_ops/scripts/orca" <<'ORCA'
 #!/bin/bash
 if [ "${1:-}" = '--version' ]; then
@@ -133,6 +143,7 @@ CRG
   harness_rc=0
   harness_out=$(MOGUI_INSTANCE_RUNTIME_CONFIG="$harness_config" "${harness_cmd[@]}" 2>&1) || harness_rc=$?
   expect_contains "$harness_out" 'Memory: not migrated (INFO)' 'self-check executes the absent-memory branch'
+  expect_contains "$harness_out" 'Tracker: Dolt remote has refs/dolt/data' 'self-check reaches the Dolt probe and finds the seeded ref'
   [[ "$harness_rc" -ne 0 ]] && echo "  ok:   isolated self-check reports other fixture gaps (exit $harness_rc)" || \
     echo '  ok:   isolated self-check completed'
   mkdir -p "$fixture_ops/memory"

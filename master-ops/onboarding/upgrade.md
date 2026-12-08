@@ -99,6 +99,29 @@ setting; after removing this line, the `--autocompact` flag for that launch
 takes precedence, followed by the window saved by `/autocompact` in
 `modelSettings`, then `autoCompactWindow`, and finally `auto` when none is set.
 
+### 2026-12-08 time-mask hook entry
+
+`template-apply` copies `scripts/hooks/time-mask-warn.sh` and its Python modules, but it
+leaves the existing `.claude/settings.json` hooks unchanged. After the owner confirms the
+same host-edit approval used for this upgrade, inspect the existing `PreToolUse` array,
+remove duplicate copies of this exact matcher and command, and add one copy only when the
+equivalent entry is absent:
+
+```json
+{"matcher": "Bash|Write|Edit", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/time-mask-warn.sh\""}]}
+```
+
+Preserve unrelated hooks. Check that exactly one matching command remains:
+
+```sh
+TIME_MASK_COMMAND='bash "{{OPS_REPO}}/scripts/hooks/time-mask-warn.sh"'
+count=$(jq --arg command "$TIME_MASK_COMMAND" '[.hooks.PreToolUse[]? | select(.matcher == "Bash|Write|Edit") | .hooks[]? | select(.type == "command" and .command == $command)] | length' "{{WORKSPACE_ROOT}}/.claude/settings.json")
+[ "$count" -eq 1 ]
+```
+
+If the host-edit approval is declined, record the time-mask hook entry as pending and
+leave the existing settings unchanged.
+
 `docs/runbooks/succession-boot-card.md` is instance-owned and skipped by
 `template-apply`; the installed card text remains the installer's to edit.
 

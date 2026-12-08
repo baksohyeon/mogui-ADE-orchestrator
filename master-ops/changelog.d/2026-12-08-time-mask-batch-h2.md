@@ -6,8 +6,10 @@ template-owned pattern module, is wired through onboarding, logs every call, and
 keeps the write path unblocked. The workspace cards now record agreement playback
 and three-line build intent, and a new runbook documents one contract and dispatch
 per repository for periodic multi-repository work plus unregistered repository setup.
-The bare-`cd` guidance is included in the promoted hook behavior; existing installations
-run `template-apply` to receive these changes.
+The bare-`cd` guidance is included in the promoted hook behavior. Fresh installs receive
+these changes through `template-apply`; existing installations receive the scripts and
+docs through `template-apply`, while the time-mask settings entry follows the
+owner-approved merge in `onboarding/upgrade.md`.
 The template now reports unavailable Python, validates masked-time boundaries, recovers
 later command segments after malformed shell text, and covers Write, Edit, and body-file
 size caps with regression rows. The periodic-dispatch runbook states its Git scope and

@@ -1,6 +1,6 @@
 ---
 status: active
-summary: documents location-independent periodic dispatch across multiple repositories
+summary: documents workspace-root periodic dispatch across multiple repositories
 ---
 
 # Multi-repo periodic dispatch
@@ -70,7 +70,7 @@ Both of the next two sections assume the calling shell already has the operation
 OPS_DIR="<abs-ops-repo-path>"
 ```
 
-## Location-independent dispatch loop
+## Workspace-root periodic dispatch loop
 
 From the configured workspace root, where `bd` resolves to the operations tracker, dispatch one worker per repository against a shared open epic. `OPS_DIR` and every worktree path remain absolute. The per-repository invocation is `scripts/dispatch --contract <repo-contract-path> --spec "<task>" --worktree path:<abs-worktree> --runtime <runtime> --parent <epic>`:
 
@@ -94,7 +94,11 @@ EOF
 
 Each iteration creates and claims its own child tracker card under `$EPIC_ID`, binds `MOGUI_WORKER_WRITE_ROOT` (or, for a Codex launch with the bypass disabled, the runtime's workspace sandbox) to that repository's worktree, and records a separate dispatch row in the ledger. A Codex launch with `codex_bypass_approvals_and_sandbox: true` has no sandbox write boundary.
 
-A periodic job invoked from launchd or cron has no Orca terminal handle. Export `DISPATCH_FROM_TERMINAL=<handle>` first, naming the sender terminal, as `scripts/dispatch --help` documents for callers with no `ORCA_TERMINAL_HANDLE`.
+A periodic job invoked from launchd or cron has no Orca terminal handle and may start
+outside the workspace root. Set `WORKSPACE_ROOT` to the configured workspace root,
+run `cd "$WORKSPACE_ROOT"` before this loop so `bd` resolves to the operations
+tracker, and export `DISPATCH_FROM_TERMINAL=<handle>` first, naming the sender terminal,
+as `scripts/dispatch --help` documents for callers with no `ORCA_TERMINAL_HANDLE`.
 
 ## Unregistered repositories
 

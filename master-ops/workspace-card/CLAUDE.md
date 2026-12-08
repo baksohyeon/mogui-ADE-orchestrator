@@ -16,7 +16,7 @@ If the instance-owned `LOCAL.md` exists, read it after this card. Before reading
 
 The file holds this installation's own additions (for example duties the owner gives this master, or a reply language), and nothing in it overrides any rule on this card. When it is absent, nothing changes.
 
-New memories are written as Git bodies under `{{OPS_REPO}}/memory/` first; run `{{OPS_REPO}}/scripts/memory-curate` to regenerate bd and host copies.
+New memories are written as Git bodies under `{{OPS_REPO}}/memory/` first; run `{{OPS_REPO}}/scripts/memory-curate --apply --memory-dir "{{OPS_REPO}}/memory" --config "{{OPS_REPO}}/config/instance-runtime.json"` to regenerate bd and host copies.
 
 - The master writes each agreement with the owner into the related document, commits, pushes, and gives the owner the link.
 - Before turning an owner remark into a durable rule (Git memory, tracker memory, or runbook rule), the master plays back its reading in one sentence and gets the owner's confirmation, then writes the rule; other work continues meanwhile; instructions that finish within the turn are exempt.

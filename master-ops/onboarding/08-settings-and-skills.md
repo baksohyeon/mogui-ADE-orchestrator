@@ -93,19 +93,8 @@ script appears below or in the compact rehydration block that follows.
 }
 ```
 
-### 2026-12-08 Upgrade: time-mask hook entry
-
-During Upgrade, `template-apply` copies `scripts/hooks/time-mask-warn.sh` but leaves the
-existing `.claude/settings.json` hooks unchanged. After the owner confirms the same
-host-edit approval used for the MCP and auto-compact steps, merge this entry into the
-existing `PreToolUse` array and preserve unrelated entries:
-
-```json
-{"matcher": "Bash|Write|Edit", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/time-mask-warn.sh\""}]}
-```
-
-If the host-edit approval is declined, record the time-mask hook entry as pending and
-leave the existing settings unchanged.
+For existing installations, Upgrade uses the dated time-mask hook entry in
+`onboarding/upgrade.md`; the fragment above is the fresh-install wiring.
 
 Merge the `MOGUI_OPS_REPO` entry into the host settings' existing `env` object,
 preserving unrelated entries. This persistent setting reaches fresh master

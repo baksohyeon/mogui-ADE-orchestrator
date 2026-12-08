@@ -115,8 +115,8 @@ if ! git show "${commit}:${template_changelog}" |
      awk -v ver="${version}" '
        /^[[:space:]]*```/ { fenced=!fenced; next }
        !fenced && $0 == "## v" ver { in_release=1; next }
-       in_release && !fenced && /^## v[0-9]/ { past_release=1 }
-       in_release && !past_release && /^Verified with Orca [0-9]+\.[0-9]+\.[0-9]+\.?$/ { verified=1 }
+       in_release && !fenced && ($0 ~ /^## v[0-9]/ || $0 ~ /^## \[/) { past_release=1 }
+       in_release && !past_release && !fenced && /^Verified with Orca [0-9]+\.[0-9]+\.[0-9]+\.?$/ { verified=1 }
        END { exit !(in_release && verified) }
      '; then
   printf '%s\n' 'release metadata does not match derived version; stop for review' >&2
@@ -152,8 +152,8 @@ if ! git show "${commit}:${template_changelog}" |
      awk -v ver="${version}" '
        /^[[:space:]]*```/ { fenced=!fenced; next }
        !fenced && $0 == "## v" ver { in_release=1; found=1; next }
-       in_release && !fenced && /^## v[0-9]/ { in_release=0 }
-       in_release && /^Verified with Orca [0-9]+\.[0-9]+\.[0-9]+\.?$/ { verified=1 }
+       in_release && !fenced && ($0 ~ /^## v[0-9]/ || $0 ~ /^## \[/) { in_release=0 }
+       in_release && !fenced && /^Verified with Orca [0-9]+\.[0-9]+\.[0-9]+\.?$/ { verified=1 }
        END { exit !(found && verified) }
      '; then
   printf '%s\n' 'release metadata does not match derived version; stop for review' >&2

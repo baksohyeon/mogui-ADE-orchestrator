@@ -7,8 +7,6 @@ import tempfile
 import textwrap
 from pathlib import Path
 
-import pytest
-
 from windows_exec_surface import skip_windows_exec_surface
 
 
@@ -53,15 +51,15 @@ git show "${{commit}}:${{template_changelog}}" | awk -v ver="${{version}}" {awk_
         return result, notes
 
 
-def _metadata_verification_awk() -> str:
+def _metadata_verification_awk(index: int = 0) -> str:
     runbook = RUNBOOK.read_text(encoding="utf-8")
-    match = re.search(
+    matches = re.findall(
         r'''awk -v ver="\$\{version\}" '\n(?P<program>.*?)\n\s*'(?=; then)''',
         runbook,
         re.DOTALL,
     )
-    assert match is not None, "the metadata verification awk is missing from the runbook"
-    return textwrap.dedent(match.group("program")).strip()
+    assert len(matches) == 2, "the two metadata verification awks must stay discoverable"
+    return textwrap.dedent(matches[index]).strip()
 
 
 def test_runbook_extraction_reads_large_section_to_eof_under_pipefail() -> None:
@@ -129,7 +127,38 @@ def test_metadata_guard_preserves_nested_heading_before_verification() -> None:
     assert result.returncode == 0, result.stderr
 
 
+def test_metadata_guards_reject_fenced_verification_in_both_awks() -> None:
+    changelog = (
+        "## v9.9.9\n"
+        "```markdown\n"
+        "Verified with Orca 9.9.9.\n"
+        "```\n"
+        "## [9.9.10] - next\n"
+        "Verified with Orca 9.9.10.\n"
+    )
+
+    for index in range(2):
+        result = subprocess.run(
+            ["awk", "-v", "ver=9.9.9", _metadata_verification_awk(index)],
+            input=changelog,
+            capture_output=True,
+            text=True,
+        )
+
+        assert result.returncode != 0, f"metadata awk {index} accepted fenced verification"
+
+
+def test_release_heading_awks_keep_fence_and_stop_rules_in_sync() -> None:
+    runbook = RUNBOOK.read_text(encoding="utf-8")
+    programs = re.findall(r"awk(?:\s+-v\s+[^']+)?\s+'([^']*)'", runbook, re.DOTALL)
+    fenced_programs = [program for program in programs if "fenced=!fenced" in program]
+
+    assert len(fenced_programs) == 10
+    assert all("|| $0 ~ /^## \\[" in program for program in fenced_programs)
+
+
 def test_tag_push_uses_pinned_commit() -> None:
     runbook = RUNBOOK.read_text(encoding="utf-8")
+    refspecs = re.findall(r'^git push origin "([^"]+)"$', runbook, re.MULTILINE)
 
-    assert 'git push origin "${commit}:refs/tags/v${version}"' in runbook
+    assert refspecs == ["${commit}:refs/tags/v${version}"]

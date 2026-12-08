@@ -129,11 +129,13 @@ delivery, for the coordinator to act and then re-run `worker-wait`.
 - **`UNKNOWN`** or a bare sweep-class row — read the pane; this is the
   contract's own answer for a case it cannot resolve from measured state.
 
-`scripts/inbox-drain` records each `worker_done` it reads with `scripts/dispatch
+Background, not a verdict action: `scripts/inbox-drain` records each
+`worker_done` it reads that names a dispatch id with `scripts/dispatch
 --ledger-event worker_done --dispatch-id <id>`, which names any file that
 changed in the repository's main checkout since launch (#289; see "End
-of a round" in `docs/runbooks/dispatch.md`). Run the same call by hand for a
-round that was read some other way.
+of a round" in `docs/runbooks/dispatch.md`). A `worker_done` with no dispatch
+id is skipped. Run the same call by hand for a round that was read some other
+way.
 
 More work for a pane whose dispatch already sent `worker_done` goes as a new
 dispatch to the same pane (`scripts/dispatch --terminal <handle> --contract

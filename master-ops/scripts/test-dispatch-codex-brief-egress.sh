@@ -602,8 +602,16 @@ if [ "${MUTANT_EXPECTED:-0}" != 1 ]; then
       echo "FAIL: mutant '$1' changed nothing" >&2
       exit 1
     fi
-    if MUTANT_EXPECTED=1 bash "$0" "$mutant" >/dev/null 2>&1; then
+    # The run must stop on one of this script's own assertions ("FAIL: ..."),
+    # not on a syntax error or a missing file in the mutated copy.
+    local mutant_out mutant_status=0
+    mutant_out=$(MUTANT_EXPECTED=1 bash "$0" "$mutant" 2>&1) || mutant_status=$?
+    if [ "$mutant_status" -eq 0 ]; then
       echo "FAIL: mutant '$1' survived" >&2
+      exit 1
+    fi
+    if ! printf '%s\n' "$mutant_out" | grep -q '^FAIL: '; then
+      echo "FAIL: mutant '$1' stopped without one of this script's assertions: $(printf '%s\n' "$mutant_out" | tail -n 2)" >&2
       exit 1
     fi
     echo "ok   : mutant failed as expected: $1 (MUTANT_EXPECTED=1 $(basename "$0") <mutated dispatch>)"

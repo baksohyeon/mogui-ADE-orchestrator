@@ -95,6 +95,8 @@ one per line, with a content hash, in
 by hand records a round that did not come through the drain:
 
 ```sh
+DISPATCH_ID=<dispatch-id>
+DISPATCH_SCRIPT=<ops-repo>/scripts/dispatch
 "$DISPATCH_SCRIPT" --ledger-event worker_done --dispatch-id "$DISPATCH_ID"
 ```
 
@@ -107,8 +109,10 @@ with up to ten paths on stderr, keeps them in the ledger row as
 spent baseline. Git is run with `--no-optional-locks`, so reading the main
 checkout never refreshes its index. When the check cannot run it says so:
 `main checkout check skipped` on stderr and `main_checkout_check:
-"skipped:<reason>"` in the row (no baseline recorded, a worker inside the main
-checkout, no resolvable worktree at launch). Files are hashed in one
+"skipped:<reason>"` in the row. A launch that could not take a baseline (a
+worker inside the main checkout, no resolvable worktree) gives its specific
+reason on the launch's stderr; the round-end row then says only
+`skipped:no baseline recorded for this dispatch`. Files are hashed in one
 `git hash-object --stdin-paths` process, and past 500 dirty or untracked paths
 the snapshot is not taken: the check records `main_checkout_check:
 "skipped:<n> paths over cap 500"` and prints one line, at launch or at the

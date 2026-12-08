@@ -87,6 +87,19 @@ make_drain_copy() { # $1: directory name, $2: optional sed expression
   mkdir -p "$WORK/$1"
   sed "${2:-}" "$DRAIN" >"$WORK/$1/inbox-drain"
   chmod +x "$WORK/$1/inbox-drain"
+  # A mutant must differ from the original and still be valid Python, so it
+  # fails on its own assertion and not on a bad sed match or a syntax error.
+  # This runs inside a command substitution, so a bad mutant leaves a marker
+  # file that the end of the script checks.
+  if [ -n "${2:-}" ]; then
+    if cmp -s "$DRAIN" "$WORK/$1/inbox-drain"; then
+      echo "FAIL: mutant $1 changed nothing" >&2
+      : >"$WORK/invalid-mutant"
+    elif ! python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$WORK/$1/inbox-drain"; then
+      echo "FAIL: mutant $1 is not valid Python" >&2
+      : >"$WORK/invalid-mutant"
+    fi
+  fi
   printf '%s\n' "$WORK/$1/inbox-drain"
 }
 # A mutant must make its case fail. A bare "! cmd" never trips set -e, so a
@@ -145,4 +158,5 @@ for bad_value in abc 0 -5 nan inf; do
 done
 must_fail run_bad_timeout_case "$(make_drain_copy bad-timeout-raw 's/^DISPATCH_TIMEOUT_SECONDS = _dispatch_timeout()$/DISPATCH_TIMEOUT_SECONDS = float(os.environ.get("INBOX_DRAIN_DISPATCH_TIMEOUT", "120"))/')" abc
 
+[ ! -e "$WORK/invalid-mutant" ] || { echo "FAIL: a mutant copy was unchanged or not valid Python" >&2; exit 1; }
 echo "test-inbox-drain: OK"

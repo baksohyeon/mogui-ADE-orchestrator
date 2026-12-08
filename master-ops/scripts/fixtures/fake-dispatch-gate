@@ -17,7 +17,8 @@
 #   FAKE_GATE_RECORD   1 = append {"kind":"recorded"} to the --ledger file unless --no-record
 #   FAKE_GATE_BUDGET   refuse = answer the budget verb with exit 2
 #   FAKE_GATE_DENY     verb:reason:exit, answer that verb with allow:false and that exit
-#                      code (for example settle:NO_MATCHING_TICKET:2)
+#                      code (for example settle:NO_MATCHING_TICKET:2); applies to
+#                      the generic verbs only, not lock-path, session-root or budget
 set -u
 
 state="${FAKE_GATE_STATE:-$(dirname "$0")/fake-gate-state}"

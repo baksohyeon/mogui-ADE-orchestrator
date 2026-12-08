@@ -110,6 +110,14 @@ printf '%s\n' "$out" | grep -Fq 'already-dirty.txt' || fail "deleting an already
 ok "an already-dirty file deleted during the round is named"
 printf 'x\n' > "$main/already-dirty.txt"
 
+# A file whose own name holds " -> " is hashed by that name, so rewriting it is
+# seen; only a rename or copy status line is split on the arrow.
+printf 'one\n' > "$main/arrow -> name.txt"
+out=$(round 'printf "two\n" > '"$(printf %q "$main/arrow -> name.txt")")
+printf '%s\n' "$out" | grep -Fq 'arrow -> name.txt' || fail "a rewrite of a file named with an arrow passed: $out"
+ok "a file whose name holds an arrow is hashed by its full name"
+rm -f "$main/arrow -> name.txt"
+
 # An unreadable status counts as changed at the event and is reported at baseline.
 out=$(round 'mv '"$(printf %q "$main/.git")"' '"$(printf %q "$work/main-git-off")")
 mv "$work/main-git-off" "$main/.git"
@@ -137,7 +145,7 @@ ok "the main checkout status leaves the main checkout's index alone"
 # rendered copy (the way the card test does) that sits beside a copy of inbox-drain.
 fake_rt="$work/fake-rt"
 mkdir -p "$fake_rt/scripts"
-script_dir=$(cd "$(dirname "$dispatch")" && pwd)
+script_dir=$(cd "$(dirname "$self")" && pwd)
 cp "$script_dir/fixtures/fake-dispatch-gate" "$fake_rt/scripts/fake-gate-real"
 printf '%s\n' '#!/bin/bash' 'case " $* " in *" settle "*) sleep 0.4 ;; esac' 'exec "$(dirname "$0")/fake-gate-real" "$@"' > "$fake_rt/scripts/dispatch-gate"
 chmod +x "$fake_rt/scripts/dispatch-gate" "$fake_rt/scripts/fake-gate-real"
@@ -360,9 +368,12 @@ if [ "${MUTANT_EXPECTED:-0}" != 1 ]; then
     local mutant="$work/mutant-dispatch"
     sed "$2" "$dispatch" > "$mutant"
     cmp -s "$dispatch" "$mutant" && fail "mutant '$1' changed nothing"
-    if MUTANT_EXPECTED=1 DISPATCH="$mutant" bash "$self" >/dev/null 2>&1; then
-      fail "mutant '$1' survived"
-    fi
+    # The run must stop on one of this script's own assertions ("FAIL: ..."),
+    # not on a syntax error or a missing file in the mutated copy.
+    local mutant_out mutant_status=0
+    mutant_out=$(MUTANT_EXPECTED=1 DISPATCH="$mutant" bash "$self" 2>&1) || mutant_status=$?
+    [ "$mutant_status" -ne 0 ] || fail "mutant '$1' survived"
+    printf '%s\n' "$mutant_out" | grep -q '^FAIL: ' || fail "mutant '$1' stopped without one of this script's assertions: $(printf '%s\n' "$mutant_out" | tail -n 2)"
     echo "ok   : mutant failed as expected: $1 (MUTANT_EXPECTED=1 DISPATCH=<mutated dispatch> $(basename "$self"))"
   }
   mutant_must_fail "round-end event skips the main checkout check" \
@@ -385,6 +396,8 @@ if [ "${MUTANT_EXPECTED:-0}" != 1 ]; then
     '/^  \[ "\$current_status" -ne 3 \] || /d'
   mutant_must_fail "content hash is ignored" \
     "s/printf '%s\\\\t%s\\\\n' \"\\\$line\" \"\\\$hash\"/printf '%s\\\\t%s\\\\n' \"\\\$line\" same/"
+  mutant_must_fail "every ' -> ' in a status path is read as a rename" \
+    's/^      R?|C?|?R|?C) path=\${path##\* -> } ;;$/      *) path=${path##* -> } ;;/'
   mutant_must_fail "untracked files are not listed one by one" \
     's/status --porcelain -uall/status --porcelain/'
   mutant_must_fail "an unreadable status at the round end reads as no change" \

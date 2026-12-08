@@ -551,7 +551,11 @@ main_checkout_status() {
   local -a paths=()
   while IFS= read -r line; do
     path=${line:3}
-    path=${path##* -> }
+    # Only a rename or copy line reads "old -> new"; an ordinary file may carry
+    # that text in its own name.
+    case "${line:0:2}" in
+      R?|C?|?R|?C) path=${path##* -> } ;;
+    esac
     path=${path#\"}
     path=${path%\"}
     lines+=("$line")

@@ -40,9 +40,10 @@ check_dispatch() {
 
   [ -f "$dispatch" ] || return 1
 
-  # Test 1: the linked-worktree guard must use this exact .git path. (The
-  # directory-only guard, the worktree add-dir root and the absolute-path case
-  # are checked by behaviour below, not by a negative grep.)
+  # Test 1: the linked-worktree guard must use this exact .git path. (A
+  # directory-only guard is caught by the linked-worktree probe, which derives
+  # no shared root from it; the worktree add-dir root and the absolute-path
+  # case are checked by behaviour, not by a negative grep.)
   grep -Fq "$WORKTREE_GIT_GUARD" "$dispatch" || return 1
 
   # Test 3: locate an uncommented status command inside the exact guard.
@@ -769,6 +770,12 @@ check_shared_git_root_behavior "$DISPATCH" || {
 }
 echo "✓ real linked-worktree probe matches git's absolute shared Git root with GIT_DIR set"
 
+check_relative_git_paths_refused "$DISPATCH" || {
+  echo "✗ a git that answers with relative paths did not make the launch refuse, or absolute paths were refused" >&2
+  exit 1
+}
+echo "✓ relative git paths refuse the launch, absolute ones do not"
+
 check_unresolvable_id_selector_refuses "$DISPATCH" || {
   echo "✗ an id: selector that cannot be resolved was not refused, naming the selector" >&2
   exit 1
@@ -876,6 +883,21 @@ if MUTANT_EXPECTED=1 DISPATCH="$absolute_case_mutant" "$0"; then
   exit 1
 else
   echo "✓ absolute-path validation mutant failed as expected: relative roots are rejected"
+fi
+
+# A guard that accepts only a .git directory skips every linked worktree (whose
+# .git is a file), so the probe derives no shared root and fails.
+dir_only_mutant="$work/dispatch-dir-only-mutant"
+sed 's/^  if \[ -e "\$wt_path\/\.git" \]; then$/  if [ -d "$wt_path\/.git" ]; then/' "$DISPATCH" > "$dir_only_mutant"
+if cmp -s "$DISPATCH" "$dir_only_mutant"; then
+  echo "✗ directory-only guard mutant changed nothing" >&2
+  exit 1
+fi
+if MUTANT_EXPECTED=1 DISPATCH="$dir_only_mutant" "$0"; then
+  echo "✗ directory-only guard mutant unexpectedly passed: MUTANT_EXPECTED=1 DISPATCH=$(printf '%q' "$dir_only_mutant") $(printf '%q' "$0")" >&2
+  exit 1
+else
+  echo "✓ directory-only guard mutant failed as expected: a linked worktree still resolves its shared Git root"
 fi
 
 extra_root_mutant="$work/dispatch-extra-root-mutant"

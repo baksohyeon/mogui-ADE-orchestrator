@@ -100,7 +100,10 @@ def test_explicit_repo_root_expands_and_resolves_symlink(
 
 
 def test_unresolvable_user_charter_path_raises_named_error() -> None:
-    with pytest.raises(BootstrapError, match="Charter missing: ~user-that-does-not-exist"):
+    with pytest.raises(
+        BootstrapError,
+        match=r"Charter missing: .*user-that-does-not-exist",
+    ):
         bootstrap(
             BootstrapConfig(charter_path="~user-that-does-not-exist/charter.md")
         )

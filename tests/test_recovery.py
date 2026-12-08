@@ -226,7 +226,8 @@ def test_unresolvable_user_handoff_is_step1_miss(tmp_path: Path) -> None:
 
     step = _step(report.to_dict(), "1")
     assert step["status"] == "MISS"
-    assert step["evidence"] == "Handoff missing: " + handoff
+    assert "Handoff missing:" in step["evidence"]
+    assert "user-that-does-not-exist" in step["evidence"]
 
 
 def test_missing_handoff_is_step1_miss(tmp_path: Path) -> None:

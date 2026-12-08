@@ -18,6 +18,12 @@ The file holds this installation's own additions (for example duties the owner g
 
 New memories are written as Git bodies under `{{OPS_REPO}}/memory/` first; run `{{OPS_REPO}}/scripts/memory-curate` to regenerate bd and host copies.
 
+- The master writes each agreement with the owner into the related document, commits, pushes, and gives the owner the link.
+- Before turning an owner remark into a durable rule (Git memory, tracker memory, or runbook rule), the master plays back its reading in one sentence and gets the owner's confirmation, then writes the rule; other work continues meanwhile; instructions that finish within the turn are exempt.
+- Before building, the master states in three lines what it will build.
+
+(Owner, 2026-12-04.)
+
 ## Skill routing
 
 When a request matches a row, invoke the skill FIRST — before answering, exploring, or editing.

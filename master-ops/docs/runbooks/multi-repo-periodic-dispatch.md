@@ -1,0 +1,137 @@
+# Multi-repo periodic dispatch
+
+A periodic job that updates more than one repository splits into one contract and one supervised dispatch per repository. Commands in this runbook use explicit `OPS_DIR` and repository paths so they run from the workspace root without changing the shell's working directory.
+
+## Why multi-repository periodic jobs split per repository
+
+[Supervised dispatch wrapper](dispatch.md) wires a claude worker's `MOGUI_WORKER_WRITE_ROOT` to its dispatched worktree's absolute path (through a per-task settings file), and in worker mode [Product Path Guard](product-path-guard.md) then denies file-tool writes and Bash writes outside that single root. A codex worker's single root comes from the workspace-write sandbox instead, kept to the active Git worktree by `hooks/codex_write_root_guard.py`. Either runtime, one worker therefore writes inside one repository worktree only.
+
+When a scheduled refresh, dependency sweep, or mirror sync touches multiple repositories, keep one parent epic in the tracker and issue one contract and one [Supervised dispatch wrapper](dispatch.md) call per target repository. Each worker commits, pushes, and reports inside its own write root, and the master verifies each pull request independently.
+
+## Split-contract template
+
+Write one contract file per repository (`contracts/<YYYY-MM-DD>-<job-slug>-<repo-slug>.md`) following [Contract conventions](contract-conventions.md), scoping `repo` and `writes` to that single repository:
+
+```markdown
+---
+tier: efficient
+runtime: codex
+repo: <repo-name>
+budget: [rounds=1, hours=1]
+writes: [<repo-relative-path-1>, <repo-relative-path-2>]
+standing_rules: [headless, ack-token, placement, voice]
+---
+
+# Contract: <periodic job> (<repo-name>)
+
+Branch `<branch-name>` from `origin/main` (`<base-sha>`) in this worktree. This contract covers `<repo-name>` only; sibling repositories in the same periodic run have their own contracts and worktrees.
+
+## Work
+
+1. Run `<repo-scoped refresh or check command>` inside this worktree.
+2. Update only the listed `writes` paths and run `<repo gate command>`.
+
+## Writing
+
+- Titles (PR and commits): `<type>: <lowercase description>`, where type is feat, fix, docs, refactor, test, chore, perf, or ci.
+- PR body: fill the repository's `.github/pull_request_template.md` sections by their own names. Do not invent a structure.
+- Voice: `docs/runbooks/review-voice.md` rules 1-14, governing commit messages, code comments, and thread replies.
+- Assignee set at PR creation.
+- No absolute path or username in the title, body, commits, or comments.
+- Keep title, body, commits, and replies in English.
+- Never push to `main`.
+
+## Acceptance
+
+1. `<repo gate command>` exits 0 (quote counts).
+2. `git diff origin/main...HEAD --stat` touches only files in `writes`.
+
+## Authorized egress
+
+Commits on `<branch-name>`, a normal push (no force; never `main`), and one pull request on `<owner>/<repo-name>` with `--assignee <owner>`. Do not merge.
+
+## FIRST ACTION
+
+- Report `in_expected_worktree`, `is_master_checkout`, `branch`, and HEAD sha (no absolute path).
+```
+
+Both of the next two sections assume the calling shell already has the operations repository's absolute path set once:
+
+```sh
+OPS_DIR="<abs-ops-repo-path>"
+```
+
+## Location-independent dispatch loop
+
+From the workspace root (or any working directory, since `OPS_DIR` and every worktree path are absolute), dispatch one worker per repository against a shared open epic. The per-repository invocation is `scripts/dispatch --contract <repo-contract-path> --spec "<task>" --worktree path:<abs-worktree> --parent <epic>`:
+
+```sh
+EPIC_ID="<open-epic-id>"
+
+failed=0
+while IFS='|' read -r repo_contract abs_worktree task_spec <&3; do
+  [ -n "$repo_contract" ] || continue
+  "$OPS_DIR/scripts/dispatch" \
+    --contract "$repo_contract" \
+    --spec "$task_spec" \
+    --worktree "path:$abs_worktree" \
+    --parent "$EPIC_ID" </dev/null || failed=1
+done 3<<EOF
+$OPS_DIR/contracts/<date>-refresh-repo-a.md|<abs-worktree-repo-a>|Periodic refresh for repo-a
+$OPS_DIR/contracts/<date>-refresh-repo-b.md|<abs-worktree-repo-b>|Periodic refresh for repo-b
+EOF
+[ "$failed" -eq 0 ]
+```
+
+Each iteration creates and claims its own child tracker card under `$EPIC_ID`, binds `MOGUI_WORKER_WRITE_ROOT` (or the runtime's workspace sandbox) to that repository's worktree, and records a separate dispatch row in the ledger.
+
+A periodic job invoked from launchd or cron has no Orca terminal handle. Export `DISPATCH_FROM_TERMINAL=<handle>` first, naming the sender terminal, as `scripts/dispatch --help` documents for callers with no `ORCA_TERMINAL_HANDLE`.
+
+## Unregistered repositories
+
+When a periodic or one-off job targets a local repository (such as a local mirror) that Orca does not yet track, register the repository and provision an isolated worktree before dispatching. Set the repository's absolute path once:
+
+```sh
+REPO_PATH="<abs-repo-path>"
+```
+
+The flags below match `orca repo add --help`, `orca repo list --help`, and `orca worktree create --help`:
+
+1. Register the local Git repository:
+
+   ```sh
+   orca repo add --path "$REPO_PATH" --json
+   ```
+
+   `--kind git` is the default. Pass `--kind folder` only when registering an ordinary directory workspace.
+
+2. Confirm registration:
+
+   ```sh
+   orca repo list --json
+   ```
+
+   Verify that `.result.repos[]` contains an entry whose `.path` matches `$REPO_PATH` and whose `.kind` is `"git"`.
+
+3. Create an isolated worktree independent of the caller's current worktree lineage:
+
+   ```sh
+   CREATE_JSON=$(orca worktree create \
+     --repo "path:$REPO_PATH" \
+     --name <slug> \
+     --base-branch <ref> \
+     --branch <branch> \
+     --no-parent \
+     --json)
+   WORKTREE_PATH=$(printf '%s' "$CREATE_JSON" | jq -re '.result.worktree.path | select(type == "string" and length > 0)')
+   ```
+
+4. Dispatch into that worktree with `scripts/dispatch --worktree path:<worktree-path> ...`:
+
+   ```sh
+   "$OPS_DIR/scripts/dispatch" \
+     --contract "<repo-contract-path>" \
+     --spec "<task>" \
+     --worktree "path:$WORKTREE_PATH" \
+     --parent "<epic>"
+   ```

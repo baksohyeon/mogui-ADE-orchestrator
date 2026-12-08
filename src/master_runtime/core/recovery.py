@@ -15,6 +15,7 @@ from master_runtime.core.bootstrap import (
     BootstrapResult,
     bootstrap,
 )
+from master_runtime.core.paths import resolve_repository_path
 from master_runtime.core.work_ledger import JsonlWorkLedger, TrackState
 
 
@@ -34,6 +35,7 @@ class RecoveryConfig:
     repo_paths: Sequence[Path]
     monitor_pgrep_patterns: Sequence[str]
     session_id: Optional[str] = None
+    repo_root: Optional[Path] = None
 
 
 @dataclass(frozen=True)
@@ -227,7 +229,11 @@ def _run_bootstrap(
     config: RecoveryConfig,
     bootstrap_fn: BootstrapFn,
 ) -> Optional[BootstrapResult]:
-    if not Path(config.charter_path).exists():
+    charter_path = resolve_repository_path(
+        config.charter_path,
+        repo_root=config.repo_root,
+    )
+    if not charter_path.exists():
         return None
     try:
         return bootstrap_fn(
@@ -235,6 +241,7 @@ def _run_bootstrap(
                 charter_path=config.charter_path,
                 handoff_path=config.handoff_path,
                 session_id=config.session_id,
+                repo_root=config.repo_root,
             )
         )
     except BootstrapError:
@@ -245,18 +252,22 @@ def _step0(
     config: RecoveryConfig,
     bootstrap_result: Optional[BootstrapResult],
 ) -> RecoveryStep:
-    if not Path(config.charter_path).exists():
+    charter_path = resolve_repository_path(
+        config.charter_path,
+        repo_root=config.repo_root,
+    )
+    if not charter_path.exists():
         return RecoveryStep(
             step="0",
             status=STATUS_MISS,
-            evidence="Charter missing: " + str(config.charter_path),
+            evidence="Charter missing: " + str(charter_path),
             manual_actions=("Stop recovery until the charter path is restored.",),
         )
     if bootstrap_result is None:
         return RecoveryStep(
             step="0",
             status=STATUS_MISS,
-            evidence="Bootstrap failed for charter: " + str(config.charter_path),
+            evidence="Bootstrap failed for charter: " + str(charter_path),
             manual_actions=("Stop recovery until bootstrap can restore Role State.",),
         )
 

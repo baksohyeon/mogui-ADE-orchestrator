@@ -443,17 +443,46 @@ class StateDirTests(unittest.TestCase):
 
     def test_relative_path_is_refused(self) -> None:
         with mock.patch.dict(os.environ, {"MOGUI_STATE_DIR": "relative/dir"}):
-            with self.assertRaises(SystemExit) as ctx:
+            with self.assertRaisesRegex(ValueError, "MOGUI_STATE_DIR.*relative/dir"):
                 state_dir()
-            self.assertEqual(ctx.exception.code, 1)
 
     def test_missing_directory_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             missing = str(Path(tmp) / "does-not-exist")
             with mock.patch.dict(os.environ, {"MOGUI_STATE_DIR": missing}):
-                with self.assertRaises(SystemExit) as ctx:
+                with self.assertRaisesRegex(ValueError, "MOGUI_STATE_DIR.*does-not-exist"):
                     state_dir()
-                self.assertEqual(ctx.exception.code, 1)
+
+
+class LedgerOverrideTests(unittest.TestCase):
+    def test_timeline_reads_dispatch_gate_ledger_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "override-ledger.jsonl"
+            event_log = Path(tmp) / "event-log.jsonl"
+            ledger.write_text(
+                json.dumps(
+                    {
+                        "ts": 10,
+                        "job_id": "ctx_override",
+                        "orchestration_task": "task_override",
+                        "decision": "ALLOW",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            event_log.write_text("", encoding="utf-8")
+            with mock.patch.dict(
+                os.environ,
+                {"DISPATCH_GATE_LEDGER": str(ledger), "MOGUI_STATE_DIR": tmp},
+            ):
+                builder = DispatchTimelineBuilder(
+                    orca_runner=lambda command: (1, "", ""),
+                    event_log_path=event_log,
+                )
+                timeline = builder.build(task_id="task_override")
+
+            self.assertTrue(any(row.source == LEDGER_SOURCE for row in timeline.rows))
 
 
 if __name__ == "__main__":

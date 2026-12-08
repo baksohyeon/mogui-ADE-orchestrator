@@ -122,6 +122,37 @@ def test_explicit_missing_config_raises_named_error(
         load_instance_runtime_config(argument, environ=environ)
 
 
+@pytest.mark.parametrize("selector", ["argument", CONFIG_PATH_ENV, CONFIG_PATH_ENV_ALT])
+def test_explicit_directory_config_raises_not_a_file_error(
+    tmp_path: Path,
+    selector: str,
+) -> None:
+    directory = tmp_path / "config-dir"
+    directory.mkdir()
+    environ = {} if selector == "argument" else {selector: str(directory)}
+    argument = directory if selector == "argument" else None
+    with pytest.raises(InstanceRuntimeConfigError, match="is not a file"):
+        load_instance_runtime_config(argument, environ=environ)
+
+
+def test_unreadable_explicit_config_wraps_oserror_with_selection(
+    tmp_path: Path, monkeypatch
+) -> None:
+    config_path = _write_config(tmp_path / "unreadable.json", {})
+    original_read_text = Path.read_text
+
+    def denied_read_text(path: Path, *args, **kwargs) -> str:
+        if path == config_path:
+            raise PermissionError("permission denied")
+        return original_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", denied_read_text)
+    with pytest.raises(InstanceRuntimeConfigError, match="selected by argument") as exc:
+        load_instance_runtime_config(config_path, environ={})
+    assert str(config_path) in str(exc.value)
+    assert "permission denied" in str(exc.value)
+
+
 def test_config_aliases_share_resolution_precedence(tmp_path: Path) -> None:
     bare = _write_config(tmp_path / "bare.json", {"master_host_runtime": "codex"})
     prefixed = _write_config(
@@ -714,9 +745,12 @@ def test_ops_repo_default_warns_when_config_is_missing(tmp_path: Path, capsys) -
 
     assert loaded.source_path == orchestrator_config.resolve()
     warning = capsys.readouterr().err
-    assert warning.count("WARNING:") == 1
-    assert str(ops_repo / "config" / "instance-runtime.json") in warning
-    assert str(orchestrator_config) in warning
+    assert warning == (
+        f"WARNING: {OPS_REPO_ENV} config is missing at "
+        f"{ops_repo / 'config' / 'instance-runtime.json'}; "
+        f"falling back to orchestrator config at {orchestrator_config}\n"
+    )
+    assert loaded.source_path == orchestrator_config.resolve()
 
 
 def test_relative_ops_repo_does_not_depend_on_cwd(tmp_path: Path, monkeypatch) -> None:

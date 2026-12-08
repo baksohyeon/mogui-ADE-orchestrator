@@ -11,11 +11,13 @@ Fallback order for every value:
   3. instance config file under the orchestrator repository
   4. honest "unconfigured" (never a baked guess)
 
-The default config path is ``$MOGUI_OPS_REPO/config/instance-runtime.json``
-when ``MOGUI_OPS_REPO`` is exported as an absolute path and that file exists;
-otherwise it is ``<repo>/config/instance-runtime.json``. Relative ops-repo
-values do not depend on the caller's cwd. Override the path with
-``INSTANCE_RUNTIME_CONFIG``. The template ships only
+``MOGUI_OPS_REPO`` selects a repository, not a config file. The default config
+path is ``$MOGUI_OPS_REPO/config/instance-runtime.json`` when the selected
+repository is absolute and that file exists; otherwise it is
+``<repo>/config/instance-runtime.json``. Relative ops-repo values do not
+depend on the caller's cwd. Override the path with
+``INSTANCE_RUNTIME_CONFIG`` or ``MOGUI_INSTANCE_RUNTIME_CONFIG``. The template
+ships only
 ``config/instance-runtime.example.json``.
 """
 
@@ -212,7 +214,13 @@ def load_instance_runtime_config(
         )
     except ConfigPathError as exc:
         raise InstanceRuntimeConfigError(str(exc)) from exc
-    payload = _read_payload(config_path)
+    try:
+        payload = _read_payload(config_path)
+    except OSError as exc:
+        raise InstanceRuntimeConfigError(
+            "instance runtime config could not be read, selected by "
+            f"{resolved_config.source}: {config_path}: {exc}"
+        ) from exc
 
     file_master = _config_optional_str(payload.get("master_host_runtime"), "master_host_runtime")
     file_seat_path = _config_optional_str(

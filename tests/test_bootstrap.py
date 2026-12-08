@@ -32,25 +32,56 @@ Unlock: explicit user instruction only
 ```"""
 
 
-def test_relative_bootstrap_files_use_the_shared_repository_root(tmp_path: Path) -> None:
-    (tmp_path / "charter.md").write_text("# Charter\n", encoding="utf-8")
-    (tmp_path / "handoff.md").write_text(
+def test_relative_bootstrap_files_use_explicit_repository_root(tmp_path: Path) -> None:
+    checkout = tmp_path / "checkout"
+    (checkout / "docs").mkdir(parents=True)
+    (checkout / "docs" / "charter.md").write_text("# Checkout\n", encoding="utf-8")
+    (checkout / "docs" / "handoff.md").write_text(
         "## Role State\n\n" + ROLE_STATE_BLOCK + "\n",
         encoding="utf-8",
     )
 
     result = bootstrap(
         BootstrapConfig(
-            charter_path="charter.md",
-            handoff_path="handoff.md",
-            repo_root=tmp_path,
+            charter_path="docs/charter.md",
+            handoff_path="docs/handoff.md",
+            repo_root=checkout,
         ),
         process_probe=lambda: "",
         ancestor_probe=lambda: None,
     )
 
     assert result.role_state is not None
-    assert result.l0_text == "# Charter\n"
+    assert result.l0_text == "# Checkout\n"
+
+
+def test_relative_bootstrap_files_use_current_directory_without_root(
+    tmp_path: Path, monkeypatch
+) -> None:
+    seat = tmp_path / "seat"
+    checkout = tmp_path / "checkout"
+    (seat / "docs").mkdir(parents=True)
+    (checkout / "docs").mkdir(parents=True)
+    (seat / "docs" / "charter.md").write_text("# Seat\n", encoding="utf-8")
+    (seat / "docs" / "handoff.md").write_text(
+        "## Role State\n\n" + ROLE_STATE_BLOCK + "\n",
+        encoding="utf-8",
+    )
+    (checkout / "docs" / "charter.md").write_text("# Checkout\n", encoding="utf-8")
+    (checkout / "docs" / "handoff.md").write_text("wrong checkout copy\n", encoding="utf-8")
+    monkeypatch.chdir(seat)
+
+    result = bootstrap(
+        BootstrapConfig(
+            charter_path="docs/charter.md",
+            handoff_path="docs/handoff.md",
+        ),
+        process_probe=lambda: "",
+        ancestor_probe=lambda: None,
+    )
+
+    assert result.role_state is not None
+    assert result.l0_text == "# Seat\n"
 
 
 def test_parses_role_state_from_handoff(tmp_path: Path, monkeypatch) -> None:

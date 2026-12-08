@@ -4,6 +4,9 @@ import contextlib
 import importlib.machinery
 import importlib.util
 import io
+import os
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -74,6 +77,22 @@ class WorkerReapCliTests(unittest.TestCase):
         self.assertEqual(len(stderr.getvalue().splitlines()), 2)
         self.assertIn("deprecated", stderr.getvalue().lower())
         self.assertIn("orca terminal close --worktree <sel> --all", stderr.getvalue())
+
+    def test_invalid_state_dir_is_a_command_line_failure(self) -> None:
+        env = os.environ.copy()
+        env["MOGUI_STATE_DIR"] = "relative/state"
+        env.pop("DISPATCH_GATE_LEDGER", None)
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT_PATH), "--task-id", "t1", "--dry-run"],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("MOGUI_STATE_DIR must be an absolute path", result.stderr)
+        self.assertIn("relative/state", result.stderr)
 
 
 if __name__ == "__main__":

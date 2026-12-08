@@ -33,6 +33,10 @@ class ConfigPathError(FileNotFoundError):
     """Raised when an explicitly selected configuration file is missing."""
 
 
+class StateDirectoryError(ValueError):
+    """Raised when ``MOGUI_STATE_DIR`` is not an existing absolute directory."""
+
+
 @dataclass(frozen=True)
 class ResolvedConfigPath:
     """A config path plus whether the caller explicitly selected it."""
@@ -60,18 +64,19 @@ def resolve_repository_path(
     *,
     repo_root: Path | str | None = None,
 ) -> Path:
-    """Resolve an absolute path or a relative path below ``repository_root``."""
+    """Resolve an absolute path or a relative path under an explicit root.
+
+    Relative paths retain their caller-relative meaning when no root is
+    supplied. Core defaults pass an explicit root when they need checkout
+    resolution.
+    """
 
     candidate = Path(path).expanduser()
     if candidate.is_absolute():
         return candidate
-    return repository_root_path(repo_root) / candidate
-
-
-def repository_root_path(repo_root: Path | str | None = None) -> Path:
-    """Resolve a caller-provided root through the shared root function."""
-
-    return repository_root(repo_root)
+    if repo_root is None:
+        return candidate
+    return repository_root(repo_root) / candidate
 
 
 def state_dir(environ: Mapping[str, str] | None = None) -> Path:
@@ -79,8 +84,8 @@ def state_dir(environ: Mapping[str, str] | None = None) -> Path:
 
     An unset or empty ``MOGUI_STATE_DIR`` keeps the historical
     ``Path.home() / '.mogui'`` default. A supplied value must be an absolute,
-    existing directory; the existing ``SystemExit(1)`` boundary is retained
-    so all entry points report the same refusal.
+    existing directory; invalid values raise ``StateDirectoryError`` so
+    library callers can handle the refusal without a process exit.
     """
 
     env = environ if environ is not None else os.environ
@@ -89,10 +94,9 @@ def state_dir(environ: Mapping[str, str] | None = None) -> Path:
         return Path.home() / ".mogui"
     path = Path(value)
     if not path.is_absolute() or not path.is_dir():
-        sys.stderr.write(
-            f"{STATE_DIR_ENV} must be an absolute path to an existing directory: {value}\n"
+        raise StateDirectoryError(
+            f"{STATE_DIR_ENV} must be an absolute path to an existing directory: {value}"
         )
-        raise SystemExit(1)
     return path
 
 
@@ -137,7 +141,11 @@ def default_instance_runtime_config_path(
     *,
     environ: Mapping[str, str] | None = None,
 ) -> Path:
-    """Return the implicit instance-runtime config path."""
+    """Return the implicit config path selected by an ops repository.
+
+    ``MOGUI_OPS_REPO`` selects a repository, not a config file. When its
+    config is absent, the orchestrator checkout remains the fallback.
+    """
 
     env = environ if environ is not None else os.environ
     return _default_instance_runtime_config_path(repo_root, env)
@@ -218,11 +226,17 @@ def require_config_file(
     *,
     label: str,
 ) -> Path:
-    """Return a config path, refusing an explicitly missing file."""
+    """Return a config path, refusing an explicitly missing or non-file path."""
 
-    if resolved.explicit and not resolved.path.is_file():
-        raise ConfigPathError(
-            f"{label} config selected by {resolved.source} does not exist: "
-            f"{resolved.path}"
-        )
+    if resolved.explicit:
+        if not resolved.path.exists():
+            raise ConfigPathError(
+                f"{label} config selected by {resolved.source} does not exist: "
+                f"{resolved.path}"
+            )
+        if not resolved.path.is_file():
+            raise ConfigPathError(
+                f"{label} config selected by {resolved.source} is not a file: "
+                f"{resolved.path}"
+            )
     return resolved.path

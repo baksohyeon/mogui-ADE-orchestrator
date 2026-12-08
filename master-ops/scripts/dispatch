@@ -88,9 +88,9 @@ usage() {
   echo "         git_escalation: --worktree-path PATH --operation add|commit|fetch|push"
   echo "           --escalated yes|no --refusal TEXT"
   echo "       dispatch --resume-reattach-settings --resume-command TEXT \\"
-  echo "                --dispatch-id ID --worktree-path PATH"
-  echo "         prints the resume command with a dispatch-owned --settings guard"
-  echo "         for claude, or refuses an unverified resume guard"
+  echo "                --dispatch-id ID --session-id ID --worktree-path PATH"
+  echo "         builds a Claude resume command from the dispatch ledger fields"
+  echo "         and refuses free-text command execution"
   echo "  --transcript-glob: worker transcript location for the model probe"
   echo "                     (default: derived for claude from --worktree when possible)"
   echo "  DISPATCH_FROM_TERMINAL=<handle>: sender terminal for callers that have no ORCA_TERMINAL_HANDLE (launchd, cron)"
@@ -246,27 +246,14 @@ EOF
   printf '%s\n' "$file"
 }
 
-# Classify only the resume command shapes that dispatch can guard without
-# guessing. Claude commands that lack --settings are marked for reattachment;
-# other supported agents pass through, while Claude commands name a
-# dispatch-owned settings file that the caller can verify before resuming.
-classify_resume_command() {
+# Extract only the recorded fields needed to rebuild a Claude resume command.
+# The returned command is never trusted or printed. The caller compares the
+# extracted session id and optional cd path with dispatch ledger fields, then
+# composes a fresh command from those fields and a newly written settings file.
+parse_recorded_resume() {
   python3 - "$1" <<'PY'
-import os
 import shlex
 import sys
-
-AGENT_WORDS = {"codex", "grok", "cursor-agent", "gemini", "opencode", "agy"}
-
-
-def is_assignment(token):
-    name, sep, _ = token.partition("=")
-    if not sep or not name:
-        return False
-    return (name[0].isalpha() or name[0] == "_") and all(
-        c.isalnum() or c == "_" for c in name
-    )
-
 
 def refuse(message):
     print("REFUSE")
@@ -279,7 +266,7 @@ if "\n" in cmd or "\r" in cmd:
     refuse("an embedded newline is never part of one resume command")
 if "`" in cmd:
     refuse("a backtick command substitution is not a supported resume command shape")
-if any(character in cmd for character in ("$", "~", "*", "?")):
+if any(character in cmd for character in ("$", "~", "*", "?", "{", "}")):
     refuse("shell expansion is not a supported resume command shape")
 if "#" in cmd:
     refuse("a '#' is not a supported resume command shape (a real shell would start a comment there)")
@@ -298,80 +285,78 @@ if not tokens:
 
 segments = [[]]
 for token in tokens:
+    if token == "&&":
+        segments.append([])
+        continue
     if token and all(c in punctuation for c in token):
-        if token == "&&":
-            segments.append([])
-            continue
         refuse(f"operator '{token}' is not supported")
     segments[-1].append(token)
 
-
-def classify(seg_tokens):
-    if not seg_tokens:
-        return ("unknown", "empty segment")
-    i = 0
-    while i < len(seg_tokens) and is_assignment(seg_tokens[i]):
-        i += 1
-    if i < len(seg_tokens) and seg_tokens[i] == "env":
-        i += 1
-        while i < len(seg_tokens) and is_assignment(seg_tokens[i]):
-            i += 1
-    if i >= len(seg_tokens):
-        return ("unknown", "no command word after assignments")
-    word = seg_tokens[i]
-    base = os.path.basename(word)
-    if word == "cd":
-        cd_args = seg_tokens[i + 1 :]
-        if len(cd_args) != 1:
-            return ("unknown", "cd must have one literal path argument")
-        return ("cd", None)
-    if base == "claude":
-        if "--" in seg_tokens[i:]:
-            return ("unknown", "a '--' argument-boundary token in the claude invocation is not a supported resume command shape")
-        return ("claude", seg_tokens[i:])
-    if base in AGENT_WORDS:
-        return ("agent", None)
-    return ("unknown", f"unrecognized command word '{word}'")
-
-
-kinds = []
-claude_tokens = None
-for index, seg_tokens in enumerate(segments):
-    kind, detail = classify(seg_tokens)
-    if kind == "unknown":
-        refuse(f"{detail} in segment {index + 1} of {len(segments)}")
-    kinds.append(kind)
-    if kind == "claude":
-        claude_tokens = detail
-
-last_kind = kinds[-1]
-if last_kind not in ("claude", "agent"):
-    refuse("no agent invocation at the end of the chain")
-if any(kind != "cd" for kind in kinds[:-1]):
-    refuse("a command other than 'cd' precedes the agent invocation")
-
-if last_kind == "agent":
-    print("PASSTHROUGH")
-    sys.exit(0)
-
-settings_paths = []
-for index, token in enumerate(claude_tokens):
-    if token == "--settings":
-        if index + 1 >= len(claude_tokens) or claude_tokens[index + 1].startswith("--"):
-            refuse("--settings requires a settings file path")
-        settings_paths.append(claude_tokens[index + 1])
-    elif token.startswith("--settings="):
-        settings_path = token[len("--settings=") :]
-        if not settings_path:
-            refuse("--settings requires a settings file path")
-        settings_paths.append(settings_path)
-if len(settings_paths) > 1:
-    refuse("only one --settings file is supported")
-if settings_paths:
-    print("PASSTHROUGH")
-    print("SETTINGS_PATH=" + settings_paths[0])
+if len(segments) == 2:
+    if len(segments[0]) != 2 or segments[0][0] != "cd":
+        refuse("only a literal cd path may precede the Claude invocation")
+    cd_path = segments[0][1]
+    if not cd_path.startswith("/"):
+        refuse("the cd path must be absolute")
+    final = segments[1]
+elif len(segments) == 1:
+    cd_path = ""
+    final = segments[0]
 else:
-    print("NEEDS_REATTACH")
+    refuse("only one optional cd segment is supported")
+
+if not final or final[0] != "claude":
+    refuse("the final command must be the bare claude executable")
+
+resume_id = None
+settings_path = None
+i = 1
+while i < len(final):
+    token = final[i]
+    if token == "--resume":
+        if resume_id is not None or i + 1 >= len(final):
+            refuse("--resume requires exactly one session id")
+        value = final[i + 1]
+        if not value or value.startswith("-"):
+            refuse("--resume requires a literal session id")
+        resume_id = value
+        i += 2
+        continue
+    if token.startswith("--resume="):
+        value = token[len("--resume=") :]
+        if resume_id is not None or not value or value.startswith("-"):
+            refuse("--resume requires exactly one session id")
+        resume_id = value
+        i += 1
+        continue
+    if token == "--settings":
+        if settings_path is not None or i + 1 >= len(final):
+            refuse("--settings requires exactly one settings file path")
+        value = final[i + 1]
+        if not value or value.startswith("--"):
+            refuse("--settings requires a settings file path")
+        settings_path = value
+        i += 2
+        continue
+    if token.startswith("--settings="):
+        value = token[len("--settings=") :]
+        if settings_path is not None or not value:
+            refuse("--settings requires exactly one settings file path")
+        settings_path = value
+        i += 1
+        continue
+    if token == "--dangerously-skip-permissions":
+        i += 1
+        continue
+    refuse(f"flag '{token}' is not written by dispatch")
+
+if resume_id is None:
+    refuse("the recorded Claude command must contain --resume and its session id")
+print("OK")
+print("SESSION_ID=" + resume_id)
+print("CD_PATH=" + cd_path)
+if settings_path is not None:
+    print("SETTINGS_PATH=" + settings_path)
 PY
 }
 
@@ -541,59 +526,50 @@ if [ -n "$LEDGER_EVENT" ]; then
   exit "$RECORD_STATUS"
 fi
 
-# A recorded Claude resume command may omit the launch-time --settings guard.
-# Reattach it when the command shape is recognized, pass other agents and
-# already-guarded commands through unchanged, and refuse an unrecognized shape
-# rather than attempting an unguarded resume.
+# A recorded Claude resume command is input data only. Parse its session id and
+# optional working directory, compare them with the dispatch ledger fields, and
+# compose the command that is printed from those fields. No recorded command
+# text, executable path, environment assignment, or unapproved flag reaches the
+# shell pane.
 if [ "$RESUME_REATTACH_SETTINGS" = 1 ]; then
   [ -n "$RESUME_COMMAND_IN" ] || { echo "✗ --resume-reattach-settings requires --resume-command" >&2; exit 1; }
+  [ -n "$LEDGER_EVENT_DISPATCH_ID" ] || { echo "✗ --resume-reattach-settings requires --dispatch-id" >&2; exit 1; }
+  [ -n "$LEDGER_EVENT_SESSION_ID" ] || { echo "✗ --resume-reattach-settings requires --session-id" >&2; exit 1; }
+  [ -n "$LEDGER_EVENT_WORKTREE_PATH" ] || { echo "✗ --resume-reattach-settings requires --worktree-path" >&2; exit 1; }
   RESUME_COMMAND_TRIMMED=$(printf '%s' "$RESUME_COMMAND_IN" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
-  RESUME_CLASSIFY_OUT=$(classify_resume_command "$RESUME_COMMAND_TRIMMED") || {
+  RESUME_PARSE_OUT=$(parse_recorded_resume "$RESUME_COMMAND_TRIMMED") || {
     echo "✗ resume command classification crashed for dispatch ${LEDGER_EVENT_DISPATCH_ID:-<none>}" >&2
     exit 1
   }
-  RESUME_VERDICT=$(printf '%s\n' "$RESUME_CLASSIFY_OUT" | sed -n '1p')
-  RESUME_DETAIL=$(printf '%s\n' "$RESUME_CLASSIFY_OUT" | tail -n +2)
-  case "$RESUME_VERDICT" in
-    PASSTHROUGH)
-      RESUME_SETTINGS_PATH=$(printf '%s\n' "$RESUME_CLASSIFY_OUT" | sed -n 's/^SETTINGS_PATH=//p')
-      if [ -n "$RESUME_SETTINGS_PATH" ]; then
-        [ -n "$LEDGER_EVENT_DISPATCH_ID" ] || {
-          echo "✗ --resume-reattach-settings cannot verify an existing --settings file without --dispatch-id" >&2
-          exit 1
-        }
-        [ -n "$LEDGER_EVENT_WORKTREE_PATH" ] || {
-          echo "✗ --resume-reattach-settings cannot verify an existing --settings file without --worktree-path" >&2
-          exit 1
-        }
-        RESUME_EXPECTED_SETTINGS_FILE="$STATE_DIR/worker-settings/resume-$LEDGER_EVENT_DISPATCH_ID.json"
-        if [ "$RESUME_SETTINGS_PATH" != "$RESUME_EXPECTED_SETTINGS_FILE" ]; then
-          echo "✗ --settings must name the dispatch-owned settings file for this task; refusing an unverified guard" >&2
-          exit 1
-        fi
-        write_worker_settings "resume-$LEDGER_EVENT_DISPATCH_ID" "$LEDGER_EVENT_WORKTREE_PATH" >/dev/null || {
-          echo "✗ --settings names the dispatch-owned file, but its write-root guard could not be regenerated" >&2
-          exit 1
-        }
-      fi
-      printf '%s\n' "$RESUME_COMMAND_TRIMMED"
-      exit 0
-      ;;
-    NEEDS_REATTACH)
-      [ -n "$LEDGER_EVENT_DISPATCH_ID" ] || { echo "✗ --resume-reattach-settings requires --dispatch-id to reattach --settings for this Claude resume command" >&2; exit 1; }
-      [ -n "$LEDGER_EVENT_WORKTREE_PATH" ] || { echo "✗ --resume-reattach-settings requires --worktree-path to reattach --settings for this Claude resume command; no worktree path was recorded" >&2; exit 1; }
-      RESUME_SETTINGS_FILE=$(write_worker_settings "resume-$LEDGER_EVENT_DISPATCH_ID" "$LEDGER_EVENT_WORKTREE_PATH") || {
-        echo "✗ resume command for dispatch $LEDGER_EVENT_DISPATCH_ID is missing --settings and dispatch could not regenerate the write-root guard; refusing to resume without it" >&2
-        exit 1
-      }
-      printf '%s --settings %q\n' "$RESUME_COMMAND_TRIMMED" "$RESUME_SETTINGS_FILE"
-      exit 0
-      ;;
-    *)
-      echo "✗ ${RESUME_DETAIL:-unrecognized resume command shape}" >&2
-      exit 1
-      ;;
-  esac
+  RESUME_VERDICT=$(printf '%s\n' "$RESUME_PARSE_OUT" | sed -n '1p')
+  RESUME_DETAIL=$(printf '%s\n' "$RESUME_PARSE_OUT" | tail -n +2)
+  [ "$RESUME_VERDICT" = OK ] || {
+    echo "✗ $RESUME_DETAIL" >&2
+    exit 1
+  }
+  RESUME_PARSED_SESSION_ID=$(printf '%s\n' "$RESUME_PARSE_OUT" | sed -n 's/^SESSION_ID=//p')
+  RESUME_PARSED_CD_PATH=$(printf '%s\n' "$RESUME_PARSE_OUT" | sed -n 's/^CD_PATH=//p')
+  RESUME_SETTINGS_PATH=$(printf '%s\n' "$RESUME_PARSE_OUT" | sed -n 's/^SETTINGS_PATH=//p')
+  if [ "$RESUME_PARSED_SESSION_ID" != "$LEDGER_EVENT_SESSION_ID" ]; then
+    echo "✗ recorded --resume session id does not match the dispatch ledger session id" >&2
+    exit 1
+  fi
+  if [ -n "$RESUME_PARSED_CD_PATH" ] && [ "$RESUME_PARSED_CD_PATH" != "$LEDGER_EVENT_WORKTREE_PATH" ]; then
+    echo "✗ recorded cd path does not match the dispatch ledger worktree path" >&2
+    exit 1
+  fi
+  RESUME_EXPECTED_SETTINGS_FILE="$STATE_DIR/worker-settings/resume-$LEDGER_EVENT_DISPATCH_ID.json"
+  if [ -n "$RESUME_SETTINGS_PATH" ] && [ "$RESUME_SETTINGS_PATH" != "$RESUME_EXPECTED_SETTINGS_FILE" ]; then
+    echo "✗ --settings must name the dispatch-owned settings file for this task; refusing an unverified guard" >&2
+    exit 1
+  fi
+  RESUME_SETTINGS_FILE=$(write_worker_settings "resume-$LEDGER_EVENT_DISPATCH_ID" "$LEDGER_EVENT_WORKTREE_PATH") || {
+    echo "✗ dispatch could not regenerate the write-root guard; refusing to resume without --settings" >&2
+    exit 1
+  }
+  printf 'cd %q && claude --resume %q --settings %q\n' \
+    "$LEDGER_EVENT_WORKTREE_PATH" "$LEDGER_EVENT_SESSION_ID" "$RESUME_SETTINGS_FILE"
+  exit 0
 fi
 
 [ -z "$CONTRACT" ] || [ ! -f "$CONTRACT" ] && { echo "✗ contract file missing: $CONTRACT" >&2; exit 1; }

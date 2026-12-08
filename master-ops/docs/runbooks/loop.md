@@ -106,9 +106,10 @@ items, and anything the standing rules route to the owner stay outside it.
    with no `worker_done`. Before creating a replacement task, follow
    [Resume before re-dispatch](dispatch.md#resume-before-re-dispatch) for the
    same dispatch and worktree: search the recorded session, verify the hit's
-   worktree, let `--resume-reattach-settings` re-attach the write-root guard
-   to its `resumeCommand` (or refuse by name), and run the command that step
-   returns, never the bare `resumeCommand` from the index. Only a measured resume failure may
+   worktree, let `--resume-reattach-settings` strictly match the recorded
+   session fields and build a dispatch-owned command (or refuse by name), and
+   run the command that step returns, never the bare `resumeCommand` from the
+   index. Only a measured resume failure may
    proceed to one relaunch on the same worktree; record
    `redispatched_after_resume_failure` with the failure reason before creating
    the new task. Then write the row's state as `dispatched: relaunched`,

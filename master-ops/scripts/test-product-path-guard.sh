@@ -1716,10 +1716,6 @@ expect_allowed cd-attached-fd-redirection-allowed run_bash "cd $ops 2>/dev/null 
 expect_verdict pass cd-attached-fd-redirection-allowed
 expect_allowed cd-attached-fd-duplication-allowed run_bash "cd $ops 2>&1 >/dev/null && ls"
 expect_verdict pass cd-attached-fd-duplication-allowed
-expect_allowed cd-then-write-with-fd-duplication run_bash "cd ./ops && touch product/x 2>&1" "$workspace"
-expect_verdict pass cd-then-write-with-fd-duplication
-expect_allowed cd-after-and-then-write run_bash "ls && cd ./ops && touch product/x" "$workspace"
-expect_verdict pass cd-after-and-then-write
 expect_blocked cd-after-and-then-write-after-the-list run_bash "ls && cd ./ops && true; touch product/x" "$workspace"
 expect_verdict block cd-after-and-then-write-after-the-list
 
@@ -2925,13 +2921,18 @@ expect_blocked "worker mode: a write after a cd continued onto the line after &&
 expect_blocked "worker mode: a write after a cd in a subshell and a cd that fails" run_worker bash "(cd ./into); cd ./missing-dir; touch ../dump.sql"
 expect_blocked "worker mode: a # right after a command substitution is not a comment" run_worker bash "cd ./missing-dir; echo \$(true)#x; touch ../dump.sql"
 expect_allowed "worker mode: a write after a cd that leads the command" run_worker bash "cd ./into && touch ../dump.sql"
-expect_allowed "worker mode: a write with 2>&1 after a cd that leads the command" run_worker bash "cd ./into && touch ../dump.sql 2>&1"
-expect_allowed "worker mode: a write with &> after a cd that leads the command" run_worker bash "cd ./into && touch ../dump.sql &>/dev/null"
-expect_allowed "worker mode: a write with <& after a cd that leads the command" run_worker bash "cd ./into && cat <&0 > ../dump.sql"
-expect_allowed "worker mode: a pipeline with 2>&1 after a cd that leads the command" run_worker bash "cd ./into && ls 2>&1 | tail -5"
 expect_blocked "worker mode: a write after a background list that holds 2>&1" run_worker bash "cd ./into && true 2>&1 & touch ../dump.sql"
-expect_allowed "worker mode: a write in the && chain of a cd after mkdir" run_worker bash "mkdir -p ./into && cd ./into && touch ../dump.sql"
-expect_allowed "worker mode: a write in the && chain of a cd after ls" run_worker bash "ls && cd ./into && touch ../dump.sql"
+expect_blocked "worker mode: a write in the root with 2>&1 after a cd, a known over-denial" run_worker bash "cd ./into && touch ../ok 2>&1"
+expect_blocked "worker mode: a write in the root after a cd that follows &&, a known over-denial" run_worker bash "ls && cd ./into && touch ../ok"
+expect_blocked "worker mode: a write after a background & right after an escaped <" run_worker bash 'cd ./into && echo a\<& touch ../y'
+expect_blocked "worker mode: a write after a background & right after a lone escaped <" run_worker bash 'cd ./into && true \<& cp ./a ../y'
+expect_blocked "worker mode: a write after a background & right after an escaped > after &&" run_worker bash 'ls && cd ./into && echo a\>&touch ../y'
+expect_blocked "worker mode: a write after a piped cd with 2>&1 and a cd that fails" run_worker bash "cd ./into 2>&1 | cat; cd ./missing-dir; touch ../y"
+expect_blocked "worker mode: a write after a piped cd with &> and a cd that fails" run_worker bash "cd ./into &>/dev/null | cat; cd ./missing-dir; touch ../y"
+expect_blocked "worker mode: a write after a cd with 2>&1 piped by |& and a cd that fails" run_worker bash "cd ./into 2>&1 |& cat; cd ./missing-dir; touch ../y"
+expect_blocked "worker mode: a write after an && chain that ends inside parentheses" run_worker bash "(ls && cd ./into && true) && touch ../y"
+expect_blocked "worker mode: a write piped after an && chain that ends inside parentheses" run_worker bash "(ls && cd ./into && true) | touch ../y"
+expect_blocked "worker mode: a copy after an && chain that ends inside nested parentheses" run_worker bash "(ls && cd ./into && (true)) && cp ./a ../y"
 expect_blocked "worker mode: a write after the && chain of a cd after ls" run_worker bash "ls && cd ./into && true; touch ../dump.sql"
 expect_blocked "worker mode: a write after || ends the && chain of a cd" run_worker bash "ls && cd ./into && true || touch ../dump.sql"
 expect_blocked "worker mode: a write after 2>&1 and the end of the && chain of a cd" run_worker bash "ls && cd ./into && true 2>&1; touch ../dump.sql"

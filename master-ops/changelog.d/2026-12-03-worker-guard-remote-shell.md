@@ -32,11 +32,8 @@
   or after a command an exported bash function takes. In worker mode an
   `ssh`, `scp`, or `rsync` segment outside the grammar is denied, also when a
   wrapper the guard unwraps, such as `env`, `sudo`, or `xargs`, runs it. In
-  every mode, after a `cd` that does not lead its list, the extra pass also
-  checks from the earlier working directory what can run there. After a `cd`
-  that starts its list or follows `&&`, that is what comes after the `&&`
-  chain that follows the `cd`. After a `cd` that follows `||` or `|`, is
-  piped, or has a parenthesis in its own segment, that is all of the rest.
+  every mode, a `cd` that does not lead its list makes the extra pass check
+  the rest of the command from both working directories the shell may be in.
   In every mode, a `#` right after `;`, `&`, `|`, `(`, or `)` is denied: the
   shell reads it as a comment in some positions and as a word in others, and
   so is a `#` after a blank inside `${...}` or right after a
@@ -56,4 +53,9 @@
   grammar check, so `-J`, a `ProxyJump` or `ProxyCommand`, and a host that is
   this machine are not denied there, and inside a `-c` string or an `eval`
   body a bare `..` destination is not denied. The guard reads `cd -` as a
-  directory named `-` and does not follow `CDPATH`, for every command.
+  directory named `-` and does not follow `CDPATH`, for every command. A
+  `cd` with a `2>&1`, `&>`, or `>&` later in its list, or after `&&`, counts
+  as not leading its list, so a write that stays in the root can be denied,
+  as in `cd x && touch ../y 2>&1` or `ls && cd x && touch ../y`; end the list
+  at the `cd` with `;` or a newline, or put the `cd` first. Fixtures deny
+  three ways a narrower check let a write outside the root through.

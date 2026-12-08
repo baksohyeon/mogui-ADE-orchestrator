@@ -365,16 +365,22 @@ read a bare `..` as a path, so `eval 'scp host:f ..'` writes outside the root,
 as `eval 'cp a ..'` does on `main`. The guard reads `cd -` as a directory
 named `-` and does not follow `CDPATH`, so after such a `cd` a relative path
 in any command is checked against a directory the shell may not be in; the
-grammar does not apply after such a `cd`. A `cd` that does not lead its list
-leaves two working directories the shell may be in, so in every mode the extra
-pass checks the rest of the command from the new one and, from the earlier
-one, only what can run there. After a `cd` that starts its list or follows
-`&&`, that is what comes after the `&&` chain that follows the `cd`: a command
-in that chain runs only after the `cd` succeeded. After a `cd` that follows
-`||` or `|`, is piped, or has a parenthesis in its own segment, it is all of
-the rest. A `cd` in a subshell whose parentheses are in other segments, as in
-`(true; cd x; )`, is read as moving the shell. The grammar applies in worker
-mode only.
+grammar does not apply after such a `cd`. A `cd` that does not lead its list,
+or sits in parentheses, leaves two working directories the shell may be in, so the extra pass checks
+the rest of the command from both, in every mode. A `cd` in a subshell whose
+parentheses are in other segments, as in `(true; cd x; )`, is read as moving
+the shell. The extra pass reads the `&` of a `2>&1`, `&>`, or `>&` as a
+background `&`, so a `cd` with one later in its list counts as not leading it
+too. Checking from the earlier directory can then deny a write that stays in
+the root, as in `cd x && touch ../y 2>&1` or `ls && cd x && touch ../y`. End
+the list at the `cd` with `;` or a newline, or put the `cd` first, as in
+`cd x; touch ../y 2>&1`, `ls; cd x && touch ../y`, or
+`cd x && ls && touch ../y`; a subshell such as `(cd x && touch ../y)` is still
+denied. A narrower check let a write outside the root through three ways: an
+escaped `<` or `>` before a background `&`, a piped `cd` with a `2>&1`, and an
+`&&` chain that ends inside parentheses. Fixtures in
+`scripts/test-product-path-guard.sh` deny each of them. The grammar applies in
+worker mode only.
 
 In every mode every Python the hook starts runs with `-I`, so neither the
 working directory nor `PYTHONPATH` nor the user site directory is on its

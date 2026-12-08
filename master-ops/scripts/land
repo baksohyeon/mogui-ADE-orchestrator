@@ -33,10 +33,9 @@
 #   0  landed and pushed; origin/main confirmed to have picked as an
 #      ancestor.
 #   1  a step above said no. Failures before a successful push reset the
-#      checkout cleanly to the sha it started from. A post-push fetch failure
-#      leaves local main at the pushed sha because the push may already have
-#      landed; a post-push confirmation failure resets local main to the start
-#      sha. The repository was not ready, the cherry-pick conflicted, the gate
+#      checkout cleanly to the sha it started from. A post-push fetch or
+#      confirmation failure leaves local main at the pushed sha because the
+#      push may already have landed. The repository was not ready, the cherry-pick conflicted, the gate
 #      exited nonzero, the gate moved the checkout without leaving it dirty,
 #      the ancestor check failed, or the push failed.
 #   2  could not run the check, or could not safely recover from a
@@ -248,8 +247,8 @@ remote_sha="$(git -C "${root}" rev-parse "${REMOTE}/${BRANCH}")" || error "could
 picked=""
 
 # From here on, failures normally reset the checkout back to where it started.
-# A post-push fetch failure is the exception: the push may already have landed,
-# so local main stays at the pushed sha.
+# A post-push fetch or confirmation failure is the exception: the push may
+# already have landed, so local main stays at the pushed sha.
 # reset_to_start reports its outcome by its return status instead of exiting
 # itself, so every caller can report what it already knew (a push that may
 # have gone out, a confirmation mismatch) together with what the cleanup
@@ -353,11 +352,11 @@ fi
 # --- Step 7: confirm the remote now has picked as an ancestor --------------
 pushed_sha="${picked}"
 if ! git -C "${root}" fetch --quiet "${REMOTE}"; then
-  fail "post-push git fetch ${REMOTE} failed; the push to ${pushed_sha} succeeded, so ${REMOTE}/${BRANCH} has it; local ${BRANCH} remains at ${pushed_sha}"
+  fail "post-push git fetch ${REMOTE} failed; the push to ${pushed_sha} may already have landed; local ${BRANCH} remains at ${pushed_sha}"
 fi
 confirmed_sha="$(git -C "${root}" rev-parse "${REMOTE}/${BRANCH}")"
 if ! git -C "${root}" merge-base --is-ancestor "${pushed_sha}" "${confirmed_sha}"; then
-  reset_and_fail "post-push confirmation failed: ${REMOTE}/${BRANCH} (${confirmed_sha}) does not have ${pushed_sha} as an ancestor; the push may already have landed"
+  fail "post-push confirmation failed: ${REMOTE}/${BRANCH} (${confirmed_sha}) does not have ${pushed_sha} as an ancestor; the push may already have landed; local ${BRANCH} remains at ${pushed_sha}"
 fi
 
 echo "land: pushed ${pushed_sha} to ${REMOTE}/${BRANCH}"

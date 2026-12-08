@@ -32,7 +32,7 @@ If new or empty, copy the Stage 1 skeleton from `{{RUNTIME_ROOT}}/master-ops/` u
 
 After the new skeleton exists, copy the template's `config/instance-runtime.example.json` from `{{RUNTIME_ROOT}}` to `{{OPS_REPO}}/config/instance-runtime.json` when the filled file is missing; create the destination `config/` directory first because the generated skeleton excludes the template config tree. The loader at `src/master_runtime/core/instance_runtime_config.py:_parse_product_repositories` gives `product_repositories` precedence over `product_repo`, so replace the copied `product_repositories` placeholder with the owner-confirmed product paths from Step 1, one array entry for each product; for a single product, delete that key before setting `product_repo`; do not leave the placeholder alongside the operator's value. Set `master_host_runtime` to the confirmed CLI from Step 0 and add only measured or explicitly supplied `transcript_globs`. Step 1 in `02-workspace-facts.md` records deferral before this write when the owner names no product repository. These are the Step 0 and Step 1 answers that were held until `{{OPS_REPO}}` existed; do not commit the filled instance file.
 
-The example's `land_allowed_gates` value is a template example; replace it with the gate command the owner confirms for this installation before running `land`.
+The example's `land_allowed_gates` value is a template example; replace it with the exact gate commands the owner confirms for this installation (a non-empty array, for example the product repository's real test command) before running `land`; `land` refuses any other gate with exit 2 and names the key, and refuses every gate while the key is missing.
 
 ```console
 $ OPS_REPO_PATH="$(cd "{{OPS_REPO}}" && pwd -P)"
@@ -51,5 +51,6 @@ points use this value.
 - only the allowed remaining placeholders are present
 - `{{OPS_REPO}}/config/instance-runtime.json` exists as the instance-owned copy with the confirmed `master_host_runtime`, owner-confirmed product paths when provided, and measured or explicit transcript globs only
 - the instance config's `product_repositories` entry contains every owner-confirmed product path and nothing else, or is absent before `product_repo` is set for a single product; the copied example placeholder is gone
+- the instance config's `land_allowed_gates` value is a non-empty array containing only the exact gate commands the owner confirmed for this installation
 - `TEMPLATE-VERSION`, `CHANGELOG.md`, `ONBOARDING.md`, and the `onboarding/` directory are absent from the generated repository
 - `MANIFEST.json` is present and its `template_version` matches the template stamp used for this install

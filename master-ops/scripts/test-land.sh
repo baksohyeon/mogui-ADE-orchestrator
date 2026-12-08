@@ -72,6 +72,7 @@ fi
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "${WORK_DIR:?}"' EXIT
 RUNTIME_CONFIG="${WORK_DIR}/instance-runtime.json"
+NO_OP_REFUSAL_PREFIX="land: refusing no-op gate: "
 PROBE_GATE="echo pass"
 PROBE_COMMIT="deadbeef"
 
@@ -657,7 +658,7 @@ for no_op_case in r s t; do
   head_no_op="$(git -C "${clone_no_op}" rev-parse HEAD)"
   remote_no_op="$(remote_sha "${bare_no_op}")"
   if [ "${rc_no_op}" -eq 2 ] && [ "${head_no_op}" = "${start_no_op}" ] && [ "${remote_no_op}" = "${start_no_op}" ] \
-    && { [ "${no_op_case}" != r ] || printf '%s' "${out_no_op}" | rg -Fq "land: refusing no-op gate: true"; }; then
+    && [ "${out_no_op}" = "${NO_OP_REFUSAL_PREFIX}${no_op_gate}" ]; then
     ok "a no-op gate (${no_op_gate}) is rejected: exits 2, nothing pushed"
   else
     fail "no-op gate (${no_op_gate}) was accepted or diagnostic changed: rc=${rc_no_op} head=${head_no_op} remote=${remote_no_op} want=${start_no_op}"
@@ -683,7 +684,8 @@ run_no_op_case() {
   rc_no_op=$?
   head_no_op="$(git -C "${clone_no_op}" rev-parse HEAD)"
   remote_no_op="$(remote_sha "${bare_no_op}")"
-  if [ "${rc_no_op}" -eq 2 ] && [ "${head_no_op}" = "${start_no_op}" ] && [ "${remote_no_op}" = "${start_no_op}" ]; then
+  if [ "${rc_no_op}" -eq 2 ] && [ "${head_no_op}" = "${start_no_op}" ] && [ "${remote_no_op}" = "${start_no_op}" ] \
+    && [ "${out_no_op}" = "${NO_OP_REFUSAL_PREFIX}${no_op_gate}" ]; then
     ok "decorated no-op gate (${no_op_gate}) is refused: exits 2, nothing pushed"
   else
     fail "decorated no-op gate (${no_op_gate}) was accepted: rc=${rc_no_op} head=${head_no_op} remote=${remote_no_op} want=${start_no_op}"
@@ -699,9 +701,10 @@ run_no_op_case "z" $'\ntrue'
 run_no_op_case "aa" $'true #\tc'
 run_no_op_case "ab" $'# c\ntrue'
 
-# --- Cases (ac) through (af): the allowed-gate config fails closed ---------
+# --- Allowed-gate config rows (ac-af, aj-ak) fail closed --------------------
 run_config_failure_case() {
   local case_name="$1" config_body="$2"
+  local land_script="${3:-${LAND}}"
   local config_path="${WORK_DIR}/${case_name}-instance-runtime.json"
   local clone_config bare_config start_config out_config rc_config
   local head_config remote_config
@@ -711,7 +714,7 @@ run_config_failure_case() {
   clone_config="$(new_fixture "${case_name}")"
   bare_config="${WORK_DIR}/${case_name}-origin.git"
   start_config="$(git -C "${clone_config}" rev-parse HEAD)"
-  out_config="$(MOGUI_INSTANCE_RUNTIME_CONFIG="${config_path}" "${LAND}" --repo "${clone_config}" --gate "${WORK_DIR}/gate-pass.sh" "${start_config}" 2>&1)"
+  out_config="$(MOGUI_INSTANCE_RUNTIME_CONFIG="${config_path}" "${land_script}" --repo "${clone_config}" --gate "${WORK_DIR}/gate-pass.sh" "${start_config}" 2>&1)"
   rc_config=$?
   head_config="$(git -C "${clone_config}" rev-parse HEAD)"
   remote_config="$(remote_sha "${bare_config}")"
@@ -729,6 +732,54 @@ run_config_failure_case "ac-missing" "__missing__"
 run_config_failure_case "ad-missing-key" '{}'
 run_config_failure_case "ae-empty" '{"land_allowed_gates": []}'
 run_config_failure_case "af-malformed" '{'
+run_config_failure_case "aj-non-string-item" "{\"land_allowed_gates\":[\"${WORK_DIR}/gate-pass.sh\",7]}"
+run_config_failure_case "ak-empty-item" "{\"land_allowed_gates\":[\"${WORK_DIR}/gate-pass.sh\",\"\"]}"
+
+# --- Failability: per-item allow-list validation must reject malformed rows
+ITEM_CHECK_MUTANT="${WORK_DIR}/land.item-check-mutant"
+sed '/    or any(not isinstance(item, str) or not item for item in allowed)/d' "${LAND}" >"${ITEM_CHECK_MUTANT}"
+if cmp -s "${LAND}" "${ITEM_CHECK_MUTANT}"; then
+  fail "failability: per-item allow-list mutant was not generated"
+else
+  chmod +x "${ITEM_CHECK_MUTANT}"
+  for item_case in non-string empty; do
+    item_clone="$(new_fixture "item-${item_case}")"
+    item_bare="${WORK_DIR}/item-${item_case}-origin.git"
+    item_start="$(git -C "${item_clone}" rev-parse HEAD)"
+    git -C "${item_clone}" checkout --quiet -b "item-${item_case}-work"
+    item_sha="$(make_commit "${item_clone}" "item-${item_case}.txt" one "commit item-${item_case}")"
+    git -C "${item_clone}" checkout --quiet main
+    item_config="${WORK_DIR}/item-${item_case}-instance-runtime.json"
+    case "${item_case}" in
+      non-string)
+        printf '{"land_allowed_gates":["%s",7]}\n' "${WORK_DIR}/gate-pass.sh" >"${item_config}"
+        ;;
+      empty)
+        printf '{"land_allowed_gates":["%s",""]}\n' "${WORK_DIR}/gate-pass.sh" >"${item_config}"
+        ;;
+    esac
+    real_out_item="$(MOGUI_INSTANCE_RUNTIME_CONFIG="${item_config}" "${LAND}" --repo "${item_clone}" --gate "${WORK_DIR}/gate-pass.sh" "${item_sha}" 2>&1)"
+    real_rc_item=$?
+    real_item_head="$(git -C "${item_clone}" rev-parse HEAD)"
+    real_item_remote="$(remote_sha "${item_bare}")"
+    if [ "${real_rc_item}" -eq 2 ] && [ "${real_item_head}" = "${item_start}" ] && [ "${real_item_remote}" = "${item_start}" ]; then
+      ok "${item_case} allow-list row rejects its malformed item before any push"
+    else
+      fail "${item_case} allow-list row did not fail on its malformed item: rc=${real_rc_item} head=${real_item_head} remote=${real_item_remote} start=${item_start}"
+      echo "       output: ${real_out_item}"
+    fi
+    out_item="$(MOGUI_INSTANCE_RUNTIME_CONFIG="${item_config}" "${ITEM_CHECK_MUTANT}" --repo "${item_clone}" --gate "${WORK_DIR}/gate-pass.sh" "${item_sha}" 2>&1)"
+    rc_item=$?
+    item_head="$(git -C "${item_clone}" rev-parse HEAD)"
+    item_remote="$(remote_sha "${item_bare}")"
+    if [ "${rc_item}" -eq 0 ] && [ "${item_head}" != "${item_start}" ] && [ "${item_remote}" = "${item_head}" ]; then
+      ok "failability: ${item_case} allow-list mutant pushes the malformed item without per-item validation"
+    else
+      fail "failability: ${item_case} allow-list mutant did not push: rc=${rc_item} head=${item_head} remote=${item_remote} start=${item_start}"
+      echo "       output: ${out_item}"
+    fi
+  done
+fi
 
 # --- Case (ag): an unlisted gate is refused before any fetch or cherry-pick
 clone_unlisted="$(new_fixture ag)"
@@ -819,12 +870,54 @@ remote_u="$(remote_sha "${bare_u}")"
 branch_u="$(git -C "${clone_u}" branch --show-current)"
 if [ "${rc_u}" -eq 1 ] && [ "${branch_u}" = "main" ] && [ "${head_u}" != "${start_u}" ] && [ "${head_u}" = "${remote_u}" ] \
   && printf '%s' "${out_u}" | rg -q "local main remains at ${head_u}" \
-  && printf '%s' "${out_u}" | rg -q "push to ${head_u} succeeded" \
+  && printf '%s' "${out_u}" | rg -q "push to ${head_u} may already have landed" \
   && rg -q 'refs/heads/main' "${push_args_u}"; then
   ok "post-push fetch failure preserves local main and uses an explicit main refspec"
 else
   fail "post-push fetch failure did not preserve local main: rc=${rc_u} branch=${branch_u} head=${head_u} remote=${remote_u} want_start=${start_u}"
   echo "       output: ${out_u}"
+fi
+
+# --- Case (ah): post-push confirmation failure keeps local main ------------
+# The second fetch succeeds but leaves origin/main at the start sha, so the
+# confirmation fails after the push went out. Local main must stay at the
+# pushed sha instead of being reset behind origin.
+clone_ah="$(new_fixture ah)"
+bare_ah="${WORK_DIR}/ah-origin.git"
+start_ah="$(git -C "${clone_ah}" rev-parse HEAD)"
+git -C "${clone_ah}" checkout --quiet -b work
+sha_ah="$(make_commit "${clone_ah}" change-ah.txt one "commit ah")"
+git -C "${clone_ah}" checkout --quiet main
+git_bin_ah="$(command -v git)"
+fetch_count_ah="${WORK_DIR}/ah-fetch-count"
+printf '0\n' >"${fetch_count_ah}"
+git_bin_dir_ah="${WORK_DIR}/ah-bin"
+mkdir -p "${git_bin_dir_ah}"
+cat >"${git_bin_dir_ah}/git" <<EOF
+#!/usr/bin/env bash
+set -u
+if [ "\${1:-}" = "-C" ] && [ "\${3:-}" = "fetch" ]; then
+  count=\$(( \$(cat "${fetch_count_ah}") + 1 ))
+  printf '%s\\n' "\${count}" >"${fetch_count_ah}"
+  if [ "\${count}" -eq 2 ]; then
+    "${git_bin_ah}" -C "\${2}" update-ref refs/remotes/origin/main "${start_ah}"
+    exit 0
+  fi
+fi
+exec "${git_bin_ah}" "\$@"
+EOF
+chmod +x "${git_bin_dir_ah}/git"
+out_ah="$(cd "${clone_ah}" && PATH="${git_bin_dir_ah}:${PATH}" "${LAND}" --repo "${clone_ah}" --gate "${WORK_DIR}/gate-pass.sh" "${sha_ah}" 2>&1)"
+rc_ah=$?
+head_ah="$(git -C "${clone_ah}" rev-parse HEAD)"
+remote_ah="$(remote_sha "${bare_ah}")"
+if [ "${rc_ah}" -eq 1 ] && [ "${head_ah}" = "${remote_ah}" ] && [ "${head_ah}" != "${start_ah}" ] \
+  && printf '%s' "${out_ah}" | rg -q "post-push confirmation failed" \
+  && printf '%s' "${out_ah}" | rg -q "local main remains at ${head_ah}"; then
+  ok "post-push confirmation failure keeps local main at the pushed sha"
+else
+  fail "post-push confirmation failure reset or misreported: rc=${rc_ah} head=${head_ah} remote=${remote_ah} start=${start_ah}"
+  echo "       output: ${out_ah}"
 fi
 
 # --- Case (e): usage error (no arguments) exits 2 --------------------------

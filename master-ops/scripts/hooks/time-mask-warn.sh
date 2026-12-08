@@ -8,5 +8,7 @@ if command -v "$PY" >/dev/null 2>&1; then
   "$PY" "$SCRIPT_DIR/time_mask_warn.py" || true
 elif command -v python3 >/dev/null 2>&1; then
   python3 "$SCRIPT_DIR/time_mask_warn.py" || true
+else
+  echo "[time-mask-warn] MOGUI_PYTHON ($PY) failed to execute; time-mask check skipped for this call." >&2
 fi
 exit 0

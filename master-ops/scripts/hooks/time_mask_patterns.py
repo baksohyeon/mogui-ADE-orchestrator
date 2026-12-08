@@ -5,11 +5,11 @@ import re
 
 
 # The masked-minute value is shared by the colon and Korean hour forms.
-MASKED_MINUTE_FRAGMENT = r"(?:[0-5][xX*]|[xX*]{2}|[^\d\s:][xX*])"
+MASKED_MINUTE_FRAGMENT = r"(?:[0-5][xX*]|[xX*]{2}|[A-Za-z][xX*])"
 
 
 def _ko(*codepoints):
-    """Build Korean literals from code points so hook output remains English-only."""
+    """Build Korean literals for matching without storing source text directly."""
     return "".join(chr(c) for c in codepoints)
 
 
@@ -18,15 +18,16 @@ KO_HOUR = _ko(0xC2DC)
 KO_MINUTE = _ko(0xBD84)
 KO_APPROX_SUFFIXES = "|".join(_ko(*c) for c in ((0xCBE4,), (0xACBD,), (0xBB34, 0xB835), (0xC988, 0xC74C)))
 MASKED_CLOCK_RE = re.compile(
-    r"(?<![\d:])(?:[01]?\d|2[0-3]):" + MASKED_MINUTE_FRAGMENT + r"(?=$|[\s.,;:!?])"
+    r"(?<![\d:])(?:[01]?\d|2[0-3]):" + MASKED_MINUTE_FRAGMENT + r"(?=$|[^\w:])"
 )
 APPROX_CLOCK_RE = re.compile(
-    r"(?<!\d)~\s*\d{1,2}:\d{2}|\b(?:about|around|approx\.?)\s+\d{1,2}:\d{2}|"
+    r"(?<!\d)~\s*(?:[01]?\d|2[0-3]):[0-5]\d(?!\d)|"
+    r"\b(?:about|around|approx\.?)\s+(?:[01]?\d|2[0-3]):[0-5]\d(?!\d)|"
     + KO_ABOUT
-    + r"\s*\d{1,2}:\d{2}"
+    + r"\s*(?:[01]?\d|2[0-3]):[0-5]\d(?!\d)"
 )
 APPROX_HOUR_KO_RE = re.compile(
-    r"\d{1,2}"
+    r"(?<!\d)\d{1,2}"
     + KO_HOUR
     + r"(?:\s?\d{1,2}"
     + KO_MINUTE

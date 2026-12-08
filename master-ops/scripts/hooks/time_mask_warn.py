@@ -87,14 +87,15 @@ def find_time_matches(text):
     return out
 
 
-def segment_bash(command):
-    """Split a command line into command-separated segments, each a flat token list."""
-    if len(command) > MAX_SCAN_CHARS:
-        return []
+def _tokenize_segment(command):
     lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()\n")
     lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
-    tokens = list(lexer)
+    lexer.commenters = ""
+    return list(lexer)
+
+
+def _segments_from_tokens(tokens):
     segments, current = [], []
     for tok in tokens:
         if tok in SEPARATORS:
@@ -106,6 +107,29 @@ def segment_bash(command):
     if current:
         segments.append(current)
     return segments
+
+
+def _fallback_segments(command):
+    """Recover independently parseable segments after one malformed shell span."""
+    segments = []
+    for part in re.split(r"&&|\|\||[;|()\n]", command):
+        try:
+            tokens = _tokenize_segment(part)
+        except ValueError:
+            continue
+        if tokens:
+            segments.append(tokens)
+    return segments
+
+
+def segment_bash(command):
+    """Split a command line into command-separated segments, each a flat token list."""
+    if len(command) > MAX_SCAN_CHARS:
+        return []
+    try:
+        return _segments_from_tokens(_tokenize_segment(command))
+    except ValueError:
+        return _fallback_segments(command)
 
 
 def flag_values(tokens, flag):

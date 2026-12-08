@@ -99,12 +99,27 @@ elif kind == "close_dash_r":
     bash(f'bd close bd-1 -r "{text}"')
 elif kind == "remember_after_newline":
     bash("echo start\n" + f'bd remember "{text}"')
+elif kind == "remember_unbalanced_quote":
+    bash(f'bd remember "unterminated ; bd remember "{text}"')
+elif kind == "remember_hash":
+    bash(f'bd remember "13:30" # comment ; bd remember "{text}"')
 elif kind == "remember_env_prefix":
     bash(f'BEADS_DIR=/x bd remember "{text}"')
+elif kind == "remember_flag_equals":
+    bash(f'bd close --reason="{text}"')
 elif kind == "remember_abs_path":
     bash(f'/fixture/bin/bd remember "{text}"')
 elif kind == "oversized_command_skipped":
     bash("echo " + ("x" * 250000) + f' ; bd remember "{text}"')
+elif kind == "oversized_write":
+    write("memory/oversized.md", None, ("x" * 250000) + text)
+elif kind == "oversized_edit":
+    edit("memory/oversized-edit.md", "old line", ("x" * 250000) + text)
+elif kind == "oversized_bodyfile":
+    path = os.path.join(cwd, "oversized-body.txt")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(("x" * 250000) + text)
+    bash("orca orchestration send --body-file " + path)
 elif kind == "large_command_under_cap_fast":
     bash("echo " + ("x" * 150000) + f' ; bd remember "{text}"')
 elif kind == "remember_many_matches":
@@ -134,6 +149,15 @@ expect_flag() { # label kind text [cwd_override]
   fi
 }
 
+expect_flag_match() { # label kind text expected_match
+  run_hook "$2" "$3"
+  if [ "$RC" -eq 0 ] && printf '%s' "$STDERR" | grep -qF -- "$4" && printf '%s' "$STDOUT" | grep -q '"additionalContext"' && assert_no_block; then
+    echo "  ok:   $1 flagged, exit 0, no block decision"
+  else
+    echo "  FAIL: $1 rc=$RC stderr='$STDERR' stdout='$STDOUT'"; F=1
+  fi
+}
+
 expect_clean() { # label kind text [cwd_override]
   run_hook "$2" "$3" "${4:-}"
   if [ "$RC" -eq 0 ] && [ -z "$STDOUT" ] && assert_no_block; then
@@ -146,6 +170,7 @@ expect_clean() { # label kind text [cwd_override]
 MASKED="13:3x"
 EXACT="13:30"
 KOREAN_MASKED="17시 2x분"
+MASKED_PAREN="13:3x)"
 
 for row in comments_add:"bd comments add" close_reason:"bd close --reason" \
            create_title:"bd create --title" create_description:"bd create --description" \
@@ -160,6 +185,13 @@ for row in comments_add:"bd comments add" close_reason:"bd close --reason" \
 done
 
 expect_flag "bd remember (Korean hour)" remember "$KOREAN_MASKED"
+expect_flag_match "masked clock before a closing delimiter" remember "$MASKED_PAREN" "$MASKED"
+expect_flag "approximate clock" remember "about 13:30"
+expect_clean "approximate clock with an invalid minute" remember "about 13:300"
+expect_clean "approximate clock with an invalid hour" remember "about 25:30"
+expect_clean "punctuation is not a masked minute" remember "13:!x"
+expect_clean "slash is not a masked minute" remember "13:/x"
+expect_clean "Korean hour does not match a longer number" remember "113시쯤"
 expect_flag "Write to a brand-new memory/ file" write_memory_newfile "$MASKED"
 expect_clean "Write repeats an existing masked line (old text)" write_quoted_legacy "$MASKED"
 expect_clean "Edit: old_string masked, new_string exact" edit_old_masked_new_clean "$MASKED"
@@ -183,43 +215,69 @@ else
   echo "  FAIL: non-string cwd rc=$RC stdout='$STDOUT' stderr='$STDERR'"; F=1
 fi
 
+# M2: the wrapper reports when neither the configured interpreter nor python3 exists.
+assert_no_python_notice() {
+  local hook="$1" diagnostic rc
+  diagnostic=$(printf '{}' | PATH=/nonexistent MOGUI_PYTHON=/nonexistent/no-such-python "$BASH" "$hook" 2>&1 >/dev/null)
+  rc=$?
+  [ "$rc" -eq 0 ] && printf '%s' "$diagnostic" | grep -q 'MOGUI_PYTHON .*failed to execute'
+}
+
+check_no_python_notice() {
+  local m; m=$(mktemp -d)
+  cp "$D/time-mask-warn.sh" "$m/"
+  if assert_no_python_notice "$m/time-mask-warn.sh"; then
+    echo "  ok:   missing Python interpreter reports a skipped check"
+  else
+    echo "  FAIL: missing Python interpreter did not report a skipped check"; F=1
+  fi
+  sed '/MOGUI_PYTHON .*failed to execute/d' "$D/time-mask-warn.sh" > "$m/time-mask-warn.mutant.sh"
+  if assert_no_python_notice "$m/time-mask-warn.mutant.sh"; then
+    echo "  FAIL: missing Python diagnostic mutant survived the assertion"; F=1
+  else
+    echo "  ok:   missing Python diagnostic mutant caught"
+  fi
+  rm -rf "$m"
+}
+check_no_python_notice
+
 # M2: a broken time_mask_patterns.py (SyntaxError) must still exit 0: the import is deferred
-# into main()'s try.
+# into main()'s try, and the operator-visible diagnostic is part of the assertion.
+assert_fail_open_diagnostic() {
+  local hook="$1" fire_log="$2" json diagnostic rc
+  json=$(payload remember "$MASKED")
+  diagnostic=$(printf '%s' "$json" | MOGUI_HOOK_FIRE_LOG="$fire_log" MOGUI_TIME_MASK_OPS_ROOT="$T" "$hook" 2>&1 >/dev/null)
+  rc=$?
+  [ "$rc" -eq 0 ] && [ "$diagnostic" = "time-mask-warn: skipped (SyntaxError)" ]
+}
+
 check_broken_patterns() {
   local m; m=$(mktemp -d)
   cp "$D/time-mask-warn.sh" "$D/time_mask_warn.py" "$m/"
   { cat "$D/time_mask_patterns.py"; printf '\nthis is not valid python (((\n'; } > "$m/time_mask_patterns.py"
   chmod +x "$m/time-mask-warn.sh"
-  local json rc diagnostic
-  json=$(payload remember "$MASKED")
-  diagnostic=$(printf '%s' "$json" | MOGUI_HOOK_FIRE_LOG="$T/fire-mutant.jsonl" MOGUI_TIME_MASK_OPS_ROOT="$T" "$m/time-mask-warn.sh" 2>&1 >/dev/null)
-  rc=$?
-  if [ "$rc" -eq 0 ] && [ "$diagnostic" = "time-mask-warn: skipped (SyntaxError)" ]; then
+  if assert_fail_open_diagnostic "$m/time-mask-warn.sh" "$T/fire-mutant.jsonl"; then
     echo "  ok:   broken time_mask_patterns.py, exit 0 with one fail-open diagnostic"
   else
-    echo "  FAIL: broken time_mask_patterns.py rc=$rc stderr='$diagnostic'"; F=1
+    echo "  FAIL: broken time_mask_patterns.py did not produce the expected diagnostic"; F=1
   fi
   rm -rf "$m"
 }
 check_broken_patterns
 
-# M2: removing the fail-open diagnostic must fail the assertion above.
-# The operator-visible signal is part of the row; an exit code alone is insufficient.
+# M2: removing the fail-open diagnostic must make the same assertion fail.
 check_diagnostic_mutant() {
   local m; m=$(mktemp -d)
   cp "$D/time-mask-warn.sh" "$D/time_mask_warn.py" "$D/time_mask_patterns.py" "$m/"
   { cat "$D/time_mask_patterns.py"; printf '\nthis is not valid python (((\n'; } > "$m/time_mask_patterns.py"
   sed '/print(f"time-mask-warn: skipped ({type(exc).__name__})", file=sys.stderr)/d' \
-    "$D/time_mask_warn.py" > "$m/time_mask_warn.py"
+    "$D/time_mask_warn.py" > "$m/time_mask_warn.mutant.py"
+  mv "$m/time_mask_warn.mutant.py" "$m/time_mask_warn.py"
   chmod +x "$m/time-mask-warn.sh"
-  local json rc diagnostic
-  json=$(payload remember "$MASKED")
-  diagnostic=$(printf '%s' "$json" | MOGUI_HOOK_FIRE_LOG="$T/fire-diagnostic-mutant.jsonl" MOGUI_TIME_MASK_OPS_ROOT="$T" "$m/time-mask-warn.sh" 2>&1 >/dev/null)
-  rc=$?
-  if [ "$rc" -eq 0 ] && [ -z "$diagnostic" ]; then
-    echo "  ok:   fail-open diagnostic mutant caught"
+  if assert_fail_open_diagnostic "$m/time-mask-warn.sh" "$T/fire-diagnostic-mutant.jsonl"; then
+    echo "  FAIL: fail-open diagnostic mutant survived the assertion"; F=1
   else
-    echo "  FAIL: fail-open diagnostic mutant was not caught rc=$rc stderr='$diagnostic'"; F=1
+    echo "  ok:   fail-open diagnostic mutant caught"
   fi
   rm -rf "$m"
 }
@@ -241,11 +299,17 @@ expect_clean "bd create (positional title, exact)" create_positional_title "$EXA
 expect_flag "bd create -d" create_dash_d "$MASKED"
 expect_flag "bd close -r" close_dash_r "$MASKED"
 expect_flag "bd remember after a newline" remember_after_newline "$MASKED"
+expect_flag "bd remember after an unbalanced quote" remember_unbalanced_quote "$MASKED"
+expect_flag "bd remember after an inline hash" remember_hash "$MASKED"
 expect_flag "bd remember (VAR=value env prefix)" remember_env_prefix "$MASKED"
+expect_flag "bd close --reason=value" remember_flag_equals "$MASKED"
 expect_flag "bd remember (absolute path to bd)" remember_abs_path "$MASKED"
 
 # M4: a Bash command over the scan size cap is skipped, not scanned (fails open).
 expect_clean "Oversized Bash command (over the scan cap) is skipped" oversized_command_skipped "$MASKED"
+expect_clean "Oversized Write content is skipped" oversized_write "$MASKED"
+expect_clean "Oversized Edit new_string is skipped" oversized_edit "$MASKED"
+expect_clean "Oversized --body-file content is skipped" oversized_bodyfile "$MASKED"
 
 # M4: a large but under-cap Bash command still warns and finishes quickly.
 start_ts=$(date +%s)
@@ -373,6 +437,32 @@ mutate() { # label sed-expr probe_kind control_kind
   rm -rf "$m"
 }
 
+mutate_size_cap() { # label sed-expr probe_kind
+  local label="$1" expr="$2" probe="$3"
+  local m; m=$(mktemp -d)
+  cp "$D/time-mask-warn.sh" "$D/time_mask_patterns.py" "$m/"
+  sed "$expr" "$D/time_mask_warn.py" > "$m/time_mask_warn.py"
+  chmod +x "$m/time-mask-warn.sh"
+
+  local json out
+  json=$(payload "$probe" "$MASKED")
+  out=$(printf '%s' "$json" | MOGUI_HOOK_FIRE_LOG="$T/fire-mutant.jsonl" MOGUI_TIME_MASK_OPS_ROOT="$T" "$m/time-mask-warn.sh" 2>&1 1>/dev/null)
+  if printf '%s' "$out" | grep -qF -- "$MASKED"; then
+    echo "  ok:   mutant '$label' removes the size cap and is caught ($probe)"
+  else
+    echo "  FAIL: mutant '$label' stayed fail-open ($probe)"; F=1
+  fi
+
+  json=$(payload remember "$MASKED")
+  out=$(printf '%s' "$json" | MOGUI_HOOK_FIRE_LOG="$T/fire-mutant.jsonl" MOGUI_TIME_MASK_OPS_ROOT="$T" "$m/time-mask-warn.sh" 2>&1 1>/dev/null)
+  if printf '%s' "$out" | grep -qF -- "$MASKED"; then
+    echo "  ok:   mutant '$label' control still warns"
+  else
+    echo "  FAIL: mutant '$label' control lost its warning"; F=1
+  fi
+  rm -rf "$m"
+}
+
 mutate "bd comments add"      's/sub == "comments" and len(args) >= 2 and args\[1\] == "add"/False/'    comments_add       remember
 mutate "bd remember"          's/elif sub == "remember":/elif False:/'                                    remember           close_reason
 mutate "bd close --reason"    's/elif sub == "close":/elif False:/'                                       close_reason       remember
@@ -385,9 +475,15 @@ mutate "orca ... --text"      's/flag_values(rest, "--text")/[]/'               
 mutate "orca ... --body-file" 's/flag_values(rest, "--body-file")/[]/'                                    orca_bodyfile      orca_send_body
 mutate "Write"                's/elif tool_name == "Write":/elif False:/'                                 write_memory       edit_memory
 mutate "Edit"                 's/elif tool_name == "Edit":/elif False:/'                                  edit_memory        write_memory
+mutate "unbalanced quote segment recovery" 's/return _fallback_segments(command)/return []/'                  remember_unbalanced_quote remember
+mutate "inline hash comment handling" 's/lexer.commenters = ""/lexer.commenters = "#"/'                   remember_hash       remember
 mutate "bd create (positional title)" 's/sub == "create" and rest and not rest\[0\]\.startswith("-")/False/' create_positional_title update_notes
 mutate "bd create -d"         's/flag_values(rest, "-d")/[]/'                                             create_dash_d      update_notes
 mutate "bd close -r"          's/flag_values(rest, "-r")/[]/'                                              close_dash_r       remember
+mutate "bd close --reason=value" 's/flag_values(rest, "--reason")/[]/'                                     remember_flag_equals remember
+mutate_size_cap "Write size cap"     's/len(content) > MAX_SCAN_CHARS/False/'               oversized_write
+mutate_size_cap "Edit size cap"      's/len(new_string) > MAX_SCAN_CHARS/False/'            oversized_edit
+mutate_size_cap "body-file size cap" 's/os.path.getsize(path) > MAX_SCAN_CHARS/False/'      oversized_bodyfile
 
 # H1: a hook that also emits a block decision must be caught by expect_flag/expect_clean's
 # no-block assertion.

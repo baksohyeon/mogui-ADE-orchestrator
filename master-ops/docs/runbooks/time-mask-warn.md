@@ -16,11 +16,10 @@ regular expressions.
   line is tokenized with `shlex` and split on `; && || | ( ) <newline>` into segments, so
   a `bd`/`orca` call on a line after another command is still its own segment. A leading
   `VAR=value` env prefix and an absolute path to the `bd`/`orca` binary are both
-recognized. A command outside this shape is out of scope and continues without a warning. A command
-  the tokenizer can't parse (an unbalanced quote, for example) raises inside the
-  tokenizer: the hook prints `time-mask-warn: skipped (ValueError)` to stderr, logs a
-  `skip` event, and skips the whole command, not just the unparseable part, so a `bd`
-  call earlier in the same command line is not checked either.
+  recognized. A command outside this shape continues without a warning. A command
+  the tokenizer can't parse (an unbalanced quote, for example) is split at shell
+  separators so independently parseable segments still receive a check; the malformed
+  segment is skipped and the hook prints `time-mask-warn: skipped (ValueError)` to stderr.
 - **Write**: new content for a file under `memory/` or `docs/`, judged by the path
   relative to the operations repository root (resolved from this hook's own file
   location, not the caller's cwd, so a master-seat session whose cwd is the workspace
@@ -76,11 +75,11 @@ warn hooks. The template's own host settings stay untouched by this change.
 
 `MOGUI_PYTHON` overrides the interpreter (default `python3`); if it names an interpreter
 that isn't on `PATH`, the wrapper falls back to `python3`, and if neither runs it still
-exits 0 without scanning that call.
+exits 0 without scanning that call while reporting the skipped check to stderr.
 
-A Bash command, or an `orca orchestration send`/`reply` `--body-file`, longer than
-`MAX_SCAN_CHARS` (200,000 characters, `scripts/hooks/time_mask_warn.py`) is not scanned:
-it fails open with no finding, to bound tokenizing and read cost for one hook call.
+A Bash command, an `orca orchestration send`/`reply` `--body-file`, Write `content`, or Edit
+`new_string` longer than `MAX_SCAN_CHARS` (200,000 characters, `scripts/hooks/time_mask_warn.py`)
+is not scanned: it fails open with no finding, to bound tokenizing and read cost for one hook call.
 Printed findings are capped to the first 5 plus a count of the rest, for the same
 reason.
 

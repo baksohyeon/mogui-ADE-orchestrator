@@ -1,10 +1,19 @@
+---
+status: active
+summary: documents location-independent periodic dispatch across multiple repositories
+---
+
 # Multi-repo periodic dispatch
+
+## Brief
+
+Split multi-repository periodic work into one contract, worktree, and supervised dispatch per repository; register untracked Git repositories before creating their isolated worktrees.
 
 A periodic job that updates more than one repository splits into one contract and one supervised dispatch per repository. Commands in this runbook use explicit `OPS_DIR` and repository paths so they run from the workspace root without changing the shell's working directory.
 
 ## Why multi-repository periodic jobs split per repository
 
-[Supervised dispatch wrapper](dispatch.md) wires a claude worker's `MOGUI_WORKER_WRITE_ROOT` to its dispatched worktree's absolute path (through a per-task settings file), and in worker mode [Product Path Guard](product-path-guard.md) then denies file-tool writes and Bash writes outside that single root. A codex worker's single root comes from the workspace-write sandbox instead, kept to the active Git worktree by `hooks/codex_write_root_guard.py`. Either runtime, one worker therefore writes inside one repository worktree only.
+[Supervised dispatch wrapper](dispatch.md) wires a claude worker's `MOGUI_WORKER_WRITE_ROOT` to its dispatched worktree's absolute path (through a per-task settings file), and in worker mode [Product Path Guard](product-path-guard.md) then denies file-tool writes and Bash writes outside that single root. A codex worker's single root comes from the workspace-write sandbox, with the same root boundary described in [Product Path Guard](product-path-guard.md). Either runtime, one worker therefore writes inside one repository worktree only.
 
 When a scheduled refresh, dependency sweep, or mirror sync touches multiple repositories, keep one parent epic in the tracker and issue one contract and one [Supervised dispatch wrapper](dispatch.md) call per target repository. Each worker commits, pushes, and reports inside its own write root, and the master verifies each pull request independently.
 
@@ -89,7 +98,7 @@ A periodic job invoked from launchd or cron has no Orca terminal handle. Export 
 
 ## Unregistered repositories
 
-When a periodic or one-off job targets a local repository (such as a local mirror) that Orca does not yet track, register the repository and provision an isolated worktree before dispatching. Set the repository's absolute path once:
+When a periodic or one-off job targets a local Git repository (such as a local mirror) that Orca does not yet track, register the repository and provision an isolated worktree before dispatching. Set the repository's absolute path once:
 
 ```sh
 REPO_PATH="<abs-repo-path>"
@@ -103,7 +112,7 @@ The flags below match `orca repo add --help`, `orca repo list --help`, and `orca
    orca repo add --path "$REPO_PATH" --json
    ```
 
-   `--kind git` is the default. Pass `--kind folder` only when registering an ordinary directory workspace.
+   This Git worktree flow uses a registered repository whose `.kind` is `"git"`.
 
 2. Confirm registration:
 

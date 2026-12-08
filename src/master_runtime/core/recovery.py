@@ -311,10 +311,22 @@ def _step1_fail_closed(
 def _step1(
     config: RecoveryConfig,
 ) -> Tuple[RecoveryStep, Optional[RecoveryStep], Tuple[Mapping[str, object], ...]]:
-    handoff = resolve_repository_path(
-        config.handoff_path,
-        repo_root=config.repo_root,
-    )
+    try:
+        handoff = resolve_repository_path(
+            config.handoff_path,
+            repo_root=config.repo_root,
+        )
+    except RuntimeError:
+        return (
+            RecoveryStep(
+                step="1",
+                status=STATUS_MISS,
+                evidence="Handoff missing: " + str(config.handoff_path),
+                manual_actions=("Restore the handoff before continuing recovery.",),
+            ),
+            None,
+            (),
+        )
     if not handoff.exists():
         return (
             RecoveryStep(

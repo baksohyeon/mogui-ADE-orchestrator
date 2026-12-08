@@ -6,6 +6,7 @@ S="$(cd "$(dirname "$0")" && pwd)"
 DISPATCH="$S/dispatch"
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
+CALLER_CWD="$(pwd -P)"
 SNAPSHOT_ROOT="$T/exercised-cwd"
 mkdir -p "$SNAPSHOT_ROOT"
 cd "$SNAPSHOT_ROOT" || exit 1
@@ -34,6 +35,10 @@ snapshot_cwd() {
 
 CWD_BEFORE="$(snapshot_cwd "$SNAPSHOT_ROOT")" || {
   echo 'FAIL: could not snapshot the isolated working directory before dispatch' >&2
+  exit 1
+}
+CALLER_BEFORE="$(snapshot_cwd "$CALLER_CWD")" || {
+  echo 'FAIL: could not snapshot the caller working directory before dispatch' >&2
   exit 1
 }
 
@@ -1111,5 +1116,11 @@ CWD_AFTER="$(snapshot_cwd "$SNAPSHOT_ROOT")" || {
 }
 [ "$CWD_BEFORE" = "$CWD_AFTER" ] && ok "the run leaves the working directory unchanged" \
   || fail "the run changed the working directory snapshot: before=$(printf '%s' "$CWD_BEFORE") after=$(printf '%s' "$CWD_AFTER")"
+CALLER_AFTER="$(snapshot_cwd "$CALLER_CWD")" || {
+  echo 'FAIL: could not snapshot the caller working directory after dispatch' >&2
+  exit 1
+}
+[ "$CALLER_BEFORE" = "$CALLER_AFTER" ] && ok "the caller working directory remains unchanged" \
+  || fail "the run changed the caller working directory snapshot: before=$(printf '%s' "$CALLER_BEFORE") after=$(printf '%s' "$CALLER_AFTER")"
 
 [ "$F" -eq 0 ] && echo "test-dispatch-card: OK" || { echo "test-dispatch-card: FAILED" >&2; exit 1; }

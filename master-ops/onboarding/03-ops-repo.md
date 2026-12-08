@@ -50,5 +50,6 @@ points use this value.
 - the ops repository exists with its own agent instruction files `CLAUDE.md` and `AGENTS.md` (the ops-repo pair, kept byte-identical later — **not** the workspace session card), plus `docs/MASTER-OPERATIONS.md`, byte-identical `workspace-card/CLAUDE.md` and `workspace-card/AGENTS.md` (canonical session-card pair for later root deploy), and the rest of the Stage 1 skeleton
 - only the allowed remaining placeholders are present
 - `{{OPS_REPO}}/config/instance-runtime.json` exists as the instance-owned copy with the confirmed `master_host_runtime`, owner-confirmed product paths when provided, and measured or explicit transcript globs only
+- the instance config's `product_repositories` entry contains only the owner-confirmed path or is absent before `product_repo` is set; the copied example placeholder is gone
 - `TEMPLATE-VERSION`, `CHANGELOG.md`, `ONBOARDING.md`, and the `onboarding/` directory are absent from the generated repository
 - `MANIFEST.json` is present and its `template_version` matches the template stamp used for this install

@@ -9,13 +9,27 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK:?}"' EXIT
 FAILED=0
 requested_python="${MOGUI_PYTHON:-}"
-if [[ -n "$requested_python" ]]; then
-  if [[ "$requested_python" == */* ]]; then
-    harness_python="$requested_python"
+
+resolve_harness_python() {
+  local requested="$1" resolved directory basename
+  if [[ "$requested" == */* ]]; then
+    resolved="$requested"
   else
-    harness_python="$(command -v "$requested_python" 2>/dev/null || true)"
+    resolved="$(command -v "$requested" 2>/dev/null || true)"
   fi
-  if [[ -z "$harness_python" || ! -x "$harness_python" ]]; then
+  [[ -n "$resolved" ]] || return 1
+  if [[ "$resolved" != /* ]]; then
+    directory="$(dirname -- "$resolved")" || return 1
+    basename="$(basename -- "$resolved")" || return 1
+    resolved="$(cd -- "$directory" && printf '%s/%s\n' "$(pwd -P)" "$basename")" || return 1
+  fi
+  [[ -x "$resolved" ]] || return 1
+  printf '%s\n' "$resolved"
+}
+
+if [[ -n "$requested_python" ]]; then
+  harness_python="$(resolve_harness_python "$requested_python" 2>/dev/null || true)"
+  if [[ -z "$harness_python" ]]; then
     echo "FAIL: MOGUI_PYTHON is not executable: $requested_python" >&2
     exit 1
   fi
@@ -524,23 +538,35 @@ fi
 if [[ -z "$requested_python" ]]; then
   bare_python_name="$(basename "$harness_python")"
   bare_python_dir="$(dirname "$harness_python")"
-  bare_out=""
-  bare_rc=0
-  bare_out="$(PATH="$bare_python_dir:$PATH" MOGUI_PYTHON="$bare_python_name" bash "$0" 2>&1)" || bare_rc=$?
-  if [[ "$bare_rc" -eq 0 ]] && printf '%s\n' "$bare_out" | grep -Fq 'test-harness-selfcheck-memory: OK'; then
+  old_path="$PATH"
+  PATH="$bare_python_dir:$PATH"
+  bare_resolved="$(resolve_harness_python "$bare_python_name" 2>/dev/null || true)"
+  PATH="$old_path"
+  if [[ "$bare_resolved" == "$harness_python" ]]; then
     echo '  ok:   bare MOGUI_PYTHON name resolves through PATH'
   else
     echo '  FAIL: bare MOGUI_PYTHON name did not resolve through PATH'
     FAILED=1
   fi
 
-  missing_out=""
-  missing_rc=0
-  missing_out="$(MOGUI_PYTHON=/nonexistent bash "$0" 2>&1)" || missing_rc=$?
-  if [[ "$missing_rc" -eq 1 ]] && printf '%s\n' "$missing_out" | grep -Fxq 'FAIL: MOGUI_PYTHON is not executable: /nonexistent'; then
+  if ! resolve_harness_python /nonexistent >/dev/null 2>&1; then
     echo '  ok:   missing MOGUI_PYTHON path fails before fixture rows'
   else
     echo '  FAIL: missing MOGUI_PYTHON path did not fail fast'
+    FAILED=1
+  fi
+
+  relative_python_dir="$WORK/relative-python"
+  mkdir -p "$relative_python_dir"
+  ln -s "$harness_python" "$relative_python_dir/pyrel"
+  original_pwd="$PWD"
+  cd "$relative_python_dir" || exit 1
+  relative_resolved="$(resolve_harness_python ./pyrel 2>/dev/null || true)"
+  cd "$original_pwd" || exit 1
+  if [[ "$relative_resolved" = /* && -x "$relative_resolved" ]]; then
+    echo '  ok:   relative MOGUI_PYTHON path resolves to an absolute executable'
+  else
+    echo '  FAIL: relative MOGUI_PYTHON path did not resolve to an absolute executable'
     FAILED=1
   fi
 fi

@@ -9,11 +9,11 @@ summary: documents workspace-root periodic dispatch across multiple repositories
 
 Split multi-repository periodic work into one contract, worktree, and supervised dispatch per repository; register untracked Git repositories before creating their isolated worktrees.
 
-A periodic job that updates more than one repository splits into one contract and one supervised dispatch per repository. Commands in this runbook use explicit `OPS_DIR` and repository paths so they run from the workspace root without changing the shell's working directory.
+A periodic job that updates more than one repository splits into one contract and one supervised dispatch per repository. Commands in this runbook use explicit `OPS_DIR` and repository paths, and the caller enters the workspace root before any dispatch so `bd` resolves to the operations tracker.
 
 ## Why multi-repository periodic jobs split per repository
 
-[Supervised dispatch wrapper](dispatch.md) wires a claude worker's `MOGUI_WORKER_WRITE_ROOT` to its dispatched worktree's absolute path (through a per-task settings file), and in worker mode [Product Path Guard](product-path-guard.md) then denies file-tool writes and Bash writes outside that single root. A codex worker's default single root comes from the workspace-write sandbox, with the same root boundary described in [Product Path Guard](product-path-guard.md); `codex_bypass_approvals_and_sandbox: true` disables that sandbox, so the one-repository guarantee applies only when the bypass is false.
+[Supervised dispatch wrapper](dispatch.md) wires a claude worker's `MOGUI_WORKER_WRITE_ROOT` to its dispatched worktree's absolute path (through a per-task settings file), and in worker mode [Product Path Guard](product-path-guard.md) then denies file-tool writes and Bash writes outside that single root. A codex worker's default single root comes from the workspace-write sandbox, with the same root boundary described in [Product Path Guard](product-path-guard.md). A linked worktree shares a common Git directory; `dispatch` passes that directory to Codex with `--add-dir`, so the directory remains writable outside the worktree even when `codex_bypass_approvals_and_sandbox` is false. The bypass setting disables the sandbox, so the one-repository guarantee applies only when the bypass is false.
 
 When a scheduled refresh, dependency sweep, or mirror sync touches multiple repositories, keep one parent epic in the tracker and issue one contract and one [Supervised dispatch wrapper](dispatch.md) call per target repository. Each worker commits, pushes, and reports inside its own write root, and the master verifies each pull request independently.
 
@@ -80,11 +80,22 @@ EPIC_ID="<open-epic-id>"
 failed=0
 while IFS='|' read -r repo_contract abs_worktree task_spec repo_runtime <&3; do
   [ -n "$repo_contract" ] || continue
-  "$OPS_DIR/scripts/dispatch" \
+  if dispatch_output=$("$OPS_DIR/scripts/dispatch" \
     --contract "$repo_contract" \
     --spec "$task_spec" \
     --worktree "path:$abs_worktree" \
-    --runtime "$repo_runtime" --parent "$EPIC_ID" </dev/null || failed=1
+    --runtime "$repo_runtime" --parent "$EPIC_ID" </dev/null 2>&1); then
+    dispatch_status=0
+  else
+    dispatch_status=$?
+  fi
+  printf '%s\n' "$dispatch_output"
+  if [ "$dispatch_status" -ne 0 ]; then
+    failed=1
+  elif printf '%s\n' "$dispatch_output" | grep -Fq 'delivery UNVERIFIED'; then
+    printf 'dispatch delivery UNVERIFIED for %s; inspect the worker pane before treating it as delivered\n' "$repo_contract" >&2
+    failed=1
+  fi
 done 3<<EOF
 $OPS_DIR/contracts/<date>-refresh-repo-a.md|<abs-worktree-repo-a>|Periodic refresh for repo-a|codex
 $OPS_DIR/contracts/<date>-refresh-repo-b.md|<abs-worktree-repo-b>|Periodic refresh for repo-b|codex
@@ -95,14 +106,27 @@ EOF
 Each iteration creates and claims its own child tracker card under `$EPIC_ID`, binds `MOGUI_WORKER_WRITE_ROOT` (or, for a Codex launch with the bypass disabled, the runtime's workspace sandbox) to that repository's worktree, and records a separate dispatch row in the ledger. A Codex launch with `codex_bypass_approvals_and_sandbox: true` has no sandbox write boundary.
 
 A periodic job invoked from launchd or cron has no Orca terminal handle and may start
-outside the workspace root. Set `WORKSPACE_ROOT` to the configured workspace root,
-run `cd "$WORKSPACE_ROOT"` before this loop so `bd` resolves to the operations
-tracker, and export `DISPATCH_FROM_TERMINAL=<handle>` first, naming the sender terminal,
-as `scripts/dispatch --help` documents for callers with no `ORCA_TERMINAL_HANDLE`.
+outside the workspace root. Set `WORKSPACE_ROOT` to the configured workspace root and
+run this guard before any dispatch in this runbook so `bd` resolves to the operations
+tracker:
+
+```sh
+if [ -z "${WORKSPACE_ROOT:-}" ]; then
+  echo "WORKSPACE_ROOT is required before dispatch" >&2
+  exit 1
+fi
+cd "$WORKSPACE_ROOT" || {
+  echo "cannot enter WORKSPACE_ROOT before dispatch" >&2
+  exit 1
+}
+```
+
+Export `DISPATCH_FROM_TERMINAL=<handle>` first, naming the sender terminal, as
+`scripts/dispatch --help` documents for callers with no `ORCA_TERMINAL_HANDLE`.
 
 ## Unregistered repositories
 
-When a periodic or one-off job targets a local Git repository (such as a local mirror) that Orca does not yet track, register the repository and provision an isolated worktree before dispatching. Set the repository's absolute path once:
+When a periodic or one-off job targets a local Git repository (such as a local mirror) that Orca does not yet track, run the workspace-root guard above, then register the repository and provision an isolated worktree before dispatching. Set the repository's absolute path once:
 
 ```sh
 REPO_PATH="<abs-repo-path>"

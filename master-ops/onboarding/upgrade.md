@@ -101,11 +101,15 @@ takes precedence, followed by the window saved by `/autocompact` in
 
 ### 2026-12-08 time-mask hook entry
 
+Include `{{WORKSPACE_ROOT}}/.claude/settings.json` in the step 3 dry-run plan with the
+reason `merge the time-mask warning hook into the existing PreToolUse array`. After the
+owner confirms the dry-run at step 4, obtain the separate host-edit approval described in
+`08-settings-and-skills.md` before changing this file.
+
 `template-apply` copies `scripts/hooks/time-mask-warn.sh` and its Python modules, but it
-leaves the existing `.claude/settings.json` hooks unchanged. After the owner confirms the
-same host-edit approval used for this upgrade, inspect the existing `PreToolUse` array,
-remove duplicate copies of this exact matcher and command, and add one copy only when the
-equivalent entry is absent:
+leaves the existing `.claude/settings.json` hooks unchanged. Inspect the existing
+`PreToolUse` array, remove duplicate copies of this exact matcher and command, and add one
+copy only when the equivalent entry is absent:
 
 ```json
 {"matcher": "Bash|Write|Edit", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/time-mask-warn.sh\""}]}

@@ -1118,11 +1118,11 @@ reused_worktree_alignment_test() (
     return 1
   fi
   if ! printf '%s\n' "$out" | grep -q '^ALIGNMENT=0$'; then
-    echo "FAIL: matching id worktree selector should remain measured" >&2
+    echo "FAIL: matching id worktree selector should leave alignment measured" >&2
     printf '%s\n' "$out" >&2
     return 1
   fi
-  echo "ok   : matching id worktree selector passes alignment"
+  echo "ok   : matching id worktree selector passes alignment and stays measured (alignment only; id: egress is the no-push paragraph, see test-dispatch-codex-brief-egress.sh)"
 
   write_script "$script_file" term_x folder:folder-id "$selected" folder:folder-id
   out=$(bash "$script_file" 2>&1)
@@ -1133,11 +1133,11 @@ reused_worktree_alignment_test() (
     return 1
   fi
   if ! printf '%s\n' "$out" | grep -q '^ALIGNMENT=0$'; then
-    echo "FAIL: matching folder worktree selector should remain measured" >&2
+    echo "FAIL: matching folder worktree selector should leave alignment measured" >&2
     printf '%s\n' "$out" >&2
     return 1
   fi
-  echo "ok   : matching folder worktree selector passes alignment"
+  echo "ok   : matching folder worktree selector passes alignment and stays measured (alignment only; folder: egress is the no-push paragraph, see test-dispatch-codex-brief-egress.sh)"
 
   write_script "$script_file" term_x "not-path:$selected" "$selected" "$selected"
   out=$(bash "$script_file" 2>&1)

@@ -143,6 +143,7 @@ LEDGER_EVENT_WORKTREE_PATH=""
 LEDGER_EVENT_OPERATION=""
 LEDGER_EVENT_ESCALATED=""
 LEDGER_EVENT_REFUSAL=""
+DISPATCH_ORIG_ARGS=("$@")
 while [ $# -gt 0 ]; do
   case "$1" in
     --contract) CONTRACT=$2; shift 2;;
@@ -411,7 +412,7 @@ resolve_shared_paths() {
 }
 
 record_ledger_event() {
-  python3 - "$LEDGER" "$LEDGER_LOCK" "$LEDGER_EVENT" \
+  MAIN_CHECKOUT_CHANGES="${MAIN_CHECKOUT_CHANGES-}" MAIN_CHECKOUT_CHECK="${MAIN_CHECKOUT_CHECK-}" LEDGER_SETTLE_FAILED="${LEDGER_SETTLE_FAILED-}" python3 - "$LEDGER" "$LEDGER_LOCK" "$LEDGER_EVENT" \
     "$LEDGER_EVENT_DISPATCH_ID" "$LEDGER_EVENT_RESULT" "$LEDGER_EVENT_REASON" \
     "$LEDGER_EVENT_QUERY" "$LEDGER_EVENT_SESSION_ID" "$WORKTREE" \
     "$LEDGER_EVENT_WORKTREE_PATH" "$LEDGER_EVENT_OPERATION" \
@@ -455,6 +456,15 @@ else:
         entry["worktree_selector"] = selector
     if worktree_path:
         entry["worktree_path"] = worktree_path
+    # #289: files that appeared in the main checkout during the round.
+    changed = os.environ.get("MAIN_CHECKOUT_CHANGES", "").splitlines()
+    if changed:
+        entry["main_checkout_changed"] = changed[:50]
+    if os.environ.get("MAIN_CHECKOUT_CHECK"):
+        entry["main_checkout_check"] = os.environ["MAIN_CHECKOUT_CHECK"]
+    # A worker_done whose settle failed stays retryable (see ledger_has_worker_done).
+    if os.environ.get("LEDGER_SETTLE_FAILED"):
+        entry["settle_failed"] = True
 
 def append_entry():
     with open(ledger, "a", encoding="utf-8") as stream:
@@ -488,6 +498,212 @@ with open(lock_path, "a", encoding="utf-8") as lock:
 EOF
 }
 
+# #289: open-PR code reached a repository's main checkout while a fix worker
+# ran in its own worktree, and nothing noticed. dispatch snapshots the main
+# checkout right after it injects the brief (record_main_checkout_baseline):
+# every dirty or untracked file, one per line (-uall), with a content hash.
+# The end-of-round event (--ledger-event worker_done|reap) snapshots again and
+# names every path whose status or hash changed, appeared or disappeared, on
+# stderr and in the ledger row as main_checkout_changed. main_checkout_check
+# says "ok" or "skipped:<reason>"; a skip is never silent. It warns; it never
+# changes the settlement exit status.
+MAIN_CHECKOUT_BASELINE_SUBDIR=main-checkout-baseline
+MAIN_CHECKOUT_CHANGES=
+MAIN_CHECKOUT_CHECK=
+MAIN_CHECKOUT_UNREADABLE_LINE='?? <main checkout status unreadable>'
+MAIN_CHECKOUT_PATH_CAP=500
+
+# $1: a dispatch id that is safe to use as a file name.
+valid_dispatch_id() {
+  case "$1" in ''|*/*|.*) return 1;; esac
+}
+
+# $1: a worker worktree path. Prints its repository's main checkout. Fails when
+# the path is not a linked worktree (the worker already works in the main one).
+resolve_main_checkout() {
+  local common top
+  common=$(env -u GIT_DIR -u GIT_COMMON_DIR git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+  top=$(env -u GIT_DIR -u GIT_COMMON_DIR git -C "$1" rev-parse --path-format=absolute --show-toplevel 2>/dev/null) || return 1
+  [ "$(basename "$common")" = .git ] || return 1
+  [ "$(dirname "$common")" != "$top" ] || return 1
+  dirname "$common"
+}
+
+# $1: a main checkout. One sorted line per dirty or untracked file:
+# "<porcelain status line><TAB><git hash-object of the file, or absent>".
+# --no-optional-locks keeps this read from refreshing the checkout's index
+# while the master works in it. Fails when git does.
+#
+# All files are hashed by one `git hash-object --stdin-paths` process (a fork
+# per file took 23.6 s for 2,000 files). Past MAIN_CHECKOUT_PATH_CAP paths it
+# prints the path count and returns 3 instead, so callers record a skip rather
+# than a long stall. A batch that git cannot read marks its files unreadable.
+main_checkout_status() {
+  local out line path count hash index=0
+  local -a lines=() hashable=() hashes=()
+  out=$(env -u GIT_DIR -u GIT_COMMON_DIR git --no-optional-locks -C "$1" -c core.quotepath=off status --porcelain -uall 2>/dev/null) || return 1
+  [ -z "$out" ] && return 0
+  count=$(printf '%s\n' "$out" | wc -l | tr -d ' ')
+  if [ "$count" -gt "$MAIN_CHECKOUT_PATH_CAP" ]; then
+    printf '%s\n' "$count"
+    return 3
+  fi
+  local -a paths=()
+  while IFS= read -r line; do
+    path=${line:3}
+    path=${path##* -> }
+    path=${path#\"}
+    path=${path%\"}
+    lines+=("$line")
+    if [ -f "$1/$path" ]; then
+      hashable+=(1)
+      paths+=("$path")
+    else
+      hashable+=(0)
+    fi
+  done <<<"$out"
+  if [ "${#paths[@]}" -gt 0 ]; then
+    while IFS= read -r hash; do
+      hashes+=("$hash")
+    done < <(printf '%s\n' "${paths[@]}" | env -u GIT_DIR -u GIT_COMMON_DIR git -C "$1" hash-object --stdin-paths 2>/dev/null)
+  fi
+  local hashed=0
+  for line in "${lines[@]}"; do
+    if [ "${hashable[index]}" = 1 ]; then
+      hash=${hashes[hashed]:-unreadable}
+      hashed=$((hashed + 1))
+    else
+      hash=absent
+    fi
+    printf '%s\t%s\n' "$line" "$hash"
+    index=$((index + 1))
+  done | LC_ALL=C sort
+}
+
+# $1: dispatch id, $2: worker worktree path (may be empty). Line 1 of the
+# baseline file is the main checkout path; the rest is its snapshot.
+record_main_checkout_baseline() {
+  local main baseline_dir snapshot snapshot_status
+  valid_dispatch_id "$1" || return 0
+  if [ -z "$2" ]; then
+    echo "WARNING: main checkout check skipped for $1: no worktree path could be resolved for this launch" >&2
+    return 0
+  fi
+  main=$(resolve_main_checkout "$2") || {
+    echo "WARNING: main checkout check skipped for $1: the worker's worktree is the main checkout or not a linked git worktree" >&2
+    return 0
+  }
+  baseline_dir="$STATE_DIR/$MAIN_CHECKOUT_BASELINE_SUBDIR"
+  mkdir -p "$baseline_dir" || { echo "WARNING: main checkout baseline unavailable · dirty-checkout check skipped for $1" >&2; return 0; }
+  snapshot=$(main_checkout_status "$main")
+  snapshot_status=$?
+  case "$snapshot_status" in
+    0) { printf '%s\n' "$main"; [ -z "$snapshot" ] || printf '%s\n' "$snapshot"; } > "$baseline_dir/$1" \
+         || { echo "WARNING: main checkout baseline unavailable · dirty-checkout check skipped for $1" >&2; rm -f "$baseline_dir/$1"; } ;;
+    3) # over the cap: keep a marker so the round-end event reports the skip
+       printf '%s\n#skipped:%s paths over cap %s\n' "$main" "$snapshot" "$MAIN_CHECKOUT_PATH_CAP" > "$baseline_dir/$1"
+       echo "WARNING: main checkout check skipped for $1: $snapshot paths over cap $MAIN_CHECKOUT_PATH_CAP" >&2 ;;
+    *) echo "WARNING: main checkout baseline unavailable · dirty-checkout check skipped for $1" >&2 ;;
+  esac
+}
+
+# $1: dispatch id. Prints the paths whose status line or content hash differs
+# from the baseline, appeared or disappeared; an unreadable checkout prints one
+# line saying so.
+main_checkout_round_changes() {
+  local baseline="$STATE_DIR/$MAIN_CHECKOUT_BASELINE_SUBDIR/$1" main current current_status
+  main=$(sed -n 1p "$baseline")
+  current=$(main_checkout_status "$main")
+  current_status=$?
+  # Over the cap now: print the count and return 3 so the caller records a skip.
+  [ "$current_status" -ne 3 ] || { printf '%s\n' "$current"; return 3; }
+  [ "$current_status" -eq 0 ] || { echo "$MAIN_CHECKOUT_UNREADABLE_LINE"; return 0; }
+  {
+    LC_ALL=C comm -13 <(sed 1d "$baseline") <(printf '%s\n' "$current" | sed '/^$/d')
+    LC_ALL=C comm -23 <(sed 1d "$baseline") <(printf '%s\n' "$current" | sed '/^$/d')
+  } | cut -f1 | LC_ALL=C sort -u
+}
+
+# Round end: set MAIN_CHECKOUT_CHANGES and MAIN_CHECKOUT_CHECK, warn, and drop
+# the spent baseline.
+check_main_checkout_after_round() {
+  local baseline="$STATE_DIR/$MAIN_CHECKOUT_BASELINE_SUBDIR/$1" marker
+  MAIN_CHECKOUT_CHANGES=
+  if ! valid_dispatch_id "$1" || [ ! -f "$baseline" ]; then
+    MAIN_CHECKOUT_CHECK="skipped:no baseline recorded for this dispatch"
+    echo "WARNING: main checkout check skipped for dispatch $1: no baseline was recorded (never taken, already used, or the worker runs in the main checkout)" >&2
+    return 0
+  fi
+  marker=$(sed -n 2p "$baseline")
+  if [ "${marker#\#skipped:}" != "$marker" ]; then
+    MAIN_CHECKOUT_CHECK="${marker#\#}"
+    echo "WARNING: main checkout check skipped for dispatch $1: ${MAIN_CHECKOUT_CHECK#skipped:}" >&2
+    rm -f "$baseline"
+    return 0
+  fi
+  MAIN_CHECKOUT_CHECK=ok
+  MAIN_CHECKOUT_CHANGES=$(main_checkout_round_changes "$1")
+  if [ "$?" -eq 3 ]; then
+    MAIN_CHECKOUT_CHECK="skipped:$MAIN_CHECKOUT_CHANGES paths over cap $MAIN_CHECKOUT_PATH_CAP"
+    MAIN_CHECKOUT_CHANGES=
+    echo "WARNING: main checkout check skipped for dispatch $1: ${MAIN_CHECKOUT_CHECK#skipped:}" >&2
+    rm -f "$baseline"
+    return 0
+  fi
+  if [ -n "$MAIN_CHECKOUT_CHANGES" ]; then
+    echo "WARNING: main checkout changed during dispatch $1:" >&2
+    printf '%s\n' "$MAIN_CHECKOUT_CHANGES" | head -n 10 | sed 's/^/  /' >&2
+  fi
+  rm -f "$baseline"
+}
+
+# Wrapper-owned ledger writers share this lock. The child gate also writes the
+# register row, so it receives the held lock's inherited file descriptor while
+# this wrapper keeps the lock across that call.
+ledger_locked_command() {
+  python3 -c '
+import fcntl
+import os
+import signal
+import subprocess
+import sys
+
+lock_path, *command = sys.argv[1:]
+os.makedirs(os.path.dirname(os.path.abspath(lock_path)), exist_ok=True)
+with open(lock_path, "a", encoding="utf-8") as lock:
+    fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    child_env = os.environ.copy()
+    child_env["DISPATCH_LEDGER_LOCK_FD"] = str(lock.fileno())
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=child_env,
+        start_new_session=True,
+        pass_fds=(lock.fileno(),),
+    )
+    try:
+        stdout, stderr = process.communicate(timeout=120)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        stdout, stderr = process.communicate()
+        sys.stderr.write("ledger-locked command timed out after 120 seconds\n")
+        sys.stderr.write(stderr)
+        sys.exit(124)
+sys.stdout.write(stdout)
+sys.stderr.write(stderr)
+sys.exit(process.returncode)
+' "$LEDGER_LOCK" "$@"
+}
+
+# $1: a dispatch id. Succeeds when the ledger already holds its worker_done row.
+# A row whose settle failed ("settle_failed":true) does not count, so a retry can
+# repair the settle.
+ledger_has_worker_done() {
+  [ -f "$LEDGER" ] && grep -F "\"job_id\":\"$1\"" "$LEDGER" | grep -F '"kind":"worker_done"' | grep -Fvq '"settle_failed":true'
+}
+
 if [ -n "$LEDGER_EVENT" ]; then
   resolve_shared_paths
   SETTLE_STATUS=0
@@ -501,13 +717,33 @@ if [ -n "$LEDGER_EVENT" ]; then
         echo "✗ $LEDGER_EVENT with --session-record requires --runtime" >&2
         exit 1
       fi
+      # One worker_done per dispatch: a second one (a retry, a host that does
+      # not mark a batch handled) appends and settles nothing. A reap after it
+      # reports that the check already ran. The guard read, the settle and the
+      # append all run under one ledger lock hold: an event that arrives without
+      # the lock re-runs itself under it, so simultaneous callers queue.
+      if [ -z "${DISPATCH_LEDGER_LOCK_FD:-}" ]; then
+        ledger_locked_command "${BASH_SOURCE[0]}" ${DISPATCH_ORIG_ARGS[@]+"${DISPATCH_ORIG_ARGS[@]}"}
+        exit $?
+      fi
+      if ledger_has_worker_done "$LEDGER_EVENT_DISPATCH_ID"; then
+        if [ "$LEDGER_EVENT" = worker_done ]; then
+          echo "worker_done for dispatch $LEDGER_EVENT_DISPATCH_ID was already recorded; nothing appended"
+          exit 0
+        fi
+        MAIN_CHECKOUT_CHECK=already-ran
+        echo "main checkout check already ran for dispatch $LEDGER_EVENT_DISPATCH_ID (worker_done recorded)" >&2
+      else
+        check_main_checkout_after_round "$LEDGER_EVENT_DISPATCH_ID"
+      fi
       SETTLE_ARGS=(--ledger "$LEDGER" settle --dispatch-id "$LEDGER_EVENT_DISPATCH_ID")
       [ -n "$RUNTIME" ] && SETTLE_ARGS+=(--runtime "$RUNTIME")
       [ -n "$LEDGER_EVENT_SESSION_RECORD" ] && SETTLE_ARGS+=(--record "$LEDGER_EVENT_SESSION_RECORD")
       SETTLE_STATUS=0
       "$GATE" "${SETTLE_ARGS[@]}" >/dev/null || {
         SETTLE_STATUS=$?
-        echo "⚠ $LEDGER_EVENT settlement failed; recording the event" >&2
+        LEDGER_SETTLE_FAILED=1
+        echo "⚠ $LEDGER_EVENT settlement failed; recording the event as not settled, so a retry of this dispatch is still accepted" >&2
       }
       ;;
     resume_attempt)
@@ -2581,18 +2817,40 @@ EOF
 
 capture_codex_shared_git_surface() {
   local shared="$1" snapshot
-  snapshot=$(python3 - "$shared/config" "$shared/hooks" <<'EOF'
+  snapshot=$(python3 - "$shared" <<'EOF'
 import hashlib
 import json
 import os
+import re
 import stat
 import sys
-from pathlib import Path
 
-config, hooks = (Path(value) for value in sys.argv[1:])
+shared = sys.argv[1]
 MAX_SNAPSHOT_BYTES = 1024 * 1024
+# #296: bound the work done before the terminal exists. Past this many entries
+# under one root the listing is "<truncated>" and the comparison is skipped.
+MAX_LISTING_ENTRIES = 128
+SECTION = re.compile(rb"^\s*\[\s*([A-Za-z0-9.-]+)")
+FETCH_KEY = re.compile(rb"^\s*fetch\s*=", re.IGNORECASE)
 
-def safe_snapshot(path):
+def without_routine_git_writes(content):
+    # #296: git push -u, git checkout -b and git fetch write branch.* and
+    # remote.*.fetch to the shared config in ordinary use. Every other line,
+    # including ones this does not recognise, still counts as a change.
+    kept = []
+    section = b""
+    for line in bytes(content).splitlines(keepends=True):
+        header = SECTION.match(line)
+        if header:
+            section = header.group(1).lower()
+        in_branch = section == b"branch" or section.startswith(b"branch.")
+        in_remote = section == b"remote" or section.startswith(b"remote.")
+        if in_branch or (in_remote and not header and FETCH_KEY.match(line)):
+            continue
+        kept.append(line)
+    return b"".join(kept)
+
+def safe_snapshot(path, transform=None):
     try:
         metadata = os.lstat(path)
     except FileNotFoundError:
@@ -2626,7 +2884,8 @@ def safe_snapshot(path):
         while len(content) <= MAX_SNAPSHOT_BYTES:
             chunk = os.read(descriptor, min(65536, MAX_SNAPSHOT_BYTES + 1 - len(content)))
             if not chunk:
-                return [hashlib.sha256(content).hexdigest(), opened_mode_bits]
+                body = transform(content) if transform else content
+                return [hashlib.sha256(body).hexdigest(), opened_mode_bits]
             content.extend(chunk)
             if len(content) > MAX_SNAPSHOT_BYTES:
                 return ["<too-large>", opened_mode_bits, len(content)]
@@ -2635,16 +2894,25 @@ def safe_snapshot(path):
     finally:
         os.close(descriptor)
 
-config_hash = json.dumps(safe_snapshot(config), separators=(",", ":"))
-try:
-    hook_entries = []
-    for path in sorted(hooks.iterdir(), key=lambda item: item.name):
-        hook_entries.append([path.name, safe_snapshot(path)])
-    hooks_listing = json.dumps(hook_entries, separators=(",", ":"))
-except FileNotFoundError:
-    hooks_listing = "<missing>"
-except OSError:
-    hooks_listing = "<unreadable>"
+def listing(root):
+    # Every file below root, subdirectories included, at most MAX_LISTING_ENTRIES.
+    if not os.path.isdir(root):
+        return "<missing>" if not os.path.lexists(root) else "<unreadable>"
+    entries = []
+    for dirpath, dirnames, filenames in os.walk(root, onerror=lambda error: entries.append("<unreadable>")):
+        dirnames.sort()
+        for name in sorted(dirnames + filenames):
+            if len(entries) >= MAX_LISTING_ENTRIES:
+                return "<truncated>"
+            path = os.path.join(dirpath, name)
+            entries.append([os.path.relpath(path, root), safe_snapshot(path)])
+    return entries
+
+config_hash = json.dumps(
+    [safe_snapshot(os.path.join(shared, name), without_routine_git_writes) for name in ("config", "config.worktree")],
+    separators=(",", ":"),
+)
+hooks_listing = json.dumps({name: listing(os.path.join(shared, name)) for name in ("hooks", "info")}, separators=(",", ":"))
 print(config_hash)
 print(hooks_listing)
 EOF
@@ -2660,7 +2928,14 @@ warn_codex_shared_git_surface_changes() {
   local config_changed=0 hooks_changed=0 detail
   capture_codex_shared_git_surface "$CODEX_SHARED_GIT_DIR" || return 0
   [ "$previous_config" = "$CODEX_SHARED_GIT_CONFIG_HASH" ] || config_changed=1
-  [ "$previous_hooks" = "$CODEX_SHARED_GIT_HOOKS_LISTING" ] || hooks_changed=1
+  case "$previous_hooks$CODEX_SHARED_GIT_HOOKS_LISTING" in
+    *'"<truncated>"'*)
+      # #296: past the entry cap the listing cannot show a change, so say so
+      # instead of comparing two truncated markers as equal.
+      echo "WARNING: codex shared Git hooks or info listing exceeds the entry cap · that comparison skipped"
+      ;;
+    *) [ "$previous_hooks" = "$CODEX_SHARED_GIT_HOOKS_LISTING" ] || hooks_changed=1 ;;
+  esac
   if [ "$config_changed" = 1 ] && [ "$hooks_changed" = 1 ]; then
     detail="config hash and hooks listing"
   elif [ "$config_changed" = 1 ]; then
@@ -3894,6 +4169,18 @@ $MERGE_READY_BEFORE_DONE_BLOCK"
     ;;
 esac
 
+# 1.6e report-body ships to every brief (#464): a worker_done body passed as a
+# double-quoted shell argument lost every backticked value (commit, branch,
+# token) because the shell ran each span as a command. orca send takes
+# --body-file <path|-> and ask takes only --question (measured with --help
+# 2026-12-08). This text must hold no backtick or dollar sign: SPEC is built
+# inside double quotes, so either one would run here instead of reaching the worker.
+REPORT_BODY_RULE="Report bodies (worker_done, escalation, any long message): write the text to a file and pass --body-file <path>, or pass --body-file - with a quoted heredoc. Do not pass --body with double-quoted text that holds backtick characters: the shell runs each backticked span as a command, and the commit, branch or token inside it never reaches the coordinator. ask has no body file option: pass --question with single-quoted text."
+SPEC="$SPEC
+
+$REPORT_BODY_RULE"
+echo "📎 report bodies · --body-file for worker_done, escalation and long messages (always)"
+
 validate_reused_worktree_alignment
 append_codex_authorized_egress
 
@@ -4076,6 +4363,7 @@ if [ -z "$DISP" ]; then
   echo "dispatch raw response (first 200 chars): ${DISP_RAW:0:200}" >&2
   fail_after_tracker_claim "dispatch failed" 3
 fi
+[ "$CHECK_ONLY" = 1 ] || record_main_checkout_baseline "$DISP" "${RESOLVED_WORKTREE_PATH:-${REUSED_TERMINAL_WORKTREE_PATH:-}}"
 
 # 5. resolve the model probe target honestly before registering.
 CODEX_ROLLOUT=""
@@ -4134,45 +4422,6 @@ if [ "$PROBE_STATE" != unavailable ]; then
   fi
 fi
 
-# Wrapper-owned ledger writers share this lock. The child gate also writes the
-# register row, so it receives the held lock's inherited file descriptor while
-# this wrapper keeps the lock across that call.
-ledger_locked_command() {
-  python3 -c '
-import fcntl
-import os
-import signal
-import subprocess
-import sys
-
-lock_path, *command = sys.argv[1:]
-os.makedirs(os.path.dirname(os.path.abspath(lock_path)), exist_ok=True)
-with open(lock_path, "a", encoding="utf-8") as lock:
-    fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-    child_env = os.environ.copy()
-    child_env["DISPATCH_LEDGER_LOCK_FD"] = str(lock.fileno())
-    process = subprocess.Popen(
-        command,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        env=child_env,
-        start_new_session=True,
-        pass_fds=(lock.fileno(),),
-    )
-    try:
-        stdout, stderr = process.communicate(timeout=120)
-    except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
-        stdout, stderr = process.communicate()
-        sys.stderr.write("ledger-locked command timed out after 120 seconds\n")
-        sys.stderr.write(stderr)
-        sys.exit(124)
-sys.stdout.write(stdout)
-sys.stderr.write(stderr)
-sys.exit(process.returncode)
-' "$LEDGER_LOCK" "$@"
-}
 
 record_claim_failure_reason() {
   [ "$CARD_REASON" = "claim failed" ] || return 0

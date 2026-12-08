@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Consume an Orca inbox batch after saving its raw response."""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+
+def _arguments(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--run", required=True)
+    parser.add_argument("--dir", required=True, dest="directory")
+    return parser.parse_args(argv)
+
+
+def _raw_path(directory: Path) -> Path:
+    timestamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+    return directory / f"{timestamp}.json"
+
+
+def _print_parse_error(raw: bytes, error: Exception) -> None:
+    print(f"parse error: {error}")
+    preview = raw[:2000].decode("utf-8", errors="replace")
+    print(preview, end="" if preview.endswith("\n") else "\n")
+
+
+def _messages(document: object) -> list[dict[str, object]]:
+    if not isinstance(document, dict):
+        raise ValueError("response is not a JSON object")
+    result = document.get("result")
+    if not isinstance(result, dict):
+        raise ValueError("response has no result object")
+    messages = result.get("messages")
+    if not isinstance(messages, list):
+        raise ValueError("response result has no messages list")
+    if not all(isinstance(message, dict) for message in messages):
+        raise ValueError("response contains a non-object message")
+    return messages
+
+
+# The dispatch wrapper sits beside this script; PATH and fixed paths are not used.
+DISPATCH = Path(__file__).resolve().parent / "dispatch"
+# A healthy call takes a few seconds (one bounded git status, the ledger lock,
+# one gate settle); 120 s is far above that and still ends a hung call. The
+# environment override exists for the test. A value that is not a positive,
+# finite number falls back to the default with one line on stderr, so a bad
+# setting never stops the drain before the raw response is saved.
+DEFAULT_DISPATCH_TIMEOUT_SECONDS = 120.0
+
+
+def _dispatch_timeout() -> float:
+    raw = os.environ.get("INBOX_DRAIN_DISPATCH_TIMEOUT", "")
+    if not raw:
+        return DEFAULT_DISPATCH_TIMEOUT_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        value = 0.0
+    if not (0 < value < float("inf")):
+        print(
+            f"inbox-drain: INBOX_DRAIN_DISPATCH_TIMEOUT={raw!r} is not a positive number of seconds; "
+            f"using {DEFAULT_DISPATCH_TIMEOUT_SECONDS:g}",
+            file=sys.stderr,
+        )
+        return DEFAULT_DISPATCH_TIMEOUT_SECONDS
+    return value
+
+
+DISPATCH_TIMEOUT_SECONDS = _dispatch_timeout()
+
+
+def _dispatch_id(message: dict[str, object]) -> str:
+    payload = message.get("payload")
+    merged = dict(payload) if isinstance(payload, dict) else {}
+    merged.update(message)
+    value = merged.get("dispatchId") or merged.get("dispatch_id")
+    return value if isinstance(value, str) else ""
+
+
+def _record_worker_done(message: dict[str, object]) -> None:
+    """Record an accepted round so dispatch runs its main-checkout check (#289)."""
+    dispatch_id = _dispatch_id(message)
+    if message.get("type") != "worker_done" or not dispatch_id:
+        return
+    try:
+        # Own process group, so a timeout also stops the git and gate children.
+        process = subprocess.Popen(
+            [str(DISPATCH), "--ledger-event", "worker_done", "--dispatch-id", dispatch_id],
+            start_new_session=True,
+        )
+        try:
+            returncode = process.wait(timeout=DISPATCH_TIMEOUT_SECONDS)
+            failure = f"exit {returncode}" if returncode else ""
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+            failure = f"timed out after {DISPATCH_TIMEOUT_SECONDS:g} s"
+    except OSError as error:
+        failure = str(error)
+    if failure:
+        print(f"inbox-drain: worker_done ledger event for {dispatch_id} failed: {failure}", file=sys.stderr)
+
+
+def main(argv: list[str]) -> int:
+    args = _arguments(argv)
+    directory = Path(args.directory)
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        raw_path = _raw_path(directory)
+        process = subprocess.run(
+            ["orca", "orchestration", "check", "--run", args.run, "--json"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        raw = process.stdout
+        raw_path.write_bytes(raw)
+        if process.stderr:
+            raw_path.with_suffix(".stderr").write_bytes(process.stderr)
+    except OSError as error:
+        print(f"inbox-drain: could not save raw response: {error}", file=sys.stderr)
+        return 1
+
+    print(f"raw: {raw_path} ({len(raw)} bytes)")
+    if process.returncode != 0:
+        # A failed check must not read as an empty inbox.
+        error = process.stderr[:2000].decode("utf-8", errors="replace")
+        print(f"inbox-drain: orca exited {process.returncode}: {error}", file=sys.stderr)
+    try:
+        document = json.loads(raw.decode("utf-8"))
+        messages = _messages(document)
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
+        _print_parse_error(raw, error)
+        return process.returncode
+
+    for message in messages:
+        print(
+            "inbox:",
+            message.get("id", ""),
+            message.get("type", ""),
+            message.get("from", ""),
+            message.get("subject", ""),
+        )
+        _record_worker_done(message)
+    return process.returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

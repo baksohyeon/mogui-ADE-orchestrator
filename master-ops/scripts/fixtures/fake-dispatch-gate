@@ -1,0 +1,66 @@
+#!/bin/bash
+# A fake dispatch gate for dispatch tests. Copy it to where the dispatch under
+# test looks for its gate (the stub keeps its state beside itself, so never run it in
+# place).
+#
+# Answers by verb, the way scripts/dispatch reads the real gate:
+#   lock-path / session-root   a path under $FAKE_GATE_STATE (dispatch creates the
+#                              file the answer names, so it must never be JSON)
+#   budget                     token budget JSON, or a refusal with FAKE_GATE_BUDGET=refuse
+#   anything else              {"allow":true,"contract_sha":...,"warnings":[]}
+#
+# Differences between the tests are environment arguments, all optional:
+#   FAKE_GATE_STATE    directory for lock-path and session-root answers
+#                      (default: fake-gate-state next to this file)
+#   FAKE_GATE_LOG      append the argv of every call to this file
+#   FAKE_GATE_MARKER   create this file on every call (proves the gate was reached)
+#   FAKE_GATE_RECORD   1 = append {"kind":"recorded"} to the --ledger file unless --no-record
+#   FAKE_GATE_BUDGET   refuse = answer the budget verb with exit 2
+#   FAKE_GATE_DENY     verb:reason:exit, answer that verb with allow:false and that exit
+#                      code (for example settle:NO_MATCHING_TICKET:2)
+set -u
+
+state="${FAKE_GATE_STATE:-$(dirname "$0")/fake-gate-state}"
+[ -z "${FAKE_GATE_MARKER:-}" ] || : > "$FAKE_GATE_MARKER"
+[ -z "${FAKE_GATE_LOG:-}" ] || printf '%s\n' "$*" >> "$FAKE_GATE_LOG"
+
+case " $* " in
+  *" lock-path "*) mkdir -p "$state"; printf '%s\n' "$state/ledger.lock"; exit 0 ;;
+  *" session-root "*) printf '%s\n' "$state/sessions"; exit 0 ;;
+esac
+
+if [ "${1:-}" = budget ]; then
+  if [ "${FAKE_GATE_BUDGET:-}" = refuse ]; then
+    printf 'budget.tokens must be a nonnegative integer\n' >&2
+    exit 2
+  fi
+  printf '{"token_budget":123,"tokens_basis":"total","source":"declared"}\n'
+  exit 0
+fi
+
+if [ -n "${FAKE_GATE_DENY:-}" ]; then
+  deny_verb=${FAKE_GATE_DENY%%:*}
+  deny_rest=${FAKE_GATE_DENY#*:}
+  deny_reason=${deny_rest%%:*}
+  deny_exit=${deny_rest#*:}
+  for arg in "$@"; do
+    if [ "$arg" = "$deny_verb" ]; then
+      printf '{"allow":false,"reason":"%s"}\n' "$deny_reason"
+      exit "$deny_exit"
+    fi
+  done
+fi
+
+if [ "${FAKE_GATE_RECORD:-}" = 1 ]; then
+  no_record=0
+  for arg in "$@"; do [ "$arg" = --no-record ] && no_record=1; done
+  if [ "$no_record" -eq 0 ]; then
+    prev=""
+    for arg in "$@"; do
+      [ "$prev" = --ledger ] && printf '{"kind":"recorded"}\n' >> "$arg"
+      prev=$arg
+    done
+  fi
+fi
+
+printf '{"allow":true,"contract_sha":"abcdef0123456789","warnings":[]}\n'

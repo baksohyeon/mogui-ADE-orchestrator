@@ -87,6 +87,10 @@ usage() {
   echo "       dispatch --ledger-event TYPE --dispatch-id ID [event options]"
   echo "         git_escalation: --worktree-path PATH --operation add|commit|fetch|push"
   echo "           --escalated yes|no --refusal TEXT"
+  echo "       dispatch --resume-reattach-settings --resume-command TEXT \\"
+  echo "                --dispatch-id ID --worktree-path PATH"
+  echo "         prints the resume command, re-attaching --settings for a claude"
+  echo "         worker when it is missing, or refuses naming --settings"
   echo "  --transcript-glob: worker transcript location for the model probe"
   echo "                     (default: derived for claude from --worktree when possible)"
   echo "  DISPATCH_FROM_TERMINAL=<handle>: sender terminal for callers that have no ORCA_TERMINAL_HANDLE (launchd, cron)"
@@ -126,6 +130,8 @@ TRACKER_PARENT_REQUIRED_ERROR="✗ --parent is required when neither --card nor 
 # Owner approval for a top-tier model, carrying the reason. Empty means unasked.
 TOP_APPROVED=""
 TGLOB=""
+RESUME_REATTACH_SETTINGS=0
+RESUME_COMMAND_IN=""
 LEDGER_EVENT=""
 LEDGER_EVENT_DISPATCH_ID=""
 LEDGER_EVENT_RESULT=""
@@ -154,6 +160,8 @@ while [ $# -gt 0 ]; do
     --parent) PARENT=$2; PARENT_ARG_SET=1; shift 2;;
     --top-approved) TOP_APPROVED=$2; shift 2;;
     --tier-policy) TIER_POLICY_OVERRIDE=$2; shift 2;;
+    --resume-reattach-settings) RESUME_REATTACH_SETTINGS=1; shift;;
+    --resume-command) RESUME_COMMAND_IN=$2; shift 2;;
     --ledger-event) LEDGER_EVENT=$2; shift 2;;
     --dispatch-id) LEDGER_EVENT_DISPATCH_ID=$2; shift 2;;
     --result) LEDGER_EVENT_RESULT=$2; shift 2;;
@@ -197,6 +205,146 @@ else
   STATE_DIR=~/.mogui
 fi
 LEDGER="$STATE_DIR/dispatch-ledger.jsonl"
+
+# Create the per-worker Claude settings file used by both fresh launches and
+# resume reattachment. The file keeps the worker write-root guard outside the
+# worktree and is intentionally limited to the guard and permission mode.
+write_worker_settings() {
+  local task="$1" root="$2" dir file hook="$SCRIPTS_DIR/hooks/product-path-guard.sh"
+  case "$root" in
+    /*) ;;
+    *) echo "✗ claude worker needs an absolute worktree path for its write root; got '${root:-<none>}'" >&2; return 1;;
+  esac
+  [ -x "$hook" ] || { echo "✗ product-path-guard not executable: $hook" >&2; return 1; }
+  dir="$STATE_DIR/worker-settings"
+  file="$dir/$task.json"
+  mkdir -p "$dir" || { echo "✗ cannot create worker settings directory: $dir" >&2; return 1; }
+  python3 - "$file" "$root" "$hook" <<'EOF' || { echo "✗ cannot write worker settings: $file" >&2; return 1; }
+import json, shlex, sys
+
+path, root, hook = sys.argv[1:]
+command = "MOGUI_WORKER_WRITE_ROOT=" + shlex.quote(root) + " MOGUI_RUNTIME_HINT=claude " + shlex.quote(hook)
+guard = [{"type": "command", "command": command}]
+settings = {"hooks": {"PreToolUse": [
+    {"matcher": "Edit|Write|NotebookEdit", "hooks": guard},
+    {"matcher": "Bash", "hooks": guard},
+]}, "permissions": {"defaultMode": "bypassPermissions"}}
+with open(path, "w", encoding="utf-8") as fh:
+    json.dump(settings, fh, indent=2)
+    fh.write("\n")
+EOF
+  printf '%s\n' "$file"
+}
+
+# Classify only the resume command shapes that dispatch can guard without
+# guessing. Claude commands that lack --settings are marked for reattachment;
+# other supported agents and already-guarded Claude commands pass through.
+classify_resume_command() {
+  python3 - "$1" <<'PY'
+import os
+import shlex
+import sys
+
+AGENT_WORDS = {"codex", "grok", "cursor-agent", "gemini", "opencode", "agy"}
+
+
+def is_assignment(token):
+    name, sep, _ = token.partition("=")
+    if not sep or not name:
+        return False
+    return (name[0].isalpha() or name[0] == "_") and all(
+        c.isalnum() or c == "_" for c in name
+    )
+
+
+def refuse(message):
+    print("REFUSE")
+    print("unrecognized resume command shape: " + message)
+    sys.exit(0)
+
+
+cmd = sys.argv[1]
+if "\n" in cmd or "\r" in cmd:
+    refuse("an embedded newline is never part of one resume command")
+if "`" in cmd:
+    refuse("a backtick command substitution is not a supported resume command shape")
+if "#" in cmd:
+    refuse("a '#' is not a supported resume command shape (a real shell would start a comment there)")
+
+lexer = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+lexer.whitespace_split = True
+lexer.commenters = ""
+punctuation = set(lexer.punctuation_chars)
+try:
+    tokens = list(lexer)
+except ValueError as error:
+    refuse(f"unparsable ({error})")
+
+if not tokens:
+    refuse("empty command")
+
+segments = [[]]
+for token in tokens:
+    if token and all(c in punctuation for c in token):
+        if token == "&&":
+            segments.append([])
+            continue
+        refuse(f"operator '{token}' is not supported")
+    segments[-1].append(token)
+
+
+def classify(seg_tokens):
+    if not seg_tokens:
+        return ("unknown", "empty segment")
+    i = 0
+    while i < len(seg_tokens) and is_assignment(seg_tokens[i]):
+        i += 1
+    if i < len(seg_tokens) and seg_tokens[i] == "env":
+        i += 1
+        while i < len(seg_tokens) and is_assignment(seg_tokens[i]):
+            i += 1
+    if i >= len(seg_tokens):
+        return ("unknown", "no command word after assignments")
+    word = seg_tokens[i]
+    base = os.path.basename(word)
+    if word == "cd":
+        return ("cd", None)
+    if base == "claude":
+        if "--" in seg_tokens[i:]:
+            return ("unknown", "a '--' argument-boundary token in the claude invocation is not a supported resume command shape")
+        return ("claude", seg_tokens[i:])
+    if base in AGENT_WORDS:
+        return ("agent", None)
+    return ("unknown", f"unrecognized command word '{word}'")
+
+
+kinds = []
+claude_tokens = None
+for index, seg_tokens in enumerate(segments):
+    kind, detail = classify(seg_tokens)
+    if kind == "unknown":
+        refuse(f"{detail} in segment {index + 1} of {len(segments)}")
+    kinds.append(kind)
+    if kind == "claude":
+        claude_tokens = detail
+
+last_kind = kinds[-1]
+if last_kind not in ("claude", "agent"):
+    refuse("no agent invocation at the end of the chain")
+if any(kind != "cd" for kind in kinds[:-1]):
+    refuse("a command other than 'cd' precedes the agent invocation")
+
+if last_kind == "agent":
+    print("PASSTHROUGH")
+    sys.exit(0)
+
+has_settings = any(
+    token == "--settings" or token.startswith("--settings=")
+    for token in claude_tokens
+)
+print("PASSTHROUGH" if has_settings else "NEEDS_REATTACH")
+PY
+}
 
 resolve_shared_paths() {
   LEDGER_LOCK="$("$GATE" --ledger "$LEDGER" lock-path)"
@@ -362,6 +510,41 @@ if [ -n "$LEDGER_EVENT" ]; then
   fi
   [ "$SETTLE_STATUS" -ne 0 ] && exit "$SETTLE_STATUS"
   exit "$RECORD_STATUS"
+fi
+
+# A recorded Claude resume command may omit the launch-time --settings guard.
+# Reattach it when the command shape is recognized, pass other agents and
+# already-guarded commands through unchanged, and refuse an unrecognized shape
+# rather than attempting an unguarded resume.
+if [ "$RESUME_REATTACH_SETTINGS" = 1 ]; then
+  [ -n "$RESUME_COMMAND_IN" ] || { echo "✗ --resume-reattach-settings requires --resume-command" >&2; exit 1; }
+  RESUME_COMMAND_TRIMMED=$(printf '%s' "$RESUME_COMMAND_IN" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+  RESUME_CLASSIFY_OUT=$(classify_resume_command "$RESUME_COMMAND_TRIMMED") || {
+    echo "✗ resume command classification crashed for dispatch ${LEDGER_EVENT_DISPATCH_ID:-<none>}" >&2
+    exit 1
+  }
+  RESUME_VERDICT=$(printf '%s\n' "$RESUME_CLASSIFY_OUT" | sed -n '1p')
+  RESUME_DETAIL=$(printf '%s\n' "$RESUME_CLASSIFY_OUT" | tail -n +2)
+  case "$RESUME_VERDICT" in
+    PASSTHROUGH)
+      printf '%s\n' "$RESUME_COMMAND_TRIMMED"
+      exit 0
+      ;;
+    NEEDS_REATTACH)
+      [ -n "$LEDGER_EVENT_DISPATCH_ID" ] || { echo "✗ --resume-reattach-settings requires --dispatch-id to reattach --settings for this Claude resume command" >&2; exit 1; }
+      [ -n "$LEDGER_EVENT_WORKTREE_PATH" ] || { echo "✗ --resume-reattach-settings requires --worktree-path to reattach --settings for this Claude resume command; no worktree path was recorded" >&2; exit 1; }
+      RESUME_SETTINGS_FILE=$(write_worker_settings "resume-$LEDGER_EVENT_DISPATCH_ID" "$LEDGER_EVENT_WORKTREE_PATH") || {
+        echo "✗ resume command for dispatch $LEDGER_EVENT_DISPATCH_ID is missing --settings and dispatch could not regenerate the write-root guard; refusing to resume without it" >&2
+        exit 1
+      }
+      printf '%s --settings %q\n' "$RESUME_COMMAND_TRIMMED" "$RESUME_SETTINGS_FILE"
+      exit 0
+      ;;
+    *)
+      echo "✗ ${RESUME_DETAIL:-unrecognized resume command shape}" >&2
+      exit 1
+      ;;
+  esac
 fi
 
 [ -z "$CONTRACT" ] || [ ! -f "$CONTRACT" ] && { echo "✗ contract file missing: $CONTRACT" >&2; exit 1; }
@@ -809,6 +992,17 @@ if isinstance(worktrees, list):
 PY
 }
 
+# Resolve every supported worktree selector to the absolute path used by
+# pre-trust, write-root setup, hooks discovery, and model probing.
+resolve_worktree_selector_path() {
+  local selector="${1:-}"
+  case "$selector" in
+    path:*) printf '%s\n' "${selector#path:}";;
+    id:*|folder:*) resolve_dispatch_worktree_path "$selector";;
+    *) printf '%s\n' "$selector";;
+  esac
+}
+
 # The card records a measured path or nothing; never an unverified selector.
 # With --terminal the pane's own worktree is the measurement, even when a
 # --worktree selector was also given (their alignment is checked later).
@@ -1052,6 +1246,58 @@ fail_after_tracker_claim() {
     echo "✗ $message" >&2
   fi
   exit "$code"
+}
+
+# The hooks-review modal must remain open for the owner when Orca will not
+# accept an agent-issued answer. Release a claimed card without closing the
+# pane and return the modal-specific exit status.
+report_hooks_need_review() {
+  local message="$1"
+  echo "✗ $message" >&2
+  if [ "$CARD_CLAIMED" = 1 ]; then
+    if release_tracker_claim; then
+      echo "  tracker claim released · card=$CARD" >&2
+    else
+      echo "  tracker claim release failed · card=$CARD" >&2
+    fi
+  fi
+  CREATED_TERMINAL=""
+  exit 3
+}
+
+# Read required-tool declarations from the shipped required-infra standing rule
+# so the brief and the launch preflight share one source of truth. These are
+# master-side tools checked on the dispatching host; a worker that cannot reach
+# one in its own sandbox reports that instead of using it.
+check_required_infra_reachable() {
+  local runtime="$1" block line tool runtimes_csv missing=0
+  block=$(standing_rule_block "required-infra" 2>/dev/null) || block=""
+  if [ -z "$block" ]; then
+    echo "WARNING: required-infra standing-rule block not found; falling back to requiring bd for every runtime" >&2
+    if ! command -v bd >/dev/null 2>&1; then
+      echo "✗ required-infra unreachable for $runtime: bd not on PATH (a master-side tool; a worker that cannot reach it under its own sandbox reports that instead of using it)" >&2
+      return 1
+    fi
+    return 0
+  fi
+  while IFS= read -r line; do
+    case "$line" in
+      "required-tool: "*)
+        tool=$(printf '%s\n' "$line" | sed -n 's/^required-tool: \([^ ]*\) runtimes=.*/\1/p')
+        runtimes_csv=$(printf '%s\n' "$line" | sed -n 's/^required-tool: [^ ]* runtimes=\(.*\)$/\1/p')
+        [ -n "$tool" ] && [ -n "$runtimes_csv" ] || continue
+        case ",$runtimes_csv," in
+          *",$runtime,"*)
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              echo "✗ required-infra unreachable for $runtime: $tool not on PATH (a master-side tool, checked on the dispatching host; a worker that cannot reach it under its own sandbox reports that instead of using it)" >&2
+              missing=1
+            fi
+            ;;
+        esac
+        ;;
+    esac
+  done <<< "$block"
+  [ "$missing" -eq 0 ]
 }
 
 # Reads one normalized key (task_id, terminal_handle, dispatch_id,
@@ -1411,11 +1657,13 @@ export DISPATCH_STANDING_RULES_LOCAL="$SCRIPTS_DIR/../config/standing-rules.over
 # inside the JSONL instead of in the path, so no glob can scope them; those
 # report unavailable rather than guessing.
 transcript_glob_for() {
-  local runtime="$1" wt="$2" mangled
+  local runtime="$1" wt="$2" wt_path mangled
   case "$runtime" in
     claude)
       [ -n "$wt" ] || return 1
-      mangled=$(printf '%s' "${wt#path:}" | sed 's|[/.]|-|g')
+      wt_path=$(resolve_worktree_selector_path "$wt")
+      [ -n "$wt_path" ] || return 1
+      mangled=$(printf '%s' "$wt_path" | sed 's|[/.]|-|g')
       echo "$HOME/.claude/projects/$mangled/*.jsonl"
       ;;
     codex)
@@ -2490,49 +2738,6 @@ runtime_command() {
   esac
 }
 
-# One write root per claude worker (mgm-mk1). Measured 2026-08-06 and again
-# 2026-11-09: product-path-guard ran only in the master's own host settings, so
-# a worker launched by runtime_command carried no guard and could write into
-# the master checkout through an absolute path. `claude --help` lists
-# `--settings <file-or-json>` (additional settings for that session), so each
-# claude worker gets a small settings file of its own, outside the worktree,
-# whose two PreToolUse matchers run the guard in worker mode with the worktree
-# as the only write root. The file holds the worktree path, the hook path and
-# the permission mode, nothing else: no pane handle, no token. claude 2.1.335
-# asks "Make auto mode your default permission mode?" on its first screen, where
-# the question swallows an injected spec (measured 2026-12-02), when the user
-# settings set a permissions.defaultMode other than auto and no project, local,
-# flag or policy settings source sets one; bypassPermissions is the mode
-# --dangerously-skip-permissions already gives the worker. A reused pane
-# (--terminal) keeps the settings its claude started with; see step 3.
-# $1 task id, $2 absolute worktree path. Prints the file path.
-write_worker_settings() {
-  local task="$1" root="$2" dir file hook="$SCRIPTS_DIR/hooks/product-path-guard.sh"
-  case "$root" in
-    /*) ;;
-    *) echo "✗ claude worker needs an absolute worktree path for its write root; got '${root:-<none>}'" >&2; return 1;;
-  esac
-  [ -x "$hook" ] || { echo "✗ product-path-guard not executable: $hook" >&2; return 1; }
-  dir="$STATE_DIR/worker-settings"
-  file="$dir/$task.json"
-  mkdir -p "$dir" || { echo "✗ cannot create worker settings directory: $dir" >&2; return 1; }
-  python3 - "$file" "$root" "$hook" <<'EOF' || { echo "✗ cannot write worker settings: $file" >&2; return 1; }
-import json, shlex, sys
-
-path, root, hook = sys.argv[1:]
-command = "MOGUI_WORKER_WRITE_ROOT=" + shlex.quote(root) + " MOGUI_RUNTIME_HINT=claude " + shlex.quote(hook)
-guard = [{"type": "command", "command": command}]
-settings = {"hooks": {"PreToolUse": [
-    {"matcher": "Edit|Write|NotebookEdit", "hooks": guard},
-    {"matcher": "Bash", "hooks": guard},
-]}, "permissions": {"defaultMode": "bypassPermissions"}}
-with open(path, "w", encoding="utf-8") as fh:
-    json.dump(settings, fh, indent=2)
-    fh.write("\n")
-EOF
-  printf '%s\n' "$file"
-}
-
 RUNTIME_SCRIPTS={{RUNTIME_ROOT}}/scripts
 PRETRUST_BIN="$RUNTIME_SCRIPTS/codex-worker-pretrust"
 CURSOR_PRETRUST_BIN="$RUNTIME_SCRIPTS/cursor-worker-pretrust"
@@ -2544,43 +2749,36 @@ resolve_codex_shared_git_roots() {
   CODEX_WORKTREE_GIT_DIR=
   CODEX_SHARED_GIT_DIR=
   CODEX_SHARED_GIT_SURFACE_CAPTURED=0
-  case "$selector" in
-    path:*)
-      wt_path="${selector#path:}"
-      if [ -z "$wt_path" ] || [ "${wt_path#/}" = "$wt_path" ]; then
-        echo "✗ codex needs an absolute worktree path to resolve its shared git dir; received '$selector'" >&2
-        return 1
-      fi
-      if [ -e "$wt_path/.git" ]; then
-        if CODEX_WORKTREE_GIT_DIR=$(env -u GIT_DIR -u GIT_COMMON_DIR git -C "$wt_path" rev-parse --path-format=absolute --git-dir 2>/dev/null) \
-            && CODEX_SHARED_GIT_DIR=$(env -u GIT_DIR -u GIT_COMMON_DIR git -C "$wt_path" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) \
-            && case "$CODEX_WORKTREE_GIT_DIR:$CODEX_SHARED_GIT_DIR" in /*:/*) ;; *) false;; esac; then
-          :
-        else
-          echo "✗ codex shared git dir could not be resolved · worktree=$wt_path" >&2
-          return 1
-        fi
-        if env -u GIT_DIR -u GIT_COMMON_DIR git -C "$wt_path" status --porcelain >/dev/null 2>&1; then
-          :
-        else
-          echo "WARNING: codex worktree git index preflight failed · path=$wt_path" >&2
-        fi
-        if ! capture_codex_shared_git_surface "$CODEX_SHARED_GIT_DIR"; then
-          echo "WARNING: codex shared Git surface baseline unavailable · comparison skipped" >&2
-        fi
-      else
-        echo "✗ codex needs an absolute worktree path to resolve its shared git dir; received '$selector'" >&2
-        return 1
-      fi
-      ;;
-    "")
-      echo "✗ codex needs an absolute worktree path to resolve its shared git dir; received '<none>'" >&2
+  if [ -z "$selector" ]; then
+    echo "✗ codex needs an absolute worktree path to resolve its shared git dir; received '<none>'" >&2
+    return 1
+  fi
+  wt_path="$RESOLVED_WORKTREE_PATH"
+  if [ -z "$wt_path" ] || [ "${wt_path#/}" = "$wt_path" ]; then
+    echo "✗ codex needs an absolute worktree path to resolve its shared git dir; received '$selector'" >&2
+    return 1
+  fi
+  if [ -e "$wt_path/.git" ]; then
+    if CODEX_WORKTREE_GIT_DIR=$(env -u GIT_DIR -u GIT_COMMON_DIR git -C "$wt_path" rev-parse --path-format=absolute --git-dir 2>/dev/null) \
+        && CODEX_SHARED_GIT_DIR=$(env -u GIT_DIR -u GIT_COMMON_DIR git -C "$wt_path" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) \
+        && case "$CODEX_WORKTREE_GIT_DIR:$CODEX_SHARED_GIT_DIR" in /*:/*) ;; *) false;; esac; then
+      :
+    else
+      echo "✗ codex shared git dir could not be resolved · worktree=$wt_path" >&2
       return 1
-      ;;
-    *)
-      echo "codex shared git dir skipped · received worktree selector '${selector:-<none>}'"
-      ;;
-  esac
+    fi
+    if env -u GIT_DIR -u GIT_COMMON_DIR git -C "$wt_path" status --porcelain >/dev/null 2>&1; then
+      :
+    else
+      echo "WARNING: codex worktree git index preflight failed · path=$wt_path" >&2
+    fi
+    if ! capture_codex_shared_git_surface "$CODEX_SHARED_GIT_DIR"; then
+      echo "WARNING: codex shared Git surface baseline unavailable · comparison skipped" >&2
+    fi
+  else
+    echo "✗ codex needs an absolute worktree path to resolve its shared git dir; received '$selector'" >&2
+    return 1
+  fi
 }
 
 # The registry prescribes pre-trust for codex instead of a launch flag. RUN it
@@ -2594,12 +2792,14 @@ resolve_codex_shared_git_roots() {
 # leaves the trust prompt in place, so proceeding would hand the worker a gate.
 ensure_codex_pretrust() {
   [ "$1" = "codex" ] || return 0
-  local selector="${2:-}" wt_path="${2#path:}" out summary
+  local selector="${2:-}" wt_path out summary
+  wt_path=$(resolve_worktree_selector_path "$selector")
   if [ -z "$wt_path" ] || [ "${wt_path#/}" = "$wt_path" ]; then
     echo "✗ codex needs an absolute worktree path to pre-trust; received '${selector:-<none>}'" >&2
     echo "  codex has no launch approval flag by registry decision, so an untrusted worktree" >&2
     echo "  will stop the worker on a trust prompt that reads as idle. Dispatch with --worktree" >&2
-    echo "  path:<absolute-path>, or choose a runtime whose approval flag is measured." >&2
+    echo "  path:<absolute-path> (or an id:/folder: selector that resolves to one), or choose a runtime" >&2
+    echo "  whose approval flag is measured." >&2
     return 1
   fi
   if [ ! -x "$PRETRUST_BIN" ]; then
@@ -2632,12 +2832,14 @@ ensure_codex_pretrust() {
 # as idle, so the injected spec is lost while every step reports success.
 ensure_cursor_pretrust() {
   [ "$1" = "cursor" ] || return 0
-  local wt_path="${2#path:}" out summary
+  local wt_path out summary
+  wt_path=$(resolve_worktree_selector_path "${2:-}")
   if [ -z "$wt_path" ] || [ "${wt_path#/}" = "$wt_path" ]; then
     echo "✗ cursor needs an absolute worktree path to pre-trust; got '${2:-<none>}'" >&2
     echo "  Cursor Agent's --force --trust flags do not cover the first-visit workspace-trust" >&2
-    echo "  prompt, which is stored separately. Dispatch with --worktree path:<absolute-path>," >&2
-    echo "  or choose a runtime whose approval flags are measured to cover it." >&2
+    echo "  prompt, which is stored separately. Dispatch with --worktree path:<absolute-path>" >&2
+    echo "  (or an id:/folder: selector that resolves to one), or choose a runtime whose approval" >&2
+    echo "  flags are measured to cover it." >&2
     return 1
   fi
   if [ ! -x "$CURSOR_PRETRUST_BIN" ]; then
@@ -2671,13 +2873,14 @@ ensure_cursor_pretrust() {
 # every step reports success.
 ensure_claude_pretrust() {
   [ "$1" = "claude" ] || return 0
-  local wt_path="${2#path:}" out summary
+  local wt_path out summary
+  wt_path=$(resolve_worktree_selector_path "${2:-}")
   if [ -z "$wt_path" ] || [ "${wt_path#/}" = "$wt_path" ]; then
     echo "✗ claude needs an absolute worktree path to pre-trust; got '${2:-<none>}'" >&2
     echo "  claude's folder-trust dialog is not covered by --dangerously-skip-permissions," >&2
     echo "  so an untrusted worktree will stop the worker on that dialog, which reads as idle." >&2
-    echo "  Dispatch with --worktree path:<absolute-path>, or choose a runtime whose approval" >&2
-    echo "  posture is measured to cover it." >&2
+    echo "  Dispatch with --worktree path:<absolute-path> (or an id:/folder: selector that" >&2
+    echo "  resolves to one), or choose a runtime whose approval posture is measured to cover it." >&2
     return 1
   fi
   if [ ! -x "$CLAUDE_PRETRUST_BIN" ]; then
@@ -2702,12 +2905,13 @@ ensure_claude_pretrust() {
 # workspace in ~/.gemini/antigravity-cli/settings.json under trustedWorkspaces.
 ensure_agy_pretrust() {
   [ "$1" = "agy" ] || return 0
-  local wt_path="${2#path:}" out summary status
+  local wt_path out summary status
+  wt_path=$(resolve_worktree_selector_path "${2:-}")
   if [ -z "$wt_path" ] || [ "${wt_path#/}" = "$wt_path" ]; then
     echo "✗ agy needs an absolute worktree path to pre-trust; got '${2:-<none>}'" >&2
     echo "  agy's --dangerously-skip-permissions flag does not clear the folder-trust prompt." >&2
-    echo "  Dispatch with --worktree path:<absolute-path>, or choose a runtime whose approval" >&2
-    echo "  posture is measured to cover it." >&2
+    echo "  Dispatch with --worktree path:<absolute-path> (or an id:/folder: selector that" >&2
+    echo "  resolves to one), or choose a runtime whose approval posture is measured to cover it." >&2
     return 1
   fi
   if [ ! -x "$AGY_PRETRUST_BIN" ]; then
@@ -2762,8 +2966,8 @@ codex_accounts_dir() {
 # exist sit nested per marketplace, plugin, and installed version under
 # `.codex/plugins/cache/`, a set that grows and churns with what is
 # installed, unlike the fixed home paths above. Nothing matching that shape
-# was found, so nothing is added here; a modal triggered by a plugin hook
-# while an enumerated hooks.json elsewhere passes is still answered on faith.
+# was found, so nothing is added here; a modal triggered by a plugin hook is
+# not auto-answered either, because this script only reports the modal.
 codex_hooks_homes() {
   local accounts_dir home wt repo_root
   printf '%s\n' "$HOME/.codex"
@@ -2771,7 +2975,7 @@ codex_hooks_homes() {
   for home in "$accounts_dir"/*/home; do
     [ -d "$home" ] && printf '%s\n' "$home"
   done
-  wt="${WORKTREE#path:}"
+  wt="${RESOLVED_WORKTREE_PATH}"
   case "$wt" in
     /*)
       printf '%s\n' "$wt/.codex"
@@ -2804,7 +3008,7 @@ import shutil
 import sys
 
 path = sys.argv[1]
-BUILTINS = {"if", "then", "else", "elif", "fi", "case", "esac", "for", "while", "until", "do", "done", "[", "[[", "test", "cd", "source", ".", "exec", "eval", "export", "set", "local", "unset", "read", "echo", "printf"}
+BUILTINS = {"if", "then", "else", "elif", "fi", "case", "esac", "for", "while", "until", "do", "done", "[", "[[", "test", "cd", "source", ".", "exec", "eval", "export", "set", "local", "unset", "read", "echo", "printf", ":", "true", "false", "command"}
 
 try:
     with open(path, "r", encoding="utf-8") as handle:
@@ -2894,7 +3098,7 @@ PY
 codex_hooks_vet_homes() {
   local home hooks_json rc overall=0 measured=0
   if [ -z "${WORKTREE#path:}" ]; then
-    echo "hooks-vet: worktree unknown on a reused pane, project hooks unmeasured; not answering the modal"
+    echo "hooks-vet: worktree unknown on a reused pane, project hooks unmeasured; the modal is not trusted on this basis"
     return 1
   fi
   while IFS= read -r home; do
@@ -2909,7 +3113,7 @@ codex_hooks_vet_homes() {
     [ "$rc" -eq 0 ] || overall=1
   done < <(codex_hooks_homes)
   if [ "$measured" -eq 0 ]; then
-    echo "hooks-vet: no hooks.json measured in any codex home; the modal's source is unenumerated, not answering the modal"
+    echo "hooks-vet: no hooks.json measured in any codex home; the modal's source is unenumerated, the modal is not trusted on this basis"
     return 1
   fi
   return "$overall"
@@ -3372,6 +3576,7 @@ if [ -n "$TOKEN_BUDGET" ]; then
 else
   echo "token budget · unset · basis=${TOKENS_BASIS} · source=${TOKEN_BUDGET_SOURCE}"
 fi
+check_required_infra_reachable "$RUNTIME" || exit 2
 if [ "$CHECK_ONLY" = 1 ]; then
   [ "$TIER" = "top" ] && [ -n "$TOP_APPROVED_TEXT" ] && echo "🔓 top tier approved by owner · $TOP_APPROVED"
   COLLISION_WARN=$(MOGUI_PRODUCT_REPO="${PRODUCT_REPO_ARG:-}" "$COLLISION_CHECK" "$CONTRACT" "$LEDGER" 2>/dev/null || true)
@@ -3386,6 +3591,7 @@ fi
 # from spending budget. A reused pane (--terminal with no --worktree) launches
 # nothing, so there is no worktree to pre-trust; the post-inject hook-trust
 # check still catches a trust dialog on that pane.
+RESOLVED_WORKTREE_PATH=$(resolve_worktree_selector_path "${WORKTREE-}")
 if [ -n "$TERMINAL" ] && [ -z "$WORKTREE" ]; then
   echo "pre-trust · skipped · pane reused, nothing launched; the post-inject pane check still catches a trust gate"
 else
@@ -3641,7 +3847,7 @@ fi
 # one; the snapshot has to come first.
 CODEX_ROLLOUT_BEFORE=""
 if [ "$RUNTIME" = codex ] && [ "$TGLOB_EXPLICIT" != 1 ] \
-    && CODEX_ROLLOUT_GLOB=$(transcript_glob_for codex "$WORKTREE"); then
+    && CODEX_ROLLOUT_GLOB=$(transcript_glob_for codex "$RESOLVED_WORKTREE_PATH"); then
   CODEX_ROLLOUT_BEFORE=$(snapshot_codex_rollouts "$CODEX_ROLLOUT_GLOB")
 fi
 AGY_BRAIN_BEFORE=""
@@ -3687,7 +3893,7 @@ KIND="재사용"
 if [ -z "$TERMINAL" ]; then
   KIND="신규"
   if [ "$RUNTIME" = claude ]; then
-    WORKER_SETTINGS=$(write_worker_settings "$TASK" "${WORKTREE#path:}") || fail_after_tracker_claim "worker settings creation failed" 3
+    WORKER_SETTINGS=$(write_worker_settings "$TASK" "$RESOLVED_WORKTREE_PATH") || fail_after_tracker_claim "worker settings creation failed" 3
     CLAUDE_SETTINGS_FLAG=" --settings $(shell_quote "$WORKER_SETTINGS")"
     echo "write root ✓ claude · guard settings worker-settings/$TASK.json"
   fi
@@ -3718,17 +3924,8 @@ echo "→ $TASK → $TERMINAL ($KIND)"
 # terminal-create failure path just above.
 #
 # A "Hooks need review" menu is a start-screen gate codex can sit on like any
-# other, but it has an answer this workspace is allowed to give under
-# dispatch authority (charter §4) once the hooks it would trust are vetted:
-# codex_hooks_vet_homes reads every hook command on this host's codex homes
-# and only passes when each one resolves to something already on disk or
-# PATH. Answered at most once per dispatch, so an answer that does not
-# actually clear the menu cannot loop forever; after a real answer the loop
-# gets a fresh budget of up to five more reads. Any other selection menu, a
-# vet failure, or the answer tool's own exit 1 all fall through to the
-# existing exit-3 path. A reused pane with no `--worktree` is never
-# auto-answered: project hooks cannot be measured without a worktree, so
-# codex_hooks_vet_homes fails closed and the vet-failure branch takes over.
+# other. Orca does not accept an agent-issued answer to this modal, so the
+# wrapper reports the pane and leaves it open for the owner to trust the hooks.
 if [ "$RUNTIME" = codex ]; then
   CODEX_START_RC=2
   CODEX_EFFORT_RECHECK=0
@@ -3741,25 +3938,32 @@ if [ "$RUNTIME" = codex ]; then
     if [ "$CODEX_START_RC" = 1 ] && [ "$HOOKS_ANSWERED" = 0 ] \
         && printf '%s\n' "$CODEX_PANE" | grep -q 'Hooks need review'; then
       HOOKS_ANSWERED=1
-      if codex_hooks_vet_homes; then
-        if [ ! -f "$HOOKS_ANSWER_BIN" ] || [ ! -x "$HOOKS_ANSWER_BIN" ]; then
-          echo "✗ codex start screen · hooks-review answer tool missing or not executable at $HOOKS_ANSWER_BIN · spec NOT injected" >&2
-          fail_after_tracker_claim "codex start screen · hooks-review answer tool missing or not executable at $HOOKS_ANSWER_BIN · spec NOT injected" 3
-        fi
-        HOOKS_ANSWER_OUT=$("$HOOKS_ANSWER_BIN" "$TERMINAL" 2>&1)
-        HOOKS_ANSWER_RC=$?
-        printf '%s\n' "$HOOKS_ANSWER_OUT" | head -1
-        if [ "$HOOKS_ANSWER_RC" != 0 ]; then
-          echo "✗ codex start screen · hooks-review answer did not clear the modal · spec NOT injected" >&2
-          printf '%s\n' "$HOOKS_ANSWER_OUT" >&2
-          fail_after_tracker_claim "codex start screen · hooks-review answer did not clear the modal · spec NOT injected" 3
-        fi
-        attempt=1
-        continue
-      else
-        echo "✗ codex start screen · hooks vet failed, hooks-review modal not answered · spec NOT injected" >&2
-        fail_after_tracker_claim "codex start screen · hooks vet failed, hooks-review modal not answered · spec NOT injected" 3
+      if ! codex_hooks_vet_homes; then
+        report_hooks_need_review "codex start screen · hooks vet failed in pane $TERMINAL; the owner must inspect and trust the hooks there before this dispatch can continue · spec NOT injected"
       fi
+      if [ ! -f "$HOOKS_ANSWER_BIN" ] || [ ! -x "$HOOKS_ANSWER_BIN" ]; then
+        echo "✗ codex start screen · hooks-review report tool missing or not executable at $HOOKS_ANSWER_BIN · spec NOT injected" >&2
+        fail_after_tracker_claim "codex start screen · hooks-review report tool missing or not executable at $HOOKS_ANSWER_BIN · spec NOT injected" 3
+      fi
+      HOOKS_ANSWER_OUT=$("$HOOKS_ANSWER_BIN" "$TERMINAL" 2>&1)
+      HOOKS_ANSWER_RC=$?
+      HOOKS_ANSWER_LINE=$(printf '%s\n' "$HOOKS_ANSWER_OUT" | head -1)
+      printf '%s\n' "$HOOKS_ANSWER_LINE"
+      case "$HOOKS_ANSWER_RC" in
+        0) ;;
+        2)
+          report_hooks_need_review "codex hooks-review could not be confirmed in pane $TERMINAL ($HOOKS_ANSWER_LINE); the owner must check it there before this dispatch can continue · spec NOT injected"
+          ;;
+        4)
+          report_hooks_need_review "codex start screen in pane $TERMINAL is blocked on a different prompt, not the hooks-review modal ($HOOKS_ANSWER_LINE); the owner must clear it there before this dispatch can continue · spec NOT injected"
+          ;;
+        *)
+          HOOKS_REVIEW_N=$(printf '%s\n' "$HOOKS_ANSWER_LINE" | grep -oE '[0-9]+ new/changed' | grep -oE '^[0-9]+')
+          report_hooks_need_review "the owner must trust ${HOOKS_REVIEW_N:-some} hook(s) in pane $TERMINAL before this dispatch can continue · spec NOT injected"
+          ;;
+      esac
+      attempt=1
+      continue
     fi
     if [ "$CODEX_START_RC" = 2 ] && [ "$attempt" -lt 5 ]; then
       sleep 3
@@ -3796,13 +4000,14 @@ CODEX_ROLLOUT_REASON=""
 CODEX_ROLLOUT_SESSION_ID=""
 if [ "$TGLOB_EXPLICIT" = 1 ]; then
   PROBE_STATE="explicit-glob"
-elif DERIVED_GLOB=$(transcript_glob_for "$RUNTIME" "$WORKTREE"); then
+elif DERIVED_GLOB=$(transcript_glob_for "$RUNTIME" "$RESOLVED_WORKTREE_PATH"); then
   TGLOB=$DERIVED_GLOB
   case "$RUNTIME" in
     codex)
       CODEX_WORKTREE_PATH=$(terminal_worktree_path "$TERMINAL")
-      if [ -z "$CODEX_WORKTREE_PATH" ] && [[ "$WORKTREE" == path:* ]]; then
-        CODEX_WORKTREE_PATH="${WORKTREE#path:}"
+      if [ -z "$CODEX_WORKTREE_PATH" ]; then
+        CODEX_WORKTREE_PATH="$RESOLVED_WORKTREE_PATH"
+        case "$CODEX_WORKTREE_PATH" in /*) ;; *) CODEX_WORKTREE_PATH="";; esac
       fi
       if [ -z "$CODEX_WORKTREE_PATH" ]; then
         PROBE_STATE="unavailable"

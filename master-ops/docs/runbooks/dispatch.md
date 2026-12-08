@@ -155,6 +155,20 @@ if [ -z "$RESUME_COMMAND" ]; then
     --result failed --reason resume-command-missing
   exit 1
 fi
+# A recorded Claude resumeCommand carries its write-root guard only
+# through --settings, which the session index does not necessarily persist.
+# Never submit the bare resumeCommand; re-attach the flag first, or refuse
+# by name rather than resume unguarded.
+REATTACHED_COMMAND=$("$DISPATCH_SCRIPT" --resume-reattach-settings \
+  --resume-command "$RESUME_COMMAND" --dispatch-id "$DISPATCH_ID" \
+  --worktree-path "$WORKTREE_PATH") || {
+  "$DISPATCH_SCRIPT" --ledger-event resume_attempt --dispatch-id "$DISPATCH_ID" \
+    --worktree "$WORKTREE_SELECTOR" --worktree-path "$WORKTREE_PATH" \
+    --session-id "$SESSION_ID" --search-query "$SEARCH_QUERY" \
+    --result failed --reason resume-command-missing-settings
+  exit 1
+}
+RESUME_COMMAND="$REATTACHED_COMMAND"
 # Open a shell pane in the measured worktree and submit the verified command
 # there. The master shell never changes directory and never executes the
 # resume command itself.
@@ -213,7 +227,11 @@ If the index is disabled, the search fails, or there is no matching hit, record
 session id is matched directly, including Antigravity results whose `cwd` is
 null; only a missing recorded id falls back to selector/path matching. The
 index and search output are data, so do not submit a command until its
-`resumeCommand` belongs to the selected session. The supported writer is the
+`resumeCommand` belongs to the selected session, and until
+`--resume-reattach-settings` has either re-attached `--settings` or passed
+the command through unchanged; its own refusal means the guard cannot be
+regenerated, which is itself a failed resume (`resume-command-missing-settings`),
+never a bare-command fallback. The supported writer is the
 dispatch wrapper:
 
 ```sh

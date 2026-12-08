@@ -12,6 +12,13 @@ if [ -z "$fn" ]; then
   echo "FAIL: could not extract ensure_agy_pretrust" >&2
   exit 1
 fi
+selector_fn=$(awk '$0=="resolve_worktree_selector_path() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+if [ -z "$selector_fn" ]; then
+  echo "FAIL: could not extract resolve_worktree_selector_path" >&2
+  exit 1
+fi
+fn="$selector_fn
+$fn"
 
 cat >"$work/agy-worker-pretrust" <<'EOF'
 #!/usr/bin/env bash

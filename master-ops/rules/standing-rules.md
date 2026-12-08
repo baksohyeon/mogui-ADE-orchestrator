@@ -101,6 +101,8 @@ batch resolve is never acceptable.
 
 ## required-infra
 
+required-tool: bd runtimes=codex,claude,cursor,agy,grok,gemini,opencode
+
 Orca, beads, `ctx`, and code-review-graph are required infra for this
 workspace. Prefer code-review-graph's tools (impact, cross-repo search)
 over reading whole files with `rg` when a graph query answers the same

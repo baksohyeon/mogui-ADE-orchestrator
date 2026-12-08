@@ -662,7 +662,15 @@ BIN
 #!/bin/bash
 exit 0
 BIN
-  chmod +x "$work/bin/grok" "$work/bin/codex"
+  # The required-infra preflight runs before --check-only's own
+  # exit, so this real end-to-end dispatch reaches it; grok needs bd on
+  # PATH the same as any other non-codex runtime (rules/standing-rules.md
+  # required-infra).
+  cat > "$work/bin/bd" <<'BIN'
+#!/bin/bash
+exit 0
+BIN
+  chmod +x "$work/bin/grok" "$work/bin/codex" "$work/bin/bd"
   cat > "$work/instance-runtime.json" <<'JSON'
 {"master_host_runtime": "claude", "unavailable_runtimes": {"grok": {"since": "2020-01-01", "why": "free usage limit hit; no paid plan on this account", "until": "2020-01-02"}}}
 JSON

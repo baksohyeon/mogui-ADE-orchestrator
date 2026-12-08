@@ -312,10 +312,10 @@ The grammar:
   checked each jump host; it no longer fits.
 - `ssh`: the destination holds no `/` or `:`. Options after it are still
   options, as OpenSSH parses them, except `-l` and `-o User=`, which do not
-  fit there, even after a destination without a user: ssh keeps a user the
-  destination names, while `ssh -G` would take theirs. The first word after them starts the
-  remote command, whose words meet the character rule and are otherwise not
-  checked.
+  fit there: ssh keeps a user the destination names, while `ssh -G` would
+  take theirs. A destination without a user gets the same rule, which only
+  denies more. The first word after them starts the remote command, whose
+  words meet the character rule and are otherwise not checked.
 - Redirections: after the first redirection, the rest is redirections whose
   targets are local paths, except fd duplications such as `2>&1` and `>&-`.
   A file descriptor is one unquoted digit touching the operator (`2>`). The

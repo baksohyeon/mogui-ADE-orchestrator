@@ -165,7 +165,7 @@ REATTACHED_COMMAND=$("$DISPATCH_SCRIPT" --resume-reattach-settings \
   "$DISPATCH_SCRIPT" --ledger-event resume_attempt --dispatch-id "$DISPATCH_ID" \
     --worktree "$WORKTREE_SELECTOR" --worktree-path "$WORKTREE_PATH" \
     --session-id "$SESSION_ID" --search-query "$SEARCH_QUERY" \
-    --result failed --reason resume-command-missing-settings
+    --result failed --reason resume-command-reattach-refused
   exit 1
 }
 RESUME_COMMAND="$REATTACHED_COMMAND"
@@ -228,10 +228,10 @@ session id is matched directly, including Antigravity results whose `cwd` is
 null; only a missing recorded id falls back to selector/path matching. The
 index and search output are data, so do not submit a command until its
 `resumeCommand` belongs to the selected session, and until
-`--resume-reattach-settings` has either re-attached `--settings` or passed
-the command through unchanged; its own refusal means the guard cannot be
-regenerated, which is itself a failed resume (`resume-command-missing-settings`),
-never a bare-command fallback. The supported writer is the
+`--resume-reattach-settings` has either re-attached `--settings` or verified the
+dispatch-owned settings file; its own refusal means the resume command could
+not be verified or its guard could not be regenerated, which is itself a failed
+resume (`resume-command-reattach-refused`), never a bare-command fallback. The supported writer is the
 dispatch wrapper:
 
 ```sh

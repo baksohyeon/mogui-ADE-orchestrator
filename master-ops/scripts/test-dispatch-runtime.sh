@@ -3815,7 +3815,6 @@ RULES
 )
 mail_before_done_always_test "$dispatch" || exit 1
 
-echo "dispatch multi-vendor / vendor-mismatch / model-brief / check-only / state-dir-seam / contract-delivery / cursor-pretrust / claude-pretrust / claude-pretrust-call-site / claude-hook-trust-marker / claude-auto-mode-marker / fresh-claude-prompt-marker / delivery-result / codex-launch / worker-settings / approval-markers / codex-start-screen / codex-start-screen-wiring / codex-hooks-vet / codex-hooks-vet-wiring / codex-rollout-symlink-dedupe / standing-rules-missing-file / standing-rules-append / mail-before-done-always regression tests passed"
 # --- Feature: report_hooks_need_review leaves the pane open -----------------
 #
 # codex_hooks_vet_wiring_test above stubs report_hooks_need_review to prove
@@ -3949,3 +3948,4 @@ BIN
   echo "ok   : failability: a report_hooks_need_review that also closes the pane makes the pane-stays-open assertion fail"
 )
 report_hooks_need_review_pane_stays_open_test "$dispatch" || exit 1
+echo "dispatch multi-vendor / vendor-mismatch / model-brief / check-only / state-dir-seam / contract-delivery / cursor-pretrust / claude-pretrust / claude-pretrust-call-site / claude-hook-trust-marker / claude-auto-mode-marker / fresh-claude-prompt-marker / delivery-result / codex-launch / worker-settings / approval-markers / codex-start-screen / codex-start-screen-wiring / codex-hooks-vet / codex-hooks-vet-wiring / codex-rollout-symlink-dedupe / standing-rules-missing-file / standing-rules-append / mail-before-done-always / report-hooks-need-review-pane-open regression tests passed"

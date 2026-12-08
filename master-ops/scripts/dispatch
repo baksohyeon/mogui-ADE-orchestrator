@@ -89,8 +89,8 @@ usage() {
   echo "           --escalated yes|no --refusal TEXT"
   echo "       dispatch --resume-reattach-settings --resume-command TEXT \\"
   echo "                --dispatch-id ID --worktree-path PATH"
-  echo "         prints the resume command, re-attaching --settings for a claude"
-  echo "         worker when it is missing, or refuses naming --settings"
+  echo "         prints the resume command with a dispatch-owned --settings guard"
+  echo "         for claude, or refuses an unverified resume guard"
   echo "  --transcript-glob: worker transcript location for the model probe"
   echo "                     (default: derived for claude from --worktree when possible)"
   echo "  DISPATCH_FROM_TERMINAL=<handle>: sender terminal for callers that have no ORCA_TERMINAL_HANDLE (launchd, cron)"
@@ -248,7 +248,8 @@ EOF
 
 # Classify only the resume command shapes that dispatch can guard without
 # guessing. Claude commands that lack --settings are marked for reattachment;
-# other supported agents and already-guarded Claude commands pass through.
+# other supported agents pass through, while Claude commands name a
+# dispatch-owned settings file that the caller can verify before resuming.
 classify_resume_command() {
   python3 - "$1" <<'PY'
 import os
@@ -278,6 +279,8 @@ if "\n" in cmd or "\r" in cmd:
     refuse("an embedded newline is never part of one resume command")
 if "`" in cmd:
     refuse("a backtick command substitution is not a supported resume command shape")
+if any(character in cmd for character in ("$", "~", "*", "?")):
+    refuse("shell expansion is not a supported resume command shape")
 if "#" in cmd:
     refuse("a '#' is not a supported resume command shape (a real shell would start a comment there)")
 
@@ -318,6 +321,9 @@ def classify(seg_tokens):
     word = seg_tokens[i]
     base = os.path.basename(word)
     if word == "cd":
+        cd_args = seg_tokens[i + 1 :]
+        if len(cd_args) != 1:
+            return ("unknown", "cd must have one literal path argument")
         return ("cd", None)
     if base == "claude":
         if "--" in seg_tokens[i:]:
@@ -348,11 +354,24 @@ if last_kind == "agent":
     print("PASSTHROUGH")
     sys.exit(0)
 
-has_settings = any(
-    token == "--settings" or token.startswith("--settings=")
-    for token in claude_tokens
-)
-print("PASSTHROUGH" if has_settings else "NEEDS_REATTACH")
+settings_paths = []
+for index, token in enumerate(claude_tokens):
+    if token == "--settings":
+        if index + 1 >= len(claude_tokens) or claude_tokens[index + 1].startswith("--"):
+            refuse("--settings requires a settings file path")
+        settings_paths.append(claude_tokens[index + 1])
+    elif token.startswith("--settings="):
+        settings_path = token[len("--settings=") :]
+        if not settings_path:
+            refuse("--settings requires a settings file path")
+        settings_paths.append(settings_path)
+if len(settings_paths) > 1:
+    refuse("only one --settings file is supported")
+if settings_paths:
+    print("PASSTHROUGH")
+    print("SETTINGS_PATH=" + settings_paths[0])
+else:
+    print("NEEDS_REATTACH")
 PY
 }
 
@@ -537,6 +556,26 @@ if [ "$RESUME_REATTACH_SETTINGS" = 1 ]; then
   RESUME_DETAIL=$(printf '%s\n' "$RESUME_CLASSIFY_OUT" | tail -n +2)
   case "$RESUME_VERDICT" in
     PASSTHROUGH)
+      RESUME_SETTINGS_PATH=$(printf '%s\n' "$RESUME_CLASSIFY_OUT" | sed -n 's/^SETTINGS_PATH=//p')
+      if [ -n "$RESUME_SETTINGS_PATH" ]; then
+        [ -n "$LEDGER_EVENT_DISPATCH_ID" ] || {
+          echo "✗ --resume-reattach-settings cannot verify an existing --settings file without --dispatch-id" >&2
+          exit 1
+        }
+        [ -n "$LEDGER_EVENT_WORKTREE_PATH" ] || {
+          echo "✗ --resume-reattach-settings cannot verify an existing --settings file without --worktree-path" >&2
+          exit 1
+        }
+        RESUME_EXPECTED_SETTINGS_FILE="$STATE_DIR/worker-settings/resume-$LEDGER_EVENT_DISPATCH_ID.json"
+        if [ "$RESUME_SETTINGS_PATH" != "$RESUME_EXPECTED_SETTINGS_FILE" ]; then
+          echo "✗ --settings must name the dispatch-owned settings file for this task; refusing an unverified guard" >&2
+          exit 1
+        fi
+        write_worker_settings "resume-$LEDGER_EVENT_DISPATCH_ID" "$LEDGER_EVENT_WORKTREE_PATH" >/dev/null || {
+          echo "✗ --settings names the dispatch-owned file, but its write-root guard could not be regenerated" >&2
+          exit 1
+        }
+      fi
       printf '%s\n' "$RESUME_COMMAND_TRIMMED"
       exit 0
       ;;

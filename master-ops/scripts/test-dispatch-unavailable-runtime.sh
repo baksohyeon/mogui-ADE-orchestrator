@@ -664,7 +664,7 @@ exit 0
 BIN
   # The required-infra preflight runs before --check-only's own
   # exit, so this real end-to-end dispatch reaches it; grok needs bd on
-  # PATH the same as any other non-codex runtime (rules/standing-rules.md
+  # PATH the same as every other runtime (rules/standing-rules.md
   # required-infra).
   cat > "$work/bin/bd" <<'BIN'
 #!/bin/bash

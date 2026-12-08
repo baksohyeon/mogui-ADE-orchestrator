@@ -140,4 +140,40 @@ grep -Fq 'RESOLVED_WORKTREE_PATH=$(resolve_worktree_selector_path "${WORKTREE-}"
   && ok "the worktree selector is resolved once, before pretrust, into RESOLVED_WORKTREE_PATH" \
   || fail "could not find the single pre-pretrust worktree selector resolution"
 
+# Behavioral check: a source grep can pass while the call still hands the
+# writer the raw selector. Run the real resolver and writer together, then
+# prove that the raw-selector mutant is refused by the writer's absolute-path
+# guard.
+settings_fn=$(awk '$0=="write_worker_settings() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+settings_script="$work/write-settings.sh"
+[ -n "$settings_fn" ] || fail "could not extract write_worker_settings"
+{
+  echo '#!/usr/bin/env bash'
+  echo 'set -u'
+  printf 'ORCA_BIN=%q\n' "$work/orca"
+  printf 'SCRIPTS_DIR=%q\n' "$dispatch_dir"
+  printf 'STATE_DIR=%q\n' "$work/settings-state"
+  printf '%s\n' "$resolver_fn" "$selector_fn" "$settings_fn"
+  echo 'WORKTREE=id:wt-123'
+  echo 'RESOLVED_WORKTREE_PATH=$(resolve_worktree_selector_path "$WORKTREE")'
+  echo 'settings_file=$(write_worker_settings task-behavior "$RESOLVED_WORKTREE_PATH")'
+  echo 'test -f "$settings_file"'
+  printf 'grep -qF %q "$settings_file"\n' "$work/tree"
+} > "$settings_script"
+chmod +x "$settings_script"
+mkdir -p "$work/settings-state"
+if bash "$settings_script"; then
+  ok "behavioral check: resolved selector path reaches write_worker_settings"
+else
+  fail "behavioral check: resolved selector path did not reach write_worker_settings"
+fi
+mutant_settings_script="$work/write-settings-mutant.sh"
+sed 's/"\$RESOLVED_WORKTREE_PATH"/"\$WORKTREE"/' "$settings_script" > "$mutant_settings_script"
+chmod +x "$mutant_settings_script"
+if bash "$mutant_settings_script" >/dev/null 2>&1; then
+  fail "failability: raw-selector write_worker_settings mutant unexpectedly succeeded"
+else
+  ok "failability: passing the raw selector to write_worker_settings is caught by its absolute-path guard"
+fi
+
 [ "$FAILED" -eq 0 ] && { echo "test-dispatch-pretrust-id-selector: OK"; exit 0; } || { echo "test-dispatch-pretrust-id-selector: FAILED"; exit 1; }

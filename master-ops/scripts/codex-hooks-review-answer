@@ -39,14 +39,24 @@ W=$("$ORCA" terminal wait --terminal "$H" --for tui-idle --timeout-ms "$TIMEOUT"
 [ -n "$W" ] || { echo "hooks-review: orca unreachable or returned nothing for terminal wait" >&2; exit 2; }
 SAT=$(printf '%s' "$W" | jget result.wait.satisfied)
 BLK=$(printf '%s' "$W" | jget result.wait.blockedReason)
+report_hooks_review() {
+  local pane_text="$1" count
+  count=$(printf '%s\n' "$pane_text" | grep -oE '[0-9]+ hooks? (are|is) new or changed' | grep -oE '^[0-9]+' | head -1)
+  echo "hooks-review: ${count:-an unknown number of} new/changed hook(s) need the owner's trust in pane $H; not answered (Orca refuses an agent answer to this modal)"
+}
 if [ "$SAT" = "True" ]; then echo "hooks-review: not shown, terminal idle"; exit 0; fi
 if [ "$BLK" != "agent-hooks-review-prompt" ]; then
+  PANE_TEXT=$("$ORCA" terminal read --terminal "$H" --limit 40 2>/dev/null)
+  if printf '%s\n' "$PANE_TEXT" | grep -qF 'Hooks need review'; then
+    report_hooks_review "$PANE_TEXT" >&2
+    exit 1
+  fi
   echo "hooks-review: blocked on '${BLK:-unknown}', not the hook modal; not reporting as hooks-review" >&2
-  "$ORCA" terminal read --terminal "$H" --limit 12 2>/dev/null >&2
+  printf '%s\n' "$PANE_TEXT" >&2
   exit 4
 fi
 
 # Count what codex says it wants trusted, so the report says how many, not just that it is up.
-N=$("$ORCA" terminal read --terminal "$H" --limit 40 2>/dev/null | grep -oE '[0-9]+ hooks? (are|is) new or changed' | grep -oE '^[0-9]+' | head -1)
-echo "hooks-review: ${N:-an unknown number of} new/changed hook(s) need the owner's trust in pane $H; not answered (Orca refuses an agent answer to this modal)"
+PANE_TEXT=$("$ORCA" terminal read --terminal "$H" --limit 40 2>/dev/null)
+report_hooks_review "$PANE_TEXT"
 exit 1

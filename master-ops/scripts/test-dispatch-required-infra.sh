@@ -170,7 +170,7 @@ RULES
 )
 required_infra_always_test "$dispatch" || exit 1
 
-# The check-only prepared brief must carry the per-runtime guidance, not only
+# The dispatched brief must carry the per-runtime guidance, not only
 # the required-tool declaration. This runs the real always-append block against
 # the shipped standing-rules file and then removes its SPEC append as a mutant.
 required_infra_brief_text_test() (
@@ -221,12 +221,15 @@ required_infra_brief_text_test() (
   [ "$status" -eq 0 ] || { echo "FAIL: rendered required-infra brief should succeed (status=$status): $out" >&2; return 1; }
   printf '%s\n' "$out" | grep -qF "$codex_phrase" || { echo "FAIL: rendered brief omitted the Codex sandbox guidance" >&2; printf '%s\n' "$out" >&2; return 1; }
   printf '%s\n' "$out" | grep -qF "$skill_phrase" || { echo "FAIL: rendered brief omitted the skill-path guidance" >&2; printf '%s\n' "$out" >&2; return 1; }
-  echo "ok   : a check-only rendered brief carries the per-runtime and skill-path guidance"
+  echo "ok   : a dispatched brief carries the per-runtime and skill-path guidance"
 
-  mutant_block=${rif_block/'      SPEC="$SPEC'/'      :'}
+  mutant_block=${rif_block/'      SPEC="$SPEC'/'      _UNUSED_SPEC="$SPEC'}
   [ "$mutant_block" != "$rif_block" ] || { echo "FAIL: rendered-brief append mutant did not change the source" >&2; return 1; }
   render_script "$script_file" "$mutant_block"
   out=$(bash "$script_file" 2>&1)
+  status=$?
+  [ "$status" -eq 0 ] || { echo "FAIL: rendered-brief mutant should remain syntactically valid (status=$status): $out" >&2; return 1; }
+  printf '%s\n' "$out" | grep -qF 'SPEC_TAIL::original spec' || { echo "FAIL: rendered-brief mutant changed SPEC unexpectedly: $out" >&2; return 1; }
   if printf '%s\n' "$out" | grep -qF "$codex_phrase"; then
     echo "FAIL: removing the required-infra SPEC append should remove the Codex guidance" >&2
     return 1
@@ -258,7 +261,7 @@ required_infra_per_runtime_test() (
   set +e
   set -u
   local dispatch="$1" fn section_fn block_fn work out status mutant_fn scripts_dir
-  local no_bd_path bd_missing master_side
+  local no_bd_path bd_missing master_side utility_bin python3_path utility utility_path
 
   fn=$(awk '$0=="check_required_infra_reachable() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   section_fn=$(awk '$0=="markdown_section() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
@@ -280,14 +283,22 @@ required-tool: bd runtimes=codex,claude,cursor,agy,grok,gemini,opencode
 RULES
   scripts_dir="$work/scripts"
   # check_required_infra_reachable shells out to python3 (via
-  # standing_rule_block), sed and grep; a test PATH meant only to hide
-  # bd/ctx must not also hide those, or the block silently fails to parse
-  # and the function falls through to a pass it should not reach. Append
-  # the real python3's own directory plus the standard system utility
-  # directories (neither of which installs bd or ctx) so those keep working
-  # while bd/ctx stay absent.
-  python3_dir=$(dirname "$(command -v python3)")
-  system_bin_dirs="$python3_dir:/usr/bin:/bin"
+  # standing_rule_block), sed and grep; keep those helpers in a dedicated
+  # directory so the missing-bd cases never inherit a host directory that
+  # happens to contain bd alongside one of them.
+  utility_bin="$work/utility-bin"
+  mkdir -p "$utility_bin"
+  python3_path=$(type -P -a python3 2>/dev/null | awk '!/\/mise\/shims\//{print; exit}')
+  [ -x "$python3_path" ] || python3_path=$(command -v python3)
+  for utility in python3 sed grep; do
+    if [ "$utility" = python3 ]; then
+      utility_path="$python3_path"
+    else
+      utility_path=$(command -v "$utility")
+    fi
+    [ -x "$utility_path" ] || { echo "FAIL: could not resolve test utility $utility" >&2; return 1; }
+    ln -s "$utility_path" "$utility_bin/$utility"
+  done
   no_bd_path="$work/empty-path-does-not-exist"
   bd_missing='bd not on PATH'
   master_side='master-side tool'
@@ -299,7 +310,7 @@ RULES
       printf 'SCRIPTS_DIR=%q\n' "$scripts_dir"
       printf 'DISPATCH_STANDING_RULES=%q\n' "$work/rules/standing-rules.md"
       printf 'DISPATCH_STANDING_RULES_LOCAL=%q\n' "$work/config/standing-rules.overlay.md"
-      printf 'PATH=%q\n' "$2:$system_bin_dirs"
+      printf 'PATH=%q\n' "$2:$utility_bin"
       printf '%s\n' "$section_fn"
       printf '%s\n' "${3:-$block_fn}"
       printf '%s\n' "$fn"
@@ -333,7 +344,7 @@ RULES
     printf 'SCRIPTS_DIR=%q\n' "$scripts_dir"
     printf 'DISPATCH_STANDING_RULES=%q\n' "$work/rules/standing-rules.md"
     printf 'DISPATCH_STANDING_RULES_LOCAL=%q\n' "$work/config/standing-rules.overlay.md"
-    printf 'PATH=%q\n' "$no_bd_path:$system_bin_dirs"
+    printf 'PATH=%q\n' "$no_bd_path:$utility_bin"
     printf '%s\n' "$section_fn"
     printf '%s\n' "$block_fn"
     printf '%s\n' "$mutant_fn"
@@ -382,7 +393,7 @@ RULES
     printf 'SCRIPTS_DIR=%q\n' "$scripts_dir"
     printf 'DISPATCH_STANDING_RULES=%q\n' "$work/rules/standing-rules.md"
     printf 'DISPATCH_STANDING_RULES_LOCAL=%q\n' "$work/config/standing-rules.overlay.md"
-    printf 'PATH=%q\n' "$no_bd_path:$system_bin_dirs"
+    printf 'PATH=%q\n' "$no_bd_path:$utility_bin"
     printf '%s\n' "$section_fn"
     printf '%s\n' "$block_fn"
     printf '%s\n' "$mutant_fn"
@@ -401,7 +412,7 @@ RULES
     printf 'SCRIPTS_DIR=%q\n' "$scripts_dir"
     printf 'DISPATCH_STANDING_RULES=%q\n' "$work/rules/standing-rules-missing.md"
     printf 'DISPATCH_STANDING_RULES_LOCAL=%q\n' "$work/config/standing-rules.overlay.md"
-    printf 'PATH=%q\n' "$no_bd_path:$system_bin_dirs"
+    printf 'PATH=%q\n' "$no_bd_path:$utility_bin"
     printf '%s\n' "$section_fn"
     printf '%s\n' "$block_fn"
     printf '%s\n' "$fn"

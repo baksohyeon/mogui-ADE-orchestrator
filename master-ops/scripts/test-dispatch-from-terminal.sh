@@ -84,6 +84,22 @@ exit 0
 EOF
 chmod +x "$fake_bin/sleep"
 
+# Keep the regression's missing-bd assertion independent of the caller's PATH.
+# The fixture supplies only the helpers dispatch needs, so a host-installed bd
+# cannot make the required-infra fallback pass accidentally.
+utility_bin="$work/utility-bin"
+mkdir -p "$utility_bin"
+for utility in awk basename bash cat chmod cmp cp cut date dirname env git grep head mkdir mktemp mv od python3 rm sed sort tail touch tr; do
+  if [ "$utility" = python3 ]; then
+    utility_path=$(type -P -a python3 | awk '!/\/mise\/shims\//{print; exit}')
+  else
+    utility_path=$(type -P "$utility")
+  fi
+  [ -n "$utility_path" ] || utility_path=$(type -P "$utility")
+  [ -x "$utility_path" ] || { echo "FAIL: could not resolve test utility $utility" >&2; exit 1; }
+  ln -s "$utility_path" "$utility_bin/$utility"
+done
+
 run_case() {
   local label="$1" target="$2" with_sender="$3"
   local log="$work/$label.log" env_log="$work/$label.env" bad_call="$work/$label.bad"
@@ -93,7 +109,7 @@ run_case() {
   : > "$env_log"
   : > "$bad_call"
   local -a env_args
-  env_args=(env -i PATH="$fake_bin:$PATH" HOME="$tmp_home"
+  env_args=(env -i PATH="$fake_bin:$utility_bin" HOME="$tmp_home"
     ORCA_LOG="$log" ORCA_ENV_LOG="$env_log" ORCA_BAD_CALL="$bad_call"
     MOGUI_STATE_DIR="$state"
     DISPATCH_STANDING_RULES="$rules")

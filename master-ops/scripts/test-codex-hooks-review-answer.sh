@@ -17,6 +17,8 @@ case "$SCN:$1 $2" in
   idle:"terminal wait")     echo '{"ok":true,"result":{"wait":{"satisfied":true}}}';;
   modal:"terminal wait")    echo '{"ok":true,"result":{"wait":{"satisfied":false,"blockedReason":"agent-hooks-review-prompt"}}}';;
   modal:"terminal read")    echo 'Hooks need review. 2 hooks are new or changed.';;
+  ambiguous:"terminal wait") echo '{"ok":true,"result":{"wait":{"satisfied":false}}}';;
+  ambiguous:"terminal read") echo 'Hooks need review. 3 hooks are new or changed.';;
   other:"terminal wait")    echo '{"ok":true,"result":{"wait":{"satisfied":false,"blockedReason":"agent-login-prompt"}}}';;
   other:"terminal read")    echo 'Sign in to continue';;
 esac
@@ -40,6 +42,27 @@ SCN=other ORCA_BIN="$T/orca" "$S" term_x >"$T/out" 2>&1; rc=$?
 [ $rc -eq 4 ] && grep -q 'agent-login-prompt' "$T/out" && ok "other prompt: exit 4, named the reason, did not answer" || fail "other: exit $rc: $(cat "$T/out")"
 [ "$(grep -c 'terminal send' "$LOG")" -eq 0 ] || fail "other: sent a keystroke to a non-hook prompt"
 
+: > "$LOG"
+SCN=ambiguous ORCA_BIN="$T/orca" "$S" term_x >"$T/out" 2>&1; rc=$?
+[ $rc -eq 1 ] && grep -q '3 new/changed hook(s) need the owner' "$T/out" \
+  && ok "missing blockedReason: pane text still identifies and reports the hooks-review modal" \
+  || fail "missing blockedReason: exit $rc: $(cat "$T/out")"
+[ "$(grep -c 'terminal send' "$LOG")" -eq 0 ] || fail "missing blockedReason: sent a keystroke to a hook prompt"
+
+# Failability: if the pane-text fallback stops recognizing the modal, this
+# ambiguous wait fixture must return the other-prompt exit instead of reporting
+# the hooks-review state.
+sed "s/grep -qF 'Hooks need review'/grep -qF 'Different prompt'/" "$S" > "$T/missing-reason-mutant"
+chmod +x "$T/missing-reason-mutant"
+if [ ! -f "$T/missing-reason-mutant" ] || cmp -s "$S" "$T/missing-reason-mutant"; then
+  echo "FAIL: missing-blockedReason mutant not generated" >&2
+  exit 1
+fi
+: > "$LOG"
+SCN=ambiguous ORCA_BIN="$T/orca" "$T/missing-reason-mutant" term_x >"$T/out" 2>&1; rc=$?
+[ $rc -eq 4 ] && ok "failability: removing the pane-text hooks-review fallback is caught" \
+  || fail "failability: missing-blockedReason mutant returned $rc: $(cat "$T/out")"
+
 # Unreachable orca: the fake prints nothing for an unknown scenario, so wait returns empty; exit 2 as documented.
 : > "$LOG"
 SCN=unreachable ORCA_BIN="$T/orca" "$S" term_x >"$T/out" 2>&1; rc=$?
@@ -48,7 +71,7 @@ SCN=unreachable ORCA_BIN="$T/orca" "$S" term_x >"$T/out" 2>&1; rc=$?
 # Failability: a mutant that reintroduces the send this script used to make (the whole
 # point) must be caught by the zero-sends assertions above.
 : > "$LOG"
-sed "/need the owner.s trust in pane/{n;s/^exit 1\$/\"\$ORCA\" terminal send --terminal \"\$H\" --text 2 --enter --json >\/dev\/null 2>\&1; exit 1/;}" "$S" > "$T/send-mutant"
+sed 's|^report_hooks_review "\$PANE_TEXT"$|report_hooks_review "\$PANE_TEXT"; "\$ORCA" terminal send --terminal "\$H" --text 2 --enter --json >/dev/null 2>&1|' "$S" > "$T/send-mutant"
 chmod +x "$T/send-mutant"
 if [ ! -f "$T/send-mutant" ] || cmp -s "$S" "$T/send-mutant"; then
   echo "FAIL: mutant not generated" >&2

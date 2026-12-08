@@ -153,7 +153,7 @@ fi
 
 extract_bd_stub() {
   local source="$1" destination="$2"
-  awk '/cat >.*(bin\/bd|TEST_BIN\/bd|\/bd).*EOF/ || /cat >.*(bin\/bd|TEST_BIN\/bd|\/bd).*BIN/ { capture=1; delimiter=($0 ~ /BIN/ ? "BIN" : "EOF"); next } capture && $0 == delimiter { exit } capture { print }' \
+  awk '/cat >.*\/bd[\047\"]?[[:space:]]*<<[[:space:]]*[\047\"]?BIN[\047\"]?[[:space:]]*$/ { capture=1; delimiter="BIN"; next } /cat >.*\/bd[\047\"]?[[:space:]]*<<[[:space:]]*[\047\"]?EOF[\047\"]?[[:space:]]*$/ { capture=1; delimiter="EOF"; next } capture && $0 == delimiter { exit } capture { print }' \
     "$source" >"$destination"
   chmod +x "$destination"
   [ -s "$destination" ]
@@ -219,6 +219,12 @@ if ! extract_bd_stub "$DISPATCH_RUNTIME_TEST" "$DISPATCH_RUNTIME_STUB"; then
   fail "could not extract the dispatch-runtime bd stub before the real bd probe"
 else
   ok "dispatch-runtime bd stub extracted before the real bd probe"
+fi
+if ! grep -Fq 'if [ "${1:-}" = recall ]; then' "$PR_DONE_STUB" \
+    || grep -Fq 'make_repo()' "$PR_DONE_STUB"; then
+  fail "heredoc delimiter extraction did not isolate the pr-done bd stub"
+else
+  ok "failability: matching BIN anywhere in the opener would capture the pr-done test instead of its bd stub"
 fi
 
 CLAIM_REFUSAL='issue claimed by a different actor: %s is held by %s'

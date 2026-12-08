@@ -235,8 +235,16 @@ for row in rows:
 json.dump({"folderWorkspaces": entries}, open(out, "w"))
 EOF
 }
+# The self-check writes $HOME/.mogui/orca-version.txt and reads its release state
+# from $HOME or STATE_DIR: run it with both under $TMP so a hand run never touches
+# the operator's ~/.mogui. MOGUI_PYTHON is the real interpreter, so a version-manager
+# shim does not look for its install under the scratch HOME.
+SCRATCH_HOME="$TMP/home"
+mkdir -p "$SCRATCH_HOME/.mogui" "$TMP/state"
+REAL_PYTHON="$(python3 -c 'import sys; print(sys.executable)')"
 seat_line() {
-  ROLE_STATE_PATH="$TMP/role-state.md" ORCA_DATA_PATH="$STORE/orca-data.json" \
+  HOME="$SCRATCH_HOME" STATE_DIR="$TMP/state" MOGUI_PYTHON="$REAL_PYTHON" \
+    ROLE_STATE_PATH="$TMP/role-state.md" ORCA_DATA_PATH="$STORE/orca-data.json" \
     ORCA_WORKSPACE_ID="folder:aaaa" "$SELFCHECK_BIN" 2>/dev/null | grep -m1 '^Seat:'
 }
 reset_store() { rm -f "$STORE/profile-state.db" "$STORE/orca-data.json"; }
@@ -247,6 +255,15 @@ reset_store
 python3 "$TMP/mkstate.py" "$STORE/profile-state.db" "aaaa|$SEAT|0"
 write_json "aaaa|/elsewhere|0"
 expect "live store: one workspace holds the seat path" "Seat: $SEAT (folder:aaaa, sole workspace for the recorded path)" "$(seat_line)"
+
+# A '#' or '?' in the database directory must not truncate the filename or drop mode=ro.
+reset_store
+ORIGINAL_STORE="$STORE"
+STORE="$TMP/store#1?x"
+mkdir -p "$STORE"
+python3 "$TMP/mkstate.py" "$STORE/profile-state.db" "aaaa|$SEAT|0"
+expect "live store under a directory with # and ? is read" "Seat: $SEAT (folder:aaaa, sole workspace for the recorded path)" "$(seat_line)"
+STORE="$ORIGINAL_STORE"
 
 reset_store
 python3 "$TMP/mkstate.py" "$STORE/profile-state.db" "aaaa|$SEAT|0" "bbbb|$SEAT|0"

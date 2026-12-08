@@ -231,7 +231,7 @@ elif [ -z "$ORCA_WORKSPACE_ID" ]; then
   seat_fail "undecided (ORCA_WORKSPACE_ID unset; not an Orca-managed session)"
 else
   seat_probe=$(ORCA_DATA_PATH="$ORCA_DATA_PATH" ORCA_STATE_DB_PATH="$ORCA_STATE_DB_PATH" "$PY" - "$ORCA_WORKSPACE_ID" "$recorded_seat" << 'EOFSEAT' 2>/dev/null
-import json, os, sqlite3, sys
+import json, os, pathlib, sqlite3, sys
 
 wsid, recorded = sys.argv[1], sys.argv[2]
 path = ""
@@ -241,7 +241,7 @@ error = ""
 def registry_from_db(db_path):
     # Read-only: the URI mode keeps this from creating, locking for write, or
     # checkpointing the live WAL store.
-    con = sqlite3.connect("file:" + db_path + "?mode=ro", uri=True, timeout=2)
+    con = sqlite3.connect(pathlib.Path(db_path).absolute().as_uri() + "?mode=ro", uri=True, timeout=2)
     try:
         row = con.execute(
             "select payload from profile_state_documents where domain = 'folderWorkspaces'"
@@ -1241,7 +1241,7 @@ if [ -z "$crg_warn" ]; then
     crg_warn="workspace repository inventory unavailable (instance runtime config missing: $INSTANCE_RUNTIME_CONFIG)"
   else
     crg_warn=$(CODE_REVIEW_GRAPH_REGISTRY="$CODE_REVIEW_GRAPH_REGISTRY" CODE_REVIEW_GRAPH_STALE_DAYS="$CODE_REVIEW_GRAPH_STALE_DAYS" INSTANCE_RUNTIME_CONFIG="$INSTANCE_RUNTIME_CONFIG" OPS_DIR="$OPS_DIR" "$PY" << 'EOFCRG'
-import json, math, os, sqlite3, sys, time
+import json, math, os, pathlib, sqlite3, sys, time
 
 def main():
     registry_path = os.environ["CODE_REVIEW_GRAPH_REGISTRY"]
@@ -1342,7 +1342,7 @@ def main():
         # The graph may hold the registered spelling of the root or its realpath.
         prefixes = tuple(p.rstrip("/") + "/" for p in {expected_path, matching[0][1]})
         try:
-            con = sqlite3.connect("file:" + graph_db + "?mode=ro", uri=True)
+            con = sqlite3.connect(pathlib.Path(graph_db).absolute().as_uri() + "?mode=ro", uri=True)
             try:
                 paths = [row[0] for row in con.execute("select distinct file_path from nodes")]
             finally:

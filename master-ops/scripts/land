@@ -352,7 +352,7 @@ fi
 # --- Step 7: confirm the remote now has picked as an ancestor --------------
 pushed_sha="${picked}"
 if ! git -C "${root}" fetch --quiet "${REMOTE}"; then
-  fail "post-push git fetch ${REMOTE} failed; the push to ${pushed_sha} succeeded, so ${REMOTE}/${BRANCH} has it; local ${BRANCH} remains at ${pushed_sha}"
+  fail "post-push git fetch ${REMOTE} failed; the push to ${pushed_sha} may already have landed; local ${BRANCH} remains at ${pushed_sha}"
 fi
 confirmed_sha="$(git -C "${root}" rev-parse "${REMOTE}/${BRANCH}")"
 if ! git -C "${root}" merge-base --is-ancestor "${pushed_sha}" "${confirmed_sha}"; then

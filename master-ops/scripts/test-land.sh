@@ -704,6 +704,7 @@ run_no_op_case "ab" $'# c\ntrue'
 # --- Cases (ac) through (af): the allowed-gate config fails closed ---------
 run_config_failure_case() {
   local case_name="$1" config_body="$2"
+  local land_script="${3:-${LAND}}"
   local config_path="${WORK_DIR}/${case_name}-instance-runtime.json"
   local clone_config bare_config start_config out_config rc_config
   local head_config remote_config
@@ -713,7 +714,7 @@ run_config_failure_case() {
   clone_config="$(new_fixture "${case_name}")"
   bare_config="${WORK_DIR}/${case_name}-origin.git"
   start_config="$(git -C "${clone_config}" rev-parse HEAD)"
-  out_config="$(MOGUI_INSTANCE_RUNTIME_CONFIG="${config_path}" "${LAND}" --repo "${clone_config}" --gate "${WORK_DIR}/gate-pass.sh" "${start_config}" 2>&1)"
+  out_config="$(MOGUI_INSTANCE_RUNTIME_CONFIG="${config_path}" "${land_script}" --repo "${clone_config}" --gate "${WORK_DIR}/gate-pass.sh" "${start_config}" 2>&1)"
   rc_config=$?
   head_config="$(git -C "${clone_config}" rev-parse HEAD)"
   remote_config="$(remote_sha "${bare_config}")"
@@ -731,6 +732,44 @@ run_config_failure_case "ac-missing" "__missing__"
 run_config_failure_case "ad-missing-key" '{}'
 run_config_failure_case "ae-empty" '{"land_allowed_gates": []}'
 run_config_failure_case "af-malformed" '{'
+run_config_failure_case "ag-non-string-item" '{"land_allowed_gates":["echo registered",7]}'
+run_config_failure_case "ai-empty-item" '{"land_allowed_gates":[""]}'
+
+# --- Failability: per-item allow-list validation must reject malformed rows
+ITEM_CHECK_MUTANT="${WORK_DIR}/land.item-check-mutant"
+sed '/    or any(not isinstance(item, str) or not item for item in allowed)/d' "${LAND}" >"${ITEM_CHECK_MUTANT}"
+if cmp -s "${LAND}" "${ITEM_CHECK_MUTANT}"; then
+  fail "failability: per-item allow-list mutant was not generated"
+else
+  chmod +x "${ITEM_CHECK_MUTANT}"
+  for item_case in non-string empty; do
+    item_clone="$(new_fixture "item-${item_case}")"
+    item_bare="${WORK_DIR}/item-${item_case}-origin.git"
+    item_start="$(git -C "${item_clone}" rev-parse HEAD)"
+    git -C "${item_clone}" checkout --quiet -b "item-${item_case}-work"
+    item_sha="$(make_commit "${item_clone}" "item-${item_case}.txt" one "commit item-${item_case}")"
+    git -C "${item_clone}" checkout --quiet main
+    item_config="${WORK_DIR}/item-${item_case}-instance-runtime.json"
+    case "${item_case}" in
+      non-string)
+        printf '{"land_allowed_gates":["%s",7]}\n' "${WORK_DIR}/gate-pass.sh" >"${item_config}"
+        ;;
+      empty)
+        printf '{"land_allowed_gates":["%s",""]}\n' "${WORK_DIR}/gate-pass.sh" >"${item_config}"
+        ;;
+    esac
+    out_item="$(MOGUI_INSTANCE_RUNTIME_CONFIG="${item_config}" "${ITEM_CHECK_MUTANT}" --repo "${item_clone}" --gate "${WORK_DIR}/gate-pass.sh" "${item_sha}" 2>&1)"
+    rc_item=$?
+    item_head="$(git -C "${item_clone}" rev-parse HEAD)"
+    item_remote="$(remote_sha "${item_bare}")"
+    if [ "${rc_item}" -eq 0 ] && [ "${item_head}" != "${item_start}" ] && [ "${item_remote}" = "${item_head}" ]; then
+      ok "failability: ${item_case} allow-list row rejects a mutant without per-item validation"
+    else
+      fail "failability: ${item_case} allow-list mutant did not push: rc=${rc_item} head=${item_head} remote=${item_remote} start=${item_start}"
+      echo "       output: ${out_item}"
+    fi
+  done
+fi
 
 # --- Case (ag): an unlisted gate is refused before any fetch or cherry-pick
 clone_unlisted="$(new_fixture ag)"
@@ -821,7 +860,7 @@ remote_u="$(remote_sha "${bare_u}")"
 branch_u="$(git -C "${clone_u}" branch --show-current)"
 if [ "${rc_u}" -eq 1 ] && [ "${branch_u}" = "main" ] && [ "${head_u}" != "${start_u}" ] && [ "${head_u}" = "${remote_u}" ] \
   && printf '%s' "${out_u}" | rg -q "local main remains at ${head_u}" \
-  && printf '%s' "${out_u}" | rg -q "push to ${head_u} succeeded" \
+  && printf '%s' "${out_u}" | rg -q "push to ${head_u} may already have landed" \
   && rg -q 'refs/heads/main' "${push_args_u}"; then
   ok "post-push fetch failure preserves local main and uses an explicit main refspec"
 else

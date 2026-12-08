@@ -122,8 +122,8 @@ case "$out3" in *"NOT WIRED: c-unwired"*) echo "  ok:   non-intentional unwiring
 # the newer MOGUI_INSTANCE_RUNTIME_CONFIG name is absent.
 alias_out=$(env -u MOGUI_INSTANCE_RUNTIME_CONFIG INSTANCE_RUNTIME_CONFIG="$INTENTIONAL_CONFIG" MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_RUNTIME_HINT="$TEST_HINT" MOGUI_SETTINGS_FILE="$SETTINGS3" MOGUI_HOOKS_DIR="$FIXTURE_HOOKS" WORKSPACE_ROOT="$TMP" PATH="$FIXTURE_PATH" bash "$T" 2>/dev/null | grep '^\[protections\]')
 case "$alias_out" in *"unwired by choice: b-warn: superseded by the blocking guard"*) echo "  ok:   INSTANCE_RUNTIME_CONFIG alias loads intentional unwiring";; *) echo "  FAIL: INSTANCE_RUNTIME_CONFIG alias was ignored: '$alias_out'"; F=1;; esac
-# Malformed instance configuration keeps the banner undecided and names the
-# configuration path and parser reason while retaining the hook inventory.
+# Malformed instance configuration names the configuration path and parser
+# reason while retaining the hook inventory.
 printf '%s\n' '{"intentionally_unwired_hooks":[]}' > "$MALFORMED_INSTANCE"
 malformed_instance_out=$(env -u INSTANCE_RUNTIME_CONFIG MOGUI_HOOK_FIRE_LOG="$LOG" MOGUI_RUNTIME_HINT="$TEST_HINT" MOGUI_INSTANCE_RUNTIME_CONFIG="$MALFORMED_INSTANCE" MOGUI_SETTINGS_FILE="$SETTINGS3" MOGUI_HOOKS_DIR="$FIXTURE_HOOKS" WORKSPACE_ROOT="$TMP" PATH="$FIXTURE_PATH" bash "$T" 2>/dev/null)
 case "$malformed_instance_out" in *"instance config could not be read ($MALFORMED_INSTANCE): ${INSTANCE_PARSE_PREFIX} intentionally_unwired_hooks must be an object"*) echo "  ok:   malformed instance config reports its path and shape";; *) echo "  FAIL: malformed instance config diagnostic missing: '$malformed_instance_out'"; F=1;; esac

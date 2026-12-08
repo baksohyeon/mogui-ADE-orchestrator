@@ -205,6 +205,12 @@ template_adoption_probe || exit_code=1
 # in a stale one. Duplicates block; an id that merely changed is reported.
 ROLE_STATE_PATH="${ROLE_STATE_PATH:-$OPS_DIR/docs/runbooks/role-state.md}"
 ORCA_DATA_PATH="${ORCA_DATA_PATH:-$HOME/Library/Application Support/orca/profiles/local-default/orca-data.json}"
+# Orca stopped writing orca-data.json on 2026-10-12; its live store is
+# profile-state.db (SQLite, WAL) beside it, with the folder workspace registry
+# in the `folderWorkspaces` row of `profile_state_documents` (#336 item 4).
+# The seat lookup reads the database read-only and falls back to the json file
+# only when the database is absent or unreadable.
+ORCA_STATE_DB_PATH="${ORCA_STATE_DB_PATH:-$(dirname "$ORCA_DATA_PATH")/profile-state.db}"
 
 read_seat_field() {
   grep -m1 "^Master seat ($1):" "$ROLE_STATE_PATH" 2>/dev/null | sed 's/.*`\(.*\)`.*/\1/'
@@ -224,17 +230,60 @@ elif [ -z "$ORCA_WORKSPACE_ID" ]; then
   # Never a soft pass: an unmeasurable seat is the same risk as a wrong one.
   seat_fail "undecided (ORCA_WORKSPACE_ID unset; not an Orca-managed session)"
 else
-  seat_probe=$(ORCA_DATA_PATH="$ORCA_DATA_PATH" "$PY" - "$ORCA_WORKSPACE_ID" "$recorded_seat" << 'EOFSEAT' 2>/dev/null
-import json, os, sys
+  seat_probe=$(ORCA_DATA_PATH="$ORCA_DATA_PATH" ORCA_STATE_DB_PATH="$ORCA_STATE_DB_PATH" "$PY" - "$ORCA_WORKSPACE_ID" "$recorded_seat" << 'EOFSEAT' 2>/dev/null
+import json, os, pathlib, sqlite3, sys
 
 wsid, recorded = sys.argv[1], sys.argv[2]
 path = ""
+error = ""
+
+
+def registry_from_db(db_path):
+    # Read-only: the URI mode keeps this from creating, locking for write, or
+    # checkpointing the live WAL store.
+    con = sqlite3.connect(pathlib.Path(db_path).absolute().as_uri() + "?mode=ro", uri=True, timeout=2)
+    try:
+        row = con.execute(
+            "select payload from profile_state_documents where domain = 'folderWorkspaces'"
+        ).fetchone()
+    finally:
+        con.close()
+    if row is None:
+        raise ValueError("no folderWorkspaces row")
+    value = json.loads(row[0])
+    if not isinstance(value, list):
+        raise ValueError("folderWorkspaces payload is not a list")
+    return value
+
+
+def registry():
+    reasons = []
+    db_path = os.environ["ORCA_STATE_DB_PATH"]
+    if os.path.exists(db_path):
+        try:
+            return registry_from_db(db_path)
+        except Exception as exc:
+            reasons.append("profile-state.db: " + type(exc).__name__ + ": " + str(exc))
+    json_path = os.environ["ORCA_DATA_PATH"]
+    if os.path.exists(json_path):
+        try:
+            return json.load(open(json_path)).get("folderWorkspaces", [])
+        except Exception as exc:
+            reasons.append("orca-data.json: " + type(exc).__name__ + ": " + str(exc))
+    if not reasons:
+        reasons.append("neither profile-state.db nor orca-data.json exists")
+    raise RuntimeError("; ".join(reasons))
+
+
+clones = []
 if wsid.startswith("folder:"):
     # Folder workspaces live in a registry the worktree resolver never consults,
     # so the path has to come from the profile store.
     wid = wsid.split("folder:", 1)[1]
-    store = json.load(open(os.environ["ORCA_DATA_PATH"]))
-    workspaces = [w for w in store.get("folderWorkspaces", []) if not w.get("isArchived")]
+    try:
+        workspaces = [w for w in registry() if not w.get("isArchived")]
+    except Exception as exc:
+        workspaces, error = [], str(exc).replace("\n", " ")
     for fw in workspaces:
         if fw.get("id") == wid:
             path = fw.get("folderPath", "")
@@ -247,12 +296,18 @@ else:
     clones = []
 print(path)
 print(",".join(clones))
+print(error)
 EOFSEAT
-  )
+  ) || seat_probe=""
   actual_seat=$(printf '%s\n' "$seat_probe" | sed -n 1p)
   seat_clones=$(printf '%s\n' "$seat_probe" | sed -n 2p)
+  seat_store_error=$(printf '%s\n' "$seat_probe" | sed -n 3p)
 
-  if [ -z "$actual_seat" ]; then
+  if [ -n "$seat_store_error" ]; then
+    # Neither store could be read. This halts a boot by design: a seat that
+    # cannot be measured is treated like a wrong one (see the runbook).
+    seat_fail "could not check ($seat_store_error)"
+  elif [ -z "$actual_seat" ]; then
     seat_fail "undecided (could not resolve $ORCA_WORKSPACE_ID to a path)"
   elif [ "$actual_seat" != "$recorded_seat" ]; then
     seat_fail "MISSEATED — sitting at $actual_seat, recorded seat is $recorded_seat"
@@ -707,7 +762,7 @@ def via_tomllib():
         return False
     entry = servers[tool]
     if isinstance(entry, dict) and entry.get("enabled") is False:
-        return False
+        return "disabled"
     return True
 
 
@@ -722,7 +777,7 @@ def via_text_scan():
             if re.match(r'^[ \t]*\[', cont):
                 return True
             if re.match(r'^[ \t]*enabled[ \t]*=[ \t]*false\b', cont):
-                return False
+                return "disabled"
         return True
     return False
 
@@ -730,7 +785,8 @@ def via_text_scan():
 result = via_tomllib()
 if result is None:
     result = via_text_scan()
-sys.exit(0 if result else 1)
+# Exit 2 means present but disabled, so the caller can name that reason (#337).
+sys.exit(2 if result == "disabled" else 0 if result else 1)
 EOFCODEX
 }
 
@@ -844,8 +900,11 @@ EOFMCP
         ;;
     esac
   fi
-  local codex_ok=0
-  codex_mcp_reachable "$tool" && codex_ok=1
+  local codex_ok=0 codex_rc=0
+  codex_mcp_reachable "$tool" || codex_rc=$?
+  [ "$codex_rc" -eq 0 ] && codex_ok=1
+  local codex_disabled=""
+  [ "$codex_rc" -eq 2 ] && codex_disabled="disabled in Codex config $CODEX_MCP_CONFIG"
   # Host-neutral: never the claude-specific disabled/pending detail above,
   # which only describes a Claude-side gap and would misdirect an operator
   # on a Codex-hosted (or unmeasured-host) seat whose own gap is different.
@@ -857,7 +916,7 @@ EOFMCP
       if [ "$codex_ok" = 1 ]; then
         echo "registered for codex, not claude (this session measured its host as claude)"
       else
-        echo "${claude_reason:-$generic_absent}"
+        echo "${claude_reason:-${codex_disabled:-$generic_absent}}${claude_reason:+${codex_disabled:+; $codex_disabled}}"
       fi
       ;;
     codex)
@@ -865,7 +924,7 @@ EOFMCP
       if [ "$claude_ok" = 1 ]; then
         echo "registered for claude, not codex (this session measured its host as codex)"
       else
-        echo "not registered in Codex config.toml"
+        echo "${codex_disabled:-not registered in Codex config.toml}"
       fi
       ;;
     "")
@@ -1182,7 +1241,7 @@ if [ -z "$crg_warn" ]; then
     crg_warn="workspace repository inventory unavailable (instance runtime config missing: $INSTANCE_RUNTIME_CONFIG)"
   else
     crg_warn=$(CODE_REVIEW_GRAPH_REGISTRY="$CODE_REVIEW_GRAPH_REGISTRY" CODE_REVIEW_GRAPH_STALE_DAYS="$CODE_REVIEW_GRAPH_STALE_DAYS" INSTANCE_RUNTIME_CONFIG="$INSTANCE_RUNTIME_CONFIG" OPS_DIR="$OPS_DIR" "$PY" << 'EOFCRG'
-import json, math, os, sys, time
+import json, math, os, pathlib, sqlite3, sys, time
 
 def main():
     registry_path = os.environ["CODE_REVIEW_GRAPH_REGISTRY"]
@@ -1263,6 +1322,8 @@ def main():
     missing_registration = []
     missing_paths = list(invalid_entries)
     stale = []
+    indexed_orca = []
+    unchecked_orca = []
     for alias, expected_path in expected:
         matching = registered.get(expected_path)
         if not matching:
@@ -1277,6 +1338,22 @@ def main():
         age_days = (time.time() - mtime) / 86400
         if age_days > threshold_days:
             stale.append(f"{alias} ({age_days:.0f}d)")
+        # #437: a graph that indexed .orca/ worker worktrees answers every symbol query as ambiguous.
+        # The graph may hold the registered spelling of the root or its realpath.
+        prefixes = tuple(p.rstrip("/") + "/" for p in {expected_path, matching[0][1]})
+        try:
+            con = sqlite3.connect(pathlib.Path(graph_db).absolute().as_uri() + "?mode=ro", uri=True)
+            try:
+                paths = [row[0] for row in con.execute("select distinct file_path from nodes")]
+            finally:
+                con.close()
+        except Exception as exc:
+            unchecked_orca.append(f"{alias} ({type(exc).__name__})")
+            continue
+        relative = [next((p[len(x):] for x in prefixes if p.startswith(x)), p) for p in paths]
+        orca_count = sum(1 for p in relative if p.startswith(".orca/") or "/.orca/" in p)
+        if orca_count:
+            indexed_orca.append(f"{alias} ({orca_count} files)")
 
     if missing_paths:
         parts.append("missing path: " + ", ".join(missing_paths))
@@ -1284,6 +1361,10 @@ def main():
         parts.append("missing registration: " + ", ".join(missing_registration))
     if stale:
         parts.append("stale: " + ", ".join(stale))
+    if indexed_orca:
+        parts.append("graph indexes .orca/ worker worktrees: " + ", ".join(indexed_orca) + " (add '.orca/**' to the repository's .code-review-graphignore and rebuild the graph)")
+    if unchecked_orca:
+        print("INFO: Infra: code-review-graph could not check .orca/ paths in the graph: " + ", ".join(unchecked_orca), file=sys.stderr)
     if foreign_invalid_entries:
         print(
             "INFO: Infra: code-review-graph foreign registry entries ignored: "
@@ -1409,6 +1490,75 @@ elif [ ! -x "$OPS_DIR/scripts/runbook-index" ]; then
   exit_code=1
 else
   "$OPS_DIR/scripts/runbook-index" --check || exit_code=1
+fi
+
+# --- Tracker Dolt remote ---
+# Tracker data that has no Dolt remote lives only on this disk. Read-only:
+# the remote is what `bd dolt remote list` registers (a `sync.remote` key in
+# .beads/config.yaml alone registers nothing), and a git remote is probed with
+# `git ls-remote`; nothing is pushed or configured. Not measured: whether
+# refs/dolt/data is behind the local Dolt head (that needs the local head
+# hash, which only `bd dolt` can read).
+dolt_fix="run 'bd dolt push --yes' once (it adopts git origin as the Dolt remote; the remote repository must be private)"
+dolt_dir="$OPS_DIR/.beads"
+dolt_config="$dolt_dir/config.yaml"
+dolt_url=""
+dolt_remote_known=1
+export GIT_TERMINAL_PROMPT=0
+if [ ! -d "$dolt_dir" ]; then
+  dolt_remote_known=0
+  echo "BLOCK: Tracker: Dolt remote could not check (no .beads directory in the operations repository)"
+  blocking_warnings=$((blocking_warnings + 1))
+else
+  infra_capture dolt_list_out dolt_list_rc infra_with_timeout "$INFRA_TIMEOUT_SECONDS" bd dolt remote list
+  if [ "$dolt_list_rc" -ne 0 ]; then
+    dolt_remote_known=0
+    echo "BLOCK: Tracker: Dolt remote could not check (bd dolt remote list failed: $(printf '%s\n' "$dolt_list_out" | head -1))"
+    blocking_warnings=$((blocking_warnings + 1))
+  else
+    # `bd dolt remote list` prints `<name>  <url>` per remote; a url is a
+    # scheme://..., an scp-form user@host:path, or a bare absolute path.
+    dolt_url=$(printf '%s\n' "$dolt_list_out" | tr -s '[:space:]' '\n' | grep -m1 -E '^[A-Za-z][A-Za-z0-9+.-]*://|^[^/ ]+@[^ ]+:|^/' || true)
+  fi
+fi
+if [ "$dolt_remote_known" -eq 1 ]; then
+  if [ -z "$dolt_url" ]; then
+    dolt_config_url=$(sed -n 's/^sync\.remote:[[:space:]]*"\{0,1\}\([^"]*[^"[:space:]]\)"\{0,1\}[[:space:]]*$/\1/p' "$dolt_config" 2>/dev/null | head -1)
+    if [ -n "$dolt_config_url" ]; then
+      echo "BLOCK: Tracker: no Dolt remote configured (config names $dolt_config_url, bd lists no remote); tracker data exists only on this machine; $dolt_fix"
+    else
+      echo "BLOCK: Tracker: no Dolt remote configured; tracker data exists only on this machine; $dolt_fix"
+    fi
+    blocking_warnings=$((blocking_warnings + 1))
+  else
+    # Only git remotes hold refs/dolt/data that `git ls-remote` can read: a
+    # `git+` url, an scp-form or ssh:// or git:// url, or a `.git` url. Any
+    # other scheme (DoltHub https, file://, aws://, gs://) or a bare path is a
+    # Dolt-native remote this check cannot probe, so it says so.
+    dolt_git_url="${dolt_url#git+}"
+    case "$dolt_url" in
+      git+*) dolt_is_git=1 ;;
+      ssh://* | git://* | *.git) dolt_is_git=1 ;;
+      *://*) dolt_is_git=0; dolt_scheme="${dolt_url%%://*}" ;;
+      /*) dolt_is_git=0; dolt_scheme="file" ;;
+      *) dolt_is_git=1 ;;
+    esac
+    if [ "$dolt_is_git" -eq 0 ]; then
+      informational_warnings=$((informational_warnings + 1))
+      echo "INFO: Tracker: Dolt remote could not check (non-git Dolt remote: $dolt_scheme)"
+    else
+      infra_capture dolt_refs_out dolt_refs_rc infra_with_timeout "$INFRA_TIMEOUT_SECONDS" git ls-remote "$dolt_git_url" 'refs/dolt/*'
+      if [ "$dolt_refs_rc" -ne 0 ]; then
+        echo "BLOCK: Tracker: Dolt remote unreachable (git ls-remote exit $dolt_refs_rc: $(printf '%s\n' "$dolt_refs_out" | head -1))"
+        blocking_warnings=$((blocking_warnings + 1))
+      elif ! printf '%s\n' "$dolt_refs_out" | grep -q 'refs/dolt/data$'; then
+        echo "BLOCK: Tracker: Dolt remote has no refs/dolt/data, so the tracker was never pushed; $dolt_fix"
+        blocking_warnings=$((blocking_warnings + 1))
+      else
+        echo "Tracker: Dolt remote has refs/dolt/data (not compared with the local head)"
+      fi
+    fi
+  fi
 fi
 
 # --- Warning grading summary (#336 item 2) ---

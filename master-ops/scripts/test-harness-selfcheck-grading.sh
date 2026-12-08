@@ -93,8 +93,17 @@ SEAT_WS="fixture::$WORKSPACE_ROOT"
   echo "Master seat (workspace id): \`$SEAT_WS\`"
 } > "$OPS_DIR/docs/runbooks/role-state.md"
 
+# The Dolt remote check (#438) needs a registered git remote holding refs/dolt/data.
+DOLT_REMOTE="$TMP/dolt-remote.git"
+git init -q --bare "$DOLT_REMOTE"
+git -C "$DOLT_REMOTE" update-ref refs/dolt/data "$(git -C "$DOLT_REMOTE" hash-object -w --stdin </dev/null)"
+
 cat > "$BIN_DIR/bd" <<EOF
 #!/bin/bash
+if [ "\${1:-}" = dolt ]; then
+  echo "origin               git+file://$DOLT_REMOTE"
+  exit 0
+fi
 echo "$OPS_DIR/.beads"
 EOF
 chmod +x "$BIN_DIR/bd"

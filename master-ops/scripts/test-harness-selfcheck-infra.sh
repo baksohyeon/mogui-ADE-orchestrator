@@ -621,7 +621,7 @@ reset_fixture
 printf '{"mcpServers": {"ctx": {}}}\n' > "$CLAUDE_MCP_CONFIG"
 printf '[mcp_servers.code-review-graph]\nenabled = false\ncommand = "uvx"\n' > "$CODEX_MCP_CONFIG"
 check "a Codex entry with enabled = false is not reachable" \
-  "Infra: code-review-graph WARN runs, but not registered" "code-review-graph OK" 0
+  "Infra: code-review-graph WARN runs, but disabled in Codex config" "code-review-graph OK" 0
 
 # Round 2, Important #3: the quoted table header form is accepted the same
 # as the bare one. Run this one as a Codex-hosted seat (#328): it is

@@ -6,3 +6,5 @@ refusal message for every supported spelling. Tracker-check now uses one
 encoding setting for both configuration parsers, with regression rows that
 exercise interpreter failures and non-ASCII reasons. The runtime example and
 onboarding step document the install-owned `land_allowed_gates` setting.
+Existing installations must re-run `template-apply` to receive these template
+changes.

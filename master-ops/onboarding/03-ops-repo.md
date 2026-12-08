@@ -51,5 +51,6 @@ points use this value.
 - only the allowed remaining placeholders are present
 - `{{OPS_REPO}}/config/instance-runtime.json` exists as the instance-owned copy with the confirmed `master_host_runtime`, owner-confirmed product paths when provided, and measured or explicit transcript globs only
 - the instance config's `product_repositories` entry contains every owner-confirmed product path and nothing else, or is absent before `product_repo` is set for a single product; the copied example placeholder is gone
+- the instance config's `land_allowed_gates` value is a non-empty array containing only the exact gate commands the owner confirmed for this installation
 - `TEMPLATE-VERSION`, `CHANGELOG.md`, `ONBOARDING.md`, and the `onboarding/` directory are absent from the generated repository
 - `MANIFEST.json` is present and its `template_version` matches the template stamp used for this install

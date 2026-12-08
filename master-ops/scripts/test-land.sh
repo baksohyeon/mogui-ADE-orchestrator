@@ -701,7 +701,7 @@ run_no_op_case "z" $'\ntrue'
 run_no_op_case "aa" $'true #\tc'
 run_no_op_case "ab" $'# c\ntrue'
 
-# --- Cases (ac) through (af): the allowed-gate config fails closed ---------
+# --- Allowed-gate config rows (ac-af, aj-ak) fail closed --------------------
 run_config_failure_case() {
   local case_name="$1" config_body="$2"
   local land_script="${3:-${LAND}}"
@@ -732,8 +732,8 @@ run_config_failure_case "ac-missing" "__missing__"
 run_config_failure_case "ad-missing-key" '{}'
 run_config_failure_case "ae-empty" '{"land_allowed_gates": []}'
 run_config_failure_case "af-malformed" '{'
-run_config_failure_case "ag-non-string-item" '{"land_allowed_gates":["echo registered",7]}'
-run_config_failure_case "ai-empty-item" '{"land_allowed_gates":[""]}'
+run_config_failure_case "aj-non-string-item" "{\"land_allowed_gates\":[\"${WORK_DIR}/gate-pass.sh\",7]}"
+run_config_failure_case "ak-empty-item" "{\"land_allowed_gates\":[\"${WORK_DIR}/gate-pass.sh\",\"\"]}"
 
 # --- Failability: per-item allow-list validation must reject malformed rows
 ITEM_CHECK_MUTANT="${WORK_DIR}/land.item-check-mutant"
@@ -758,12 +758,22 @@ else
         printf '{"land_allowed_gates":["%s",""]}\n' "${WORK_DIR}/gate-pass.sh" >"${item_config}"
         ;;
     esac
+    real_out_item="$(MOGUI_INSTANCE_RUNTIME_CONFIG="${item_config}" "${LAND}" --repo "${item_clone}" --gate "${WORK_DIR}/gate-pass.sh" "${item_sha}" 2>&1)"
+    real_rc_item=$?
+    real_item_head="$(git -C "${item_clone}" rev-parse HEAD)"
+    real_item_remote="$(remote_sha "${item_bare}")"
+    if [ "${real_rc_item}" -eq 2 ] && [ "${real_item_head}" = "${item_start}" ] && [ "${real_item_remote}" = "${item_start}" ]; then
+      ok "${item_case} allow-list row rejects its malformed item before any push"
+    else
+      fail "${item_case} allow-list row did not fail on its malformed item: rc=${real_rc_item} head=${real_item_head} remote=${real_item_remote} start=${item_start}"
+      echo "       output: ${real_out_item}"
+    fi
     out_item="$(MOGUI_INSTANCE_RUNTIME_CONFIG="${item_config}" "${ITEM_CHECK_MUTANT}" --repo "${item_clone}" --gate "${WORK_DIR}/gate-pass.sh" "${item_sha}" 2>&1)"
     rc_item=$?
     item_head="$(git -C "${item_clone}" rev-parse HEAD)"
     item_remote="$(remote_sha "${item_bare}")"
     if [ "${rc_item}" -eq 0 ] && [ "${item_head}" != "${item_start}" ] && [ "${item_remote}" = "${item_head}" ]; then
-      ok "failability: ${item_case} allow-list row rejects a mutant without per-item validation"
+      ok "failability: ${item_case} allow-list mutant pushes the malformed item without per-item validation"
     else
       fail "failability: ${item_case} allow-list mutant did not push: rc=${rc_item} head=${item_head} remote=${item_remote} start=${item_start}"
       echo "       output: ${out_item}"

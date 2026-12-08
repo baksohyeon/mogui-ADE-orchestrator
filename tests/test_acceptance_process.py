@@ -5,8 +5,11 @@ from pathlib import Path
 
 import pytest
 
+from windows_exec_surface import skip_windows_exec_surface
+
 from master_runtime.core.acceptance.process import (
     NOT_FOUND_RETURNCODE,
+    PERMISSION_DENIED_RETURNCODE,
     TIMEOUT_RETURNCODE,
     ProcessResult,
     resolve_runner,
@@ -34,6 +37,57 @@ def test_run_process_maps_a_missing_binary_onto_an_exit_code(tmp_path: Path) -> 
 
     assert result.returncode == NOT_FOUND_RETURNCODE
     assert result.tail()
+
+
+@skip_windows_exec_surface
+def test_run_process_maps_a_permission_error_onto_an_exit_code(tmp_path: Path) -> None:
+    # A shebang script with its executable bit removed only raises Python's
+    # PermissionError on POSIX; win32 has no such bit and instead fails any
+    # shebang script's exec with WinError 193 (not a valid Win32 application),
+    # a different, already-tracked class (see windows_exec_surface.py).
+    script = tmp_path / "not-executable.sh"
+    script.write_text("#!/bin/sh\necho hi\n")
+    script.chmod(0o644)
+
+    result = run_process([str(script)], tmp_path)
+
+    assert result.returncode == PERMISSION_DENIED_RETURNCODE
+    assert result.launched is False
+    assert result.tail()
+
+
+def test_run_process_does_not_mislabel_an_unrelated_os_error_as_permission_denied(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A bare `except OSError` would also catch something like "too many open
+    # files" and report it as a permission problem it is not; only
+    # `PermissionError` maps onto PERMISSION_DENIED_RETURNCODE.
+    def fake_run(*args, **kwargs):
+        raise OSError(24, "Too many open files")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    with pytest.raises(OSError):
+        run_process(["true"], tmp_path)
+
+
+def test_run_process_marks_a_real_exit_as_launched_even_with_a_synthetic_looking_code(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A real child that happens to exit 124 (its own meaning, not a timeout)
+    # must still be marked `launched=True` so a caller like worker-reap can
+    # tell it apart from the runner's own synthetic timeout/not-found marks.
+    def fake_run(*args, **kwargs):
+        return subprocess.CompletedProcess(args[0], TIMEOUT_RETURNCODE, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    result = run_process(["some-tool"], tmp_path)
+
+    assert result.returncode == TIMEOUT_RETURNCODE
+    assert result.launched is True
 
 
 def test_run_process_maps_a_timeout_onto_an_exit_code(

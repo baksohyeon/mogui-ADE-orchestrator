@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 import time
 from dataclasses import dataclass
@@ -26,6 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
+from master_runtime.core.acceptance.process import run_process
 from master_runtime.core.worker_reap import resolve_task_id_from_dispatch_id
 
 
@@ -331,17 +331,10 @@ class DispatchTimelineBuilder:
 
     def _run_subprocess(self, command: list[str]) -> tuple[int, str, str]:
         try:
-            result = subprocess.run(
-                command,
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            return result.returncode, result.stdout, result.stderr
-        except subprocess.TimeoutExpired:
-            return 1, "", f"Command timed out: {' '.join(command)}"
+            result = run_process(command, cwd=".")
         except Exception as e:  # noqa: BLE001 - report, never raise, to the caller
             return 1, "", str(e)
+        return result.returncode, result.stdout, result.stderr
 
 
 def _read_jsonl(path: Path) -> list[dict]:

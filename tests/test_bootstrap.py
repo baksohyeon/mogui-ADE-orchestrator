@@ -7,9 +7,18 @@ from pathlib import Path
 
 import pytest
 
+from master_runtime.core.acceptance.process import (
+    NOT_FOUND_RETURNCODE,
+    PERMISSION_DENIED_RETURNCODE,
+    ProbeFailed,
+    ProcessResult,
+)
 from master_runtime.core.bootstrap import (
     BootstrapConfig,
     BootstrapError,
+    _default_ancestor_probe,
+    _default_cwd_probe,
+    _default_process_probe,
     _detect_dual_instances,
     bootstrap,
 )
@@ -30,7 +39,13 @@ def test_parses_role_state_from_handoff(tmp_path: Path, monkeypatch) -> None:
     isolated_seat.mkdir()
     monkeypatch.setenv("MOGUI_SEAT_ROOT", str(isolated_seat))
 
-    result = bootstrap(BootstrapConfig(charter_path=charter, handoff_path=handoff))
+    # Injected so this test exercises role-state parsing, not the ambient
+    # system `ps`, whose exact dialect this test has no reason to depend on.
+    result = bootstrap(
+        BootstrapConfig(charter_path=charter, handoff_path=handoff),
+        process_probe=lambda: "",
+        ancestor_probe=lambda: None,
+    )
 
     assert result.role_state is not None
     assert result.role_state.role == "Reference Implementation"
@@ -77,8 +92,11 @@ def test_missing_handoff_warns_and_returns_l0_only(tmp_path: Path, monkeypatch) 
     isolated_seat.mkdir()
     monkeypatch.setenv("MOGUI_SEAT_ROOT", str(isolated_seat))
 
+    # Injected for the same reason as test_parses_role_state_from_handoff above.
     result = bootstrap(
-        BootstrapConfig(charter_path=charter, handoff_path=tmp_path / "missing.md")
+        BootstrapConfig(charter_path=charter, handoff_path=tmp_path / "missing.md"),
+        process_probe=lambda: "",
+        ancestor_probe=lambda: None,
     )
 
     assert result.role_state is None
@@ -248,6 +266,137 @@ def test_seat_peer_skips_pid_when_cwd_probe_raises(tmp_path: Path) -> None:
     )
 
     assert warnings == []
+
+
+def test_default_process_probe_raises_probe_failed_on_nonzero_exit(monkeypatch) -> None:
+    def fake_run_process(argv, cwd):
+        return ProcessResult(argv=tuple(argv), returncode=1, stderr="boom")
+
+    monkeypatch.setattr("master_runtime.core.bootstrap.run_process", fake_run_process)
+
+    with pytest.raises(ProbeFailed) as excinfo:
+        _default_process_probe()
+
+    assert excinfo.value.probe_name == "ps"
+    assert excinfo.value.returncode == 1
+    assert excinfo.value.alert_line() == "[AUDIT-ALERT] ps: rc=1"
+
+
+def test_detect_dual_instances_surfaces_ps_probe_failure_as_exact_alert() -> None:
+    def failing_probe():
+        raise ProbeFailed("ps", 127)
+
+    warnings = _detect_dual_instances(None, failing_probe)
+
+    assert warnings == ["[AUDIT-ALERT] ps: rc=127"]
+
+
+def test_default_cwd_probe_raises_on_missing_binary(monkeypatch) -> None:
+    def fake_run_process(argv, cwd):
+        return ProcessResult(
+            argv=tuple(argv), returncode=NOT_FOUND_RETURNCODE, stderr="no lsof"
+        )
+
+    monkeypatch.setattr("master_runtime.core.bootstrap.run_process", fake_run_process)
+
+    with pytest.raises(ProbeFailed) as excinfo:
+        _default_cwd_probe(123)
+
+    assert excinfo.value.alert_line() == "[AUDIT-ALERT] lsof: rc=127"
+
+
+def test_default_cwd_probe_tolerates_a_routine_no_match(monkeypatch) -> None:
+    # rc=1 with no output here means "nothing found for this pid", the
+    # ordinary case for a candidate that already exited, not an infra
+    # failure worth alerting on.
+    def fake_run_process(argv, cwd):
+        return ProcessResult(argv=tuple(argv), returncode=1, stdout="")
+
+    monkeypatch.setattr("master_runtime.core.bootstrap.run_process", fake_run_process)
+
+    assert _default_cwd_probe(123) is None
+
+
+def test_default_cwd_probe_raises_on_an_unexpected_nonzero_exit(monkeypatch) -> None:
+    # Neither a match (0) nor lsof's routine no-match (1): a real lsof error,
+    # not one of the two codes the old file-level denylist happened to name.
+    def fake_run_process(argv, cwd):
+        return ProcessResult(argv=tuple(argv), returncode=2, stderr="lsof: bad option")
+
+    monkeypatch.setattr("master_runtime.core.bootstrap.run_process", fake_run_process)
+
+    with pytest.raises(ProbeFailed) as excinfo:
+        _default_cwd_probe(123)
+
+    assert excinfo.value.alert_line() == "[AUDIT-ALERT] lsof: rc=2"
+
+
+def test_default_ancestor_probe_raises_on_missing_binary(monkeypatch) -> None:
+    def fake_run_process(argv, cwd):
+        return ProcessResult(
+            argv=tuple(argv), returncode=NOT_FOUND_RETURNCODE, stderr="no ps", launched=False
+        )
+
+    monkeypatch.setattr("master_runtime.core.bootstrap.run_process", fake_run_process)
+
+    with pytest.raises(ProbeFailed) as excinfo:
+        _default_ancestor_probe()
+
+    assert excinfo.value.alert_line() == "[AUDIT-ALERT] ps: rc=127"
+
+
+def test_default_ancestor_probe_raises_when_ps_is_not_executable(monkeypatch) -> None:
+    def fake_run_process(argv, cwd):
+        return ProcessResult(
+            argv=tuple(argv),
+            returncode=PERMISSION_DENIED_RETURNCODE,
+            stderr="not executable",
+            launched=False,
+        )
+
+    monkeypatch.setattr("master_runtime.core.bootstrap.run_process", fake_run_process)
+
+    with pytest.raises(ProbeFailed) as excinfo:
+        _default_ancestor_probe()
+
+    assert excinfo.value.alert_line() == "[AUDIT-ALERT] ps: rc=126"
+
+
+def test_default_ancestor_probe_tolerates_an_ordinary_no_such_pid_exit(monkeypatch) -> None:
+    def fake_run_process(argv, cwd):
+        return ProcessResult(argv=tuple(argv), returncode=1, stderr="no such pid")
+
+    monkeypatch.setattr("master_runtime.core.bootstrap.run_process", fake_run_process)
+
+    assert _default_ancestor_probe() is None
+
+
+def test_detect_dual_instances_surfaces_ancestor_probe_failure_as_exact_alert() -> None:
+    def failing_ancestor_probe():
+        raise ProbeFailed("ps", 124)
+
+    warnings = _detect_dual_instances(
+        None,
+        lambda: "",
+        ancestor_probe=failing_ancestor_probe,
+    )
+
+    assert warnings == ["[AUDIT-ALERT] ps: rc=124"]
+
+
+def test_detect_dual_instances_surfaces_lsof_probe_failure_as_exact_alert() -> None:
+    ps_output = "40400 claude --dangerously-skip-permissions\n"
+
+    def failing_cwd_probe(pid: int):
+        raise ProbeFailed("lsof", 124)
+
+    warnings = _detect_dual_instances(
+        "session-abc",
+        lambda: ps_output,
+        cwd_probe=failing_cwd_probe,
+    )
+
+    assert warnings == ["[AUDIT-ALERT] lsof: rc=124"]
 
 
 @skip_windows_exec_surface

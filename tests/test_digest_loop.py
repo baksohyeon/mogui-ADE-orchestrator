@@ -4,10 +4,16 @@ import io
 import json
 from pathlib import Path
 
+from master_runtime.core.acceptance.process import (
+    DEFAULT_PROCESS_TIMEOUT_SECONDS,
+    ProcessResult,
+)
 from master_runtime.core.digest_loop import (
     DigestConfig,
     JobObservation,
     JobStatus,
+    ProcessStatus,
+    RepoConfig,
     RepoObservation,
     Snapshot,
     TriageClassification,
@@ -19,6 +25,8 @@ from master_runtime.core.digest_loop import (
     triage_snapshot,
     _classify_job_log,
     _collect_jobs,
+    _collect_processes,
+    _collect_repo,
 )
 
 
@@ -97,6 +105,51 @@ def test_unexplained_repo_drift_is_reported_without_baseline_update() -> None:
     ]
     assert result.has_unexplained is True
     assert updated["repos"]["app"]["head"] == "old-head"
+
+
+def test_collect_repo_git_calls_use_the_long_timeout_not_the_probe_default(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # These git calls ran with no timeout before the shared runner existed;
+    # a slow `git status` on a large repo must not get killed at the 30s
+    # probe default and reported back as a false-clean tree.
+    seen_timeouts = []
+
+    def fake_run_process(args, cwd, timeout_seconds=None, **kwargs):
+        seen_timeouts.append(timeout_seconds)
+        if args[-1] == "HEAD":
+            return ProcessResult(argv=tuple(args), returncode=0, stdout="abc123\n")
+        return ProcessResult(argv=tuple(args), returncode=0, stdout="")
+
+    monkeypatch.setattr(
+        "master_runtime.core.digest_loop.run_process", fake_run_process
+    )
+
+    _collect_repo(RepoConfig(name="app", path=tmp_path))
+
+    assert seen_timeouts == [DEFAULT_PROCESS_TIMEOUT_SECONDS, DEFAULT_PROCESS_TIMEOUT_SECONDS]
+
+
+def test_collect_processes_records_a_launch_oserror_and_continues(monkeypatch) -> None:
+    # run_process deliberately lets an OSError other than FileNotFoundError/
+    # PermissionError/TimeoutExpired propagate (e.g. EMFILE); one pattern's
+    # launch failure must not stop the remaining patterns from being
+    # observed.
+    def fake_run_process(args, cwd, **kwargs):
+        if args[-1] == "broken-pattern":
+            raise OSError("too many open files")
+        return ProcessResult(argv=tuple(args), returncode=0, stdout="123 claude\n")
+
+    monkeypatch.setattr(
+        "master_runtime.core.digest_loop.run_process", fake_run_process
+    )
+
+    observations = _collect_processes(["broken-pattern", "ok-pattern"])
+
+    assert observations[0].status == ProcessStatus.IDLE
+    assert observations[0].error == "too many open files"
+    assert observations[1].status == ProcessStatus.RUNNING
+    assert observations[1].error is None
 
 
 def test_cli_tick_returns_exit_4_for_unexplained_and_writes_digest(

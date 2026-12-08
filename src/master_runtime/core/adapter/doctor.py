@@ -1,9 +1,10 @@
 """Installed-tool measurement for adapter profiles."""
 
 import os
-import subprocess
 from dataclasses import dataclass
 from typing import Callable, Iterable, Optional, Sequence, Tuple
+
+from master_runtime.core.acceptance.process import run_process
 
 
 
@@ -52,21 +53,11 @@ PathExists = Callable[[str], bool]
 
 
 def default_runner(cmd: Sequence[str], cwd: Optional[str] = None) -> RunResult:
-    try:
-        completed = subprocess.run(
-            list(cmd),
-            cwd=cwd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            check=False,
-        )
-    except FileNotFoundError as exc:
-        return RunResult(exit_code=127, stderr=str(exc))
+    result = run_process(cmd, cwd=cwd or ".")
     return RunResult(
-        exit_code=completed.returncode,
-        stdout=completed.stdout,
-        stderr=completed.stderr,
+        exit_code=result.returncode,
+        stdout=result.stdout,
+        stderr=result.stderr,
     )
 
 

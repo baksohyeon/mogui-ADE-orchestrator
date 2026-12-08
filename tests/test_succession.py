@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Sequence, Tuple
 from unittest.mock import patch
 
+from master_runtime.core.acceptance.process import DEFAULT_PROCESS_TIMEOUT_SECONDS, ProcessResult
 from master_runtime.core.bootstrap import RoleState
 from master_runtime.core.recovery import RecoveryReport, RecoveryStep
 from master_runtime.core.succession import (
@@ -23,6 +24,7 @@ from master_runtime.core.succession import (
     PROBE_PRESENT,
     SessionInfo,
     SuccessionError,
+    _default_orca_runner,
     _default_process_probe,
     _default_tty_probe,
     _measured_spawn_time,
@@ -3308,6 +3310,23 @@ def _orca_create_json(handle: str, worktree_id: str) -> str:
             },
         }
     )
+
+
+def test_default_orca_runner_uses_the_long_timeout_not_the_probe_default() -> None:
+    # `orca terminal create`/`close` mutate state and ran with no timeout at
+    # all before this runner existed; they must not inherit the 30s bound
+    # sized for a read-only boot probe.
+    seen = {}
+
+    def fake_run_process(command, cwd, timeout_seconds=None, **kwargs):
+        seen["timeout_seconds"] = timeout_seconds
+        return ProcessResult(argv=tuple(command), returncode=0, stdout="", stderr="")
+
+    with patch("master_runtime.core.succession.run_process", fake_run_process):
+        _default_orca_runner(("orca", "terminal", "create"))
+
+    assert seen["timeout_seconds"] == DEFAULT_PROCESS_TIMEOUT_SECONDS
+    assert seen["timeout_seconds"] > 30
 
 
 def _spawn_create_command(selector: str, kickoff: str, root: str, title: str, model: str = "claude-fable-5-2"):

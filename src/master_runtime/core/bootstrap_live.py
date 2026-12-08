@@ -9,10 +9,14 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 from pathlib import Path
 from typing import Callable, List, Optional, Sequence, Tuple
 
+from master_runtime.core.acceptance.process import (
+    DEFAULT_PROBE_TIMEOUT_SECONDS,
+    ProbeFailed,
+    run_process,
+)
 from master_runtime.core.bootstrap import (
     _detect_dual_instances,
     _role_state_block,
@@ -183,14 +187,26 @@ def audit_memories(
     return line, alerts
 
 
-def _default_bd_runner(argv: Sequence[str]) -> str:
-    result = subprocess.run(
-        tuple(argv),
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    return result.stdout
+def make_bd_runner(
+    bd_exe: str, timeout_seconds: int = DEFAULT_PROBE_TIMEOUT_SECONDS
+) -> BdRunner:
+    """Build a ``bd`` runner that raises :class:`ProbeFailed` on a non-zero
+    exit, a missing binary, or a timeout, instead of reporting stdout only.
+    """
+
+    def runner(argv: Sequence[str]) -> str:
+        probe_name = "bd-" + argv[1] if len(argv) > 1 else "bd"
+        result = run_process(
+            [bd_exe] + list(argv)[1:], cwd=".", timeout_seconds=timeout_seconds
+        )
+        if result.returncode != 0:
+            raise ProbeFailed(probe_name, result.returncode)
+        return result.stdout
+
+    return runner
+
+
+DEFAULT_BD_RUNNER: BdRunner = make_bd_runner("bd")
 
 
 def collect_tracks(runner: Optional[BdRunner] = None) -> Tuple[List[str], List[str]]:
@@ -201,9 +217,12 @@ def collect_tracks(runner: Optional[BdRunner] = None) -> Tuple[List[str], List[s
     """
 
     alerts: List[str] = []
-    run = runner or _default_bd_runner
+    run = runner or DEFAULT_BD_RUNNER
     try:
         output = run(("bd", "list", "--status", "in_progress"))
+    except ProbeFailed as exc:
+        alerts.append(exc.alert_line())
+        return [], alerts
     except Exception as exc:  # noqa: BLE001 - boot survives any failure
         alerts.append("[AUDIT-ALERT] tracks: collection failed " + exc.__class__.__name__)
         return [], alerts
@@ -229,12 +248,16 @@ def compose(
     alerts: Sequence[str],
     dual_line: str,
     charter_pointer: str,
+    tracks_failed: bool = False,
 ) -> str:
     """Assemble the master bootstrap block in fixed section order.
 
     Order: header / Role State / active tracks / Charter pointer / audit / dual /
     alerts. If the rendered block exceeds ``SELF_BLOCK_CAP`` the tracks section
     is truncated first and a ``[BUDGET-ALERT] self-block`` line is appended.
+    ``tracks_failed`` prints that the probe failed instead of claiming there
+    are none, when ``tracks`` is empty because collection failed rather than
+    because there genuinely are no active tracks.
     """
 
     def render(track_list: Sequence[str], extra_alerts: Sequence[str]) -> str:
@@ -243,6 +266,8 @@ def compose(
         lines.append("## Active tracks")
         if track_list:
             lines.extend(track_list)
+        elif tracks_failed:
+            lines.append("(unavailable: bd probe failed)")
         else:
             lines.append("(none)")
         lines.append("## Charter")
@@ -273,9 +298,14 @@ def _audit_bd_prime(
     bd_runner: Optional[BdRunner],
     budget_chars: int,
 ) -> Tuple[str, List[str]]:
-    run = bd_runner or _default_bd_runner
+    run = bd_runner or DEFAULT_BD_RUNNER
     try:
         text = run(("bd", "prime", "--memories-only"))
+    except ProbeFailed as exc:
+        return (
+            "[BD-PRIME-AUDIT] unavailable (rc=" + str(exc.returncode) + ")",
+            [exc.alert_line()],
+        )
     except Exception as exc:  # noqa: BLE001 - boot survives
         return (
             "[BD-PRIME-AUDIT] unavailable (" + exc.__class__.__name__ + ")",
@@ -353,6 +383,7 @@ def run_live(
             alerts,
             dual_line,
             resolve_charter_pointer(charter_pointer),
+            tracks_failed=bool(track_alerts),
         )
     except Exception as exc:  # noqa: BLE001 - boot survives; one fallback line
         return "[BOOTSTRAP-FALLBACK] " + exc.__class__.__name__ + ": " + str(exc)

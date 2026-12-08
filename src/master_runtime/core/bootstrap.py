@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Callable, List, Optional, Tuple, Union
 
 from master_runtime.core.acceptance.process import ProbeFailed, run_process
+from master_runtime.core.paths import resolve_repository_path
 
 
 DEFAULT_BUDGET_CHARS = 24_000
@@ -42,6 +43,7 @@ class BootstrapConfig:
     session_id: Optional[str] = None
     strict_lease: bool = False
     seat_root: Optional[Path] = None
+    repo_root: Optional[Path] = None
 
 
 @dataclass(frozen=True)
@@ -83,12 +85,19 @@ def bootstrap(
 
     warnings: List[str] = []
     budget = _validate_budget(config.budget_chars)
-    charter_text = _read_required(config.charter_path, "Charter")
+    charter_text = _read_required(
+        config.charter_path,
+        "Charter",
+        repo_root=config.repo_root,
+    )
     handoff_text = ""
     role_state = None
 
     if config.handoff_path is not None:
-        handoff = Path(config.handoff_path)
+        handoff = resolve_repository_path(
+            config.handoff_path,
+            repo_root=config.repo_root,
+        )
         if handoff.exists():
             handoff_text = handoff.read_text(encoding="utf-8")
             role_state = _parse_role_state(handoff_text)
@@ -149,8 +158,13 @@ def _validate_budget(value: int) -> int:
     return budget
 
 
-def _read_required(path_value: Union[str, Path], label: str) -> str:
-    path = Path(path_value)
+def _read_required(
+    path_value: Union[str, Path],
+    label: str,
+    *,
+    repo_root: Optional[Path] = None,
+) -> str:
+    path = resolve_repository_path(path_value, repo_root=repo_root)
     try:
         return path.read_text(encoding="utf-8")
     except FileNotFoundError as exc:

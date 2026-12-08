@@ -14,6 +14,7 @@ import pytest
 from master_runtime.core import instance_runtime_config
 from master_runtime.core.instance_runtime_config import (
     CONFIG_PATH_ENV,
+    CONFIG_PATH_ENV_ALT,
     OPS_REPO_ENV,
     MASTER_HOST_RUNTIME_ENV,
     MASTER_HOST_RUNTIME_ENV_ALT,
@@ -98,8 +99,7 @@ def test_file_value_used_when_env_absent(tmp_path: Path) -> None:
 
 
 def test_missing_file_and_env_is_honest_unconfigured(tmp_path: Path) -> None:
-    missing = tmp_path / "absent.json"
-    loaded = load_instance_runtime_config(missing, environ={})
+    loaded = load_instance_runtime_config(repo_root=tmp_path, environ={})
     with pytest.raises(InstanceRuntimeConfigError, match="unconfigured"):
         loaded.require_master_host_runtime()
     with pytest.raises(InstanceRuntimeConfigError, match="unconfigured"):
@@ -108,6 +108,33 @@ def test_missing_file_and_env_is_honest_unconfigured(tmp_path: Path) -> None:
         loaded.require_transcript_glob("claude")
     with pytest.raises(InstanceRuntimeConfigError, match="unconfigured"):
         loaded.require_product_repositories()
+
+
+@pytest.mark.parametrize("selector", ["argument", CONFIG_PATH_ENV, CONFIG_PATH_ENV_ALT])
+def test_explicit_missing_config_raises_named_error(
+    tmp_path: Path,
+    selector: str,
+) -> None:
+    missing = tmp_path / "absent.json"
+    environ = {} if selector == "argument" else {selector: str(missing)}
+    argument = missing if selector == "argument" else None
+    with pytest.raises(InstanceRuntimeConfigError, match="does not exist"):
+        load_instance_runtime_config(argument, environ=environ)
+
+
+def test_config_aliases_share_resolution_precedence(tmp_path: Path) -> None:
+    bare = _write_config(tmp_path / "bare.json", {"master_host_runtime": "codex"})
+    prefixed = _write_config(
+        tmp_path / "prefixed.json", {"master_host_runtime": "claude"}
+    )
+    loaded = load_instance_runtime_config(
+        environ={
+            CONFIG_PATH_ENV: str(bare),
+            CONFIG_PATH_ENV_ALT: str(prefixed),
+        }
+    )
+    assert loaded.source_path == bare.resolve()
+    assert loaded.require_master_host_runtime() == "codex"
 
 
 def test_transcript_glob_env_overrides_file(tmp_path: Path) -> None:

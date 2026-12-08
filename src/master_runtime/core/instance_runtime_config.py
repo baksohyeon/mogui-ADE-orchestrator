@@ -23,16 +23,26 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any, Mapping
 
+from master_runtime.core.paths import (
+    ConfigPathError,
+    INSTANCE_RUNTIME_CONFIG_ENV,
+    INSTANCE_RUNTIME_CONFIG_ENV_ALT,
+    INSTANCE_RUNTIME_CONFIG_RELATIVE_PATH,
+    OPS_REPO_ENV,
+    default_instance_runtime_config_path,
+    require_config_file,
+    resolve_instance_runtime_config_path,
+)
 
-DEFAULT_RELATIVE_CONFIG_PATH = Path("config") / "instance-runtime.json"
-CONFIG_PATH_ENV = "INSTANCE_RUNTIME_CONFIG"
-OPS_REPO_ENV = "MOGUI_OPS_REPO"
+
+DEFAULT_RELATIVE_CONFIG_PATH = INSTANCE_RUNTIME_CONFIG_RELATIVE_PATH
+CONFIG_PATH_ENV = INSTANCE_RUNTIME_CONFIG_ENV
+CONFIG_PATH_ENV_ALT = INSTANCE_RUNTIME_CONFIG_ENV_ALT
 MASTER_HOST_RUNTIME_ENV = "MOGUI_MASTER_HOST_RUNTIME"
 # Alternate name used by some instance wrappers (measured 2026-08-04).
 MASTER_HOST_RUNTIME_ENV_ALT = "MASTER_HOST_RUNTIME"
@@ -155,35 +165,12 @@ def default_config_path(
 
     An installed seat exports ``MOGUI_OPS_REPO`` because the Python entry
     points live in the orchestrator checkout while their instance facts live
-    in the generated operations repository. ``INSTANCE_RUNTIME_CONFIG`` is
-    still the explicit path override handled by :func:`resolve_config_path`.
+    in the generated operations repository. ``INSTANCE_RUNTIME_CONFIG``
+    remains the primary explicit path override; ``MOGUI_INSTANCE_RUNTIME_CONFIG``
+    is its wrapper-facing alias. Both are handled by :func:`resolve_config_path`.
     """
 
-    env = environ if environ is not None else os.environ
-    fallback_config = _orchestrator_config_path(repo_root)
-    ops_repo = env.get(OPS_REPO_ENV)
-    if ops_repo is not None and ops_repo.strip():
-        ops_root = Path(ops_repo.strip()).expanduser()
-        ops_config = ops_root / DEFAULT_RELATIVE_CONFIG_PATH
-        if ops_root.is_absolute() and ops_config.is_file():
-            return ops_config.resolve()
-        print(
-            "WARNING: MOGUI_OPS_REPO config is missing at "
-            f"{ops_config}; falling back to orchestrator config at {fallback_config}",
-            file=sys.stderr,
-        )
-    return fallback_config
-
-
-def _orchestrator_config_path(repo_root: Path | None) -> Path:
-    if repo_root is not None:
-        root = repo_root
-    else:
-        # Locate the repository from this module path (src/master_runtime/core/...)
-        # rather than Path.cwd(), so a probe launched from another directory
-        # still finds config/instance-runtime.json.
-        root = Path(__file__).resolve().parents[3]
-    return (root / DEFAULT_RELATIVE_CONFIG_PATH).resolve()
+    return default_instance_runtime_config_path(repo_root, environ=environ)
 
 
 def resolve_config_path(
@@ -192,13 +179,11 @@ def resolve_config_path(
     repo_root: Path | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> Path:
-    env = environ if environ is not None else os.environ
-    if explicit is not None:
-        return Path(explicit).expanduser().resolve()
-    from_env = env.get(CONFIG_PATH_ENV)
-    if from_env is not None and from_env.strip():
-        return Path(from_env).expanduser().resolve()
-    return default_config_path(repo_root, environ=env)
+    return resolve_instance_runtime_config_path(
+        explicit,
+        repo_root=repo_root,
+        environ=environ,
+    ).path
 
 
 def load_instance_runtime_config(
@@ -209,12 +194,24 @@ def load_instance_runtime_config(
 ) -> InstanceRuntimeConfig:
     """Load config from disk (if present) and apply env overrides.
 
-    A missing config file is not an error: values may still come from the
-    environment. Callers that need a value use the require_* helpers, which
-    raise InstanceRuntimeConfigError when the value is unconfigured.
+    An explicitly selected missing config file raises
+    InstanceRuntimeConfigError. The implicit default may remain absent so
+    values may still come from the environment; callers that need a value use
+    the require_* helpers when the resulting value is unconfigured.
     """
     env = dict(environ) if environ is not None else dict(os.environ)
-    config_path = resolve_config_path(path, repo_root=repo_root, environ=env)
+    resolved_config = resolve_instance_runtime_config_path(
+        path,
+        repo_root=repo_root,
+        environ=env,
+    )
+    try:
+        config_path = require_config_file(
+            resolved_config,
+            label="instance runtime",
+        )
+    except ConfigPathError as exc:
+        raise InstanceRuntimeConfigError(str(exc)) from exc
     payload = _read_payload(config_path)
 
     file_master = _config_optional_str(payload.get("master_host_runtime"), "master_host_runtime")

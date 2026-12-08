@@ -138,8 +138,9 @@ and logs `workspace_found=no`; that is a failed proof, not a pass, because the p
 launch moving rather than blocking it. Retry the launch only when the host answers `workspace.list`
 within 500 ms. For a slower host, agent shell output confirms that the variable was present, but it
 is activation proof only when the plugin log later records `workspace_found=yes` and `env_added=yes`.
-Record `workspace_found=no` as failed activation proof and retain the delayed response as failed
-timing proof.
+Record `workspace_found=no` as failed activation proof and retain the launch response from
+`orca agent launch --json` with the plugin log line; the listed commands do not capture the
+lookup response or its duration, so do not describe this record as timing proof.
 Launches that overlap one lookup share its answer, so a slow host holds at most one `workspace.list`
 call open.
 

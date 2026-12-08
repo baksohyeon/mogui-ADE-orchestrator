@@ -99,14 +99,24 @@ def test_explicit_repo_root_expands_and_resolves_symlink(
     assert repository_root("~/checkout-link") == target.resolve()
 
 
+def _normalized_user_path(path: str) -> Path:
+    candidate = Path(path)
+    try:
+        return candidate.expanduser()
+    except RuntimeError:
+        return candidate
+
+
 def test_unresolvable_user_charter_path_raises_named_error() -> None:
+    charter = "~user-that-does-not-exist/charter.md"
     with pytest.raises(
         BootstrapError,
         match=r"Charter missing: .*user-that-does-not-exist",
-    ):
-        bootstrap(
-            BootstrapConfig(charter_path="~user-that-does-not-exist/charter.md")
-        )
+    ) as error:
+        bootstrap(BootstrapConfig(charter_path=charter))
+    prefix = "Charter missing: "
+    assert str(error.value).startswith(prefix)
+    assert Path(str(error.value)[len(prefix) :]) == _normalized_user_path(charter)
 
 
 def test_unresolvable_user_handoff_path_reports_missing_warning(tmp_path: Path) -> None:

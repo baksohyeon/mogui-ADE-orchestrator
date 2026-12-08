@@ -569,8 +569,10 @@ def test_invalid_json_raises(tmp_path: Path) -> None:
 def test_invalid_utf8_explicit_config_raises_named_error(tmp_path: Path) -> None:
     path = tmp_path / "invalid-utf8.json"
     path.write_bytes(b"{\xff")
-    with pytest.raises(InstanceRuntimeConfigError, match="valid UTF-8"):
+    with pytest.raises(InstanceRuntimeConfigError, match="valid UTF-8") as error:
         load_instance_runtime_config(path, environ={})
+    assert "selected by argument" in str(error.value)
+    assert str(path) in str(error.value)
 
 
 def test_config_path_env_selects_file(tmp_path: Path) -> None:

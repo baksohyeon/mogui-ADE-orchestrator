@@ -229,10 +229,13 @@ def _run_bootstrap(
     config: RecoveryConfig,
     bootstrap_fn: BootstrapFn,
 ) -> Optional[BootstrapResult]:
-    charter_path = resolve_repository_path(
-        config.charter_path,
-        repo_root=config.repo_root,
-    )
+    try:
+        charter_path = resolve_repository_path(
+            config.charter_path,
+            repo_root=config.repo_root,
+        )
+    except RuntimeError:
+        return None
     if not charter_path.exists():
         return None
     try:
@@ -252,10 +255,18 @@ def _step0(
     config: RecoveryConfig,
     bootstrap_result: Optional[BootstrapResult],
 ) -> RecoveryStep:
-    charter_path = resolve_repository_path(
-        config.charter_path,
-        repo_root=config.repo_root,
-    )
+    try:
+        charter_path = resolve_repository_path(
+            config.charter_path,
+            repo_root=config.repo_root,
+        )
+    except RuntimeError:
+        return RecoveryStep(
+            step="0",
+            status=STATUS_MISS,
+            evidence="Charter missing: " + str(config.charter_path),
+            manual_actions=("Stop recovery until the charter path is restored.",),
+        )
     if not charter_path.exists():
         return RecoveryStep(
             step="0",

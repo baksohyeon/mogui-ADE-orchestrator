@@ -23,6 +23,15 @@ Frozen: all other roles
 Unlock: explicit user instruction only
 ```"""
 
+
+def _normalized_user_path(path: str) -> Path:
+    candidate = Path(path)
+    try:
+        return candidate.expanduser()
+    except RuntimeError:
+        return candidate
+
+
 GIT_NON_REPO_ERROR = "fatal: not a git repository (or any of the parent directories): .git\n"
 
 PS_COMMAND_OUTPUT = """33196 /bin/zsh /private/tmp/claude-501/0464cb11-aaaa-bbbb-cccc-dddddddddddd/scratchpad/drift-monitor.sh
@@ -226,8 +235,37 @@ def test_unresolvable_user_handoff_is_step1_miss(tmp_path: Path) -> None:
 
     step = _step(report.to_dict(), "1")
     assert step["status"] == "MISS"
-    assert "Handoff missing:" in step["evidence"]
-    assert "user-that-does-not-exist" in step["evidence"]
+    prefix = "Handoff missing: "
+    assert step["evidence"].startswith(prefix)
+    assert Path(step["evidence"][len(prefix) :]) == _normalized_user_path(handoff)
+
+
+def test_unresolvable_user_charter_is_step0_miss(tmp_path: Path) -> None:
+    charter = "~user-that-does-not-exist/charter.md"
+    handoff = _file(
+        tmp_path,
+        "handoff.md",
+        "## Role State\n\n" + ROLE_STATE_BLOCK + "\n",
+    )
+
+    report = recover(
+        RecoveryConfig(
+            charter_path=charter,
+            handoff_path=handoff,
+            ledger_path=None,
+            repo_paths=(),
+            monitor_pgrep_patterns=(),
+        ),
+        bootstrap_fn=lambda cfg: bootstrap(
+            cfg, process_probe=lambda: "", ancestor_probe=lambda: None
+        ),
+    )
+
+    step = _step(report.to_dict(), "0")
+    assert step["status"] == "MISS"
+    prefix = "Charter missing: "
+    assert step["evidence"].startswith(prefix)
+    assert Path(step["evidence"][len(prefix) :]) == _normalized_user_path(charter)
 
 
 def test_missing_handoff_is_step1_miss(tmp_path: Path) -> None:

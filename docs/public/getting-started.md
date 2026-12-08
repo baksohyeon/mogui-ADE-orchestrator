@@ -47,6 +47,61 @@ Any FAIL exits 1 with `BLOCKED`; if a required check cannot be satisfied, set `P
 
 Verified on the authoring host against the preflight script and live checks: `orca status` / `orca status --json`, `bash scripts/onboarding-preflight.sh`, `git --version`, `gh --version`, `python3 --version`, and the agent CLIs that resolve on `PATH`. Platform notes below that this host cannot open (Linux package names, Windows installer UI) are marked as such.
 
+### Labeler workflow on public repositories
+
+The installed `.github/workflows/labeler.yml` uses `pull_request_target` so it can
+apply labels to pull requests from forks. A public repository needs an Actions
+event policy that allows this event for this workflow; without it, the installer
+sees the labeler run end in `startup_failure` with zero jobs, pull requests
+receive no size or area labels, and the pull request's assignee is not updated.
+
+Create the policy once from the repository root as a repository administrator
+with a token that has `Administration: write` permission. Replace `OWNER/REPO`
+with the repository's owner and name, then run:
+
+Repository policies do not override organization policies that block
+`pull_request_target`; inspect applicable organization policies and coordinate
+any required change with the organization owner.
+
+Enterprise-level Actions policies can apply the same restriction; inspect
+enterprise policy settings and coordinate any required change with the
+enterprise owner.
+
+```console
+$ gh api -X POST "repos/OWNER/REPO/actions/policies" \
+    -H "X-GitHub-Api-Version: 2026-03-10" \
+    --input policy.json
+```
+
+Use this exact `policy.json` content. `enforcement: active` turns the policy on;
+`conditions.workflow_path` scopes the `restrict_action_events` rule to
+`.github/workflows/labeler.yml`, and the rule allows `pull_request_target` only:
+
+```json
+{
+  "name": "Allow pull_request_target for labeler.yml",
+  "enforcement": "active",
+  "conditions": {
+    "workflow_path": {
+      "include": [".github/workflows/labeler.yml"],
+      "exclude": []
+    }
+  },
+  "rules": [
+    {
+      "type": "restrict_action_events",
+      "parameters": {
+        "allowed_events": ["pull_request_target"]
+      }
+    }
+  ]
+}
+```
+
+The workflow reads pull-request metadata through GitHub's API and applies labels;
+it does not check out or execute pull-request code. This keeps fork pull requests
+eligible for labels while the policy remains limited to the one labeler workflow.
+
 ## Installing and opening Orca
 
 Orca is required infrastructure for this system. Without it the harness degrades to screen-polling and unsupervised agents; a real incident of that shape is why Step 0 refuses to proceed without a reachable runtime.

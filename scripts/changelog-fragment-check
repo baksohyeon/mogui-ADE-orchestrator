@@ -71,6 +71,15 @@ def _is_bad_name(name: str) -> bool:
     return False
 
 
+def _is_bad_heading(path: Path) -> bool:
+    """True unless the first non-blank line is a fold-safe level-one heading."""
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            title = line[2:].strip().strip("#").strip()
+            return not (line.startswith("# ") and title)
+    return True
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 1:
         sys.stderr.write("usage: changelog-fragment-check <base-sha>\n")
@@ -91,6 +100,15 @@ def main(argv: list[str]) -> int:
     if empty_bodies:
         for p in empty_bodies:
             sys.stderr.write(f"changelog-fragment-check: empty fragment: {p}\n")
+        return 1
+
+    bad_headings = [p for p in fragments_added if _is_bad_heading(Path(p))]
+    if bad_headings:
+        for p in bad_headings:
+            sys.stderr.write(
+                "changelog-fragment-check: fragment must start with a level-one heading: "
+                f"{p}\n"
+            )
         return 1
 
     triggers = [

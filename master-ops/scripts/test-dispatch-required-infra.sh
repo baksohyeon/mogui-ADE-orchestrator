@@ -170,6 +170,71 @@ RULES
 )
 required_infra_always_test "$dispatch" || exit 1
 
+# The check-only prepared brief must carry the per-runtime guidance, not only
+# the required-tool declaration. This runs the real always-append block against
+# the shipped standing-rules file and then removes its SPEC append as a mutant.
+required_infra_brief_text_test() (
+  set +e
+  set -u
+  local dispatch="$1" work jqf_fn section_fn block_fn append_block rif_block
+  local actual_rules script_file out status mutant_block
+  local codex_phrase skill_phrase
+
+  jqf_fn=$(awk '$0=="jqf() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  section_fn=$(awk '$0=="markdown_section() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  block_fn=$(awk '$0=="standing_rule_block() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  append_block=$(awk '/^STANDING_RULE_NAMES=\$\(echo "\$CHK" \| jqf/{f=1} f{print} f && /^fi$/{exit}' "$dispatch")
+  rif_block=$(awk '/^# 1\.6c required-infra ships to every brief/{f=1} f{print} f && /^esac$/{exit}' "$dispatch")
+  actual_rules=$(cd "$(dirname "$dispatch")/../rules" && pwd)/standing-rules.md
+
+  [ -n "$jqf_fn" ] || { echo "FAIL: could not extract jqf" >&2; return 1; }
+  [ -n "$section_fn" ] || { echo "FAIL: could not extract markdown_section" >&2; return 1; }
+  [ -n "$block_fn" ] || { echo "FAIL: could not extract standing_rule_block" >&2; return 1; }
+  [ -n "$append_block" ] || { echo "FAIL: could not extract standing-rule append block" >&2; return 1; }
+  [ -n "$rif_block" ] || { echo "FAIL: could not extract required-infra append block" >&2; return 1; }
+
+  codex_phrase="codex worker's workspace-write"
+  skill_phrase="A contract that wants a skill's rules enforced"
+  work="${TMPDIR:-/tmp}/mogui-dispatch-required-infra-brief-test.$$"
+  mkdir -p "$work/scripts" "$work/config"
+  trap 'rm -rf "${work:?}"' EXIT
+
+  render_script() {
+    local outfile="$1" block="$2"
+    {
+      echo 'set -u'
+      printf 'SCRIPTS_DIR=%q\n' "$work/scripts"
+      printf 'export DISPATCH_STANDING_RULES=%q\n' "$actual_rules"
+      printf 'export DISPATCH_STANDING_RULES_LOCAL=%q\n' "$work/config/standing-rules.overlay.md"
+      printf '%s\n' "$jqf_fn" "$section_fn" "$block_fn"
+      printf 'CHK=%q\n' '{"allow": true, "front_matter": {}}'
+      echo 'SPEC="original spec"'
+      printf '%s\n' "$append_block" "$block"
+      echo 'printf "SPEC_TAIL::%s\n" "$SPEC"'
+    } > "$outfile"
+  }
+
+  script_file="$work/render.sh"
+  render_script "$script_file" "$rif_block"
+  out=$(bash "$script_file" 2>&1)
+  status=$?
+  [ "$status" -eq 0 ] || { echo "FAIL: rendered required-infra brief should succeed (status=$status): $out" >&2; return 1; }
+  printf '%s\n' "$out" | grep -qF "$codex_phrase" || { echo "FAIL: rendered brief omitted the Codex sandbox guidance" >&2; printf '%s\n' "$out" >&2; return 1; }
+  printf '%s\n' "$out" | grep -qF "$skill_phrase" || { echo "FAIL: rendered brief omitted the skill-path guidance" >&2; printf '%s\n' "$out" >&2; return 1; }
+  echo "ok   : a check-only rendered brief carries the per-runtime and skill-path guidance"
+
+  mutant_block=${rif_block/'      SPEC="$SPEC'/'      :'}
+  [ "$mutant_block" != "$rif_block" ] || { echo "FAIL: rendered-brief append mutant did not change the source" >&2; return 1; }
+  render_script "$script_file" "$mutant_block"
+  out=$(bash "$script_file" 2>&1)
+  if printf '%s\n' "$out" | grep -qF "$codex_phrase"; then
+    echo "FAIL: removing the required-infra SPEC append should remove the Codex guidance" >&2
+    return 1
+  fi
+  echo "ok   : failability: removing the required-infra SPEC append removes the rendered guidance"
+)
+required_infra_brief_text_test "$dispatch" || exit 1
+
 # The block is ALSO a known standing-rule name purely from the shipped
 # rules file's own "## required-infra" heading (dispatch_gate.py derives
 # known names by scanning that file's headings; no separate allowlist to

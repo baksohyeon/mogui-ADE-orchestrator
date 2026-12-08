@@ -157,6 +157,7 @@
     "scripts/test-dispatch-codex-instance-config.sh",
     "scripts/test-dispatch-codex-prompt-marker.sh",
     "scripts/test-dispatch-from-terminal.sh",
+    "scripts/test-dispatch-glob-resolution.sh",
     "scripts/test-dispatch-merge-ready-before-done.sh",
     "scripts/test-dispatch-pretrust-id-selector.sh",
     "scripts/test-dispatch-required-infra.sh",

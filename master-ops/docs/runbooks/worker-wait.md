@@ -107,15 +107,13 @@ delivery, for the coordinator to act and then re-run `worker-wait`.
   passes `--terminal <pane>` alone; pre-trust is skipped on a reused pane,
   and the post-inject `hook-trust` check still stops the dispatch if the
   modal is back. `scripts/dispatch` never clicks an option itself: when
-  `codex_start_screen_problem` reads this modal it runs
-  `scripts/codex-hooks-review-answer <pane>` only to confirm which block is
-  on screen and read its line, whether or not `codex_hooks_vet_homes` passed
-  every hook command on the host's codex homes. Either way it reports, never
-  answers, and exits 3 with the pane left open and the dispatch's tracker
-  claim released, naming how many hooks the owner must trust in that pane
-  before the dispatch can continue; a vet failure, an Orca that could not
-  confirm the modal, and a different blocked prompt each print their own
-  distinct message instead of that one. For a structured approval that should be refused, use `orca
+  `codex_start_screen_problem` reads this modal, `scripts/dispatch` first
+  runs `codex_hooks_vet_homes`. A vet failure reports at once (exit 3, pane
+  left open, claim released) without running the script. On a vet pass it
+  runs `scripts/codex-hooks-review-answer <pane>` only to confirm the modal
+  and read its hook count, then reports the same way; it never sends a
+  keystroke. An Orca that could not confirm the modal and a different
+  blocked prompt each print their own distinct message. For a structured approval that should be refused, use `orca
   orchestration deny --dispatch <id> --prompt <approval_id> --reason <text>`
   (flag shapes read from the installed Orca CLI's own `orca orchestration
   deny --help`, 1.4.258, since this template's own grounding docs do not

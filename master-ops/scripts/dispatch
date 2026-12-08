@@ -206,9 +206,19 @@ else
 fi
 LEDGER="$STATE_DIR/dispatch-ledger.jsonl"
 
-# Create the per-worker Claude settings file used by both fresh launches and
-# resume reattachment. The file keeps the worker write-root guard outside the
-# worktree and is intentionally limited to the guard and permission mode.
+# One write root per Claude worker. product-path-guard previously ran only in
+# the master's own host settings, so a worker launched by runtime_command could
+# write into the master checkout through an absolute path. `claude --help` lists
+# `--settings <file-or-json>` for additional settings, so each worker gets a
+# small settings file outside the worktree whose two PreToolUse matchers run the
+# guard in worker mode with the worktree as the only write root. The file holds
+# the worktree path, hook path, and permission mode, with no pane handle or
+# token. Claude can ask "Make auto mode your default permission mode?" on its
+# first screen when user settings set a different default and no project, local,
+# flag, or policy source sets one; `bypassPermissions` is the mode already
+# supplied by `--dangerously-skip-permissions`. A reused pane keeps the settings
+# its Claude process started with; see step 3.
+# $1 task id, $2 absolute worktree path. Prints the file path.
 write_worker_settings() {
   local task="$1" root="$2" dir file hook="$SCRIPTS_DIR/hooks/product-path-guard.sh"
   case "$root" in

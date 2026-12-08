@@ -167,9 +167,29 @@ The flags below match `orca repo add --help`, `orca repo list --help`, and `orca
 4. Dispatch into that worktree with `scripts/dispatch --worktree path:<worktree-path> ...`:
 
    ```sh
-   "$OPS_DIR/scripts/dispatch" \
+   if [ -z "${WORKSPACE_ROOT:-}" ]; then
+     echo "WORKSPACE_ROOT is required before dispatch" >&2
+     exit 1
+   fi
+   cd "$WORKSPACE_ROOT" || {
+     echo "cannot enter WORKSPACE_ROOT before dispatch" >&2
+     exit 1
+   }
+   if dispatch_output=$("$OPS_DIR/scripts/dispatch" \
      --contract "<repo-contract-path>" \
      --spec "<task>" \
      --worktree "path:$WORKTREE_PATH" \
-     --runtime "$RUNTIME" --parent "<epic>"
+     --runtime "$RUNTIME" --parent "<epic>" 2>&1); then
+     dispatch_status=0
+   else
+     dispatch_status=$?
+   fi
+   printf '%s\n' "$dispatch_output"
+   if [ "$dispatch_status" -ne 0 ]; then
+     echo "registration dispatch failed" >&2
+     exit 1
+   elif printf '%s\n' "$dispatch_output" | grep -Fq 'delivery UNVERIFIED'; then
+     echo "dispatch delivery UNVERIFIED; inspect the worker pane before treating it as delivered" >&2
+     exit 1
+   fi
    ```

@@ -14,10 +14,12 @@ set -eu
 dispatch=$(cd "$(dirname "$0")" && pwd)/dispatch
 dispatch=${1:-$dispatch}
 CWD_BEFORE="$(ls -A)"
+MCP_CONFIG="$(dirname "$dispatch")/../templates/mcp-servers.json"
 
 TMP_BASE="${TMPDIR:-/tmp}"
 SESS_ID="sess_123"
 SESS_CMD="claude --resume $SESS_ID"
+MODEL_ID="claude-haiku-4-5-20251001"
 NONCLAUDE_CMD="codex resume $SESS_ID"
 ALREADY_SETTINGS="/elsewhere/already.json"
 NONEXISTENT_WT="/nonexistent"
@@ -31,7 +33,7 @@ new_work() {
 
 baseline_bypass_rows_test() (
   set +e
-  local work base_dispatch out status settings_file settings_cmd env_cmd
+  local work base_dispatch base_round5_dispatch out status settings_file settings_cmd env_cmd
 
   work=$(new_work baseline)
   trap 'rm -rf "$work"' EXIT
@@ -45,7 +47,13 @@ baseline_bypass_rows_test() (
     echo "ok   : baseline row deferred: 9e909d80 is unavailable in this rendered checkout; the source checkout exercises both bypasses"
     return 0
   fi
+  base_round5_dispatch="$work/dispatch-9b971109"
+  if ! git show "9b971109:$base_tree_path" >"$base_round5_dispatch" 2>/dev/null; then
+    echo "ok   : baseline row deferred: 9b971109 is unavailable in this rendered checkout; the source checkout exercises the model and MCP rows"
+    return 0
+  fi
   chmod +x "$base_dispatch"
+  chmod +x "$base_round5_dispatch"
 
   settings_file="$work/state/worker-settings/resume-baseline-settings.json"
   settings_cmd="$SESS_CMD --append-system-prompt --settings $settings_file"
@@ -69,7 +77,20 @@ baseline_bypass_rows_test() (
     printf '%s\n' "$out" >&2
     return 1
   fi
-  echo "ok   : failability: both new bypass rows fail against the 9e909d80 dispatch baseline"
+  echo "ok   : failability: both round-five bypass rows fail against the 9e909d80 dispatch baseline"
+
+  settings_cmd="$SESS_CMD --model $MODEL_ID --mcp-config $MCP_CONFIG"
+  out=$(MOGUI_STATE_DIR="$work/state" "$base_round5_dispatch" --resume-reattach-settings \
+    --resume-command "$settings_cmd" --dispatch-id baseline-model-mcp \
+    --session-id "$SESS_ID" --worktree-path "$work/worktree" 2>&1)
+  status=$?
+  if [ "$status" -eq 0 ] && printf '%s\n' "$out" | grep -qF -- '--model' \
+      && printf '%s\n' "$out" | grep -qF -- '--mcp-config'; then
+    echo "FAIL: 9b971109 baseline unexpectedly preserved both resume launch pins" >&2
+    printf '%s\n' "$out" >&2
+    return 1
+  fi
+  echo "ok   : failability: both new resume-pin rows fail against the 9b971109 dispatch baseline"
 )
 baseline_bypass_rows_test || exit 1
 
@@ -97,6 +118,75 @@ cd_chain_reattach_test() (
   echo "ok   : failability: removing strict cd extraction or ledger-backed command composition changes the safe resume command"
 )
 cd_chain_reattach_test || exit 1
+
+# --- Case: launch model and MCP config survive safe composition -------------
+model_mcp_config_reattach_test() (
+  set +e
+  local work out status cmd expected
+
+  work=$(new_work model-mcp-config)
+  trap 'rm -rf "$work"' EXIT
+  cmd="claude --model $MODEL_ID --resume '$SESS_ID' --mcp-config '$MCP_CONFIG'"
+  expected=$(printf 'cd %q && claude --model %q --resume %q --mcp-config %q --settings %q' \
+    "$work/worktree" "$MODEL_ID" "$SESS_ID" "$MCP_CONFIG" \
+    "$work/state/worker-settings/resume-disp_model_mcp_config.json")
+
+  out=$(MOGUI_STATE_DIR="$work/state" "$dispatch" --resume-reattach-settings \
+    --resume-command "$cmd" --dispatch-id disp_model_mcp_config \
+    --session-id "$SESS_ID" --worktree-path "$work/worktree" 2>&1)
+  status=$?
+  if [ "$status" -ne 0 ] || [ "$out" != "$expected" ]; then
+    echo "FAIL: model and MCP config should survive ledger-backed composition" >&2
+    printf '%s\n' "$out" >&2
+    return 1
+  fi
+  echo "ok   : failability: dropping --model or --mcp-config from composition would change the pinned worker launch"
+)
+model_mcp_config_reattach_test || exit 1
+
+# --- Case: a model shell expression is refused ------------------------------
+model_shell_syntax_refuses_test() (
+  set +e
+  local work out status cmd
+
+  work=$(new_work model-shell-syntax)
+  trap 'rm -rf "$work"' EXIT
+  cmd="claude --model 'claude-\$(touch '$work/pwned')' --resume $SESS_ID"
+
+  out=$(MOGUI_STATE_DIR="$work/state" "$dispatch" --resume-reattach-settings \
+    --resume-command "$cmd" --dispatch-id disp_model_shell_syntax \
+    --session-id "$SESS_ID" --worktree-path "$work/worktree" 2>&1)
+  status=$?
+  if [ "$status" -eq 0 ] || [ -e "$work/pwned" ] || ! printf '%s\n' "$out" | grep -qF 'shell expansion'; then
+    echo "FAIL: model shell syntax should refuse before composition" >&2
+    printf '%s\n' "$out" >&2
+    return 1
+  fi
+  echo "ok   : failability: accepting shell syntax in --model would let the recorded value escape its model-id shape"
+)
+model_shell_syntax_refuses_test || exit 1
+
+# --- Case: a foreign MCP config path is refused -----------------------------
+foreign_mcp_config_refuses_test() (
+  set +e
+  local work out status cmd
+
+  work=$(new_work foreign-mcp-config)
+  trap 'rm -rf "$work"' EXIT
+  cmd="claude --model $MODEL_ID --resume $SESS_ID --mcp-config /tmp/foreign-mcp.json"
+
+  out=$(MOGUI_STATE_DIR="$work/state" "$dispatch" --resume-reattach-settings \
+    --resume-command "$cmd" --dispatch-id disp_foreign_mcp_config \
+    --session-id "$SESS_ID" --worktree-path "$work/worktree" 2>&1)
+  status=$?
+  if [ "$status" -eq 0 ] || ! printf '%s\n' "$out" | grep -qF 'dispatch-owned config file'; then
+    echo "FAIL: a foreign MCP config path should refuse before composition" >&2
+    printf '%s\n' "$out" >&2
+    return 1
+  fi
+  echo "ok   : failability: accepting a foreign --mcp-config path would let the resume choose an unapproved MCP surface"
+)
+foreign_mcp_config_refuses_test || exit 1
 
 # --- Case: an environment-prefixed claude invocation is refused ------------
 environment_prefix_refuses_test() (

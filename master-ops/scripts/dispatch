@@ -89,7 +89,7 @@ usage() {
   echo "           --escalated yes|no --refusal TEXT"
   echo "       dispatch --resume-reattach-settings --resume-command TEXT \\"
   echo "                --dispatch-id ID --session-id ID --worktree-path PATH"
-  echo "         builds a Claude resume command from the dispatch ledger fields"
+  echo "         builds a Claude resume command from validated dispatch fields"
   echo "         and refuses free-text command execution"
   echo "  --transcript-glob: worker transcript location for the model probe"
   echo "                     (default: derived for claude from --worktree when possible)"
@@ -248,12 +248,15 @@ EOF
 
 # Extract only the recorded fields needed to rebuild a Claude resume command.
 # The returned command is never trusted or printed. The caller compares the
-# extracted session id and optional cd path with dispatch ledger fields, then
+# extracted session id and optional cd path with dispatch arguments, then
 # composes a fresh command from those fields and a newly written settings file.
 parse_recorded_resume() {
   python3 - "$1" <<'PY'
 import shlex
 import sys
+import re
+
+MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 
 def refuse(message):
     print("REFUSE")
@@ -310,6 +313,8 @@ if not final or final[0] != "claude":
 
 resume_id = None
 settings_path = None
+model_id = None
+mcp_config_path = None
 i = 1
 while i < len(final):
     token = final[i]
@@ -345,6 +350,38 @@ while i < len(final):
         settings_path = value
         i += 1
         continue
+    if token == "--model":
+        if model_id is not None or i + 1 >= len(final):
+            refuse("--model requires exactly one model id")
+        value = final[i + 1]
+        if not MODEL_ID.fullmatch(value):
+            refuse("--model requires a literal dispatch model id")
+        model_id = value
+        i += 2
+        continue
+    if token.startswith("--model="):
+        value = token[len("--model=") :]
+        if model_id is not None or not MODEL_ID.fullmatch(value):
+            refuse("--model requires a literal dispatch model id")
+        model_id = value
+        i += 1
+        continue
+    if token == "--mcp-config":
+        if mcp_config_path is not None or i + 1 >= len(final):
+            refuse("--mcp-config requires exactly one config path")
+        value = final[i + 1]
+        if not value or value.startswith("-"):
+            refuse("--mcp-config requires a literal config path")
+        mcp_config_path = value
+        i += 2
+        continue
+    if token.startswith("--mcp-config="):
+        value = token[len("--mcp-config=") :]
+        if mcp_config_path is not None or not value:
+            refuse("--mcp-config requires exactly one config path")
+        mcp_config_path = value
+        i += 1
+        continue
     if token == "--dangerously-skip-permissions":
         i += 1
         continue
@@ -357,6 +394,10 @@ print("SESSION_ID=" + resume_id)
 print("CD_PATH=" + cd_path)
 if settings_path is not None:
     print("SETTINGS_PATH=" + settings_path)
+if model_id is not None:
+    print("MODEL_ID=" + model_id)
+if mcp_config_path is not None:
+    print("MCP_CONFIG_PATH=" + mcp_config_path)
 PY
 }
 
@@ -526,11 +567,11 @@ if [ -n "$LEDGER_EVENT" ]; then
   exit "$RECORD_STATUS"
 fi
 
-# A recorded Claude resume command is input data only. Parse its session id and
-# optional working directory, compare them with the dispatch ledger fields, and
-# compose the command that is printed from those fields. No recorded command
-# text, executable path, environment assignment, or unapproved flag reaches the
-# shell pane.
+# A recorded Claude resume command is input data only. Parse its session id,
+# optional working directory, model, and MCP config, compare them with
+# dispatch-owned fields, and compose the command that is printed from those
+# fields. No recorded command text, executable path, environment assignment, or
+# unapproved flag reaches the shell pane.
 if [ "$RESUME_REATTACH_SETTINGS" = 1 ]; then
   [ -n "$RESUME_COMMAND_IN" ] || { echo "✗ --resume-reattach-settings requires --resume-command" >&2; exit 1; }
   [ -n "$LEDGER_EVENT_DISPATCH_ID" ] || { echo "✗ --resume-reattach-settings requires --dispatch-id" >&2; exit 1; }
@@ -550,6 +591,8 @@ if [ "$RESUME_REATTACH_SETTINGS" = 1 ]; then
   RESUME_PARSED_SESSION_ID=$(printf '%s\n' "$RESUME_PARSE_OUT" | sed -n 's/^SESSION_ID=//p')
   RESUME_PARSED_CD_PATH=$(printf '%s\n' "$RESUME_PARSE_OUT" | sed -n 's/^CD_PATH=//p')
   RESUME_SETTINGS_PATH=$(printf '%s\n' "$RESUME_PARSE_OUT" | sed -n 's/^SETTINGS_PATH=//p')
+  RESUME_MODEL_ID=$(printf '%s\n' "$RESUME_PARSE_OUT" | sed -n 's/^MODEL_ID=//p')
+  RESUME_MCP_CONFIG_PATH=$(printf '%s\n' "$RESUME_PARSE_OUT" | sed -n 's/^MCP_CONFIG_PATH=//p')
   if [ "$RESUME_PARSED_SESSION_ID" != "$LEDGER_EVENT_SESSION_ID" ]; then
     echo "✗ recorded --resume session id does not match the dispatch ledger session id" >&2
     exit 1
@@ -563,12 +606,27 @@ if [ "$RESUME_REATTACH_SETTINGS" = 1 ]; then
     echo "✗ --settings must name the dispatch-owned settings file for this task; refusing an unverified guard" >&2
     exit 1
   fi
+  if [ -n "$RESUME_MCP_CONFIG_PATH" ] && [ "$RESUME_MCP_CONFIG_PATH" != "$MCP_SERVERS_CONFIG" ]; then
+    echo "✗ --mcp-config must name the dispatch-owned config file for this task; refusing an unverified config" >&2
+    exit 1
+  fi
   RESUME_SETTINGS_FILE=$(write_worker_settings "resume-$LEDGER_EVENT_DISPATCH_ID" "$LEDGER_EVENT_WORKTREE_PATH") || {
     echo "✗ dispatch could not regenerate the write-root guard; refusing to resume without --settings" >&2
     exit 1
   }
-  printf 'cd %q && claude --resume %q --settings %q\n' \
-    "$LEDGER_EVENT_WORKTREE_PATH" "$LEDGER_EVENT_SESSION_ID" "$RESUME_SETTINGS_FILE"
+  RESUME_MODEL_ARG=""
+  if [ -n "$RESUME_MODEL_ID" ]; then
+    printf -v RESUME_MODEL_QUOTED '%q' "$RESUME_MODEL_ID"
+    RESUME_MODEL_ARG=" --model $RESUME_MODEL_QUOTED"
+  fi
+  RESUME_MCP_CONFIG_ARG=""
+  if [ -n "$RESUME_MCP_CONFIG_PATH" ]; then
+    printf -v RESUME_MCP_CONFIG_QUOTED '%q' "$RESUME_MCP_CONFIG_PATH"
+    RESUME_MCP_CONFIG_ARG=" --mcp-config $RESUME_MCP_CONFIG_QUOTED"
+  fi
+  printf 'cd %q && claude%s --resume %q%s --settings %q\n' \
+    "$LEDGER_EVENT_WORKTREE_PATH" "$RESUME_MODEL_ARG" "$LEDGER_EVENT_SESSION_ID" \
+    "$RESUME_MCP_CONFIG_ARG" "$RESUME_SETTINGS_FILE"
   exit 0
 fi
 

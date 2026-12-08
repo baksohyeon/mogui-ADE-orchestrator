@@ -30,12 +30,13 @@
   after a `cd` that does not lead its list (after `&&` or `||`, also on the
   next line, before `||`, in a pipeline, `|&` included, or in the background),
   or after a command an exported bash function takes. In worker mode an
-  `ssh`, `scp`, or `rsync` segment outside the grammar is denied, also when
-  `env`, `command`, `exec`, `nice`, `nohup`, or `xargs` runs it. In every
-  mode, after a `cd` that does not lead its list, the extra pass also checks
-  from the earlier working directory what can run there: what comes after the
-  `&&` chain that follows the `cd`, or, after a `cd` that follows `||` or `|`,
-  is piped, or has a parenthesis in its own segment, all of the rest.
+  `ssh`, `scp`, or `rsync` segment outside the grammar is denied, also when a
+  wrapper the guard unwraps, such as `env`, `sudo`, or `xargs`, runs it. In
+  every mode, after a `cd` that does not lead its list, the extra pass also
+  checks from the earlier working directory what can run there. After a `cd`
+  that starts its list or follows `&&`, that is what comes after the `&&`
+  chain that follows the `cd`. After a `cd` that follows `||` or `|`, is
+  piped, or has a parenthesis in its own segment, that is all of the rest.
   In every mode, a `#` right after `;`, `&`, `|`, `(`, or `)` is denied: the
   shell reads it as a comment in some positions and as a word in others, and
   so is a `#` after a blank inside `${...}` or right after a

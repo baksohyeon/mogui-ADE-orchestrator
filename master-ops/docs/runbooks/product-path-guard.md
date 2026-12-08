@@ -233,12 +233,14 @@ and expands a path with spaces, globs, or braces into several sources. The
 guard checks one command at a time, so a link that an earlier command still
 running in the background creates can redirect a write in a later command. In worker
 mode an `ssh`, `scp`, or `rsync` segment that does not fit is denied, also
-when a path or one of the wrappers `env`, `command`, `exec`, `nice`, `nohup`,
-or `xargs` runs it. An `ssh`, `scp`, or `rsync` that the command starts any
-other way, such as inside a `bash -c` or `sh -c` string, an `eval` body,
-`find -exec`, or git's `core.sshCommand` or `GIT_SSH_COMMAND`, gets no grammar
-check, so there `-J`, a `ProxyJump` or `ProxyCommand`, and a host that is
-this machine are not denied.
+when a path or a wrapper in `WRAPPER_NAMES` runs it: `env`, `nice`, `nohup`,
+`time`, `command`, `builtin`, `exec`, `xargs`, `timeout`, `stdbuf`, `ionice`,
+`chrt`, `taskset`, `sudo`, or `doas`. An `ssh`, `scp`, or `rsync` that the
+command starts any other way gets no grammar check, so there `-J`, a
+`ProxyJump` or `ProxyCommand`, and a host that is this machine are not denied:
+after another wrapper such as `setsid` or `caffeinate`, inside a `bash -c` or
+`sh -c` string or an `eval` body, through `find -exec`, or through git's
+`core.sshCommand` or `GIT_SSH_COMMAND`.
 
 The grammar:
 

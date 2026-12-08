@@ -308,8 +308,6 @@ The grammar:
   `ssh -G` reports a `ProxyJump` other than `none` does not fit, and neither
   do `-J` and `-o ProxyJump=...`: ssh runs each jump through a shell and
   expands `%` tokens in it.
-  Behavior change: an earlier revision of this change admitted `-J` and
-  checked each jump host; it no longer fits.
 - `ssh`: the destination holds no `/` or `:`. Options after it are still
   options, as OpenSSH parses them, except `-l` and `-o User=`, which do not
   fit there: ssh keeps a user the destination names, while `ssh -G` would

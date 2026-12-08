@@ -2126,14 +2126,14 @@ def cd_moves_shell(token_segments, position):
         if separator in ("||", "&"):
             return False
     return True
-def remote_shell_segment_words(text, token_segments):
+def remote_shell_admitted_writes(text, token_segments):
     words_by_start=whole_words_by_segment(text, token_segments)
     admitted={}
     for position, segment in enumerate(token_segments):
         words=words_by_start.get(segment[4])
         writes=words and words[0] in REMOTE_SHELL_VALUE_FLAGS and remote_shell_writes(words, words[0])
         if writes and not (writes.links_kept and (segment is not token_segments[-1] or any(earlier[3] not in (";", "&&") for earlier in token_segments[:position]))):
-            admitted[segment[4]]=words
+            admitted[segment[4]]=writes
         elif writes or not words or words[0] not in REMOTE_SHELL_PRECEDING_COMMANDS or exports_function(words[0]) or any(is_redirection_word(word) for word in words):
             break
         elif words[0] == "cd" and (cd_target_unfixed(words) or not cd_moves_shell(token_segments, position)):
@@ -2460,7 +2460,7 @@ for token_index, token in enumerate(tokens):
     elif token in (")", "}") and nesting_depth:
         nesting_depth -= 1
 if current: segments.append((current, segment_boundary, segment_depth, None, current_start))
-whole_words=remote_shell_segment_words(lexing_command, segments) if WORKER_MODE else {}
+remote_shell_admitted=remote_shell_admitted_writes(lexing_command, segments) if WORKER_MODE else {}
 current_cwd=cwd
 # False once a segment could have moved the shell by a path the cd branch
 # does not model: pushd, popd, a subshell, builtin, eval, exec, source, env.
@@ -2807,8 +2807,7 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
                 print("DENY\torca\topaque pane input may contain an unparsed write")
                 raise SystemExit
     last_command_class=command_class
-    remote_shell_words=whole_words.get(segment_start) if name in REMOTE_SHELL_VALUE_FLAGS and parts == raw_parts else None
-    remote_shell_targets=remote_shell_writes(remote_shell_words, name) if remote_shell_words else None
+    remote_shell_targets=remote_shell_admitted.get(segment_start) if name in REMOTE_SHELL_VALUE_FLAGS and parts == raw_parts else None
     remote_shell_unfit=WORKER_MODE and name in REMOTE_SHELL_VALUE_FLAGS and remote_shell_targets is None
     target_hits=[]
     redirect_hits=[]

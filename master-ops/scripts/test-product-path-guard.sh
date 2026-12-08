@@ -2808,6 +2808,8 @@ expect_blocked "worker mode: ssh -L local socket in brackets" run_worker bash "s
 expect_blocked "worker mode: ssh &>> redirection split at a colon" run_worker bash "ssh $ssh_host true &>>d:$ops/x"
 expect_blocked "worker mode: ssh redirection into a brace expansion" run_worker bash "ssh $ssh_host true > {$ops/r,$ops/r}"
 expect_blocked "worker mode: ssh redirection outside the root before 2>&1" run_worker bash "ssh $ssh_host true > $ops/x 2>&1"
+mdns_domain=local
+expect_allowed "worker mode: ssh to two names that do not resolve in time" run_worker bash "ssh u@guard-unresolved-a.$mdns_domain true; ssh u@guard-unresolved-b.$mdns_domain true"
 expect_blocked "worker mode: scp brace operand" run_worker bash "scp ./a {,$ops/x}"
 expect_blocked "worker mode: rsync -e program that is not ssh" run_worker bash "rsync -e env ./a A=B:$ops/z"
 expect_blocked "worker mode: rsync transport from RSYNC_RSH" run_worker bash "export RSYNC_RSH=env; rsync ./a A=B:$ops/z"

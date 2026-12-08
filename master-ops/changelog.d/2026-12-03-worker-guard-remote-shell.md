@@ -30,9 +30,12 @@
   after a `cd` that does not lead its list (after `&&` or `||`, also on the
   next line, before `||`, in a pipeline, `|&` included, or in the background),
   or after a command an exported bash function takes. In worker mode an
-  `ssh`, `scp`, or `rsync` segment outside the grammar is denied. In every
-  mode, a `cd` that does not lead its list makes the extra pass check the rest
-  of the command from both working directories the shell may be in.
+  `ssh`, `scp`, or `rsync` segment outside the grammar is denied, also when
+  `env`, `command`, `exec`, `nice`, `nohup`, or `xargs` runs it. In every
+  mode, after a `cd` that does not lead its list, the extra pass also checks
+  from the earlier working directory what can run there: what comes after the
+  `&&` chain that follows the `cd`, or, after a `cd` that follows `||` or `|`,
+  is piped, or has a parenthesis in its own segment, all of the rest.
   In every mode, a `#` right after `;`, `&`, `|`, `(`, or `)` is denied: the
   shell reads it as a comment in some positions and as a word in others, and
   so is a `#` after a blank inside `${...}` or right after a
@@ -46,8 +49,10 @@
   after a blank inside `((`, `$[`, zsh `$((`, backquotes, or a `${` with
   nested quotes as a comment to the end of the line, while the shell runs
   what comes after it. An alias or function from the
-  user's shell profile can change what a command that fits runs. Inside an
-  interpreter `-c` string or an `eval` body, an `ssh`, `scp`, or `rsync`
-  segment gets the older token check instead of the grammar, and that check
-  does not deny a bare `..` destination. The guard reads `cd -` as a
+  user's shell profile can change what a command that fits runs. An `ssh`,
+  `scp`, or `rsync` inside a `bash -c` or `sh -c` string, an `eval` body,
+  `find -exec`, or git's `core.sshCommand` or `GIT_SSH_COMMAND` gets no
+  grammar check, so `-J`, a `ProxyJump` or `ProxyCommand`, and a host that is
+  this machine are not denied there, and inside a `-c` string or an `eval`
+  body a bare `..` destination is not denied. The guard reads `cd -` as a
   directory named `-` and does not follow `CDPATH`, for every command.

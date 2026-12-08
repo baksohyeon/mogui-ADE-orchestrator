@@ -229,9 +229,16 @@ listed below, only as the last segment, and only when every earlier segment
 ends in `;`, `&&`, or a newline: a link one source creates could redirect a
 file from another source, a later write, or a write that runs at the same
 time after `&` or `|`, all checked before it ran, and the remote shell splits
-and expands a path with spaces, globs, or braces into several sources. In worker
+and expands a path with spaces, globs, or braces into several sources. The
+guard checks one command at a time, so a link that an earlier command still
+running in the background creates can redirect a write in a later command. In worker
 mode an `ssh`, `scp`, or `rsync` segment that does not fit is denied, also
-when a path or a wrapper such as `env` runs it.
+when a path or one of the wrappers `env`, `command`, `exec`, `nice`, `nohup`,
+or `xargs` runs it. An `ssh`, `scp`, or `rsync` that the command starts any
+other way, such as inside a `bash -c` or `sh -c` string, an `eval` body,
+`find -exec`, or git's `core.sshCommand` or `GIT_SSH_COMMAND`, gets no grammar
+check, so there `-J`, a `ProxyJump` or `ProxyCommand`, and a host that is
+this machine are not denied.
 
 The grammar:
 
@@ -347,14 +354,22 @@ environment: an alias or function for `ssh`, `scp`, `rsync`, `cd`, `ls`, or
 another command that the user's shell profile defines, and that the agent's
 shell loads, can change what a command that fits runs. Inside an interpreter
 `-c` string or an `eval` body, an `ssh`, `scp`, or `rsync` segment gets the
-older token check instead of the grammar, and that check does not read a bare
-`..` as a path, so `eval 'scp host:f ..'` writes outside the root, as
-`eval 'cp a ..'` does on `main`. The guard reads `cd -` as a directory
+older token check instead of the grammar. That check does not deny `-J`, a
+`ProxyJump` or `ProxyCommand`, or a host that is this machine, and does not
+read a bare `..` as a path, so `eval 'scp host:f ..'` writes outside the root,
+as `eval 'cp a ..'` does on `main`. The guard reads `cd -` as a directory
 named `-` and does not follow `CDPATH`, so after such a `cd` a relative path
 in any command is checked against a directory the shell may not be in; the
-grammar does not apply after such a `cd`. A `cd` that does not lead its list,
-or sits in parentheses, leaves two working directories the shell may be in, so the extra pass checks
-the rest of the command from both, in every mode. The grammar applies in worker mode only.
+grammar does not apply after such a `cd`. A `cd` that does not lead its list
+leaves two working directories the shell may be in, so in every mode the extra
+pass checks the rest of the command from the new one and, from the earlier
+one, only what can run there. After a `cd` that starts its list or follows
+`&&`, that is what comes after the `&&` chain that follows the `cd`: a command
+in that chain runs only after the `cd` succeeded. After a `cd` that follows
+`||` or `|`, is piped, or has a parenthesis in its own segment, it is all of
+the rest. A `cd` in a subshell whose parentheses are in other segments, as in
+`(true; cd x; )`, is read as moving the shell. The grammar applies in worker
+mode only.
 
 In every mode every Python the hook starts runs with `-I`, so neither the
 working directory nor `PYTHONPATH` nor the user site directory is on its

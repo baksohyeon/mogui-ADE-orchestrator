@@ -60,7 +60,8 @@ In order, stopping at the first failure:
 6. `git push origin "${picked}:refs/heads/main"` (never `--force`), the sha the gate actually ran on, not
    whatever `HEAD` happens to be by then
 7. fetch again and confirm `origin/main` now has `picked` as an ancestor; if this post-push fetch
-   fails, leave local `main` at the pushed sha because the push may already have landed
+   or confirmation fails, leave local `main` at the pushed sha because the push may already have
+   landed
 
 A step-1 failure (wrong branch, dirty checkout, or local `main` not equal to `origin/main`)
 leaves the checkout exactly as it was found, since nothing has changed yet. A failure from step 2
@@ -74,10 +75,9 @@ is present; if Git reports no operation to abort, remove the stale `.git/sequenc
 `git checkout main && git reset --hard <start_sha>`. That dirty check runs before
 `cherry-pick --abort` in every case except the cherry-picks' own conflict in step 2, so a conflict
 the gate itself leaves unresolved in step 3 reads as a refusal instead of being discarded by the
-abort before `land` ever sees it. A post-push fetch failure leaves local `main` at the pushed sha
-because the push in step 6 may already have landed; a post-push confirmation failure resets the
-checkout to the start sha because the remote did not retain the pushed sha as an ancestor. Each
-message names the relevant sha and recovery state.
+abort before `land` ever sees it. A post-push fetch or confirmation failure leaves local `main`
+at the pushed sha because the push in step 6 may already have landed; resetting would leave local
+`main` behind `origin/main`. Each message names the relevant sha and recovery state.
 
 ## Exit Codes
 
@@ -86,8 +86,8 @@ message names the relevant sha and recovery state.
   the sha it started from. The repository was not ready (step 1), the cherry-pick conflicted, the
   gate exited nonzero, the gate moved the checkout without leaving it dirty (step 4), the ancestor
   check failed, or the push failed. A step-1 failure leaves the checkout untouched, since nothing
-  has changed yet. A post-push fetch failure leaves local `main` at the pushed sha because the push
-  may already have landed. A post-push confirmation failure resets the checkout to the start sha.
+  has changed yet. A post-push fetch or confirmation failure leaves local `main` at the pushed sha because
+  the push may already have landed.
 - `2`: the check could not run at all, or could not safely recover from a failure: bad usage,
   the repository path given is not a git checkout, a commit argument does not resolve, a
   `--gate` that is empty, whitespace-only, `true`, `:`, `true # comment`, `true #<TAB>c`,

@@ -4,6 +4,7 @@
     "master_seat_path": "Absolute filesystem path recorded at onboarding for the stable master seat; spawn resolves the current live Orca workspace id from this path.",
     "transcript_globs": "Map of runtime name to a filesystem glob that locates that runtime's session JSONL transcripts for model-identity probes.",
     "product_repositories": "Non-empty array of absolute paths of the product repositories this master serves; the canonical key. The one-entry string form product_repo is still accepted; when both are present, product_repositories wins. Omit both when the workspace has no product repository.",
+    "land_allowed_gates": "Install-owned non-empty array of exact command strings that scripts/land may run as gates.",
     "unavailable_runtimes": "Optional map of runtime name to non-empty since, why, and until strings, with until a YYYY-MM-DD date; operator-declared runtimes this machine or account cannot dispatch to, expiring after until. Absent key means no change.",
     "intentionally_unwired_hooks": "Optional map of hook basename, with or without the .sh suffix, to a non-empty install-owned reason the hook stays unwired. Entries with an empty reason or a '/' in the key are ignored.",
     "codex_reasoning_effort": "Optional reasoning effort for codex workers launched by dispatch: minimal, low, medium, high, xhigh, or max. Absent or null keeps xhigh; any other value is refused. This key and codex_bypass_approvals_and_sandbox are validated only by codex_instance_launch_config in master-ops/scripts/dispatch, which is their schema; the Python config loader ignores them.",
@@ -17,6 +18,7 @@
     "grok": "~/.grok/sessions/**/*.jsonl"
   },
   "product_repositories": ["/absolute/path/to/primary-product-repo"],
+  "land_allowed_gates": ["PYTHONPATH=src python -m pytest tests -q"],
   "unavailable_runtimes": {},
   "intentionally_unwired_hooks": {},
   "codex_reasoning_effort": null,

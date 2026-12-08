@@ -2,7 +2,7 @@
 # SessionStart: warn when the tracker does not resolve to the ops repository from the
 # workspace root (MASTER-OPERATIONS §7 — this failure is otherwise silent).
 
-PY="${MOGUI_PYTHON:-python3}"
+PY="${MOGUI_PYTHON:-python3}"; PY_ENCODING="utf-8"
 VERDICT="pass"
 HOOK_CWD="$PWD"
 STATE_ROOT="${MOGUI_STATE_DIR:-${HOME:-$(cd ~ && pwd)}/.mogui}"
@@ -99,7 +99,7 @@ INSTANCE_PARSE_PREFIX="instance config parse failed:"
 # Parse settings strictly enough to explain malformed input, then keep the
 # inventory below running so a broken settings file cannot hide shipped hooks.
 wired_status=0
-wired_blob=$(PYTHONIOENCODING=utf-8 "$PY" -c '
+wired_blob=$(PYTHONIOENCODING="$PY_ENCODING" "$PY" -c '
 import json,sys
 try:
     try:
@@ -142,7 +142,7 @@ if [ "$wired_status" -ne 0 ]; then
   wired_blob=""
 fi
 intentional_status=0
-intentional_blob=$(PYTHONIOENCODING=utf-8 "$PY" -c '
+intentional_blob=$(PYTHONIOENCODING="$PY_ENCODING" "$PY" -c '
 import json,sys
 try:
     try:

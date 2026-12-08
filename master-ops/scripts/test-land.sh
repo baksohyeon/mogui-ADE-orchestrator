@@ -72,6 +72,7 @@ fi
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "${WORK_DIR:?}"' EXIT
 RUNTIME_CONFIG="${WORK_DIR}/instance-runtime.json"
+NO_OP_REFUSAL_PREFIX="land: refusing no-op gate: "
 PROBE_GATE="echo pass"
 PROBE_COMMIT="deadbeef"
 
@@ -657,7 +658,7 @@ for no_op_case in r s t; do
   head_no_op="$(git -C "${clone_no_op}" rev-parse HEAD)"
   remote_no_op="$(remote_sha "${bare_no_op}")"
   if [ "${rc_no_op}" -eq 2 ] && [ "${head_no_op}" = "${start_no_op}" ] && [ "${remote_no_op}" = "${start_no_op}" ] \
-    && { [ "${no_op_case}" != r ] || printf '%s' "${out_no_op}" | rg -Fq "land: refusing no-op gate: true"; }; then
+    && [ "${out_no_op}" = "${NO_OP_REFUSAL_PREFIX}${no_op_gate}" ]; then
     ok "a no-op gate (${no_op_gate}) is rejected: exits 2, nothing pushed"
   else
     fail "no-op gate (${no_op_gate}) was accepted or diagnostic changed: rc=${rc_no_op} head=${head_no_op} remote=${remote_no_op} want=${start_no_op}"
@@ -683,7 +684,8 @@ run_no_op_case() {
   rc_no_op=$?
   head_no_op="$(git -C "${clone_no_op}" rev-parse HEAD)"
   remote_no_op="$(remote_sha "${bare_no_op}")"
-  if [ "${rc_no_op}" -eq 2 ] && [ "${head_no_op}" = "${start_no_op}" ] && [ "${remote_no_op}" = "${start_no_op}" ]; then
+  if [ "${rc_no_op}" -eq 2 ] && [ "${head_no_op}" = "${start_no_op}" ] && [ "${remote_no_op}" = "${start_no_op}" ] \
+    && [ "${out_no_op}" = "${NO_OP_REFUSAL_PREFIX}${no_op_gate}" ]; then
     ok "decorated no-op gate (${no_op_gate}) is refused: exits 2, nothing pushed"
   else
     fail "decorated no-op gate (${no_op_gate}) was accepted: rc=${rc_no_op} head=${head_no_op} remote=${remote_no_op} want=${start_no_op}"
@@ -825,6 +827,48 @@ if [ "${rc_u}" -eq 1 ] && [ "${branch_u}" = "main" ] && [ "${head_u}" != "${star
 else
   fail "post-push fetch failure did not preserve local main: rc=${rc_u} branch=${branch_u} head=${head_u} remote=${remote_u} want_start=${start_u}"
   echo "       output: ${out_u}"
+fi
+
+# --- Case (ah): post-push confirmation failure keeps local main ------------
+# The second fetch succeeds but leaves origin/main at the start sha, so the
+# confirmation fails after the push went out. Local main must stay at the
+# pushed sha instead of being reset behind origin.
+clone_ah="$(new_fixture ah)"
+bare_ah="${WORK_DIR}/ah-origin.git"
+start_ah="$(git -C "${clone_ah}" rev-parse HEAD)"
+git -C "${clone_ah}" checkout --quiet -b work
+sha_ah="$(make_commit "${clone_ah}" change-ah.txt one "commit ah")"
+git -C "${clone_ah}" checkout --quiet main
+git_bin_ah="$(command -v git)"
+fetch_count_ah="${WORK_DIR}/ah-fetch-count"
+printf '0\n' >"${fetch_count_ah}"
+git_bin_dir_ah="${WORK_DIR}/ah-bin"
+mkdir -p "${git_bin_dir_ah}"
+cat >"${git_bin_dir_ah}/git" <<EOF
+#!/usr/bin/env bash
+set -u
+if [ "\${1:-}" = "-C" ] && [ "\${3:-}" = "fetch" ]; then
+  count=\$(( \$(cat "${fetch_count_ah}") + 1 ))
+  printf '%s\\n' "\${count}" >"${fetch_count_ah}"
+  if [ "\${count}" -eq 2 ]; then
+    "${git_bin_ah}" -C "\${2}" update-ref refs/remotes/origin/main "${start_ah}"
+    exit 0
+  fi
+fi
+exec "${git_bin_ah}" "\$@"
+EOF
+chmod +x "${git_bin_dir_ah}/git"
+out_ah="$(cd "${clone_ah}" && PATH="${git_bin_dir_ah}:${PATH}" "${LAND}" --repo "${clone_ah}" --gate "${WORK_DIR}/gate-pass.sh" "${sha_ah}" 2>&1)"
+rc_ah=$?
+head_ah="$(git -C "${clone_ah}" rev-parse HEAD)"
+remote_ah="$(remote_sha "${bare_ah}")"
+if [ "${rc_ah}" -eq 1 ] && [ "${head_ah}" = "${remote_ah}" ] && [ "${head_ah}" != "${start_ah}" ] \
+  && printf '%s' "${out_ah}" | rg -q "post-push confirmation failed" \
+  && printf '%s' "${out_ah}" | rg -q "local main remains at ${head_ah}"; then
+  ok "post-push confirmation failure keeps local main at the pushed sha"
+else
+  fail "post-push confirmation failure reset or misreported: rc=${rc_ah} head=${head_ah} remote=${remote_ah} start=${start_ah}"
+  echo "       output: ${out_ah}"
 fi
 
 # --- Case (e): usage error (no arguments) exits 2 --------------------------

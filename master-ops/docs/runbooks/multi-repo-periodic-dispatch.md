@@ -13,7 +13,7 @@ A periodic job that updates more than one repository splits into one contract an
 
 ## Why multi-repository periodic jobs split per repository
 
-[Supervised dispatch wrapper](dispatch.md) wires a claude worker's `MOGUI_WORKER_WRITE_ROOT` to its dispatched worktree's absolute path (through a per-task settings file), and in worker mode [Product Path Guard](product-path-guard.md) then denies file-tool writes and Bash writes outside that single root. A codex worker's single root comes from the workspace-write sandbox, with the same root boundary described in [Product Path Guard](product-path-guard.md). Either runtime, one worker therefore writes inside one repository worktree only.
+[Supervised dispatch wrapper](dispatch.md) wires a claude worker's `MOGUI_WORKER_WRITE_ROOT` to its dispatched worktree's absolute path (through a per-task settings file), and in worker mode [Product Path Guard](product-path-guard.md) then denies file-tool writes and Bash writes outside that single root. A codex worker's default single root comes from the workspace-write sandbox, with the same root boundary described in [Product Path Guard](product-path-guard.md); `codex_bypass_approvals_and_sandbox: true` disables that sandbox, so the one-repository guarantee applies only when the bypass is false.
 
 When a scheduled refresh, dependency sweep, or mirror sync touches multiple repositories, keep one parent epic in the tracker and issue one contract and one [Supervised dispatch wrapper](dispatch.md) call per target repository. Each worker commits, pushes, and reports inside its own write root, and the master verifies each pull request independently.
 
@@ -72,27 +72,27 @@ OPS_DIR="<abs-ops-repo-path>"
 
 ## Location-independent dispatch loop
 
-From the workspace root (or any working directory, since `OPS_DIR` and every worktree path are absolute), dispatch one worker per repository against a shared open epic. The per-repository invocation is `scripts/dispatch --contract <repo-contract-path> --spec "<task>" --worktree path:<abs-worktree> --parent <epic>`:
+From the configured workspace root, where `bd` resolves to the operations tracker, dispatch one worker per repository against a shared open epic. `OPS_DIR` and every worktree path remain absolute. The per-repository invocation is `scripts/dispatch --contract <repo-contract-path> --spec "<task>" --worktree path:<abs-worktree> --runtime <runtime> --parent <epic>`:
 
 ```sh
 EPIC_ID="<open-epic-id>"
 
 failed=0
-while IFS='|' read -r repo_contract abs_worktree task_spec <&3; do
+while IFS='|' read -r repo_contract abs_worktree task_spec repo_runtime <&3; do
   [ -n "$repo_contract" ] || continue
   "$OPS_DIR/scripts/dispatch" \
     --contract "$repo_contract" \
     --spec "$task_spec" \
     --worktree "path:$abs_worktree" \
-    --parent "$EPIC_ID" </dev/null || failed=1
+    --runtime "$repo_runtime" --parent "$EPIC_ID" </dev/null || failed=1
 done 3<<EOF
-$OPS_DIR/contracts/<date>-refresh-repo-a.md|<abs-worktree-repo-a>|Periodic refresh for repo-a
-$OPS_DIR/contracts/<date>-refresh-repo-b.md|<abs-worktree-repo-b>|Periodic refresh for repo-b
+$OPS_DIR/contracts/<date>-refresh-repo-a.md|<abs-worktree-repo-a>|Periodic refresh for repo-a|codex
+$OPS_DIR/contracts/<date>-refresh-repo-b.md|<abs-worktree-repo-b>|Periodic refresh for repo-b|codex
 EOF
 [ "$failed" -eq 0 ]
 ```
 
-Each iteration creates and claims its own child tracker card under `$EPIC_ID`, binds `MOGUI_WORKER_WRITE_ROOT` (or the runtime's workspace sandbox) to that repository's worktree, and records a separate dispatch row in the ledger.
+Each iteration creates and claims its own child tracker card under `$EPIC_ID`, binds `MOGUI_WORKER_WRITE_ROOT` (or, for a Codex launch with the bypass disabled, the runtime's workspace sandbox) to that repository's worktree, and records a separate dispatch row in the ledger. A Codex launch with `codex_bypass_approvals_and_sandbox: true` has no sandbox write boundary.
 
 A periodic job invoked from launchd or cron has no Orca terminal handle. Export `DISPATCH_FROM_TERMINAL=<handle>` first, naming the sender terminal, as `scripts/dispatch --help` documents for callers with no `ORCA_TERMINAL_HANDLE`.
 
@@ -102,6 +102,7 @@ When a periodic or one-off job targets a local Git repository (such as a local m
 
 ```sh
 REPO_PATH="<abs-repo-path>"
+RUNTIME=codex
 ```
 
 The flags below match `orca repo add --help`, `orca repo list --help`, and `orca worktree create --help`:
@@ -142,5 +143,5 @@ The flags below match `orca repo add --help`, `orca repo list --help`, and `orca
      --contract "<repo-contract-path>" \
      --spec "<task>" \
      --worktree "path:$WORKTREE_PATH" \
-     --parent "<epic>"
+     --runtime "$RUNTIME" --parent "<epic>"
    ```

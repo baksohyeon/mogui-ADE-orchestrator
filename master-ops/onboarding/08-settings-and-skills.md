@@ -189,6 +189,28 @@ with its own absolute path instead:
 $ uvx code-review-graph@<pin> register "{{OPS_REPO}}" --alias ops
 ```
 
+The graph must exclude Orca worker worktrees: each `.orca/worktrees/<name>/` is a full checkout of the repository, so
+indexing it lists every symbol once per worker and makes `callers_of` answer `ambiguous`. Give each repository a
+`.code-review-graphignore` at its root containing `.orca/**` (code-review-graph 2.4.0 reads that file); the self-check
+reports a graph whose file list holds an `.orca/` path, and the fix is to add the line and rebuild the graph.
+
+Keep the graphs fresh with code-review-graph's own mechanism, wired here rather than left to the master's memory. Either
+run its watcher for every registered repository (`uvx code-review-graph@<pin> daemon add <repo-path>`, then
+`daemon start`), or run `uvx code-review-graph@<pin> hook-update` from a git hook. A watcher reporting `alive` is not
+evidence that updates succeed (measured 2026-11-30: every watcher `alive ok` while each update failed on a
+version-manager shim with no version set), so the self-check reads the `graph.db` timestamp instead.
+
+### Tracker data leaves the machine
+
+A tracker with no Dolt remote lives only on this disk. After `bd init`, run `bd dolt push --yes` once: it adopts git
+`origin` as the Dolt remote, records it in `.beads/config.yaml` (`sync.remote`) and pushes `refs/dolt/data`. To use
+another remote, register it with `bd dolt remote add <name> <url>` (measured on a scratch tracker: writing
+`sync.remote` into `config.yaml` by hand left `bd dolt remote list` at `No remotes configured.`, so the key alone does
+not register a remote). The operations repository must be private, because the tracker data goes there. The
+self-check runs `bd dolt remote list` and probes a git remote with `git ls-remote`; it blocks when no remote is
+registered, when it is unreachable, or when it holds no `refs/dolt/data`, and it reports a non-git Dolt remote
+(DoltHub, `file://`, `aws://`, `gs://`) as informational because `git ls-remote` cannot read it.
+
 A call the master or a worker makes still needs an explicit `repo_root` naming one of these paths;
 registration only makes a repo visible to `list_repos_tool`/`cross_repo_search_tool`, it does not change
 what a single `repo_root` call resolves.

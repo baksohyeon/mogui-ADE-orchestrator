@@ -435,6 +435,19 @@ def _owned_keys(bd: BdClient) -> set[str]:
     return set(values)
 
 
+def _test_inject_memory(bd: BdClient, env_name: str) -> None:
+    """Test hook: write KEY=VALUE from env_name into Beads, once, as an owner edit."""
+    raw = os.environ.pop(env_name, "")
+    if not raw:
+        return
+    if "=" not in raw:
+        raise MeasureError(f"{env_name} must be KEY=VALUE")
+    key, value = raw.split("=", 1)
+    if not BD_KEY_RE.fullmatch(key):
+        raise MeasureError(f"{env_name} has an invalid key: {key}")
+    bd.remember(key, value)
+
+
 def _one_line(value: str) -> str:
     return " ".join(value.split())
 
@@ -882,6 +895,23 @@ def apply(bodies: list[Body], bd: BdClient, host_dir: Path | None, memory_dir: P
         if bd.kv_get(OWNERSHIP_KEY) != claimed_value:
             bd.kv_set(OWNERSHIP_KEY, claimed_value)
             changed.append(f"bd:{OWNERSHIP_KEY}")
+        # Second check after the claim (#425 case 2): an owner edit that landed
+        # between the re-read above and the claim write would otherwise stay
+        # claimed. Accepted windows, because Beads has no compare-and-set
+        # (docs/runbooks/memory-state-machine.md, "Accepted windows"): the
+        # `bd recall` to `bd remember` gap before a first write (the owner's
+        # new value is overwritten), and the gap after the re-read below (the
+        # key stays claimed, so the next apply overwrites the owner's edit).
+        # Each is a single bd call wide.
+        if test_hooks:
+            _test_inject_memory(bd, "MEMORY_CURATE_INJECT_OWNER_AFTER_CLAIM_WRITE")
+        settled_memories = bd.memories()
+        lost = sorted(key for key in claimed if key in expected and settled_memories.get(key) != expected[key])
+        if lost:
+            for key in lost:
+                claimed.discard(key)
+                print(f"I6 bd:{key}: same-name unowned Beads memory preserved")
+            bd.kv_set(OWNERSHIP_KEY, json.dumps(sorted(claimed), ensure_ascii=False, separators=(",", ":")))
         owned = claimed
         if test_hooks and os.environ.get("MEMORY_CURATE_FAIL_AFTER_CLAIM"):
             raise RuntimeError("injected interruption after ownership claim")

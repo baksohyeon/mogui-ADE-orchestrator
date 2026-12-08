@@ -66,6 +66,12 @@ if [[ -f "$ROOT/scripts/harness-selfcheck.sh" ]]; then
   cp "$ROOT/scripts/harness-selfcheck.sh" "$fixture_ops/scripts/harness-selfcheck.sh"
   cp "$FAKE_BD" "$fixture_ops/scripts/bd"
   chmod +x "$fixture_ops/scripts/bd"
+  # The Dolt remote check needs a reachable remote holding refs/dolt/data.
+  dolt_remote="$WORK/dolt-remote.git"
+  git init -q --bare "$dolt_remote"
+  git -C "$dolt_remote" update-ref refs/dolt/data "$(git -C "$dolt_remote" hash-object -w --stdin </dev/null)"
+  mkdir -p "$fixture_ops/.beads"
+  export FAKE_BD_DOLT_REMOTE="git+file://$dolt_remote"
   cat >"$fixture_ops/scripts/orca" <<'ORCA'
 #!/bin/bash
 if [ "${1:-}" = '--version' ]; then

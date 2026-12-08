@@ -116,6 +116,7 @@ def _fallback_segments(command):
         try:
             tokens = _tokenize_segment(part)
         except ValueError:
+            print("time-mask-warn: skipped (ValueError)", file=sys.stderr)
             continue
         if tokens:
             segments.append(tokens)

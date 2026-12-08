@@ -18,9 +18,11 @@ The file holds this installation's own additions (for example duties the owner g
 
 New memories are written as Git bodies under `{{OPS_REPO}}/memory/` first; run `{{OPS_REPO}}/scripts/memory-curate` to regenerate bd and host copies.
 
-- The master writes each agreement with the owner into the related document under `{{OPS_REPO}}/`, commits, pushes, and gives the owner the link.
-- Before turning an owner remark into a durable rule, the master plays back its reading in one sentence and gets the owner's confirmation, then writes the canonical record in Git and runs `{{OPS_REPO}}/scripts/memory-curate` to generate tracker and host copies; unrelated work may proceed while confirmation is pending; instructions completed entirely within the current turn do not become durable rules.
-- Before dispatching a worker contract or making a change directly, the master states in three lines what it will build or change.
+- The master writes each agreement with the owner into the related document, commits, pushes, and gives the owner the link.
+- Before turning an owner remark into a durable rule (Git memory, tracker memory, or runbook rule), the master plays back its reading in one sentence and gets the owner's confirmation, then writes the rule; other work continues meanwhile; instructions that finish within the turn are exempt.
+- Before building, the master states in three lines what it will build.
+
+(Owner, 2026-12-04.)
 
 ## Skill routing
 

@@ -19,7 +19,8 @@ regular expressions.
   recognized. A command outside this shape continues without a warning. A command
   the tokenizer can't parse (an unbalanced quote, for example) is split at shell
   separators so independently parseable segments still receive a check; the malformed
-  segment is skipped and the hook prints `time-mask-warn: skipped (ValueError)` to stderr.
+  segment is skipped and the hook prints one `time-mask-warn: skipped (ValueError)` notice
+  to stderr for that segment.
 - **Write**: new content for a file under `memory/` or `docs/`, judged by the path
   relative to the operations repository root (resolved from this hook's own file
   location, not the caller's cwd, so a master-seat session whose cwd is the workspace

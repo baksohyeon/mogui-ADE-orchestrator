@@ -299,7 +299,14 @@ expect_clean "bd create (positional title, exact)" create_positional_title "$EXA
 expect_flag "bd create -d" create_dash_d "$MASKED"
 expect_flag "bd close -r" close_dash_r "$MASKED"
 expect_flag "bd remember after a newline" remember_after_newline "$MASKED"
-expect_flag "bd remember after an unbalanced quote" remember_unbalanced_quote "$MASKED"
+run_hook remember_unbalanced_quote "$MASKED"
+if [ "$RC" -eq 0 ] && printf '%s' "$STDERR" | grep -qF -- "$MASKED" \
+   && printf '%s' "$STDERR" | grep -qF -- "time-mask-warn: skipped (ValueError)" \
+   && printf '%s' "$STDOUT" | grep -q '"additionalContext"' && assert_no_block; then
+  echo "  ok:   bd remember after an unbalanced quote warns and reports the skipped segment"
+else
+  echo "  FAIL: unbalanced-quote fallback diagnostic rc=$RC stderr='$STDERR' stdout='$STDOUT'"; F=1
+fi
 expect_flag "bd remember after an inline hash" remember_hash "$MASKED"
 expect_flag "bd remember (VAR=value env prefix)" remember_env_prefix "$MASKED"
 expect_flag "bd close --reason=value" remember_flag_equals "$MASKED"
@@ -484,6 +491,23 @@ mutate "bd close --reason=value" 's/flag_values(rest, "--reason")/[]/'          
 mutate_size_cap "Write size cap"     's/len(content) > MAX_SCAN_CHARS/False/'               oversized_write
 mutate_size_cap "Edit size cap"      's/len(new_string) > MAX_SCAN_CHARS/False/'            oversized_edit
 mutate_size_cap "body-file size cap" 's/os.path.getsize(path) > MAX_SCAN_CHARS/False/'      oversized_bodyfile
+
+check_fallback_diagnostic_mutant() {
+  local m; m=$(mktemp -d)
+  cp "$D/time-mask-warn.sh" "$D/time_mask_patterns.py" "$m/"
+  sed '/print("time-mask-warn: skipped (ValueError)", file=sys.stderr)/d' "$D/time_mask_warn.py" > "$m/time_mask_warn.py"
+  chmod +x "$m/time-mask-warn.sh"
+  local json out
+  json=$(payload remember_unbalanced_quote "$MASKED")
+  out=$(printf '%s' "$json" | MOGUI_HOOK_FIRE_LOG="$T/fire-mutant.jsonl" MOGUI_TIME_MASK_OPS_ROOT="$T" "$m/time-mask-warn.sh" 2>&1 1>/dev/null)
+  if printf '%s' "$out" | grep -qF -- "time-mask-warn: skipped (ValueError)"; then
+    echo "  FAIL: unbalanced-quote diagnostic mutant retained the skip notice"; F=1
+  else
+    echo "  ok:   unbalanced-quote diagnostic mutant caught"
+  fi
+  rm -rf "$m"
+}
+check_fallback_diagnostic_mutant
 
 # H1: a hook that also emits a block decision must be caught by expect_flag/expect_clean's
 # no-block assertion.

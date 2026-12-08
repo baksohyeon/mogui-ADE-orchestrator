@@ -8,6 +8,8 @@ T="$(mktemp -d)" || exit 2
 trap 'rm -rf "${T:?}"' EXIT
 DISPATCH_CARD_TEST="scripts/test-dispatch-card.sh"
 PR_DONE_TEST="scripts/test-pr-done.sh"
+DISPATCH_UNAVAILABLE_TEST="scripts/test-dispatch-unavailable-runtime.sh"
+DISPATCH_RUNTIME_TEST="scripts/test-dispatch-runtime.sh"
 BD_FAKES_TEST="scripts/test-bd-fakes-match-real.sh"
 FAKE_BD_FIXTURE="scripts/fixtures/fake_bd.py"
 F=0
@@ -151,7 +153,7 @@ fi
 
 extract_bd_stub() {
   local source="$1" destination="$2"
-  awk '/cat >.*(bin\/bd|TEST_BIN\/bd).*EOF/ { capture=1; next } capture && $0 == "EOF" { exit } capture { print }' \
+  awk '/cat >.*(bin\/bd|TEST_BIN\/bd|\/bd).*EOF/ || /cat >.*(bin\/bd|TEST_BIN\/bd|\/bd).*BIN/ { capture=1; delimiter=($0 ~ /BIN/ ? "BIN" : "EOF"); next } capture && $0 == delimiter { exit } capture { print }' \
     "$source" >"$destination"
   chmod +x "$destination"
   [ -s "$destination" ]
@@ -196,6 +198,8 @@ fi
 
 DISPATCH_STUB="$T/dispatch-bd"
 PR_DONE_STUB="$T/pr-done-bd"
+DISPATCH_UNAVAILABLE_STUB="$T/dispatch-unavailable-bd"
+DISPATCH_RUNTIME_STUB="$T/dispatch-runtime-bd"
 if ! extract_bd_stub "$DISPATCH_CARD_TEST" "$DISPATCH_STUB"; then
   fail "could not extract the dispatch-card bd stub before the real bd probe"
 else
@@ -205,6 +209,16 @@ if ! extract_bd_stub "$PR_DONE_TEST" "$PR_DONE_STUB"; then
   fail "could not extract the pr-done bd stub before the real bd probe"
 else
   ok "pr-done bd stub extracted before the real bd probe"
+fi
+if ! extract_bd_stub "$DISPATCH_UNAVAILABLE_TEST" "$DISPATCH_UNAVAILABLE_STUB"; then
+  fail "could not extract the dispatch-unavailable-runtime bd stub before the real bd probe"
+else
+  ok "dispatch-unavailable-runtime bd stub extracted before the real bd probe"
+fi
+if ! extract_bd_stub "$DISPATCH_RUNTIME_TEST" "$DISPATCH_RUNTIME_STUB"; then
+  fail "could not extract the dispatch-runtime bd stub before the real bd probe"
+else
+  ok "dispatch-runtime bd stub extracted before the real bd probe"
 fi
 
 CLAIM_REFUSAL='issue claimed by a different actor: %s is held by %s'
@@ -232,7 +246,7 @@ if ! printf '%s\n' "$pre_stub_candidates" | grep -Fxq "$BD_FAKES_TEST"; then
 fi
 for candidate in $pre_stub_candidates; do
   case "$candidate" in
-    "$DISPATCH_CARD_TEST"|"$PR_DONE_TEST") ;;
+    "$DISPATCH_CARD_TEST"|"$PR_DONE_TEST"|"$DISPATCH_UNAVAILABLE_TEST"|"$DISPATCH_RUNTIME_TEST") ;;
     "$FAKE_BD_FIXTURE") ;;
     "$BD_FAKES_TEST") ;;
     scripts/test-compact-rehydration-hook.sh|scripts/test-harness-selfcheck-grading.sh|scripts/test-hook-verdict.sh) ;;
@@ -328,7 +342,11 @@ compare_shape fixture-fake_bd.py kv-absent "$T/real-kv-absent.shape" "$ABSENT_KE
 export BD_SHAPE_PRESENT_KEY="$PRESENT_KEY" BD_SHAPE_VALUE="$PRESENT_VALUE" BD_SHAPE_ABSENT_KEY="$ABSENT_KEY"
 export CARD_LOG="$T/dispatch-card.log" TEST_LOG="$T/pr-done.log"
 
-for fake_spec in "dispatch-card:$DISPATCH_STUB" "pr-done:$PR_DONE_STUB"; do
+for fake_spec in \
+  "dispatch-card:$DISPATCH_STUB" \
+  "pr-done:$PR_DONE_STUB" \
+  "dispatch-unavailable-runtime:$DISPATCH_UNAVAILABLE_STUB" \
+  "dispatch-runtime:$DISPATCH_RUNTIME_STUB"; do
   fake="${fake_spec%%:*}"
   stub="${fake_spec#*:}"
   compare_shape "$fake" show "$T/real-show.shape" "" "$T/$fake-show.out" "$T/$fake-show.err" \

@@ -668,6 +668,29 @@ BIN
   # required-infra).
   cat > "$work/bin/bd" <<'BIN'
 #!/bin/bash
+set -u
+if [ "${1:-}" = recall ]; then
+  if [ "${2:-}" = "${BD_SHAPE_PRESENT_KEY:-}" ]; then
+    printf '%s\n' "${BD_SHAPE_VALUE:-shape-value}"
+    exit 0
+  fi
+  printf 'No memory with key "%s"\n' "$2" >&2
+  exit 1
+fi
+if [ "${1:-}" = memories ] && [ "${2:-}" = --json ]; then
+  printf '{\n  "memories": {\n    "%s": "%s"\n  }\n}\n' \
+    "${BD_SHAPE_PRESENT_KEY:-shape-key}" "${BD_SHAPE_VALUE:-shape-value}"
+  exit 0
+fi
+if [ "${1:-}" = kv ] && [ "${2:-}" = get ] \
+    && [ "${3:-}" = "${BD_SHAPE_ABSENT_KEY:-}" ]; then
+  printf '%s (not set)\n' "$3" >&2
+  exit 1
+fi
+if [ "${1:-}" = show ]; then
+  printf '[\n  {"id":"%s","status":"open"}\n]\n' "$2"
+  exit 0
+fi
 exit 0
 BIN
   chmod +x "$work/bin/grok" "$work/bin/codex" "$work/bin/bd"

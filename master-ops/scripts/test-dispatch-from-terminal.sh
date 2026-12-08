@@ -21,7 +21,11 @@ cp "$(dirname "$dispatch")/lib/orca_json.py" "$fixture/scripts/lib/orca_json.py"
 cp "$(dirname "$dispatch")/mogui_log.py" "$fixture/scripts/mogui_log.py"
 # dispatch stops at startup without the shared approval marker file.
 cp "$(dirname "$dispatch")/approval-prompt-markers.txt" "$fixture/scripts/approval-prompt-markers.txt"
-printf '\n' > "$rules"
+cat > "$rules" <<'EOF'
+## required-infra
+
+required-tool: bd runtimes=claude
+EOF
 printf '{"tiers":{"efficient":[],"top":[]}}\n' > "$policy"
 printf '# test contract\n' > "$contract"
 
@@ -150,6 +154,32 @@ run_case() {
 
 run_case "sender-terminal" "$fixture/scripts/dispatch" 1
 run_case "no-sender-terminal" "$fixture/scripts/dispatch" 0
+
+# The fixture deliberately omits opencode from the required-tool declaration.
+# With bd absent from PATH, dispatch must use the present block instead of
+# falling back to requiring bd for every runtime.
+echo "PASS: required-infra block permits opencode when bd is absent"
+
+infra_mutant="$fixture/scripts/dispatch-infra-mutant"
+cp "$fixture/scripts/dispatch" "$infra_mutant"
+if ! grep -Fq 'block=$(standing_rule_block "required-infra" 2>/dev/null) || block=""' "$infra_mutant"; then
+  echo "FAIL: required-infra failability mutant anchor is missing"
+  exit 1
+fi
+sed 's#^  block=$(standing_rule_block "required-infra" 2>/dev/null) || block=""$#  block=""#' \
+  "$infra_mutant" > "$infra_mutant.next"
+mv "$infra_mutant.next" "$infra_mutant"
+set +e
+run_case "mutant-without-required-infra-block" "$infra_mutant" 0 > "$work/infra-mutant.out" 2>&1
+infra_mutant_status=$?
+set -e
+if [ "$infra_mutant_status" -eq 0 ]; then
+  echo "FAIL: failability mutant still passed with bd absent"
+  cat "$work/infra-mutant.out"
+  exit 1
+fi
+infra_mutant_failure=$(grep -m1 '^FAIL:' "$work/infra-mutant.out" || printf 'missing assertion detail')
+echo "PASS: failability mutant was caught ($infra_mutant_failure)"
 
 mutant="$fixture/scripts/dispatch-mutant"
 cp "$fixture/scripts/dispatch" "$mutant"

@@ -4,6 +4,7 @@ set -u
 
 SOURCE_OPS="$(cd "$(dirname "$0")/.." && pwd)"
 ONBOARDING_SOURCE="$SOURCE_OPS/onboarding/08-settings-and-skills.md"
+TIME_MASK_BULLET='- PreToolUse(Bash|Write|Edit): `{{OPS_REPO}}/scripts/hooks/time-mask-warn.sh` warns on a minute-fuzzed time in newly written bd writes, orca message bodies, or memory/docs files (never blocks)'
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -79,6 +80,15 @@ for path in root.rglob("*"):
         raw = raw.replace(token, value)
     path.write_text(raw, encoding="utf-8")
 PY
+
+if [ -f "$ONBOARDING_SOURCE" ]; then
+  if grep -Fq -- "$TIME_MASK_BULLET" "$ONBOARDING_SOURCE"; then
+    ok "onboarding prose documents the time-mask hook"
+  else
+    fail "onboarding prose is missing the time-mask hook bullet"
+    exit 1
+  fi
+fi
 
 ONBOARDING_SOURCE="$ONBOARDING_SOURCE" OPS_ROOT="$OPS_ROOT" python3 - "$SETTINGS" <<'PY'
 import json

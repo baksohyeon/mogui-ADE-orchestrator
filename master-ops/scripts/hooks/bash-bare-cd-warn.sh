@@ -80,7 +80,7 @@ print("warn" if first == "cd" else "pass")
   echo "[bash-bare-cd-warn] MOGUI_PYTHON ($PY) failed to execute; cd detection skipped for this call." >&2
 elif [ "$WARN" = "warn" ]; then
   VERDICT="warn"
-  echo "[bash-bare-cd-warn] first token is bare cd; shell state persists between Bash calls, use git -C/gh --repo/absolute paths." >&2
+  echo "[bash-bare-cd-warn] first token is bare cd; shell state persists between Bash calls; use git -C <dir>, gh --repo, or an absolute path first; outside a product repository, a subshell (cd <dir> && ...) works too." >&2
 elif [ "$WARN" = "skip" ]; then
   VERDICT="skip"
 fi

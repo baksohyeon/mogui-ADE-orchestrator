@@ -228,8 +228,16 @@ assert_verdict warn "role-state whitespace role lock"
 out=$(printf '{"tool_input":{"command":"git status"}}' | MOGUI_HOOK_FIRE_LOG="$LOG" bash "$BARE_CD" 2>&1)
 [ -z "$out" ] && ok "bare-cd pass path stays silent" || fail "bare-cd pass path printed: $out"
 assert_verdict pass "bare-cd pass path"
+out=$(printf '{"tool_input":{"command":"(cd /tmp && pwd)"}}' | MOGUI_HOOK_FIRE_LOG="$LOG" bash "$BARE_CD" 2>&1)
+[ -z "$out" ] && ok "bare-cd subshell path stays silent" || fail "bare-cd subshell path printed: $out"
+assert_verdict pass "bare-cd subshell path"
 out=$(printf '{"tool_input":{"command":"cd /tmp"}}' | MOGUI_HOOK_FIRE_LOG="$LOG" bash "$BARE_CD" 2>&1)
 printf '%s' "$out" | grep -q '\[bash-bare-cd-warn\]' && ok "bare-cd warn path prints warning" || fail "bare-cd warn path missing warning"
+case "$out" in
+  *"git -C"*"(cd <dir> && ...)"*) ok "bare-cd warn path puts git -C before the subshell hint" ;;
+  *) fail "bare-cd warn path missing git-C-first hint: $out" ;;
+esac
+printf '%s' "$out" | grep -q 'outside a product repository' && ok "bare-cd warn path scopes the subshell form to outside a product repository" || fail "bare-cd warn path missing the product-repository scope: $out"
 assert_verdict warn "bare-cd warn path"
 out=$(printf 'not json' | MOGUI_HOOK_FIRE_LOG="$LOG" bash "$BARE_CD" 2>&1)
 [ -z "$out" ] && ok "bare-cd skip path stays silent" || fail "bare-cd skip path printed: $out"

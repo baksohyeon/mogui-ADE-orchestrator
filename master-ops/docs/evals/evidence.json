@@ -196,6 +196,15 @@
       "plan": "none (grandfathered)"
     },
     {
+      "key": "scripts/hooks/time-mask-warn.sh",
+      "kind": "hook",
+      "loads": "every use",
+      "status": "untested",
+      "plan": "prereg page due by measure_by",
+      "owner": "master",
+      "measure_by": "2026-12-14"
+    },
+    {
       "key": "scripts/hooks/bash-poll-warn.sh",
       "kind": "hook",
       "loads": "every use",

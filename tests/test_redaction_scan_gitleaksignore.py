@@ -62,6 +62,28 @@ def _output(result: subprocess.CompletedProcess[str]) -> str:
     return result.stdout + result.stderr
 
 
+def _range_token_repo(tmp_path: Path) -> tuple[Path, str]:
+    repo = _repo_with_commits(tmp_path, ["base"])
+    base_branch = _git(repo, "branch", "--show-current").stdout.strip()
+    _git(repo, "switch", "-c", "feature")
+    (repo / ".gitleaksignore").write_text(
+        f"# {LEAK_TOKEN}\n", encoding="utf-8"
+    )
+    (repo / "other.txt").write_text(f"{LEAK_TOKEN}\n", encoding="utf-8")
+    _git(repo, "add", ".gitleaksignore", "other.txt")
+    _git(repo, "commit", "-q", "-m", "add range token")
+    return repo, base_branch
+
+
+def _assert_range_token_findings(
+    result: subprocess.CompletedProcess[str],
+) -> None:
+    output = _output(result)
+    assert result.returncode == 1, output
+    assert ".gitleaksignore" in output, output
+    assert "other.txt" in output, output
+
+
 @requires_gitleaks
 def test_loaded_rule_id_that_contains_its_literal_converges_in_tracked_and_range(
     tmp_path: Path,
@@ -87,6 +109,64 @@ def test_loaded_rule_id_that_contains_its_literal_converges_in_tracked_and_range
     ranged = _scan(repo, rules, "--range", f"{base}..HEAD")
     assert tracked.returncode == 0, _output(tracked)
     assert ranged.returncode == 0, _output(ranged)
+
+
+@requires_gitleaks
+def test_range_keeps_historical_gitleaksignore_rows_after_a_clean_tip(
+    tmp_path: Path,
+) -> None:
+    repo, base_branch = _range_token_repo(tmp_path)
+    rules = _rules(tmp_path, "repo_zzcorp|literal in id|repo_zzcorp")
+    (repo / ".gitleaksignore").write_text("# clean at the tip\n", encoding="utf-8")
+    _git(repo, "add", ".gitleaksignore")
+    _git(repo, "commit", "-q", "-m", "clean range tip")
+
+    _assert_range_token_findings(
+        _scan(repo, rules, "--range", f"{base_branch}..feature")
+    )
+
+
+@requires_gitleaks
+def test_range_scans_the_tip_blob_when_worktree_ignore_is_clean(
+    tmp_path: Path,
+) -> None:
+    repo, base_branch = _range_token_repo(tmp_path)
+    rules = _rules(tmp_path, "repo_zzcorp|literal in id|repo_zzcorp")
+    (repo / ".gitleaksignore").write_text("# clean only in the worktree\n", encoding="utf-8")
+
+    _assert_range_token_findings(
+        _scan(repo, rules, "--range", f"{base_branch}..feature")
+    )
+
+
+@requires_gitleaks
+def test_range_scans_the_named_tip_when_a_clean_main_worktree_is_checked_out(
+    tmp_path: Path,
+) -> None:
+    repo, base_branch = _range_token_repo(tmp_path)
+    rules = _rules(tmp_path, "repo_zzcorp|literal in id|repo_zzcorp")
+    _git(repo, "switch", base_branch)
+    (repo / ".gitleaksignore").write_text("# clean main worktree\n", encoding="utf-8")
+    _git(repo, "add", ".gitleaksignore")
+    _git(repo, "commit", "-q", "-m", "clean main worktree")
+
+    _assert_range_token_findings(
+        _scan(repo, rules, "--range", f"{base_branch}~1..feature")
+    )
+
+
+@requires_gitleaks
+def test_range_keeps_historical_gitleaksignore_rows_when_tip_deletes_file(
+    tmp_path: Path,
+) -> None:
+    repo, base_branch = _range_token_repo(tmp_path)
+    rules = _rules(tmp_path, "repo_zzcorp|literal in id|repo_zzcorp")
+    _git(repo, "rm", "-q", ".gitleaksignore")
+    _git(repo, "commit", "-q", "-m", "delete range tip ignore")
+
+    _assert_range_token_findings(
+        _scan(repo, rules, "--range", f"{base_branch}..feature")
+    )
 
 
 @requires_gitleaks

@@ -61,6 +61,8 @@ LEGACY_ALLOWLIST="${REDACTION_ALLOWLIST:-${SCRIPT_DIR}/redaction-allowlist.txt}"
 MODE="tracked"
 RANGE=""
 RANGE_BASE=""
+RANGE_RIGHT=""
+RANGE_TIP=""
 RANGE_DIFF_MERGES="--diff-merges=first-parent"
 COMMIT_RANGE=""
 VERBOSE=0
@@ -288,6 +290,8 @@ if [[ "${MODE}" == "range" ]]; then
     fi
   else
     RANGE_LEFT="${RANGE%%..*}"
+    RANGE_RIGHT="${RANGE#*..}"
+    [[ -z "${RANGE_RIGHT}" ]] && RANGE_RIGHT="HEAD"
     if [[ -z "${RANGE_LEFT}" ]]; then
       echo "redaction-scan: FAIL — could not resolve the base revision for range ${RANGE}" >&2
       exit 2
@@ -297,6 +301,11 @@ if [[ "${MODE}" == "range" ]]; then
       echo "redaction-scan: FAIL — could not resolve the base revision for range ${RANGE}" >&2
       exit 2
     fi
+  fi
+  if ! RANGE_TIP="$(git rev-parse --verify "${RANGE_RIGHT}^{commit}" 2>/dev/null)" \
+    || [[ -z "${RANGE_TIP}" ]]; then
+    echo "redaction-scan: FAIL — could not resolve the tip revision for range ${RANGE}" >&2
+    exit 2
   fi
 
   if [[ ! "${MAX_RANGE_BYTES}" =~ ^[0-9]+$ ]]; then
@@ -1045,32 +1054,55 @@ fi
 if [[ "${MODE}" == "range" ]]; then
   # gitleaks git reads the root ignore file as an exemption list, so its range
   # report can contain a finding from the file itself even when a loaded-rule
-  # fingerprint should converge. Validate the current file through the same
-  # filtered scan as tracked mode, then leave that path to the custom report.
-  if [[ -f "${TARGET_ROOT}/.gitleaksignore" ]]; then
-    scan_fingerprint_file
-    if ! "${PYTHON}" - "${RANGE_GIT_REPORT}" <<'PY'
+  # fingerprint should converge. Validate the selected tip blob through the
+  # same filtered scan as tracked mode, then drop only that commit's rows for
+  # this path. Earlier range-history rows remain blocking findings.
+  RANGE_TIP_IGNORE_ROOT="${WORK_DIR}/range-tip-ignore"
+  RANGE_TIP_IGNORE_TYPE="$(git cat-file -t "${RANGE_TIP}:.gitleaksignore" 2>/dev/null || true)"
+  if [[ "${RANGE_TIP_IGNORE_TYPE}" == "blob" ]]; then
+    mkdir -p "${RANGE_TIP_IGNORE_ROOT}"
+    if ! git show "${RANGE_TIP}:.gitleaksignore" > "${RANGE_TIP_IGNORE_ROOT}/.gitleaksignore"; then
+      echo "redaction-scan: FAIL — could not read the range tip .gitleaksignore blob" >&2
+      exit 2
+    fi
+    scan_fingerprint_file "${RANGE_TIP_IGNORE_ROOT}"
+    if ! "${PYTHON}" - "${RANGE_GIT_REPORT}" "${RANGE_TIP}" <<'PY'
 import json
 import sys
 
 report = sys.argv[1]
+tip = sys.argv[2].lower()
 with open(report, encoding="utf-8") as handle:
     rows = json.load(handle)
 if not isinstance(rows, list):
     raise SystemExit(1)
+
+
+def is_tip_commit(value):
+    commit = str(value or "").lower()
+    return bool(commit) and (tip.startswith(commit) or commit.startswith(tip))
+
+
 rows = [
     row
     for row in rows
-    if str(row.get("File", "")).replace("\\", "/").removeprefix("./")
-    != ".gitleaksignore"
+    if not (
+        isinstance(row, dict)
+        and str(row.get("File", "")).replace("\\", "/").removeprefix("./")
+        == ".gitleaksignore"
+        and is_tip_commit(row.get("Commit"))
+    )
 ]
 with open(report, "w", encoding="utf-8") as handle:
     json.dump(rows, handle)
 PY
     then
-      echo "redaction-scan: FAIL — could not filter the range .gitleaksignore report" >&2
+      echo "redaction-scan: FAIL — could not filter the range tip .gitleaksignore report" >&2
       exit 2
     fi
+  elif [[ -n "${RANGE_TIP_IGNORE_TYPE}" ]]; then
+    echo "redaction-scan: FAIL — range tip .gitleaksignore is not a blob" >&2
+    exit 2
   fi
   RANGE_IGNORE_SCANNED=1
 fi

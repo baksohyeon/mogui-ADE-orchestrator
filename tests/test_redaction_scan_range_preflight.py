@@ -303,6 +303,39 @@ def test_batch_check_missing_blob_fails_closed(tmp_path: Path) -> None:
     assert not engine_log.exists(), output
 
 
+def test_batch_check_failure_fails_closed(tmp_path: Path) -> None:
+    repo, base = _range_repo(tmp_path)
+    bin_dir, engine_log = _fake_engine_bin(tmp_path)
+    real_git = shutil.which("git")
+    assert real_git is not None
+    (bin_dir / "git").write_text(
+        "#!/bin/sh\n"
+        "if [ \"${1:-}\" = \"cat-file\" ] && [ \"${2:-}\" = \"--batch-check\" ]; then\n"
+        "  cat >/dev/null\n"
+        "  printf 'batch check failed\\n' >&2\n"
+        "  exit 99\n"
+        "fi\n"
+        f"exec {shlex.quote(real_git)} \"$@\"\n",
+        encoding="utf-8",
+    )
+    (bin_dir / "git").chmod(0o755)
+
+    result = _scan(
+        repo,
+        "--range",
+        f"{base}..HEAD",
+        env_extra={
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_ENGINE_LOG": str(engine_log),
+        },
+    )
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 2, output
+    assert "could not inspect range blobs: batch check failed" in output, output
+    assert not engine_log.exists(), output
+
+
 def test_environment_allow_large_continues_the_range_scan(tmp_path: Path) -> None:
     repo, base = _range_repo(tmp_path)
     bin_dir, engine_log = _fake_engine_bin(tmp_path)

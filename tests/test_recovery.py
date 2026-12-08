@@ -144,6 +144,41 @@ def test_recovery_relative_charter_uses_current_directory_like_bootstrap(
     assert loaded_charters == ["# Seat\n"]
 
 
+def test_recovery_relative_handoff_uses_explicit_repository_root(
+    tmp_path: Path, monkeypatch
+) -> None:
+    seat = tmp_path / "seat"
+    checkout = tmp_path / "checkout"
+    (seat / "docs").mkdir(parents=True)
+    (checkout / "docs").mkdir(parents=True)
+    (seat / "docs" / "charter.md").write_text("# Seat\n", encoding="utf-8")
+    (seat / "docs" / "handoff.md").write_text("wrong seat handoff\n", encoding="utf-8")
+    (checkout / "docs" / "charter.md").write_text("# Checkout\n", encoding="utf-8")
+    (checkout / "docs" / "handoff.md").write_text(
+        "## Role State\n\n" + ROLE_STATE_BLOCK + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(seat)
+
+    report = recover(
+        RecoveryConfig(
+            charter_path=Path("docs/charter.md"),
+            handoff_path=Path("docs/handoff.md"),
+            ledger_path=None,
+            repo_paths=(),
+            monitor_pgrep_patterns=(),
+            repo_root=checkout,
+        ),
+        bootstrap_fn=lambda cfg: bootstrap(
+            cfg, process_probe=lambda: "", ancestor_probe=lambda: None
+        ),
+    )
+
+    payload = report.to_dict()
+    assert _step(payload, "0")["status"] == "OK"
+    assert _step(payload, "1")["status"] == "OK"
+
+
 def test_missing_handoff_is_step1_miss(tmp_path: Path) -> None:
     charter = _file(tmp_path, "charter.md", "# Charter\n")
 

@@ -261,6 +261,7 @@ class WorkerReaperTests(unittest.TestCase):
 
     def test_invalid_state_dir_raises_named_library_error(self) -> None:
         with mock.patch.dict(os.environ, {"MOGUI_STATE_DIR": "relative/state"}):
+            os.environ.pop("DISPATCH_GATE_LEDGER", None)
             with self.assertRaisesRegex(
                 StateDirectoryError, "MOGUI_STATE_DIR.*relative/state"
             ):

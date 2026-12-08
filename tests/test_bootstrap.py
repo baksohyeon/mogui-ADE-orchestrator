@@ -99,6 +99,27 @@ def test_explicit_repo_root_expands_and_resolves_symlink(
     assert repository_root("~/checkout-link") == target.resolve()
 
 
+def test_unresolvable_user_charter_path_raises_named_error() -> None:
+    with pytest.raises(BootstrapError, match="Charter missing: ~user-that-does-not-exist"):
+        bootstrap(
+            BootstrapConfig(charter_path="~user-that-does-not-exist/charter.md")
+        )
+
+
+def test_unresolvable_user_handoff_path_reports_missing_warning(tmp_path: Path) -> None:
+    charter = _file(tmp_path, "charter.md", "# Charter\n")
+    result = bootstrap(
+        BootstrapConfig(
+            charter_path=charter,
+            handoff_path="~user-that-does-not-exist/handoff.md",
+        ),
+        process_probe=lambda: "",
+        ancestor_probe=lambda: None,
+    )
+
+    assert result.warnings == ["HANDOFF_MISSING"]
+
+
 def test_parses_role_state_from_handoff(tmp_path: Path, monkeypatch) -> None:
     charter = _file(tmp_path, "charter.md", "# Charter\n\n- Architecture\n")
     handoff = _file(tmp_path, "handoff.md", "## Role State\n\n" + ROLE_STATE_BLOCK + "\n")

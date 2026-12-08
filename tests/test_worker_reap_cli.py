@@ -91,9 +91,14 @@ class WorkerReapCliTests(unittest.TestCase):
         )
 
         self.assertEqual(result.returncode, 1)
-        self.assertNotIn("Traceback", result.stderr)
-        self.assertIn("MOGUI_STATE_DIR must be an absolute path", result.stderr)
-        self.assertIn("relative/state", result.stderr)
+        self.assertEqual(
+            result.stderr.splitlines(),
+            [
+                "Deprecated: worker-reap uses orca terminal close --worktree <sel> --all "
+                "and orca worktree rm --worktree <sel> --delete-branch.",
+                "MOGUI_STATE_DIR must be an absolute path to an existing directory: relative/state",
+            ],
+        )
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ from master_runtime.core.workspace_descriptor import (
     CONFIG_PATH_ENV_ALT,
     WorkspaceDescriptorError,
     action_is_prohibited,
+    default_config_path,
     load_workspace_descriptor,
 )
 
@@ -68,6 +69,12 @@ def test_missing_file_is_honest_unconfigured(tmp_path: Path) -> None:
         )
 
 
+def test_explicit_missing_descriptor_argument_raises_named_error(tmp_path: Path) -> None:
+    missing = tmp_path / "absent.json"
+    with pytest.raises(WorkspaceDescriptorError, match="does not exist"):
+        load_workspace_descriptor(missing, environ={})
+
+
 @pytest.mark.parametrize("selector", [CONFIG_PATH_ENV, CONFIG_PATH_ENV_ALT])
 def test_explicit_missing_descriptor_raises_named_error(
     tmp_path: Path,
@@ -88,6 +95,18 @@ def test_explicit_directory_descriptor_raises_not_a_file_error(
     directory.mkdir()
     with pytest.raises(WorkspaceDescriptorError, match="is not a file"):
         load_workspace_descriptor(environ={selector: str(directory)})
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation may require elevation")
+def test_default_config_path_resolves_symlinked_config_directory(tmp_path: Path) -> None:
+    target = tmp_path / "config-target"
+    target.mkdir()
+    link = tmp_path / "config"
+    link.symlink_to(target, target_is_directory=True)
+
+    assert default_config_path(tmp_path) == (
+        target / "workspace-descriptor.json"
+    ).resolve()
 
 
 def test_env_path_overrides_default_location(tmp_path: Path) -> None:

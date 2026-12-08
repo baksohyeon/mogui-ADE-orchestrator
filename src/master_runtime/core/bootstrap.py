@@ -94,17 +94,21 @@ def bootstrap(
     role_state = None
 
     if config.handoff_path is not None:
-        handoff = resolve_repository_path(
-            config.handoff_path,
-            repo_root=config.repo_root,
-        )
-        if handoff.exists():
-            handoff_text = handoff.read_text(encoding="utf-8")
-            role_state = _parse_role_state(handoff_text)
-            if role_state is None:
-                warnings.append("ROLE_STATE_MISSING")
-        else:
+        try:
+            handoff = resolve_repository_path(
+                config.handoff_path,
+                repo_root=config.repo_root,
+            )
+        except RuntimeError:
             warnings.append("HANDOFF_MISSING")
+        else:
+            if handoff.exists():
+                handoff_text = handoff.read_text(encoding="utf-8")
+                role_state = _parse_role_state(handoff_text)
+                if role_state is None:
+                    warnings.append("ROLE_STATE_MISSING")
+            else:
+                warnings.append("HANDOFF_MISSING")
 
     l0_text, remaining, l0_truncated = _fit_text(
         charter_text,
@@ -164,7 +168,10 @@ def _read_required(
     *,
     repo_root: Optional[Path] = None,
 ) -> str:
-    path = resolve_repository_path(path_value, repo_root=repo_root)
+    try:
+        path = resolve_repository_path(path_value, repo_root=repo_root)
+    except RuntimeError as exc:
+        raise BootstrapError(label + " missing: " + str(path_value)) from exc
     try:
         return path.read_text(encoding="utf-8")
     except FileNotFoundError as exc:

@@ -164,7 +164,7 @@ class WorkspaceDescriptor:
 
 
 def default_config_path(repo_root: Path | None = None) -> Path:
-    return default_workspace_descriptor_config_path(repo_root)
+    return default_workspace_descriptor_config_path(repo_root).resolve()
 
 
 def resolve_config_path(

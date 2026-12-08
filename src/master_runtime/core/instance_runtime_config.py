@@ -216,6 +216,10 @@ def load_instance_runtime_config(
         raise InstanceRuntimeConfigError(str(exc)) from exc
     try:
         payload = _read_payload(config_path)
+    except UnicodeDecodeError as exc:
+        raise InstanceRuntimeConfigError(
+            f"instance runtime config is not valid UTF-8: {config_path}: {exc}"
+        ) from exc
     except OSError as exc:
         raise InstanceRuntimeConfigError(
             "instance runtime config could not be read, selected by "

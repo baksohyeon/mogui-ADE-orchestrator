@@ -40,8 +40,8 @@
   In every mode, a `#` right after `;`, `&`, `|`, `(`, or `)` is denied: the
   shell reads it as a comment in some positions and as a word in others, and
   so is a `#` after a blank inside `${...}` or right after a
-  backslash-newline. A grammar denial names no remote path and no `-i` or
-  `-F` file.
+  backslash-newline. A grammar denial names no `host:path` remote path and
+  no `-i` or `-F` file; it can name the path of an `scp://` operand.
   Known limits: `ssh -G` runs a `Match exec` command from the ssh config, a
   `Match command` or `Match sessiontype` block for the target host is not
   checked, and a host resolved when the guard checks the command can resolve

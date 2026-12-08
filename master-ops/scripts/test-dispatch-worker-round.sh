@@ -142,7 +142,10 @@ cp "$script_dir/fixtures/fake-dispatch-gate" "$fake_rt/scripts/fake-gate-real"
 printf '%s\n' '#!/bin/bash' 'case " $* " in *" settle "*) sleep 0.4 ;; esac' 'exec "$(dirname "$0")/fake-gate-real" "$@"' > "$fake_rt/scripts/dispatch-gate"
 chmod +x "$fake_rt/scripts/dispatch-gate" "$fake_rt/scripts/fake-gate-real"
 cp -R "$script_dir/.." "$work/rendered" && rdispatch="$work/rendered/scripts/dispatch"
-sed -e "s|{{OPS_REPO}}|$work/ops|g" -e "s|{{RUNTIME_ROOT}}|$fake_rt|g" "$dispatch" > "$rdispatch"
+# The OPS= and GATE= lines are set outright so a dispatch that was already
+# rendered by template-apply also points at the fake runtime.
+sed -e "s|{{OPS_REPO}}|$work/ops|g" -e "s|{{RUNTIME_ROOT}}|$fake_rt|g" \
+  -e "s|^OPS=.*|OPS=$work/ops|" -e "s|^GATE=.*|GATE=$fake_rt/scripts/dispatch-gate|" "$dispatch" > "$rdispatch"
 chmod +x "$rdispatch"
 export FAKE_GATE_STATE="$work/fake-gate-state"
 

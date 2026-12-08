@@ -4,10 +4,15 @@
 #   #336 item 4 seat lookup from Orca's live store, #337 Codex "disabled" reason.
 # $1 (optional) is the self-check binary, so a mutant copy can be measured.
 set -u
+# Resolve an explicit binary against the caller's directory before the cd below.
+EXPLICIT_BIN=""
+if [ -n "${1:-}" ]; then
+  EXPLICIT_BIN="$(cd "$(dirname "$1")" 2>/dev/null && pwd)/$(basename "$1")"
+fi
 cd "$(dirname "$0")/.."
 
 SELFCHECK_DEFAULT=./scripts/harness-selfcheck.sh
-SELFCHECK_BIN="${1:-$SELFCHECK_DEFAULT}"
+SELFCHECK_BIN="${EXPLICIT_BIN:-$SELFCHECK_DEFAULT}"
 # harness-selfcheck.sh is instance-owned: a rendered template-only copy has none,
 # so the default path skips. An explicit override that is missing fails loudly.
 if [ ! -f "$SELFCHECK_BIN" ]; then
@@ -21,6 +26,11 @@ fi
 
 TMP=$(mktemp -d)
 trap 'rm -rf "${TMP:?}"' EXIT
+# The seat lookup runs the whole self-check, which runs a real release check:
+# point its state and report at this test's own directory, never at $HOME/.mogui.
+mkdir -p "$TMP/release-state"
+export ORCA_RELEASE_STATE="$TMP/release-state/orca-release-state.json"
+export ORCA_RELEASE_REPORT="$TMP/release-state/orca-release-report.md"
 pass=0
 fail=0
 

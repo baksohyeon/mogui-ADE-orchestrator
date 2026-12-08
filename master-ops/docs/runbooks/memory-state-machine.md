@@ -100,15 +100,15 @@ The master will open a follow-up issue to track these two limits.
 
 ### Accepted windows in `--apply`
 
-Beads has no compare-and-set for memories, so each window below is one `bd` subprocess call wide and cannot be closed from the curator's side. `apply` re-reads Beads after the ownership claim is written and drops the claim of any key whose value no longer equals the rendered text, so an owner edit that lands before that last read is preserved.
+Beads has no compare-and-set for memories, so the windows below cannot be closed from the curator's side; each one lasts as long as the `bd` calls between its two reads of Beads. `apply` re-reads Beads after the ownership claim is written and drops the claim of any key whose value no longer equals the rendered text (for an obsolete owned key, its value at the start of the apply), so an owner edit that lands before that last read is preserved.
 
 | Window | What can happen | Silent overwrite of an owner value? |
 |---|---|---|
-| Between `bd recall <key>` (answers "missing") and `bd remember <key>` on a first write | The owner creates the same key in that gap and the curator's value replaces it. | Yes, once, on the first write of a key. The owner's text is not recoverable from Beads. |
-| Between the last `bd memories` read of an apply and the end of that apply | The owner edits an owned key. The claim stays. | Yes, on the next `--apply`: the key is owned and its value differs from the rendered text, so the curator writes its value over the owner's edit. An owner who edits a curator-owned key right after an apply should run `--check` before the next `--apply`, or move the text into a Git body so the curator renders it. |
+| From the `bd memories` read at the start of an apply to the `bd remember <key>` of a key that read showed as missing, which includes the writes before it in the same apply | The owner creates the same key in that gap and the curator's value replaces it. | Yes, once, on the first write of a key. The owner's text is not recoverable from Beads. |
+| From the last `bd memories` read of an apply to the end of that apply, which includes any `bd forget` of obsolete keys | The owner edits an owned key. The claim stays. | Yes, on the next `--apply`: the key is owned and its value differs from the rendered text, so the curator writes its value over the owner's edit. An owner who edits a curator-owned key right after an apply should run `--check` before the next `--apply`, or move the text into a Git body so the curator renders it. |
 | Between the re-read before the claim and the claim write | The owner edits the key. The re-read after the claim write sees it and removes the claim. | No. |
 
-An owner edit made well before an apply is never overwritten: the apply preserves the key and prints `same-name unowned Beads memory preserved`.
+An owner edit to a key the curator does not own, made before an apply, is never overwritten: the apply preserves the key and prints `same-name unowned Beads memory preserved`. An edit to a key the curator owns is overwritten by the next `--apply` whenever it lands, as the second row says.
 
 During installation, an owner may set the Beads prime caps explicitly:
 

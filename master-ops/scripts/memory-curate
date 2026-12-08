@@ -895,18 +895,25 @@ def apply(bodies: list[Body], bd: BdClient, host_dir: Path | None, memory_dir: P
         if bd.kv_get(OWNERSHIP_KEY) != claimed_value:
             bd.kv_set(OWNERSHIP_KEY, claimed_value)
             changed.append(f"bd:{OWNERSHIP_KEY}")
-        # Second check after the claim (#425 case 2): an owner edit that landed
-        # between the re-read above and the claim write would otherwise stay
-        # claimed. Accepted windows, because Beads has no compare-and-set
-        # (docs/runbooks/memory-state-machine.md, "Accepted windows"): the
-        # `bd recall` to `bd remember` gap before a first write (the owner's
-        # new value is overwritten), and the gap after the re-read below (the
-        # key stays claimed, so the next apply overwrites the owner's edit).
-        # Each is a single bd call wide.
+        # Second check after the claim: an owner edit that landed between the
+        # re-read above and the claim write would otherwise stay claimed.
+        # Accepted windows, because Beads has no compare-and-set
+        # (docs/runbooks/memory-state-machine.md, "Accepted windows"): from the
+        # start-of-apply `bd memories` read to a first `bd remember` of a key
+        # (the owner's new value is overwritten), and from the read below to
+        # the end of the apply, which includes `bd forget` (the key stays
+        # claimed, so the next apply overwrites the owner's edit).
         if test_hooks:
             _test_inject_memory(bd, "MEMORY_CURATE_INJECT_OWNER_AFTER_CLAIM_WRITE")
         settled_memories = bd.memories()
-        lost = sorted(key for key in claimed if key in expected and settled_memories.get(key) != expected[key])
+        # A rendered key is compared with its rendered value; an obsolete owned
+        # key (about to be forgotten) with its value at the start of this apply.
+        lost = sorted(
+            key
+            for key in claimed
+            if (key in expected and settled_memories.get(key) != expected[key])
+            or (key not in expected and key in memories and settled_memories.get(key) != memories[key])
+        )
         if lost:
             for key in lost:
                 claimed.discard(key)

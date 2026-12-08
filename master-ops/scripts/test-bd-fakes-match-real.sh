@@ -255,7 +255,7 @@ for candidate in $pre_stub_candidates; do
     "$DISPATCH_CARD_TEST"|"$PR_DONE_TEST"|"$DISPATCH_UNAVAILABLE_TEST"|"$DISPATCH_RUNTIME_TEST") ;;
     "$FAKE_BD_FIXTURE") ;;
     "$BD_FAKES_TEST") ;;
-    scripts/test-compact-rehydration-hook.sh|scripts/test-harness-selfcheck-grading.sh|scripts/test-hook-verdict.sh) ;;
+    scripts/test-compact-rehydration-hook.sh|scripts/test-harness-selfcheck-boot-integrity.sh|scripts/test-harness-selfcheck-grading.sh|scripts/test-hook-verdict.sh) ;;
     *) fail "unlisted bd stub $candidate is not checked against real bd output shapes" ;;
   esac
 done

@@ -101,10 +101,34 @@ batch resolve is never acceptable.
 
 ## required-infra
 
-Orca, beads, `ctx`, and code-review-graph are required infra for this
-workspace. Prefer code-review-graph's tools (impact, cross-repo search)
-over reading whole files with `rg` when a graph query answers the same
-question. Use `bd` for tracking instead of ad hoc notes. Use `ctx` for
-questions about past sessions instead of re-deriving them from transcripts.
-If a required tool is missing, disabled, or unreachable, say so plainly in
-the completion message rather than working around its absence silently.
+required-tool: bd runtimes=codex,claude,cursor,agy,grok,gemini,opencode
+
+Orca, beads, `ctx`, and code-review-graph are workspace infrastructure.
+Prefer code-review-graph's tools (impact, cross-repo search) over reading
+whole files with `rg` when a graph query answers the same question. Use
+`bd` for tracking instead of ad hoc notes. Use `ctx` for questions about
+past sessions instead of re-deriving them from transcripts. `bd` is the one
+tool `scripts/dispatch` itself refuses a launch over when it is not on the
+master's PATH (the `required-tool:` line above, which the dispatch wrapper
+reads directly, so this prose and that check never drift apart). `ctx` is
+useful, not launch-blocking, so an installation without it is not refused.
+If `ctx`, or any other tool, is missing, disabled, or unreachable, say so
+plainly in the completion message rather than working around its absence
+silently.
+
+Per runtime: `bd` and `ctx` are expected to work normally for claude,
+cursor, agy, grok, gemini and opencode workers, which share this host's
+filesystem with no extra sandbox. Under a codex worker's workspace-write
+sandbox, `bd` and `ctx` commonly cannot open their own lock files (the
+beads Dolt `LOCK`, `ctx`'s read-lock coordinator; measured 2026-12-04:
+"operation not permitted"), so treat them there as master-side tools and
+report that in the completion message instead of treating a contract
+clause naming them as silently unmet; the `required-tool:` line above still
+checks codex for bd's binary presence on the master's own host, which is
+measurable the same way regardless of runtime, but cannot measure the
+sandbox's own lock-file gap. `code-review-graph` is unaffected on every
+runtime measured so far. A contract that wants a skill's rules enforced in
+a runtime whose session does not load skills by name should pass that
+skill file's own path in the brief instead (`~/`-relative or
+workspace-relative, never `/Users/<user>/`, so redaction does not fail the
+contract closed).

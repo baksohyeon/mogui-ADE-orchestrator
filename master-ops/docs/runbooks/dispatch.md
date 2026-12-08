@@ -147,6 +147,18 @@ if [ -z "$SESSION_HIT" ]; then
     --result failed --reason no-session-hit
   exit 1
 fi
+# A selector/path search can find a session without a ledger session id. The
+# selected hit carries the id as data; do not recover it by parsing a command.
+if [ -z "$SESSION_ID" ]; then
+  SESSION_ID=$(printf '%s' "$SESSION_HIT" | jq -r '.sessionId // .session_id // .conversationId // .conversation_id // empty')
+fi
+if [ -z "$SESSION_ID" ]; then
+  "$DISPATCH_SCRIPT" --ledger-event resume_attempt --dispatch-id "$DISPATCH_ID" \
+    --worktree "$WORKTREE_SELECTOR" --worktree-path "$WORKTREE_PATH" \
+    --session-id "$SESSION_ID" --search-query "$SEARCH_QUERY" \
+    --result failed --reason resume-session-id-missing
+  exit 1
+fi
 RESUME_COMMAND=$(printf '%s' "$SESSION_HIT" | jq -r '.resumeCommand // empty')
 if [ -z "$RESUME_COMMAND" ]; then
   "$DISPATCH_SCRIPT" --ledger-event resume_attempt --dispatch-id "$DISPATCH_ID" \
@@ -155,6 +167,20 @@ if [ -z "$RESUME_COMMAND" ]; then
     --result failed --reason resume-command-missing
   exit 1
 fi
+# The recorded command is input data only. The wrapper strictly checks its
+# session id and optional working directory, then composes a fresh command from
+# the selected session fields and its dispatch-owned settings file. No recorded
+# executable path, environment assignment, or unapproved flag is submitted.
+REATTACHED_COMMAND=$("$DISPATCH_SCRIPT" --resume-reattach-settings \
+  --resume-command "$RESUME_COMMAND" --dispatch-id "$DISPATCH_ID" \
+  --session-id "$SESSION_ID" --worktree-path "$WORKTREE_PATH") || {
+  "$DISPATCH_SCRIPT" --ledger-event resume_attempt --dispatch-id "$DISPATCH_ID" \
+    --worktree "$WORKTREE_SELECTOR" --worktree-path "$WORKTREE_PATH" \
+    --session-id "$SESSION_ID" --search-query "$SEARCH_QUERY" \
+    --result failed --reason resume-command-reattach-refused
+  exit 1
+}
+RESUME_COMMAND="$REATTACHED_COMMAND"
 # Open a shell pane in the measured worktree and submit the verified command
 # there. The master shell never changes directory and never executes the
 # resume command itself.
@@ -213,7 +239,14 @@ If the index is disabled, the search fails, or there is no matching hit, record
 session id is matched directly, including Antigravity results whose `cwd` is
 null; only a missing recorded id falls back to selector/path matching. The
 index and search output are data, so do not submit a command until its
-`resumeCommand` belongs to the selected session. The supported writer is the
+`resumeCommand` belongs to the selected session, and until
+`--resume-reattach-settings` has strictly matched the recorded session id and
+working directory, then composed a new Claude command with the dispatch-owned
+settings file. A non-Claude resume command is refused with a named reason and a
+non-zero status because this writer composes only Claude commands. Any refusal
+means the resume command could not be verified or its guard could not be
+regenerated, which is itself a failed resume (`resume-command-reattach-refused`),
+never a bare-command fallback. The supported writer is the
 dispatch wrapper:
 
 ```sh

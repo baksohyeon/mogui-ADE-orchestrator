@@ -1,23 +1,26 @@
 #!/usr/bin/env bash
-# Answer codex's "Hooks need review" modal in a live terminal, under dispatch authority.
+# Report codex's "Hooks need review" modal in a live terminal. Does not answer it.
 #
 # Measured 2026-09-14: `orca terminal create --command "codex ..."` never returns a
-# handle when codex 0.154.0 opens its hook-review modal; create times out. A plain terminal plus
-# `send` of the launch command does return a handle, and `terminal wait --for tui-idle` then
-# reports blockedReason=agent-hooks-review-prompt. Sending a keystroke at that point is refused
-# with agent_prompt_blocked and an orchestrationRequestId; re-issuing with --retry-request is the
-# path orca prescribes. This script does exactly that sequence and nothing else.
+# handle when codex 0.154.0 opens its hook-review modal; create times out. A plain
+# terminal plus `send` of the launch command does return a handle, and
+# `terminal wait --for tui-idle` then reports blockedReason=agent-hooks-review-prompt.
+# This script answered the modal from that measurement on, sending "2" and enter.
 #
-# Charter §4: a worker's approval prompt inside contract scope is cleared by dispatch authority.
-# The hooks being trusted are the ones the owner installed in their own home; that is inside
-# scope. Nothing is written under ~/.mogui (boot-comparison-set G, article 5); the record is the
-# one line this prints, which the wrapper carries into its register output.
+# Measured again on Orca 1.4.290:
+# a keystroke sent at that point is now refused outright with agent_prompt_blocked,
+# even through --retry-request. An earlier measurement used Orca 1.4.258. Orca
+# no longer lets an agent answer this modal, so this script only detects and reports
+# it now; the owner trusts the hooks themselves, in the pane dispatch leaves open
+# for them (report_hooks_need_review in scripts/dispatch does not close it).
 #
 #   codex-hooks-review-answer <terminal-handle> [--timeout-ms N]
 #
-# Exit 0: terminal reached tui-idle (with or without answering). Exit 1: still blocked after the
-# answer, or blocked on something this script does not know; the pane tail is printed to stderr.
-# Exit 2: usage or orca unreachable.
+# Exit 0: terminal reached tui-idle, no modal shown. Exit 1: the hooks-review
+# modal is up; reported with the hook count, not answered, no pane tail (the
+# one summary line is the whole report). Exit 2: usage or orca unreachable.
+# Exit 4: a different, recognized block is up, not this modal; reported, pane
+# tail on stderr.
 set -u
 H="${1:-}"; TIMEOUT=60000
 [ -n "$H" ] || { echo "usage: codex-hooks-review-answer <terminal-handle> [--timeout-ms N]" >&2; exit 2; }
@@ -32,33 +35,28 @@ for k in sys.argv[1].split('.'):
     o=o.get(k,{}) if isinstance(o,dict) else {}
 print(o if not isinstance(o,(dict,list)) else '')" "$1"; }
 
-wait_once() { "$ORCA" terminal wait --terminal "$H" --for tui-idle --timeout-ms "$TIMEOUT" --json 2>/dev/null; }
-
-W=$(wait_once)
+W=$("$ORCA" terminal wait --terminal "$H" --for tui-idle --timeout-ms "$TIMEOUT" --json 2>/dev/null)
 [ -n "$W" ] || { echo "hooks-review: orca unreachable or returned nothing for terminal wait" >&2; exit 2; }
 SAT=$(printf '%s' "$W" | jget result.wait.satisfied)
 BLK=$(printf '%s' "$W" | jget result.wait.blockedReason)
+report_hooks_review() {
+  local pane_text="$1" count
+  count=$(printf '%s\n' "$pane_text" | grep -oE '[0-9]+ hooks? (are|is) new or changed' | grep -oE '^[0-9]+' | head -1)
+  echo "hooks-review: ${count:-an unknown number of} new/changed hook(s) need the owner's trust in pane $H; not answered (Orca refuses an agent answer to this modal)"
+}
 if [ "$SAT" = "True" ]; then echo "hooks-review: not shown, terminal idle"; exit 0; fi
 if [ "$BLK" != "agent-hooks-review-prompt" ]; then
-  echo "hooks-review: blocked on '${BLK:-unknown}', not the hook modal; not answering" >&2
-  "$ORCA" terminal read --terminal "$H" --limit 12 2>/dev/null >&2; exit 1
+  PANE_TEXT=$("$ORCA" terminal read --terminal "$H" --limit 40 2>/dev/null)
+  if printf '%s\n' "$PANE_TEXT" | grep -qF 'Hooks need review'; then
+    report_hooks_review "$PANE_TEXT" >&2
+    exit 1
+  fi
+  echo "hooks-review: blocked on '${BLK:-unknown}', not the hook modal; not reporting as hooks-review" >&2
+  printf '%s\n' "$PANE_TEXT" >&2
+  exit 4
 fi
 
-# Count what codex says it wants trusted, so the record says how many, not just that it happened.
-N=$("$ORCA" terminal read --terminal "$H" --limit 40 2>/dev/null | grep -oE '[0-9]+ hooks? (are|is) new or changed' | grep -oE '^[0-9]+' | head -1)
-
-S=$("$ORCA" terminal send --terminal "$H" --text "2" --enter --json 2>/dev/null)
-if [ "$(printf '%s' "$S" | jget ok)" != "True" ]; then
-  RID=$(printf '%s' "$S" | jget error.data.orchestrationRequestId)
-  [ -n "$RID" ] || { echo "hooks-review: send refused without a retry id" >&2; printf '%s\n' "$S" >&2; exit 1; }
-  S=$("$ORCA" terminal send --terminal "$H" --text "2" --enter --retry-request "$RID" --wait-submit 30 --json 2>/dev/null)
-  [ "$(printf '%s' "$S" | jget ok)" = "True" ] || { echo "hooks-review: retry-request refused" >&2; printf '%s\n' "$S" >&2; exit 1; }
-fi
-
-W=$(wait_once)
-BLK=$(printf '%s' "$W" | jget result.wait.blockedReason)
-if [ "$(printf '%s' "$W" | jget result.wait.satisfied)" = "True" ]; then
-  echo "hooks-review ✓ codex · trusted ${N:-?} new/changed hook(s) by dispatch authority (charter §4)"; exit 0
-fi
-echo "hooks-review: still blocked after answering (${BLK})" >&2
-"$ORCA" terminal read --terminal "$H" --limit 12 2>/dev/null >&2; exit 1
+# Count what codex says it wants trusted, so the report says how many, not just that it is up.
+PANE_TEXT=$("$ORCA" terminal read --terminal "$H" --limit 40 2>/dev/null)
+report_hooks_review "$PANE_TEXT"
+exit 1

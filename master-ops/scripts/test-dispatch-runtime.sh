@@ -377,6 +377,11 @@ BIN
       echo 'MODEL_WARNING_REASON=""'
       echo 'CHECK_ONLY=1'
       echo 'COLLISION_CHECK=/bin/true'
+      # The required-infra preflight now runs just before this
+      # block; stubbed here since this test is about the check-only/ledger
+      # behaviour, not required-infra (test-dispatch-required-infra.sh owns
+      # that).
+      echo 'check_required_infra_reachable() { return 0; }'
       printf '%s\n' "$body"
     } > "$outfile"
   }
@@ -720,10 +725,14 @@ contract_delivery_test "$dispatch" || exit 1
 cursor_pretrust_test() (
   set +e
   set -u
-  local dispatch="$1" work fn script_file out status mutant_fn
+  local dispatch="$1" work fn selector_fn script_file out status mutant_fn
 
   fn=$(awk '$0=="ensure_cursor_pretrust() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   [ -n "$fn" ] || { echo "FAIL: could not extract ensure_cursor_pretrust" >&2; return 1; }
+  selector_fn=$(awk '$0=="resolve_worktree_selector_path() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  [ -n "$selector_fn" ] || { echo "FAIL: could not extract resolve_worktree_selector_path" >&2; return 1; }
+  fn="$selector_fn
+$fn"
 
   work="${TMPDIR:-/tmp}/mogui-dispatch-cursor-pretrust-test.$$"
   mkdir -p "$work"
@@ -803,10 +812,14 @@ cursor_pretrust_test "$dispatch" || exit 1
 claude_pretrust_test() (
   set +e
   set -u
-  local dispatch="$1" work fn script_file out status mutant_fn
+  local dispatch="$1" work fn selector_fn script_file out status mutant_fn
 
   fn=$(awk '$0=="ensure_claude_pretrust() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   [ -n "$fn" ] || { echo "FAIL: could not extract ensure_claude_pretrust" >&2; return 1; }
+  selector_fn=$(awk '$0=="resolve_worktree_selector_path() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  [ -n "$selector_fn" ] || { echo "FAIL: could not extract resolve_worktree_selector_path" >&2; return 1; }
+  fn="$selector_fn
+$fn"
 
   work="${TMPDIR:-/tmp}/mogui-dispatch-claude-pretrust-test.$$"
   mkdir -p "$work"
@@ -1698,7 +1711,7 @@ worker_settings_test() (
   set +e
   set -u
   local dispatch="$1" work fns="" name fn out status file launch mcp_config missing_mcp_config
-  for name in shell_quote runtime_command write_worker_settings; do
+  for name in shell_quote runtime_command resolve_worktree_selector_path write_worker_settings; do
     fn=$(awk -v h="$name() {" '$0==h{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
     [ -n "$fn" ] || { echo "FAIL: could not extract $name" >&2; return 1; }
     fns="$fns$fn"$'\n'
@@ -1813,7 +1826,9 @@ BIN
       printf 'WORKTREE=%q TERMINAL=%q FAKE_CALLS=%q\n' "path:$work/worktree" "$1" "$work/calls"
       echo 'export FAKE_CALLS'
       echo 'fail_after_tracker_claim() { exit "${2:-3}"; }'
-      printf '%s\n' "$step_fns" "$block"
+      printf '%s\n' "$step_fns"
+      echo 'RESOLVED_WORKTREE_PATH=$(resolve_worktree_selector_path "$WORKTREE")'
+      printf '%s\n' "$block"
     } > "$work/step3.sh"
     out=$(PATH="$work/bin:$PATH" bash "$work/step3.sh" 2>&1)
     status=$?
@@ -2229,7 +2244,7 @@ codex_hooks_vet_test() (
   [ -n "$fn" ] || { echo "FAIL: could not extract codex_hooks_vet" >&2; return 1; }
 
   work="${TMPDIR:-/tmp}/mogui-dispatch-hooks-vet-test.$$"
-  mkdir -p "$work/pass" "$work/builtin" "$work/badpath" "$work/badword" "$work/badshape" "$work/missing" "$work/topempty" "$work/toplist" "$work/orcahook" "$work/commenthash" "$work/redirect"
+  mkdir -p "$work/pass" "$work/builtin" "$work/colonhook" "$work/badpath" "$work/badword" "$work/badshape" "$work/missing" "$work/topempty" "$work/toplist" "$work/orcahook" "$work/commenthash" "$work/redirect"
   trap 'rm -rf "${work:?}"' EXIT
 
   cat > "$work/pass/hooks.json" <<'EOF'
@@ -2237,6 +2252,13 @@ codex_hooks_vet_test() (
 EOF
   cat > "$work/builtin/hooks.json" <<'EOF'
 {"hooks": {"PreToolUse": [{"matcher": "", "hooks": [{"type": "command", "command": "cd /tmp && echo hi"}]}]}}
+EOF
+  # Orca's own hook form on this host: the shell null builtin `:` as
+  # the first token, the exact shape the vet read as "not found on PATH"
+  # before `:` was added to BUILTINS, failing every codex dispatch that met
+  # the hooks-review modal on a host carrying this hook.
+  cat > "$work/colonhook/hooks.json" <<'EOF'
+{"hooks": {"PreToolUse": [{"matcher": "", "hooks": [{"type": "command", "command": ": orca-agent-hook-form=1; if [ -n \"${ORCA_PANE_KEY-}\" ]; then echo hi; fi"}]}]}}
 EOF
   cat > "$work/badpath/hooks.json" <<'EOF'
 {"hooks": {"SessionStart": [{"matcher": "", "hooks": [{"type": "command", "command": "echo hi"}]}], "PreToolUse": [{"matcher": "", "hooks": [{"type": "command", "command": "/no/such/binary --flag"}]}]}}
@@ -2304,6 +2326,7 @@ print(json.dumps(doc))
 
   assert_case all-local "0" "1 command(s) checked" "$work/pass" || return 1
   assert_case builtin-first-word "0" "1 command(s) checked" "$work/builtin" || return 1
+  assert_case colon-first-word-orca-hook-form "0" "1 command(s) checked" "$work/colonhook" || return 1
   assert_case bad-abs-path "1" "/no/such/binary: no such file" "$work/badpath" || return 1
   assert_case bad-path-word "1" "zz-mogui-never-on-path: not found on PATH" "$work/badword" || return 1
   assert_case bad-event-shape "1" "wrong shape" "$work/badshape" || return 1
@@ -2533,8 +2556,8 @@ codex_hooks_vet_wiring_test() (
   set +e
   set -u
   local dispatch="$1" work jqf_fn pane_classification_fn start_fn orca_json_read_fn markers wiring_block
-  local vet_fn homes_fn accounts_fn vet_homes_fn hooks_answer_var
-  local menu ready script_file out status mutant_wiring
+  local vet_fn homes_fn accounts_fn vet_homes_fn hooks_answer_var selector_fn worktree_path_fn
+  local menu ready script_file out status mutant_wiring real_python
   local mutant_homes homes_fn_saved
 
   jqf_fn=$(awk '$0=="jqf() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
@@ -2544,6 +2567,8 @@ codex_hooks_vet_wiring_test() (
   markers=$(grep -E '^(LIMIT_MARKERS|HOOK_TRUST_MARKERS|PREPARED_PROMPT_MARKERS|PREPARED_UNICODE_PROMPT_MARKERS)=' "$dispatch")
   accounts_fn=$(awk '$0=="codex_accounts_dir() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   homes_fn=$(awk '$0=="codex_hooks_homes() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  selector_fn=$(awk '$0=="resolve_worktree_selector_path() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  worktree_path_fn=$(awk '$0=="resolve_dispatch_worktree_path() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   vet_fn=$(awk '$0=="codex_hooks_vet() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   vet_homes_fn=$(awk '$0=="codex_hooks_vet_homes() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   hooks_answer_var=$(grep -E '^HOOKS_ANSWER_BIN=' "$dispatch")
@@ -2566,6 +2591,8 @@ codex_hooks_vet_wiring_test() (
   [ -n "$orca_json_read_fn" ] || { echo "FAIL: could not extract orca_json_read" >&2; return 1; }
   [ -n "$accounts_fn" ] || { echo "FAIL: could not extract codex_accounts_dir" >&2; return 1; }
   [ -n "$homes_fn" ] || { echo "FAIL: could not extract codex_hooks_homes" >&2; return 1; }
+  [ -n "$selector_fn" ] || { echo "FAIL: could not extract resolve_worktree_selector_path" >&2; return 1; }
+  [ -n "$worktree_path_fn" ] || { echo "FAIL: could not extract resolve_dispatch_worktree_path" >&2; return 1; }
   [ -n "$vet_fn" ] || { echo "FAIL: could not extract codex_hooks_vet" >&2; return 1; }
   [ -n "$vet_homes_fn" ] || { echo "FAIL: could not extract codex_hooks_vet_homes" >&2; return 1; }
   [ -n "$hooks_answer_var" ] || { echo "FAIL: could not extract HOOKS_ANSWER_BIN" >&2; return 1; }
@@ -2576,6 +2603,13 @@ codex_hooks_vet_wiring_test() (
   work="${TMPDIR:-/tmp}/mogui-dispatch-hooks-wiring-test.$$"
   mkdir -p "$work/fakehome-pass/.codex" "$work/fakehome-fail/.codex" "$work/default-worktree"
   trap 'rm -rf "${work:?}"' EXIT
+  real_python=$(type -P -a python3 2>/dev/null | awk '!/\/mise\/shims\// {print; exit}')
+  [ -x "$real_python" ] || { echo "FAIL: could not find a non-mise python3 for the fake HOME fixture" >&2; return 1; }
+  {
+    echo '#!/bin/bash'
+    printf 'exec %q "$@"\n' "$real_python"
+  } > "$work/python3"
+  chmod +x "$work/python3"
 
   cat > "$work/fakehome-pass/.codex/hooks.json" <<'EOF'
 {"hooks": {"PreToolUse": [{"matcher": "", "hooks": [{"type": "command", "command": "echo hi"}]}]}}
@@ -2597,6 +2631,10 @@ if [ "$1 $2" = "orchestration dispatch" ]; then
   printf '{"result":{"dispatch":{"id":"disp_fake"}}}\n'
   exit 0
 fi
+if [ "$1 $2" = "terminal list" ] && [ -n "${FAKE_SELECTOR_WORKTREE_PATH:-}" ]; then
+  printf '{"result":{"terminals":[{"worktreePath":"%s"}]}}\n' "$FAKE_SELECTOR_WORKTREE_PATH"
+  exit 0
+fi
 exit 1
 BIN
   chmod +x "$work/orca"
@@ -2604,8 +2642,8 @@ BIN
   cat > "$work/fake-hooks-answer" <<'BIN'
 #!/bin/bash
 echo ANSWERED >> "$FAKE_ANSWER_MARKER"
-echo "hooks-review ✓ codex · trusted 1 new/changed hook(s) by dispatch authority (charter §4)"
-exit 0
+echo "hooks-review: 1 new/changed hook(s) need the owner's trust in pane term_fake; not answered (Orca refuses an agent answer to this modal)"
+exit 1
 BIN
   chmod +x "$work/fake-hooks-answer"
 
@@ -2641,6 +2679,8 @@ BIN
       printf '%s\n' "$pane_classification_fn"
       printf '%s\n' "$start_fn"
       printf '%s\n' "$accounts_fn"
+      printf '%s\n' "$selector_fn"
+      printf '%s\n' "$worktree_path_fn"
       printf '%s\n' "$homes_fn"
       printf '%s\n' "$vet_fn"
       printf '%s\n' "$vet_homes_fn"
@@ -2652,8 +2692,10 @@ BIN
       printf 'HOME=%s\n' "$home"
       printf 'CODEX_ACCOUNTS_DIR=%s\n' "$accounts_dir"
       printf 'WORKTREE=%s\n' "$worktree"
+      echo 'RESOLVED_WORKTREE_PATH=$(resolve_worktree_selector_path "$WORKTREE")'
       printf 'HOOKS_ANSWER_BIN=%s\n' "$hooks_answer_bin"
       echo 'fail_after_tracker_claim() { exit "${2:-3}"; }'
+      echo 'report_hooks_need_review() { echo "$1" >&2; exit 3; }'
       printf '%s\n' "$wiring_text"
       echo 'echo WIRING_SURVIVED'
     } > "$outfile"
@@ -2661,18 +2703,23 @@ BIN
 
   script_file="$work/run.sh"
 
-  # Vet passes: the modal is answered, dispatch --inject is reached.
+  # Vet passes: the modal is reported, never answered, --inject never reached
+  # (Orca refuses an agent answer to this modal), and the pane stays
+  # open (report_hooks_need_review does not close CREATED_TERMINAL, which
+  # this harness never sets, so the only observable here is the exit code
+  # and the absent injected/WIRING_SURVIVED markers).
   rm -f "$work/injected" "$work/answered" "$work/read-count"
   write_script "$script_file" "$work/fakehome-pass" "$wiring_block"
   out=$(PATH="$work:$PATH" bash "$script_file" 2>&1)
   status=$?
-  if [ "$status" -ne 0 ] || [ ! -f "$work/answered" ] || [ ! -f "$work/injected" ] \
-      || ! printf '%s\n' "$out" | grep -q '^WIRING_SURVIVED$'; then
-    echo "FAIL: a vetted-pass hooks-review pane should answer the modal and reach --inject" >&2
+  if [ "$status" -ne 3 ] || [ ! -f "$work/answered" ] || [ -f "$work/injected" ] \
+      || printf '%s\n' "$out" | grep -q '^WIRING_SURVIVED$'; then
+    echo "FAIL: a vetted-pass hooks-review pane should be reported, not answered, and never reach --inject" >&2
     printf '%s\n' "$out" >&2
     return 1
   fi
-  echo "ok   : a vetted-pass hooks-review pane answers the modal and reaches orca orchestration dispatch --inject"
+  printf '%s\n' "$out" | grep -q "the owner must trust 1 hook(s) in pane term_fake" || { echo "FAIL: vetted-pass case did not name the hook count and the pane" >&2; printf '%s\n' "$out" >&2; return 1; }
+  echo "ok   : a vetted-pass hooks-review pane is reported, not answered, and never reaches orca orchestration dispatch --inject"
 
   # Vet passes, but HOOKS_ANSWER_BIN names no file: the wiring block takes
   # the exit-3 path before trying to run anything.
@@ -2685,7 +2732,7 @@ BIN
     printf '%s\n' "$out" >&2
     return 1
   fi
-  printf '%s\n' "$out" | grep -q 'hooks-review answer tool missing or not executable' || { echo "FAIL: missing-answer-tool case did not print the missing-or-not-executable message" >&2; return 1; }
+  printf '%s\n' "$out" | grep -q 'hooks-review report tool missing or not executable' || { echo "FAIL: missing-report-tool case did not print the missing-or-not-executable message" >&2; return 1; }
   echo "ok   : a missing HOOKS_ANSWER_BIN takes the exit-3 path without answering the modal or reaching --inject"
 
   # Failability: a copy of the wiring block whose existence check is disabled
@@ -2701,7 +2748,7 @@ BIN
   write_script "$script_file" "$work/fakehome-pass" "$mutant_wiring" "$work/no-such-hooks-answer"
   out=$(PATH="$work:$PATH" bash "$script_file" 2>&1)
   status=$?
-  if printf '%s\n' "$out" | grep -q 'hooks-review answer tool missing or not executable'; then
+  if printf '%s\n' "$out" | grep -q 'hooks-review report tool missing or not executable'; then
     echo "FAIL: failability: disabling the existence check should drop the missing-tool message, but it is still printed" >&2
     printf '%s\n' "$out" >&2
     return 1
@@ -2721,7 +2768,7 @@ BIN
     printf '%s\n' "$out" >&2
     return 1
   fi
-  printf '%s\n' "$out" | grep -q 'hooks-review answer tool missing or not executable' || { echo "FAIL: directory case did not print the missing-or-not-executable message" >&2; return 1; }
+  printf '%s\n' "$out" | grep -q 'hooks-review report tool missing or not executable' || { echo "FAIL: directory case did not print the missing-or-not-executable message" >&2; return 1; }
   echo "ok   : a directory at HOOKS_ANSWER_BIN takes the exit-3 path without answering the modal or reaching --inject"
 
   # Failability: a copy of the wiring block whose guard drops back to -x
@@ -2735,7 +2782,7 @@ BIN
   write_script "$script_file" "$work/fakehome-pass" "$mutant_wiring" "$work/dir-hooks-answer"
   out=$(PATH="$work:$PATH" bash "$script_file" 2>&1)
   status=$?
-  if printf '%s\n' "$out" | grep -q 'hooks-review answer tool missing or not executable'; then
+  if printf '%s\n' "$out" | grep -q 'hooks-review report tool missing or not executable'; then
     echo "FAIL: failability: dropping the -f check should let an executable directory through, but the guard still refused it" >&2
     printf '%s\n' "$out" >&2
     return 1
@@ -2761,12 +2808,84 @@ BIN
     printf '%s\n' "$out" >&2
     return 1
   fi
-  printf '%s\n' "$out" | grep -q 'hooks-review answer did not clear the modal' || { echo "FAIL: answer-failure case did not print the modal-not-cleared message" >&2; return 1; }
+  printf '%s\n' "$out" | grep -q 'the owner must trust' || { echo "FAIL: answer-failure case did not print the owner-must-trust report" >&2; return 1; }
   echo "ok   : an answer tool exit 1 takes the exit-3 path without injecting (status=$status)"
+
+  # Ordering: exit 2 (Orca could not be reached, or usage) names that,
+  # not "the owner must trust" -- there was no measured modal to trust.
+  cat > "$work/fake-hooks-answer-unreachable" <<'BIN'
+#!/bin/bash
+echo ANSWERED >> "$FAKE_ANSWER_MARKER"
+echo "hooks-review: could not reach pane term_fake (some-reason)" >&2
+exit 2
+BIN
+  chmod +x "$work/fake-hooks-answer-unreachable"
+  rm -f "$work/injected" "$work/answered" "$work/read-count"
+  write_script "$script_file" "$work/fakehome-pass" "$wiring_block" "$work/fake-hooks-answer-unreachable"
+  out=$(PATH="$work:$PATH" bash "$script_file" 2>&1)
+  status=$?
+  if [ "$status" -ne 3 ] || [ -f "$work/injected" ]; then
+    echo "FAIL: an answer tool that exits 2 should take the exit-3 path without injecting (status=$status)" >&2
+    printf '%s\n' "$out" >&2
+    return 1
+  fi
+  printf '%s\n' "$out" | grep -q 'could not be confirmed in pane term_fake' \
+    || { echo "FAIL: exit-2 case did not name the unconfirmed modal" >&2; printf '%s\n' "$out" >&2; return 1; }
+  printf '%s\n' "$out" | grep -q 'the owner must trust' \
+    && { echo "FAIL: exit-2 case should not print the owner-must-trust report (no modal was measured)" >&2; printf '%s\n' "$out" >&2; return 1; }
+  echo "ok   : an answer tool exit 2 names the unconfirmed modal instead of the owner-must-trust report (status=$status)"
+
+  # Ordering: exit 4 (a different, unrecognized block) names that too,
+  # not "the owner must trust" -- the blocked prompt was never the hooks
+  # modal this wiring exists to report on.
+  cat > "$work/fake-hooks-answer-other" <<'BIN'
+#!/bin/bash
+echo ANSWERED >> "$FAKE_ANSWER_MARKER"
+echo "hooks-review: pane term_fake is on a different prompt, not the hooks-review modal" >&2
+exit 4
+BIN
+  chmod +x "$work/fake-hooks-answer-other"
+  rm -f "$work/injected" "$work/answered" "$work/read-count"
+  write_script "$script_file" "$work/fakehome-pass" "$wiring_block" "$work/fake-hooks-answer-other"
+  out=$(PATH="$work:$PATH" bash "$script_file" 2>&1)
+  status=$?
+  if [ "$status" -ne 3 ] || [ -f "$work/injected" ]; then
+    echo "FAIL: an answer tool that exits 4 should take the exit-3 path without injecting (status=$status)" >&2
+    printf '%s\n' "$out" >&2
+    return 1
+  fi
+  printf '%s\n' "$out" | grep -q 'blocked on a different prompt, not the hooks-review modal' \
+    || { echo "FAIL: exit-4 case did not name the different blocked prompt" >&2; printf '%s\n' "$out" >&2; return 1; }
+  printf '%s\n' "$out" | grep -q 'the owner must trust' \
+    && { echo "FAIL: exit-4 case should not print the owner-must-trust report (not the hooks modal)" >&2; printf '%s\n' "$out" >&2; return 1; }
+  echo "ok   : an answer tool exit 4 names the different blocked prompt instead of the owner-must-trust report (status=$status)"
+
+  # Failability: a copy of the wiring block that folds exit 2 and 4 back
+  # into the owner-must-trust default would report a trust modal that was
+  # never measured.
+  mutant_wiring=${wiring_block/'      case "$HOOKS_ANSWER_RC" in
+        0) ;;
+        2)'/'      case "$HOOKS_ANSWER_RC" in
+        0) ;;
+        9)'}
+  if [ "$mutant_wiring" = "$wiring_block" ]; then
+    echo "FAIL: ordering mutant did not change the source" >&2
+    return 1
+  fi
+  rm -f "$work/injected" "$work/answered" "$work/read-count"
+  write_script "$script_file" "$work/fakehome-pass" "$mutant_wiring" "$work/fake-hooks-answer-unreachable"
+  out=$(PATH="$work:$PATH" bash "$script_file" 2>&1)
+  status=$?
+  if ! printf '%s\n' "$out" | grep -q 'the owner must trust'; then
+    echo "FAIL: failability: disabling the exit-2 case should fall through to the owner-must-trust default, but didn't (status=$status)" >&2
+    printf '%s\n' "$out" >&2
+    return 1
+  fi
+  echo "ok   : failability: disabling the exit-2 case misreports an unconfirmed modal as the owner-must-trust default (status=$status)"
 
   # Failability: a copy of the wiring block that ignores the answer tool's
   # own exit code would inject even though the modal was never cleared.
-  mutant_wiring=${wiring_block/'if [ "$HOOKS_ANSWER_RC" != 0 ]; then'/'if false; then'}
+  mutant_wiring=${wiring_block/'case "$HOOKS_ANSWER_RC" in'/'case "0" in'}
   if [ "$mutant_wiring" = "$wiring_block" ]; then
     echo "FAIL: answer-rc-check mutant did not change the source" >&2
     return 1
@@ -2788,16 +2907,16 @@ BIN
   out=$(PATH="$work:$PATH" bash "$script_file" 2>&1)
   status=$?
   if [ "$status" -eq 0 ] || [ -f "$work/answered" ] || [ -f "$work/injected" ]; then
-    echo "FAIL: a vet-failed hooks-review pane should not answer the modal or reach --inject (status=$status)" >&2
+    echo "FAIL: a vet-failed hooks-review pane should not run the hooks-review answer tool or reach --inject (status=$status)" >&2
     printf '%s\n' "$out" >&2
     return 1
   fi
   printf '%s\n' "$out" | grep -q 'hooks-vet:' || { echo "FAIL: vet-failed case did not print the vet's own line" >&2; return 1; }
-  echo "ok   : a vet-failed hooks-review pane prints the vet's line and never answers the modal"
+  echo "ok   : a vet-failed hooks-review pane prints the vet's line and never runs the hooks-review answer tool"
 
   # Failability: a copy of the wiring block whose vet gate is disabled would
-  # answer the modal even on a vet-failed home.
-  mutant_wiring=${wiring_block/'if codex_hooks_vet_homes; then'/'if true; then'}
+  # run the hooks-review answer tool even on a vet-failed home.
+  mutant_wiring=${wiring_block/'if ! codex_hooks_vet_homes; then'/'if false; then'}
   if [ "$mutant_wiring" = "$wiring_block" ]; then
     echo "FAIL: vet-gate mutant did not change the source" >&2
     return 1
@@ -2807,11 +2926,11 @@ BIN
   out=$(PATH="$work:$PATH" bash "$script_file" 2>&1)
   status=$?
   if [ ! -f "$work/answered" ]; then
-    echo "FAIL: failability: disabling the vet gate should have answered the modal on a vet-failed home, but didn't (status=$status)" >&2
+    echo "FAIL: failability: disabling the vet gate should have run the hooks-review answer tool on a vet-failed home, but didn't (status=$status)" >&2
     printf '%s\n' "$out" >&2
     return 1
   fi
-  echo "ok   : failability: disabling the vet gate answers the modal on a vet-failed home (status=$status)"
+  echo "ok   : failability: disabling the vet gate runs the hooks-review answer tool on a vet-failed home (status=$status)"
 
   # Account-seat home: $HOME's own hooks.json passes, but codex_accounts_dir
   # enumerates a seat whose hooks.json fails. "every codex home" means every
@@ -2866,10 +2985,38 @@ EOF
   fi
   echo "ok   : a failing repository-root .codex/hooks.json blocks the modal via the .orca/worktrees derivation (status=$status)"
 
+  # An id: selector used to pass through codex_hooks_homes unresolved
+  # (it only ever stripped a path: prefix), so the worktree's own
+  # .codex/hooks.json was never listed for an id: dispatch even though it
+  # already was for the equivalent path: one above. A fake orca resolves
+  # the id: selector to the same failing worktree via `terminal list`.
+  rm -f "$work/injected" "$work/answered" "$work/read-count"
+  write_script "$script_file" "$work/fakehome-pass" "$wiring_block" "$work/fake-hooks-answer" "$work/no-accounts-dir" "id:worker-271"
+  out=$(FAKE_SELECTOR_WORKTREE_PATH="$work/repo/.orca/worktrees/wt" PATH="$work:$PATH" bash "$script_file" 2>&1)
+  status=$?
+  if [ "$status" -eq 0 ] || [ -f "$work/answered" ] || [ -f "$work/injected" ]; then
+    echo "FAIL: an id: selector resolving to a failing worktree .codex/hooks.json should block the modal (status=$status)" >&2
+    printf '%s\n' "$out" >&2
+    return 1
+  fi
+  echo "ok   : an id: selector resolves the same worktree .codex/hooks.json a path: selector does, and blocks the modal (status=$status)"
+
+  # Same id: resolution, spelled as folder: instead.
+  rm -f "$work/injected" "$work/answered" "$work/read-count"
+  write_script "$script_file" "$work/fakehome-pass" "$wiring_block" "$work/fake-hooks-answer" "$work/no-accounts-dir" "folder:worker-folder"
+  out=$(FAKE_SELECTOR_WORKTREE_PATH="$work/repo/.orca/worktrees/wt" PATH="$work:$PATH" bash "$script_file" 2>&1)
+  status=$?
+  if [ "$status" -eq 0 ] || [ -f "$work/answered" ] || [ -f "$work/injected" ]; then
+    echo "FAIL: a folder: selector resolving to a failing worktree .codex/hooks.json should block the modal (status=$status)" >&2
+    printf '%s\n' "$out" >&2
+    return 1
+  fi
+  echo "ok   : a folder: selector resolves the same worktree .codex/hooks.json a path: selector does, and blocks the modal (status=$status)"
+
   # Failability: a copy of codex_hooks_homes that never resolves WORKTREE
   # reads neither project source, so the repo-root failure above would go
   # unseen and the modal would be answered.
-  mutant_homes=${homes_fn/'  wt="${WORKTREE#path:}"'/'  wt=""'}
+  mutant_homes=${homes_fn/'  wt="${RESOLVED_WORKTREE_PATH}"'/'  wt=""'}
   if [ "$mutant_homes" = "$homes_fn" ]; then
     echo "FAIL: worktree-resolution mutant did not change the source" >&2
     return 1
@@ -2881,12 +3028,12 @@ EOF
   out=$(PATH="$work:$PATH" bash "$script_file" 2>&1)
   status=$?
   homes_fn="$homes_fn_saved"
-  if [ "$status" -ne 0 ] || [ ! -f "$work/answered" ]; then
-    echo "FAIL: failability: a codex_hooks_homes that never resolves WORKTREE should answer the modal despite the failing repo-root hooks.json (status=$status)" >&2
+  if [ "$status" -ne 3 ] || [ ! -f "$work/answered" ]; then
+    echo "FAIL: failability: a codex_hooks_homes that never resolves WORKTREE should still run the (report-only) answer tool despite the failing repo-root hooks.json (status=$status)" >&2
     printf '%s\n' "$out" >&2
     return 1
   fi
-  echo "ok   : failability: a codex_hooks_homes that never resolves WORKTREE answers the modal despite the failing repo-root hooks.json (status=$status)"
+  echo "ok   : failability: a codex_hooks_homes that never resolves WORKTREE runs the answer tool despite the failing repo-root hooks.json (status=$status)"
 
   # codex_hooks_vet_homes itself, not the full wiring: a reused pane with no
   # worktree cannot have its project hooks measured, so it must fail closed
@@ -2912,7 +3059,7 @@ EOF
     printf '%s\n' "$empty_out" >&2
     return 1
   fi
-  printf '%s\n' "$empty_out" | grep -Fq 'hooks-vet: worktree unknown on a reused pane, project hooks unmeasured; not answering the modal' \
+  printf '%s\n' "$empty_out" | grep -Fq 'hooks-vet: worktree unknown on a reused pane, project hooks unmeasured; the modal is not trusted on this basis' \
     || { echo "FAIL: empty-WORKTREE case did not print the unmeasured line" >&2; printf '%s\n' "$empty_out" >&2; return 1; }
   echo "ok   : codex_hooks_vet_homes returns 1 and prints the unmeasured line when WORKTREE is empty"
 
@@ -2969,13 +3116,13 @@ EOF
     printf '%s\n' "$all_missing_out" >&2
     return 1
   fi
-  printf '%s\n' "$all_missing_out" | grep -Fq "hooks-vet: no hooks.json measured in any codex home; the modal's source is unenumerated, not answering the modal" \
+  printf '%s\n' "$all_missing_out" | grep -Fq "hooks-vet: no hooks.json measured in any codex home; the modal's source is unenumerated, the modal is not trusted on this basis" \
     || { echo "FAIL: all_homes_missing: did not print the no-hooks.json-measured line" >&2; printf '%s\n' "$all_missing_out" >&2; return 1; }
   echo "ok   : all_homes_missing: codex_hooks_vet_homes returns 1 and prints the unmeasured line when no home has a hooks.json"
 
   # Failability: with the zero-count guard removed by sed into a temp copy of
   # vet_homes_fn, the all_homes_missing case must fail: the empty loop's
-  # default overall=0 would answer the modal on faith.
+  # default overall=0 would trust the modal on faith.
   zero_count_start=$(printf '%s\n' "$vet_homes_fn" | grep -Fn 'if [ "$measured" -eq 0 ]; then' | head -1 | cut -d: -f1)
   zero_count_end=$(printf '%s\n' "$vet_homes_fn" | awk -v start="$zero_count_start" 'NR>=start && /^  fi$/{print NR; exit}')
   [ -n "$zero_count_start" ] && [ -n "$zero_count_end" ] || { echo "FAIL: could not locate the zero-count guard to mutate" >&2; return 1; }
@@ -3008,7 +3155,7 @@ EOF
   # failability: a mutant that removes the empty-worktree guard treats an
   # empty WORKTREE the same as a real one and returns 0.
   mutant_vet_homes_fn=${vet_homes_fn/'  if [ -z "${WORKTREE#path:}" ]; then
-    echo "hooks-vet: worktree unknown on a reused pane, project hooks unmeasured; not answering the modal"
+    echo "hooks-vet: worktree unknown on a reused pane, project hooks unmeasured; the modal is not trusted on this basis"
     return 1
   fi
 '/''}
@@ -3668,4 +3815,137 @@ RULES
 )
 mail_before_done_always_test "$dispatch" || exit 1
 
-echo "dispatch multi-vendor / vendor-mismatch / model-brief / check-only / state-dir-seam / contract-delivery / cursor-pretrust / claude-pretrust / claude-pretrust-call-site / claude-hook-trust-marker / claude-auto-mode-marker / fresh-claude-prompt-marker / delivery-result / codex-launch / worker-settings / approval-markers / codex-start-screen / codex-start-screen-wiring / codex-hooks-vet / codex-hooks-vet-wiring / codex-rollout-symlink-dedupe / standing-rules-missing-file / standing-rules-append / mail-before-done-always regression tests passed"
+# --- Feature: report_hooks_need_review leaves the pane open -----------------
+#
+# codex_hooks_vet_wiring_test above stubs report_hooks_need_review to prove
+# the wiring calls it instead of answering the modal; it does not prove what
+# report_hooks_need_review itself does. This runs the real function (plus
+# the real release_tracker_claim/tracker_write it calls) against a fake
+# `bd` and a fake `orca` that logs any `terminal close`, so a regression
+# that also closes the pane is caught, not just one that skips reporting.
+report_hooks_need_review_pane_stays_open_test() (
+  set +e
+  local dispatch="$1" work review_fn release_fn tracker_fn holder_fn alias_fn
+  local script_file out status
+
+  review_fn=$(awk '$0=="report_hooks_need_review() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  release_fn=$(awk '$0=="release_tracker_claim() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  tracker_fn=$(awk '$0=="tracker_write() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  holder_fn=$(awk '$0=="tracker_holder_from_card() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  alias_fn=$(awk '$0=="tracker_holder_is_migration_alias() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  [ -n "$review_fn" ] || { echo "FAIL: could not extract report_hooks_need_review" >&2; return 1; }
+  [ -n "$release_fn" ] || { echo "FAIL: could not extract release_tracker_claim" >&2; return 1; }
+  [ -n "$tracker_fn" ] || { echo "FAIL: could not extract tracker_write" >&2; return 1; }
+  [ -n "$holder_fn" ] || { echo "FAIL: could not extract tracker_holder_from_card" >&2; return 1; }
+  [ -n "$alias_fn" ] || { echo "FAIL: could not extract tracker_holder_is_migration_alias" >&2; return 1; }
+
+  work="${TMPDIR:-/tmp}/mogui-dispatch-hooks-review-pane-open.$$"
+  mkdir -p "$work"
+  trap 'rm -rf "$work"' EXIT
+
+  cat > "$work/bd" <<'BIN'
+#!/bin/bash
+set -u
+if [ "${1:-}" = unclaim ]; then
+  echo UNCLAIMED >> "$BD_MARKER"
+  exit 0
+fi
+if [ "${1:-}" = recall ]; then
+  if [ "${2:-}" = "${BD_SHAPE_PRESENT_KEY:-}" ]; then
+    printf '%s\n' "${BD_SHAPE_VALUE:-shape-value}"
+    exit 0
+  fi
+  printf 'No memory with key "%s"\n' "$2" >&2
+  exit 1
+fi
+if [ "${1:-}" = memories ] && [ "${2:-}" = --json ]; then
+  printf '{\n  "memories": {\n    "%s": "%s"\n  }\n}\n' \
+    "${BD_SHAPE_PRESENT_KEY:-shape-key}" "${BD_SHAPE_VALUE:-shape-value}"
+  exit 0
+fi
+if [ "${1:-}" = kv ] && [ "${2:-}" = get ] \
+    && [ "${3:-}" = "${BD_SHAPE_ABSENT_KEY:-}" ]; then
+  printf '%s (not set)\n' "$3" >&2
+  exit 1
+fi
+if [ "${1:-}" = show ]; then
+  printf '[\n  {"id":"%s","status":"open"}\n]\n' "$2"
+  exit 0
+fi
+exit 1
+BIN
+  chmod +x "$work/bd"
+
+  cat > "$work/orca" <<'BIN'
+#!/bin/bash
+if [ "$1 $2" = "terminal close" ]; then
+  echo CLOSED >> "$ORCA_CLOSE_MARKER"
+  exit 0
+fi
+exit 1
+BIN
+  chmod +x "$work/orca"
+
+  write_review_script() {  # outfile  review-fn-text
+    local outfile="$1" review_text="$2"
+    {
+      echo 'set -u'
+      printf 'export BD_MARKER=%s\n' "$work/bd-marker"
+      printf 'export ORCA_CLOSE_MARKER=%s\n' "$work/orca-close-marker"
+      printf 'ORCA_BIN=%q\n' "$work/orca"
+      printf '%s\n' "$tracker_fn" "$holder_fn" "$alias_fn" "$release_fn"
+      echo 'close_created_terminal() { "$ORCA_BIN" terminal close --terminal "$CREATED_TERMINAL" >/dev/null; }'
+      echo 'CARD_CLAIMED=1'
+      echo 'CARD=card-123'
+      echo 'DISPATCH_ACTOR=test-actor'
+      echo 'CREATED_TERMINAL=term_abc'
+      printf '%s\n' "$review_text"
+      echo 'report_hooks_need_review "the owner must trust 1 hook(s) in pane term_abc before this dispatch can continue"'
+      echo 'echo UNREACHABLE'
+    } > "$outfile"
+  }
+
+  script_file="$work/run.sh"
+  write_review_script "$script_file" "$review_fn"
+  out=$(PATH="$work:$PATH" bash "$script_file" 2>&1)
+  status=$?
+  if [ "$status" -ne 3 ]; then
+    echo "FAIL: report_hooks_need_review should exit 3 (status=$status)" >&2
+    printf '%s\n' "$out" >&2
+    return 1
+  fi
+  printf '%s\n' "$out" | grep -qF 'the owner must trust 1 hook(s) in pane term_abc' || {
+    echo "FAIL: report_hooks_need_review did not print the owner-must-trust message" >&2
+    printf '%s\n' "$out" >&2
+    return 1
+  }
+  [ -f "$work/bd-marker" ] || { echo "FAIL: report_hooks_need_review did not release the tracker claim" >&2; return 1; }
+  if [ -f "$work/orca-close-marker" ]; then
+    echo "FAIL: report_hooks_need_review closed the pane; it must leave it open for the owner" >&2
+    return 1
+  fi
+  printf '%s\n' "$out" | grep -qF UNREACHABLE && { echo "FAIL: report_hooks_need_review did not exit" >&2; return 1; }
+  echo "ok   : report_hooks_need_review releases the tracker claim, leaves the pane open, and exits 3"
+
+  # Failability: a mutant that also closes the pane (the way
+  # fail_after_tracker_claim does) must make the pane-stays-open assertion
+  # above fail, proving this test actually catches that regression.
+  mutant_review=${review_fn/'  CREATED_TERMINAL=""'/'  [ -z "${CREATED_TERMINAL:-}" ] || close_created_terminal
+  CREATED_TERMINAL=""'}
+  if [ "$mutant_review" = "$review_fn" ]; then
+    echo "FAIL: pane-close mutant did not change the source" >&2
+    return 1
+  fi
+  rm -f "$work/bd-marker" "$work/orca-close-marker"
+  write_review_script "$script_file" "$mutant_review"
+  out=$(PATH="$work:$PATH" bash "$script_file" 2>&1)
+  status=$?
+  if [ ! -f "$work/orca-close-marker" ]; then
+    echo "FAIL: failability: a report_hooks_need_review that also closes the pane should have closed it, but did not (status=$status)" >&2
+    printf '%s\n' "$out" >&2
+    return 1
+  fi
+  echo "ok   : failability: a report_hooks_need_review that also closes the pane makes the pane-stays-open assertion fail"
+)
+report_hooks_need_review_pane_stays_open_test "$dispatch" || exit 1
+echo "dispatch multi-vendor / vendor-mismatch / model-brief / check-only / state-dir-seam / contract-delivery / cursor-pretrust / claude-pretrust / claude-pretrust-call-site / claude-hook-trust-marker / claude-auto-mode-marker / fresh-claude-prompt-marker / delivery-result / codex-launch / worker-settings / approval-markers / codex-start-screen / codex-start-screen-wiring / codex-hooks-vet / codex-hooks-vet-wiring / codex-rollout-symlink-dedupe / standing-rules-missing-file / standing-rules-append / mail-before-done-always / report-hooks-need-review-pane-open regression tests passed"

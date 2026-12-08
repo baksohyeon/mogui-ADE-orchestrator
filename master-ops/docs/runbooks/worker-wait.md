@@ -94,32 +94,26 @@ delivery, for the coordinator to act and then re-run `worker-wait`.
   tool on `PATH`, exactly the rule the wrapper's vet applies; when the
   commands cannot be read (a plugin hook
   source), choose option 3, continue without trusting, and file what was
-  seen. It clears by hand the same way: `orca terminal send --terminal
-  <pane> --text <option-number> --enter`, the digit and the Enter that
-  confirms it in one call. While the modal blocks the pane, orca refuses
-  that send with `agent_prompt_blocked` and an `orchestrationRequestId`;
-  re-issue it with `--retry-request <id>`, the same sequence
-  `scripts/codex-hooks-review-answer <pane>` runs. Redispatch into
-  the cleared pane passes `--terminal <pane>` alone; pre-trust is skipped on
-  a reused pane, and the post-inject `hook-trust` check still stops the
-  dispatch if the modal is back. With `--terminal <pane>` alone the
-  hooks-review modal is not auto-answered, because the project hooks cannot
-  be measured without a worktree; pass `--worktree path:<absolute-worktree-path>`
-  as well when the auto-answer is wanted. `scripts/dispatch` now does this itself, under dispatch
-  authority, whenever `codex_hooks_vet_homes` passes every hook command on
-  the host's codex homes; it refuses when nothing was measured, so the
-  manual path above is for the vet failing or an uncleared answer. An
-  unenumerated source beside a passing enumerated file is still answered
-  on faith, the documented gap. The confirming send above can also carry
-  `--wait-submit <seconds>` (`orca terminal send --terminal <pane> --text
-  <option-number> --enter --wait-submit <seconds>`; measured against the
-  installed Orca 1.4.259, `--wait-submit` and `--retry-request` both refuse
-  an empty `--text ''` with `invalid_argument` before anything is sent, so
-  the digit has to be the one carrying it, not a separate blank confirm),
-  and its output is kept, not discarded: it is the receipt that the input
-  was even accepted. Re-read the pane afterward with `orca terminal read
-  --terminal <pane> --screen`; if the prompt text is still on screen, the
-  answer did not land and the send has to be retried. For a structured approval that should be refused, use `orca
+  seen. It is cleared by the owner's own keystroke in the pane, the only
+  way now: Orca 1.4.290 refuses any agent-issued send to this modal
+  outright, `agent_prompt_blocked`, whether the coordinator's own `orca
+  terminal send` tries it or `scripts/dispatch` does, and a
+  `--retry-request` on that same id is refused the same way, so there is no
+  scripted retry that lands it. Tell the owner, in plain language, which
+  numbered option the
+  rule above picks and why, and wait for them to type it into the pane
+  themselves; the coordinator's part ends at that judgment, not at the
+  keystroke. Redispatch into the cleared pane
+  passes `--terminal <pane>` alone; pre-trust is skipped on a reused pane,
+  and the post-inject `hook-trust` check still stops the dispatch if the
+  modal is back. `scripts/dispatch` never clicks an option itself: when
+  `codex_start_screen_problem` reads this modal, `scripts/dispatch` first
+  runs `codex_hooks_vet_homes`. A vet failure reports at once (exit 3, pane
+  left open, claim released) without running the script. On a vet pass it
+  runs `scripts/codex-hooks-review-answer <pane>` only to confirm the modal
+  and read its hook count, then reports the same way; it never sends a
+  keystroke. An Orca that could not confirm the modal and a different
+  blocked prompt each print their own distinct message. For a structured approval that should be refused, use `orca
   orchestration deny --dispatch <id> --prompt <approval_id> --reason <text>`
   (flag shapes read from the installed Orca CLI's own `orca orchestration
   deny --help`, 1.4.258, since this template's own grounding docs do not

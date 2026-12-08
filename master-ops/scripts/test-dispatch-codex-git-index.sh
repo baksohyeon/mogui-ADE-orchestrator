@@ -15,6 +15,8 @@ GIT_ESCALATION_WORKTREE=/repo/worker
 RECORD_LEDGER_EVENT_HEADER='record_ledger_event() {'
 CAPTURE_SURFACE_HEADER='capture_codex_shared_git_surface() {'
 RESOLVE_ROOT_HEADER='resolve_codex_shared_git_roots() {'
+SELECTOR_PATH_HEADER='resolve_worktree_selector_path() {'
+WORKTREE_PATH_HEADER='resolve_dispatch_worktree_path() {'
 RUNTIME_COMMAND_HEADER='runtime_command() {'
 SHELL_QUOTE_HEADER='shell_quote() {'
 CODEX_PRETRUST_HEADER='ensure_codex_pretrust() {'
@@ -71,7 +73,6 @@ check_dispatch() {
   grep -Fq 'env -u GIT_DIR -u GIT_COMMON_DIR git -C "$wt_path" rev-parse --path-format=absolute --git-dir' "$dispatch" || return 1
   grep -Fq 'env -u GIT_DIR -u GIT_COMMON_DIR git -C "$wt_path" rev-parse --path-format=absolute --git-common-dir' "$dispatch" || return 1
   grep -Fq 'case "$CODEX_WORKTREE_GIT_DIR:$CODEX_SHARED_GIT_DIR" in /*:/*)' "$dispatch" || return 1
-  grep -Fq 'codex shared git dir skipped · received worktree selector' "$dispatch" || return 1
   grep -Fq 'DISPATCH_LEDGER_LOCK_FD' "$dispatch" || return 1
   grep -Fq 'codex shared Git surface changed after dispatch' "$dispatch" || return 1
 }
@@ -95,17 +96,18 @@ check_shared_git_root() {
 }
 
 check_runtime_root_value() {
-  local dispatch="$1" work runtime_fn shell_quote_fn vars out
+  local dispatch="$1" work runtime_fn shell_quote_fn mcp_fn vars out
   work="${TMPDIR:-/tmp}/mogui-dispatch-codex-git-root.$$"
   mkdir -p "$work"
   trap 'rm -rf "$work"' RETURN
   runtime_fn=$(awk '$0=="runtime_command() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   shell_quote_fn=$(awk '$0=="shell_quote() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  mcp_fn=$(awk '$0=="codex_mcp_servers_args() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   vars=$(grep -E '^CODEX_(REASONING_EFFORT|MIGRATION_ACK|BYPASS_FLAG|SHARED_GIT_DIR)=' "$dispatch")
-  [ -n "$runtime_fn" ] && [ -n "$shell_quote_fn" ] || return 1
+  [ -n "$runtime_fn" ] && [ -n "$shell_quote_fn" ] && [ -n "$mcp_fn" ] || return 1
   {
     echo 'set -u'
-    printf '%s\n' "$vars" "$shell_quote_fn" "$runtime_fn"
+    printf '%s\n' "$vars" "$shell_quote_fn" 'MCP_SERVERS_CONFIG=/dev/null' "$mcp_fn" "$runtime_fn"
     echo 'MODEL=gpt-5.5 CODEX_SHARED_GIT_DIR=/repo/.git CODEX_BYPASS_FLAG= runtime_command codex'
   } > "$work/run.sh"
   out=$(bash "$work/run.sh")
@@ -121,7 +123,7 @@ check_runtime_root_value() {
 
 check_shared_git_root_behavior() {
   local dispatch="$1" work main linked other expected output actual parent
-  local helper_fn capture_fn runtime_fn shell_quote_fn vars
+  local helper_fn capture_fn runtime_fn shell_quote_fn mcp_fn selector_fn resolver_fn vars
   work="${TMPDIR:-/tmp}/mogui-dispatch-codex-git-behavior.$$"
   mkdir -p "$work"
   trap 'rm -rf "$work"' RETURN
@@ -137,12 +139,17 @@ check_shared_git_root_behavior() {
   capture_fn=$(extract_shell_function "$dispatch" "$CAPTURE_SURFACE_HEADER")
   runtime_fn=$(extract_shell_function "$dispatch" "$RUNTIME_COMMAND_HEADER")
   shell_quote_fn=$(extract_shell_function "$dispatch" "$SHELL_QUOTE_HEADER")
+  mcp_fn=$(extract_shell_function "$dispatch" 'codex_mcp_servers_args() {')
+  selector_fn=$(extract_shell_function "$dispatch" "$SELECTOR_PATH_HEADER")
+  resolver_fn=$(extract_shell_function "$dispatch" "$WORKTREE_PATH_HEADER")
   vars=$(grep -E '^CODEX_(REASONING_EFFORT|MIGRATION_ACK|BYPASS_FLAG|SHARED_GIT_DIR|WORKTREE_GIT_DIR|SHARED_GIT_CONFIG_HASH|SHARED_GIT_HOOKS_LISTING|SHARED_GIT_SURFACE_CAPTURED)=' "$dispatch")
-  [ -n "$helper_fn" ] && [ -n "$capture_fn" ] && [ -n "$runtime_fn" ] && [ -n "$shell_quote_fn" ] || return 1
+  [ -n "$helper_fn" ] && [ -n "$capture_fn" ] && [ -n "$runtime_fn" ] && [ -n "$shell_quote_fn" ] && [ -n "$mcp_fn" ] \
+    && [ -n "$selector_fn" ] && [ -n "$resolver_fn" ] || return 1
   {
     echo 'set -eu'
-    printf '%s\n' "$vars" "$capture_fn" "$helper_fn" "$shell_quote_fn" "$runtime_fn"
+    printf '%s\n' "$vars" "$capture_fn" "$selector_fn" "$resolver_fn" "$helper_fn" "$shell_quote_fn" 'MCP_SERVERS_CONFIG=/dev/null' "$mcp_fn" "$runtime_fn"
     printf 'MODEL=gpt-5.5 WORKTREE=%q CODEX_BYPASS_FLAG=\n' "path:$linked"
+    echo 'RESOLVED_WORKTREE_PATH=$(resolve_worktree_selector_path "$WORKTREE")'
     echo 'resolve_codex_shared_git_roots'
     echo 'runtime_command codex'
   } > "$work/run.sh"
@@ -156,28 +163,137 @@ check_shared_git_root_behavior() {
   printf '%s\n' "$output" | grep -Fq 'codex --model gpt-5.5' || return 1
 }
 
-check_non_path_selector_behavior() {
-  local dispatch="$1" work helper_fn capture_fn runtime_fn shell_quote_fn vars output
-  work="${TMPDIR:-/tmp}/mogui-dispatch-codex-selector.$$"
-  mkdir -p "$work"
-  trap 'rm -rf "$work"' RETURN
+# Selector resolution: resolve_codex_shared_git_roots used to soft-skip any id:/folder:
+# selector, launching codex with no shared git dir at all; it now resolves
+# the selector the same way pretrust does, so an id: or folder: dispatch
+# gets the same shared root a path: one does, and an id:/folder: selector
+# that cannot be resolved refuses the same way an unresolvable path: does
+# rather than silently skipping.
+# A fake `orca` whose `terminal list --worktree <selector> ...` answers with
+# worktreePath=$2 for any selector, matching real orca's terminal-list-first
+# resolution order; used by both id: and folder: selector rows since
+# resolve_dispatch_worktree_path's worktree-list fallback only strips an
+# id: prefix (folder: resolves only through this terminal-list path).
+write_matching_fake_orca() {
+  local fake_orca="$1" worktree_path="$2"
+  cat > "$fake_orca" <<FAKE
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  "terminal list") printf '{"result":{"terminals":[{"worktreePath":"%s"}]}}\n' "$worktree_path";;
+  *) echo '{"result":{}}';;
+esac
+FAKE
+  chmod +x "$fake_orca"
+}
+
+build_selector_run_script() {
+  local dispatch="$1" run_script="$2" fake_orca="$3" worktree_selector="$4"
+  local helper_fn capture_fn runtime_fn shell_quote_fn mcp_fn selector_fn resolver_fn vars
   helper_fn=$(extract_shell_function "$dispatch" "$RESOLVE_ROOT_HEADER")
   capture_fn=$(extract_shell_function "$dispatch" "$CAPTURE_SURFACE_HEADER")
   runtime_fn=$(extract_shell_function "$dispatch" "$RUNTIME_COMMAND_HEADER")
   shell_quote_fn=$(extract_shell_function "$dispatch" "$SHELL_QUOTE_HEADER")
+  mcp_fn=$(extract_shell_function "$dispatch" 'codex_mcp_servers_args() {')
+  selector_fn=$(extract_shell_function "$dispatch" "$SELECTOR_PATH_HEADER")
+  resolver_fn=$(extract_shell_function "$dispatch" "$WORKTREE_PATH_HEADER")
   vars=$(grep -E '^CODEX_(REASONING_EFFORT|MIGRATION_ACK|BYPASS_FLAG|SHARED_GIT_DIR|WORKTREE_GIT_DIR|SHARED_GIT_CONFIG_HASH|SHARED_GIT_HOOKS_LISTING|SHARED_GIT_SURFACE_CAPTURED)=' "$dispatch")
-  [ -n "$helper_fn" ] && [ -n "$capture_fn" ] && [ -n "$runtime_fn" ] && [ -n "$shell_quote_fn" ] || return 1
+  [ -n "$helper_fn" ] && [ -n "$capture_fn" ] && [ -n "$runtime_fn" ] && [ -n "$shell_quote_fn" ] && [ -n "$mcp_fn" ] \
+    && [ -n "$selector_fn" ] && [ -n "$resolver_fn" ] || return 1
   {
     echo 'set -eu'
-    printf '%s\n' "$vars" "$capture_fn" "$helper_fn" "$shell_quote_fn" "$runtime_fn"
-    echo 'WORKTREE=id:worker-271'
+    printf 'ORCA_BIN=%q\n' "$fake_orca"
+    printf '%s\n' "$vars" "$capture_fn" "$selector_fn" "$resolver_fn" "$helper_fn" "$shell_quote_fn" 'MCP_SERVERS_CONFIG=/dev/null' "$mcp_fn" "$runtime_fn"
+    printf 'WORKTREE=%q\n' "$worktree_selector"
+    echo 'RESOLVED_WORKTREE_PATH=$(resolve_worktree_selector_path "$WORKTREE")'
     echo 'resolve_codex_shared_git_roots'
     echo 'MODEL=gpt-5.5 CODEX_BYPASS_FLAG= runtime_command codex'
-  } > "$work/run.sh"
-  output=$(bash "$work/run.sh")
-  printf '%s\n' "$output" | grep -Fq "received worktree selector 'id:worker-271'" || return 1
-  [ -z "$(printf '%s\n' "$output" | grep -F -- 'absolute worktree path')" ] || return 1
+  } > "$run_script"
+}
+
+check_unresolvable_id_selector_refuses() {
+  local dispatch="$1" work fake_orca output
+  work="${TMPDIR:-/tmp}/mogui-dispatch-codex-selector-unresolved.$$"
+  mkdir -p "$work"
+  trap 'rm -rf "$work"' RETURN
+  fake_orca="$work/orca"
+  cat > "$fake_orca" <<'FAKE'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "terminal list") echo '{"result":{"terminals":[]}}';;
+  "worktree list") echo '{"result":{"worktrees":[]}}';;
+  *) echo '{}';;
+esac
+FAKE
+  chmod +x "$fake_orca"
+  build_selector_run_script "$dispatch" "$work/run.sh" "$fake_orca" "id:worker-271" || return 1
+  if output=$(bash "$work/run.sh" 2>&1); then
+    echo "unresolvable id: selector unexpectedly succeeded: $output" >&2
+    return 1
+  fi
+  printf '%s\n' "$output" | grep -Fq "received 'id:worker-271'" || return 1
   [ -z "$(printf '%s\n' "$output" | grep -F -- '--add-dir')" ] || return 1
+}
+
+check_unresolvable_folder_selector_refuses() {
+  local dispatch="$1" work fake_orca output
+  work="${TMPDIR:-/tmp}/mogui-dispatch-codex-folder-selector-unresolved.$$"
+  mkdir -p "$work"
+  trap 'rm -rf "$work"' RETURN
+  fake_orca="$work/orca"
+  cat > "$fake_orca" <<'FAKE'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "terminal list") echo '{"result":{"terminals":[]}}';;
+  "worktree list") echo '{"result":{"worktrees":[]}}';;
+  *) echo '{}';;
+esac
+FAKE
+  chmod +x "$fake_orca"
+  build_selector_run_script "$dispatch" "$work/run.sh" "$fake_orca" "folder:worker-folder" || return 1
+  if output=$(bash "$work/run.sh" 2>&1); then
+    echo "unresolvable folder: selector unexpectedly succeeded: $output" >&2
+    return 1
+  fi
+  printf '%s\n' "$output" | grep -Fq "received 'folder:worker-folder'" || return 1
+  [ -z "$(printf '%s\n' "$output" | grep -F -- '--add-dir')" ] || return 1
+}
+
+check_id_selector_resolves_and_adds_root() {
+  local dispatch="$1" work main linked fake_orca expected output actual
+  work="${TMPDIR:-/tmp}/mogui-dispatch-codex-selector-id.$$"
+  mkdir -p "$work"
+  trap 'rm -rf "$work"' RETURN
+  main="$work/main"
+  linked="$work/linked"
+  git init -q "$main"
+  git -C "$main" -c user.name=test -c user.email=test@example.invalid commit --allow-empty -qm init
+  git -C "$main" worktree add -q -b linked-id-branch "$linked"
+  expected=$(env -u GIT_DIR -u GIT_COMMON_DIR git -C "$linked" rev-parse --path-format=absolute --git-common-dir)
+  fake_orca="$work/orca"
+  write_matching_fake_orca "$fake_orca" "$linked"
+  build_selector_run_script "$dispatch" "$work/run.sh" "$fake_orca" "id:worker-271" || return 1
+  output=$(bash "$work/run.sh") || return 1
+  actual=$(printf '%s\n' "$output" | sed -n 's/.*--add-dir //p' | sed 's/ --approve-for-me.*//')
+  [ "$actual" = "$expected" ] || return 1
+}
+
+check_folder_selector_resolves_and_adds_root() {
+  local dispatch="$1" work main linked fake_orca expected output actual
+  work="${TMPDIR:-/tmp}/mogui-dispatch-codex-selector-folder.$$"
+  mkdir -p "$work"
+  trap 'rm -rf "$work"' RETURN
+  main="$work/main"
+  linked="$work/linked"
+  git init -q "$main"
+  git -C "$main" -c user.name=test -c user.email=test@example.invalid commit --allow-empty -qm init
+  git -C "$main" worktree add -q -b linked-folder-branch "$linked"
+  expected=$(env -u GIT_DIR -u GIT_COMMON_DIR git -C "$linked" rev-parse --path-format=absolute --git-common-dir)
+  fake_orca="$work/orca"
+  write_matching_fake_orca "$fake_orca" "$linked"
+  build_selector_run_script "$dispatch" "$work/run.sh" "$fake_orca" "folder:worker-folder" || return 1
+  output=$(bash "$work/run.sh") || return 1
+  actual=$(printf '%s\n' "$output" | sed -n 's/.*--add-dir //p' | sed 's/ --approve-for-me.*//')
+  [ "$actual" = "$expected" ] || return 1
 }
 
 check_shared_git_surface_warning() {
@@ -324,14 +440,27 @@ check_completion_warning_wiring() {
 }
 
 check_non_path_pretrust_behavior() {
-  local dispatch="$1" work pretrust_fn output
+  local dispatch="$1" work pretrust_fn selector_fn resolver_fn output
   work="${TMPDIR:-/tmp}/mogui-dispatch-codex-pretrust-selector.$$"
   mkdir -p "$work"
   trap 'rm -rf "$work"' RETURN
   pretrust_fn=$(extract_shell_function "$dispatch" "$CODEX_PRETRUST_HEADER")
-  [ -n "$pretrust_fn" ] || return 1
+  selector_fn=$(extract_shell_function "$dispatch" "$SELECTOR_PATH_HEADER")
+  resolver_fn=$(extract_shell_function "$dispatch" "$WORKTREE_PATH_HEADER")
+  [ -n "$pretrust_fn" ] && [ -n "$selector_fn" ] && [ -n "$resolver_fn" ] || return 1
+  # An id: selector resolves through resolve_dispatch_worktree_path, so this
+  # names an id that no worktree carries: a fake orca with no match for it, still
+  # refused and still named, the way a bare selector with no recognized prefix is.
+  cat > "$work/orca" <<'FAKE'
+#!/usr/bin/env bash
+echo '{"result":{"worktrees":[]}}'
+FAKE
+  chmod +x "$work/orca"
   {
     echo 'set -eu'
+    printf 'ORCA_BIN=%q\n' "$work/orca"
+    printf '%s\n' "$resolver_fn"
+    printf '%s\n' "$selector_fn"
     printf '%s\n' "$pretrust_fn"
     echo 'if ensure_codex_pretrust codex id:worker-271; then exit 1; fi'
   } > "$work/run.sh"
@@ -603,11 +732,29 @@ check_shared_git_root_behavior "$DISPATCH" || {
 }
 echo "✓ real linked-worktree probe matches git's absolute shared Git root with GIT_DIR set"
 
-check_non_path_selector_behavior "$DISPATCH" || {
-  echo "✗ non-path worktree selectors were not reported and skipped" >&2
+check_unresolvable_id_selector_refuses "$DISPATCH" || {
+  echo "✗ an id: selector that cannot be resolved was not refused, naming the selector" >&2
   exit 1
 }
-echo "✓ non-path worktree selectors skip the shared root with the received selector named"
+echo "✓ an id: selector that cannot be resolved refuses, naming the selector, and adds no root"
+
+check_unresolvable_folder_selector_refuses "$DISPATCH" || {
+  echo "✗ a folder: selector that cannot be resolved was not refused, naming the selector" >&2
+  exit 1
+}
+echo "✓ a folder: selector that cannot be resolved refuses, naming the selector, and adds no root"
+
+check_id_selector_resolves_and_adds_root "$DISPATCH" || {
+  echo "✗ an id: selector that resolves did not add the shared Git root" >&2
+  exit 1
+}
+echo "✓ an id: selector that resolves adds the shared Git root, same as a path: selector"
+
+check_folder_selector_resolves_and_adds_root "$DISPATCH" || {
+  echo "✗ a folder: selector that resolves did not add the shared Git root" >&2
+  exit 1
+}
+echo "✓ a folder: selector that resolves adds the shared Git root, same as a path: selector"
 
 check_shared_git_surface_warning "$DISPATCH" || {
   echo "✗ shared Git config and hooks changes did not produce the completion warning" >&2

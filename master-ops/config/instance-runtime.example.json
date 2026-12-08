@@ -16,7 +16,7 @@
     "codex": "<codex-session-glob>"
   },
   "product_repositories": ["<product-repository>"],
-  "land_allowed_gates": ["make test"],
+  "land_allowed_gates": ["PYTHONPATH=src python -m pytest tests -q"],
   "unavailable_runtimes": {},
   "intentionally_unwired_hooks": {},
   "codex_reasoning_effort": null,

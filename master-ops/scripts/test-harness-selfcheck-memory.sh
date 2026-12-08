@@ -8,6 +8,34 @@ FAKE_BD="$ROOT/scripts/fixtures/fake_bd.py"
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK:?}"' EXIT
 FAILED=0
+requested_python="${MOGUI_PYTHON:-}"
+
+resolve_harness_python() {
+  local requested="$1" resolved directory basename
+  if [[ "$requested" == */* ]]; then
+    resolved="$requested"
+  else
+    resolved="$(command -v "$requested" 2>/dev/null || true)"
+  fi
+  [[ -n "$resolved" ]] || return 1
+  if [[ "$resolved" != /* ]]; then
+    directory="$(dirname -- "$resolved")" || return 1
+    basename="$(basename -- "$resolved")" || return 1
+    resolved="$(cd -- "$directory" && printf '%s/%s\n' "$(pwd -P)" "$basename")" || return 1
+  fi
+  [[ -x "$resolved" ]] || return 1
+  printf '%s\n' "$resolved"
+}
+
+if [[ -n "$requested_python" ]]; then
+  harness_python="$(resolve_harness_python "$requested_python" 2>/dev/null || true)"
+  if [[ -z "$harness_python" ]]; then
+    echo "FAIL: MOGUI_PYTHON is not executable: $requested_python" >&2
+    exit 1
+  fi
+else
+  harness_python="$(python3 -c 'import sys; print(sys.executable)')"
+fi
 
 expect_contains() {
   local haystack="$1" needle="$2" label="$3"
@@ -34,6 +62,7 @@ if [[ -f "$ROOT/scripts/harness-selfcheck.sh" ]]; then
   fixture_home="$WORK/home"
   mkdir -p "$fixture_ops/scripts" "$fixture_workspace/.claude" "$fixture_home"
   printf '%s\n' '{}' >"$fixture_workspace/.claude/settings.json"
+  ln -s "$harness_python" "$fixture_ops/scripts/python3"
   cp "$ROOT/scripts/harness-selfcheck.sh" "$fixture_ops/scripts/harness-selfcheck.sh"
   cp "$FAKE_BD" "$fixture_ops/scripts/bd"
   chmod +x "$fixture_ops/scripts/bd"
@@ -74,19 +103,35 @@ CRG
   chmod +x "$fixture_ops/scripts/code-review-graph"
   mkdir -p "$fixture_ops/.code-review-graph" "$fixture_ops/config"
   touch "$fixture_ops/.code-review-graph/graph.db"
-  printf '%s\n' '{"product_repositories":[]}' >"$fixture_ops/config/instance-runtime.json"
-  printf '%s\n' "{\"repos\":[{\"path\":\"$fixture_ops\",\"alias\":\"ops\"}]}" >"$fixture_home/registry.json"
+  fixture_product="$WORK/fixture-product"
+  mkdir -p "$fixture_product/.code-review-graph"
+  touch "$fixture_product/.code-review-graph/graph.db"
+  printf '%s\n' "{\"product_repositories\":[\"$fixture_product\"]}" >"$fixture_ops/config/instance-runtime.json"
+  printf '%s\n' "{\"repos\":[{\"path\":\"$fixture_ops\",\"alias\":\"ops\"},{\"path\":\"$fixture_product\",\"alias\":\"fixture-product\"}]}" >"$fixture_home/registry.json"
   printf '%s\n' '{"mcpServers":{"ctx":{},"code-review-graph":{}}}' >"$fixture_home/.claude.json"
   printf '%s\n' '{"mcpServers":{"code-review-graph":{"command":"code-review-graph","args":["code-review-graph@2.4.0","serve"]}}}' >"$fixture_home/mcp-servers.json"
   printf '%s\n' '{"memories":{},"kv":{},"audit":{}}' >"$WORK/harness-state.json"
   export MOGUI_MASTER_HOST_RUNTIME=claude
+  export CURATE_ARGS_FILE="$WORK/curate-args"
+  harness_cmd=(
+    env
+    "OPS_DIR=$fixture_ops"
+    "OPS_REPO=$fixture_ops"
+    "WORKSPACE_ROOT=$fixture_workspace"
+    "HOME=$fixture_home"
+    "CLAUDE_MCP_CONFIG=$fixture_home/.claude.json"
+    "CODE_REVIEW_GRAPH_REGISTRY=$fixture_home/registry.json"
+    "MCP_SERVERS_CONFIG=$fixture_home/mcp-servers.json"
+    "FAKE_BD_STATE=$WORK/harness-state.json"
+    "CURATE_ARGS_FILE=$CURATE_ARGS_FILE"
+    "MOGUI_PYTHON=$harness_python"
+    "PATH=$fixture_ops/scripts:$PATH"
+    "$fixture_ops/scripts/harness-selfcheck.sh"
+  )
+  harness_config="$fixture_ops/config/instance-runtime.json"
   harness_out=""
   harness_rc=0
-  harness_out=$(OPS_DIR="$fixture_ops" OPS_REPO="$fixture_ops" WORKSPACE_ROOT="$fixture_workspace" HOME="$fixture_home" \
-    CLAUDE_MCP_CONFIG="$fixture_home/.claude.json" CODE_REVIEW_GRAPH_REGISTRY="$fixture_home/registry.json" MCP_SERVERS_CONFIG="$fixture_home/mcp-servers.json" \
-    MOGUI_INSTANCE_RUNTIME_CONFIG="$fixture_ops/config/instance-runtime.json" \
-    FAKE_BD_STATE="$WORK/harness-state.json" PATH="$fixture_ops/scripts:$PATH" \
-    "$fixture_ops/scripts/harness-selfcheck.sh" 2>&1) || harness_rc=$?
+  harness_out=$(MOGUI_INSTANCE_RUNTIME_CONFIG="$harness_config" "${harness_cmd[@]}" 2>&1) || harness_rc=$?
   expect_contains "$harness_out" 'Memory: not migrated (INFO)' 'self-check executes the absent-memory branch'
   [[ "$harness_rc" -ne 0 ]] && echo "  ok:   isolated self-check reports other fixture gaps (exit $harness_rc)" || \
     echo '  ok:   isolated self-check completed'
@@ -99,32 +144,73 @@ CURATE
   chmod +x "$fixture_ops/scripts/memory-curate"
   harness_out=""
   harness_rc=0
-  harness_out=$(OPS_DIR="$fixture_ops" OPS_REPO="$fixture_ops" WORKSPACE_ROOT="$fixture_workspace" HOME="$fixture_home" \
-    CLAUDE_MCP_CONFIG="$fixture_home/.claude.json" CODE_REVIEW_GRAPH_REGISTRY="$fixture_home/registry.json" MCP_SERVERS_CONFIG="$fixture_home/mcp-servers.json" \
-    MOGUI_INSTANCE_RUNTIME_CONFIG="$fixture_ops/config/instance-runtime.json" \
-    FAKE_BD_STATE="$WORK/harness-state.json" PATH="$fixture_ops/scripts:$PATH" \
-    "$fixture_ops/scripts/harness-selfcheck.sh" 2>&1) || harness_rc=$?
+  harness_out=$(MOGUI_INSTANCE_RUNTIME_CONFIG="$harness_config" "${harness_cmd[@]}" 2>&1) || harness_rc=$?
   expect_contains "$harness_out" 'Self-check summary: 1 blocking warning(s), 0 informational warning(s)' \
     'unmeasurable memory curator contributes to the warning summary'
 
   cat >"$fixture_ops/scripts/memory-curate" <<'CURATE'
 #!/bin/bash
-printf '%s\n' 'WARN I4 bd prime: memory budget exceeds 15 entries or 30 characters; items that would be dropped: newest-rule'
-printf '%s\n' 'Summary: 1 violation(s)'
-exit 1
+printf '%s\n' 'INFO I4 bd prime: SessionStart output is 7536 characters and will be cut by the host at the measured host inline size of 5897; use a compact .beads/PRIME.md to reduce workflow text'
+printf '%s\n' 'Summary: 1 informational finding(s)'
+exit 0
 CURATE
   chmod +x "$fixture_ops/scripts/memory-curate"
   harness_out=""
   harness_rc=0
-  harness_out=$(OPS_DIR="$fixture_ops" OPS_REPO="$fixture_ops" WORKSPACE_ROOT="$fixture_workspace" HOME="$fixture_home" \
-    CLAUDE_MCP_CONFIG="$fixture_home/.claude.json" CODE_REVIEW_GRAPH_REGISTRY="$fixture_home/registry.json" MCP_SERVERS_CONFIG="$fixture_home/mcp-servers.json" \
-    MOGUI_INSTANCE_RUNTIME_CONFIG="$fixture_ops/config/instance-runtime.json" \
-    FAKE_BD_STATE="$WORK/harness-state.json" PATH="$fixture_ops/scripts:$PATH" \
-    "$fixture_ops/scripts/harness-selfcheck.sh" 2>&1) || harness_rc=$?
-  expect_contains "$harness_out" 'BLOCK: Memory: curator found an injection-budget violation' \
-    'a bd-prime injection-budget violation is blocking'
-  expect_contains "$harness_out" 'Self-check summary: 1 blocking warning(s), 0 informational warning(s)' \
-    'a bd-prime injection-budget violation does not get downgraded to informational'
+  harness_out=$(MOGUI_INSTANCE_RUNTIME_CONFIG="$harness_config" "${harness_cmd[@]}" 2>&1) || harness_rc=$?
+expect_contains "$harness_out" 'will be cut by the host' \
+    'a bd-prime size warning names host truncation and the PRIME.md remedy'
+expect_contains "$harness_out" 'Self-check summary: 0 blocking warning(s), 1 informational warning(s)' \
+    'a bd-prime size warning is informational'
+expect_contains "$harness_out" 'Memory: 1 informational curator finding(s)' \
+    'an INFO-only curator exit reports the finding in self-check output'
+
+cat >"$fixture_ops/scripts/memory-curate" <<'CURATE'
+#!/bin/bash
+printf '%s\n' 'WARN I2 memory/MEMORY.md: derived index differs from Git bodies'
+printf '%s\n' 'INFO I4 bd prime: SessionStart output is 7536 characters and will be cut by the host at the measured host inline size of 5897; use a compact .beads/PRIME.md to reduce workflow text'
+printf '%s\n' 'Summary: 1 violation(s)'
+exit 1
+CURATE
+chmod +x "$fixture_ops/scripts/memory-curate"
+harness_out=""
+harness_rc=0
+harness_out=$(MOGUI_INSTANCE_RUNTIME_CONFIG="$harness_config" "${harness_cmd[@]}" 2>&1) || harness_rc=$?
+expect_contains "$harness_out" 'Memory: WARN curator found invariant drift; boot continues for owner review' \
+  'a WARN-plus-INFO curator run matches the installed summary pattern'
+expect_contains "$harness_out" 'Self-check summary: 0 blocking warning(s), 1 informational warning(s)' \
+  'a WARN-plus-INFO curator run remains an informational self-check result'
+
+cat >"$fixture_ops/scripts/memory-curate" <<'CURATE'
+#!/bin/bash
+printf '%s\n' 'WARN I2 memory/MEMORY.md: derived index differs from Git bodies'
+printf '%s\n' 'INFO I4 bd prime: SessionStart output is 7536 characters and will be cut by the host at the measured host inline size of 5897; use a compact .beads/PRIME.md to reduce workflow text'
+printf '%s\n' 'Summary: 1 violation(s) trailing text'
+exit 1
+CURATE
+chmod +x "$fixture_ops/scripts/memory-curate"
+harness_out=""
+harness_rc=0
+harness_out=$(MOGUI_INSTANCE_RUNTIME_CONFIG="$harness_config" "${harness_cmd[@]}" 2>&1) || harness_rc=$?
+expect_contains "$harness_out" 'BLOCK: Memory: curator exited unexpectedly (1)' \
+  'a stub summary with trailing text remains blocking'
+expect_contains "$harness_out" 'Self-check summary: 1 blocking warning(s), 0 informational warning(s)' \
+  'a stub summary with trailing text updates the blocking summary'
+
+cat >"$fixture_ops/scripts/memory-curate" <<'CURATE'
+#!/bin/bash
+printf '%s\n' 'WARN I4 bd prime: SessionStart output is missing memory headings: newest-rule'
+printf '%s\n' 'Summary: 1 violation(s)'
+exit 1
+CURATE
+chmod +x "$fixture_ops/scripts/memory-curate"
+harness_out=""
+harness_rc=0
+harness_out=$(MOGUI_INSTANCE_RUNTIME_CONFIG="$harness_config" "${harness_cmd[@]}" 2>&1) || harness_rc=$?
+expect_contains "$harness_out" 'BLOCK: Memory: curator found an injection-budget violation' \
+  'a missing-heading I4 violation remains blocking'
+expect_contains "$harness_out" 'Self-check summary: 1 blocking warning(s), 0 informational warning(s)' \
+  'a missing-heading I4 violation remains blocking in the summary'
 
   config_override="$WORK/selected-runtime.json"
   printf '%s\n' '{}' >"$config_override"
@@ -136,11 +222,8 @@ CURATE
   chmod +x "$fixture_ops/scripts/memory-curate"
   harness_out=""
   harness_rc=0
-  harness_out=$(OPS_DIR="$fixture_ops" OPS_REPO="$fixture_ops" WORKSPACE_ROOT="$fixture_workspace" HOME="$fixture_home" \
-    CLAUDE_MCP_CONFIG="$fixture_home/.claude.json" CODE_REVIEW_GRAPH_REGISTRY="$fixture_home/registry.json" MCP_SERVERS_CONFIG="$fixture_home/mcp-servers.json" \
-    FAKE_BD_STATE="$WORK/harness-state.json" CURATE_ARGS_FILE="$WORK/curate-args" \
-    MOGUI_INSTANCE_RUNTIME_CONFIG="$config_override" PATH="$fixture_ops/scripts:$PATH" \
-    "$fixture_ops/scripts/harness-selfcheck.sh" 2>&1) || harness_rc=$?
+  harness_config="$config_override"
+  harness_out=$(MOGUI_INSTANCE_RUNTIME_CONFIG="$harness_config" "${harness_cmd[@]}" 2>&1) || harness_rc=$?
   expect_contains "$(cat "$WORK/curate-args")" "--config $config_override" \
     'self-check passes the selected instance runtime config to memory curator'
 fi
@@ -166,13 +249,14 @@ python3 - "$state" <<'PY'
 import json
 import sys
 path = sys.argv[1]
-state = {"memories": {f"item-{index:02d}": "x" for index in range(16)}, "kv": {}, "audit": {}}
+state = {"memories": {"item-00": "x" * 6000}, "kv": {}, "audit": {}}
 with open(path, "w", encoding="utf-8") as handle:
     json.dump(state, handle)
 PY
 out=$(FAKE_BD_STATE="$state" BD_BIN="$FAKE_BD" "$CURATE" --check --memory-dir "$memory" --config "$config" 2>&1)
-expect_contains "$out" 'WARN I4' 'I4 is graded WARN'
-expect_contains "$out" 'item-15' 'I4 names the dropped item'
+expect_contains "$out" 'INFO I4' 'I4 size is graded INFO'
+expect_contains "$out" 'will be cut by the host' 'I4 names host truncation'
+expect_contains "$out" '.beads/PRIME.md' 'I4 names the compact PRIME.md remedy'
 
 if ! python3 - "$CURATE" "$FAKE_BD" "$WORK" <<'PY'
 import importlib.util
@@ -418,12 +502,29 @@ def gap6_curate_ignore_hint():
     assert not (memory / ".gitignore").exists()
 
 
+def gap7_missing_heading_is_reported():
+    class HookBd:
+        def hook_prime(self):
+            return "### item-00\nx\n"
+
+    violations = module._budget_violations(
+        {"item-00": "x", "item-01": "x"}, HookBd()
+    )
+    assert any(
+        violation.invariant == "I4"
+        and "missing memory headings" in violation.message
+        and "item-01" in violation.message
+        for violation in violations
+    ), violations
+
+
 case("gap1_windows_ready_file_handshake", gap1_windows_ready_file_handshake)
 case("gap2_fault_hooks_require_marker", gap2_fault_hooks_require_marker)
 case("gap3_migration_reconciles_ownership_on_rerun", gap3_migration_reconciles_ownership_on_rerun)
 case("gap4_fallback_accepts_only_bd_key_shape", gap4_fallback_accepts_only_bd_key_shape)
 case("gap5_migrate_requires_explicit_memory_dir", gap5_migrate_requires_explicit_memory_dir)
 case("gap6_curate_ignore_hint", gap6_curate_ignore_hint)
+case("gap7_missing_heading_is_reported", gap7_missing_heading_is_reported)
 
 if failed:
     print(f"memory-curate gap cases: FAILED ({failed} case(s))")
@@ -432,6 +533,42 @@ print("memory-curate gap cases: OK")
 PY
 then
   FAILED=1
+fi
+
+if [[ -z "$requested_python" ]]; then
+  bare_python_name="$(basename "$harness_python")"
+  bare_python_dir="$(dirname "$harness_python")"
+  old_path="$PATH"
+  PATH="$bare_python_dir:$PATH"
+  bare_resolved="$(resolve_harness_python "$bare_python_name" 2>/dev/null || true)"
+  PATH="$old_path"
+  if [[ "$bare_resolved" == "$harness_python" ]]; then
+    echo '  ok:   bare MOGUI_PYTHON name resolves through PATH'
+  else
+    echo '  FAIL: bare MOGUI_PYTHON name did not resolve through PATH'
+    FAILED=1
+  fi
+
+  if ! resolve_harness_python /nonexistent >/dev/null 2>&1; then
+    echo '  ok:   missing MOGUI_PYTHON path fails before fixture rows'
+  else
+    echo '  FAIL: missing MOGUI_PYTHON path did not fail fast'
+    FAILED=1
+  fi
+
+  relative_python_dir="$WORK/relative-python"
+  mkdir -p "$relative_python_dir"
+  ln -s "$harness_python" "$relative_python_dir/pyrel"
+  original_pwd="$PWD"
+  cd "$relative_python_dir" || exit 1
+  relative_resolved="$(resolve_harness_python ./pyrel 2>/dev/null || true)"
+  cd "$original_pwd" || exit 1
+  if [[ "$relative_resolved" = /* && -x "$relative_resolved" ]]; then
+    echo '  ok:   relative MOGUI_PYTHON path resolves to an absolute executable'
+  else
+    echo '  FAIL: relative MOGUI_PYTHON path did not resolve to an absolute executable'
+    FAILED=1
+  fi
 fi
 
 [ "$FAILED" -eq 0 ] && echo 'test-harness-selfcheck-memory: OK' || { echo 'test-harness-selfcheck-memory: FAILED'; exit 1; }

@@ -1,29 +1,44 @@
 # Orca launch environment hook probe
 
+Record kind: closeout of an executed probe (`docs/research/README.md`: an executed search needs a closeout). The chain has no plans or coverage stage because the probe was run from a contract, and the question it leaves open (moving `scripts/dispatch` to `orca agent launch`) is an owner decision.
+
 Measured 2026-12-04 (KST) with Orca 1.4.288. The probe used the local development plugin
 `local.launch-env`, loaded with `orca plugin dev load`; it was not published or enabled as an
 installed plugin.
 
-## Result
+## Paths covered by the probe
+
+The live probe created and removed throwaway terminals and worktrees and wrote host and plugin
+logs outside this repository. It created or modified no repository file; the retained evidence
+is the measured terminal output and plugin log. The code paths examined for this closeout are
+`orca-plugins/launch-env/src/worker.ts`,
+`orca-plugins/launch-env/src/worker.test.ts`, and
+`orca-plugins/launch-env/README.md`.
+
+## Round 1 result (historical; round 2 below changes the plugin)
+
+This section and the next record the live round 1 probe, run with the round 1 plugin. Where they
+describe plugin behavior, the round 2 section below supersedes them; the measured hook paths
+and the table stay valid.
 
 The `agent.launch.before` hook reached both measured `orca agent launch` paths and the
 `orca worktree create --agent codex` launch. It did not reach `orca terminal create`.
 
-The `terminal create` command printed `true`, but the worker host already had
-`XERJ_DISABLE_FEEDBACK=true` before that command. Therefore that printed value is not evidence
-that the plugin changed the terminal environment.
+The `terminal create` command printed a value (redacted here),
+but the worker host already exported `XERJ_DISABLE_FEEDBACK` before that command. Therefore that
+printed value is not evidence that the plugin changed the terminal environment.
 
 | Path | Command | Hook fired | Variable seen | Evidence |
 | --- | --- | --- | --- | --- |
-| Agent launch, Codex | `orca agent launch --agent codex --surface terminal --worktree <probe-worktree> --prompt 'Run printf XERJ_DISABLE_FEEDBACK=; printenv XERJ_DISABLE_FEEDBACK and exit.'` | Yes | `XERJ_DISABLE_FEEDBACK=true` | `agent.launch.before agent=codex workspace=identity:wt2:local:8f8a58b5-fe05-4035-9c23-11d9b4f95558 env_added=yes` |
-| Agent launch, Claude | `orca agent launch --agent claude --surface terminal --worktree <probe-worktree> --prompt 'Run printf XERJ_DISABLE_FEEDBACK=; printenv XERJ_DISABLE_FEEDBACK and exit.'` | Yes | `XERJ_DISABLE_FEEDBACK=true` | `agent.launch.before agent=claude workspace=identity:wt2:local:8f8a58b5-fe05-4035-9c23-11d9b4f95558 env_added=yes` |
-| Terminal creation | `orca terminal create --worktree <probe-worktree> --command 'printenv XERJ_DISABLE_FEEDBACK; exec $SHELL'` | No | `true` | No new `agent.launch.before` plugin log line appeared after the command; the command output was `true`. |
-| Worktree creation with agent | `orca worktree create --name launch-env-create-final --agent codex --surface terminal --prompt 'Run printf XERJ_DISABLE_FEEDBACK=; printenv XERJ_DISABLE_FEEDBACK and exit.'` | Yes | `XERJ_DISABLE_FEEDBACK=true` | `agent.launch.before agent=codex workspace=identity:wt2:local:42a0aa24-cc27-47d3-aada-16e6d1171e31 env_added=yes` |
+| Agent launch, Codex | `orca agent launch --agent codex --surface terminal --worktree <probe-worktree> --prompt 'Run printf XERJ_DISABLE_FEEDBACK=; printenv XERJ_DISABLE_FEEDBACK and exit.'` | Yes | `XERJ_DISABLE_FEEDBACK=true` | `agent.launch.before agent=codex workspace=<workspace-id> env_added=yes` |
+| Agent launch, Claude | `orca agent launch --agent claude --surface terminal --worktree <probe-worktree> --prompt 'Run printf XERJ_DISABLE_FEEDBACK=; printenv XERJ_DISABLE_FEEDBACK and exit.'` | Yes | `XERJ_DISABLE_FEEDBACK=true` | `agent.launch.before agent=claude workspace=<workspace-id> env_added=yes` |
+| Terminal creation | `orca terminal create --worktree <probe-worktree> --command 'printenv XERJ_DISABLE_FEEDBACK; exec $SHELL'` | No | host value (redacted) | No new `agent.launch.before` plugin log line appeared after the command; the command printed the host's own value. |
+| Worktree creation with agent | `orca worktree create --name launch-env-create-final --agent codex --surface terminal --prompt 'Run printf XERJ_DISABLE_FEEDBACK=; printenv XERJ_DISABLE_FEEDBACK and exit.'` | Yes | `XERJ_DISABLE_FEEDBACK=true` | `agent.launch.before agent=codex workspace=<workspace-id> env_added=yes` |
 
-For the terminal path, the host baseline was also measured as `XERJ_DISABLE_FEEDBACK=true`.
+For the terminal path, the host baseline was also measured: the variable was already set before any plugin ran (value redacted).
 The table consequently records the measured value and separates it from the hook result.
 
-## Plugin behavior
+## Round 1 plugin behavior (historical; superseded by round 2 below)
 
 The plugin is a `trusted-worker` hook with the `workspace:read` capability. On each
 `agent.launch.before` call it logs the agent, the resolved workspace identity, and whether the
@@ -71,10 +86,13 @@ workspace lookup is retained only for the log's `workspace_found` field, so loca
 does not prevent injection. Unit tests cover local, WSL, SSH, runtime, unknown and null workspace
 IDs while preserving an existing environment entry.
 
-The `orca terminal create --command` path remains outside `agent.launch.before`. In the template,
-`scripts/dispatch:3208-3209` passes `runtime_command` directly to terminal creation, so
-this round leaves that integration unchanged. A future dispatch change can use the concrete
-environment-prefixed command shown above while preserving the runtime-specific quoting.
+The hook returns `next(...)` without waiting for that lookup: the lookup runs in the background
+with an abort at 500 ms, overlapping launches share one call, and the log line is written when it
+settles. Unit tests cover the non-blocking return, the shared lookup with its abort, and the timer
+being cleared.
+
+The `orca terminal create --command` path remains outside `agent.launch.before`. `scripts/dispatch`
+therefore keeps its launch-command prefix until the harness moves that path to `orca agent launch`.
 No live plugin load was performed for this round; the table above records the round 1 live probe,
 and the round 2 change is covered by the unit tests and validation command.
 
@@ -86,4 +104,4 @@ was unloaded, and all probe terminals and throwaway worktrees were removed after
 1. The plugin's unit test passes; `orca plugin validate orca-plugins/launch-env` passes.
 2. The probe table has a measured value in every cell, each with its command and log line.
 3. After the run: no dev plugin loaded, plugin system state as found, no probe worktrees or terminals left.
-4. The diff touches only the files in `writes`; the pushed head sha.
+4. The diff touches only the files in `writes`. Verified by `git diff --name-only origin/main...HEAD`, whose output must list only paths named in the contract's `writes`; the verification value is that command's output plus the pushed head sha from `git rev-parse HEAD` after the push, recorded in the body of the pull request that lands this record.

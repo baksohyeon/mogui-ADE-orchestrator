@@ -56,16 +56,19 @@ while IFS= read -r h; do
   # sits above the always-rendered, often-empty input line, with a box-drawing separator line
   # and any number of "⎿" or "└" continuation lines (a tip, a queued message) between them (#321, #322
   # round 2). It falls outside $foreground's cut at the last prompt line, so walk upward from
-  # there skipping separators, blank rows, and the indented continuation rows belonging to a
-  # "⎿" or "└" line, then test the first other line found, rather than
-  # scanning a wider window: a finished turn overwrites the same screen row with a past-tense,
-  # ellipsis-free summary, so that row can never hold both shapes from one live render, and a
-  # copy quoted nearby in chat prose (this PR's own report does that) is the first other line
-  # found and is read as ordinary text, not matched. No bare prompt at all (mid-turn with the
-  # input hidden) leaves this unset; $lower already covers that case against the whole
-  # foreground.
+  # there across the whole frame, skipping separators, blank rows, and indented continuation rows.
+  # A live marker wins only before a complete finished summary in the same frame; this keeps stale
+  # scrollback behind a finished turn from making the pane look active. No bare prompt at all
+  # (mid-turn with the input hidden) leaves this unset; $lower already covers that case against the
+  # whole foreground.
   recent=""
   tip_continuation=""
+  live_continuation=""
+  status_line_re='…[[:space:]]*\(([0-9]+[hms][[:space:]]*)+·'
+  working_marker_re='(\([^()]*esc to interrupt\)|^esc:cancel|^[[:space:]]*(•|✳)[[:space:]]+working[[:space:]]*\()'
+  # A finished turn leaves a past-tense summary ("Baked for 7s", "Worked for 1h 27m"); a live-looking
+  # row behind it is scrollback.
+  finished_re='^[[:space:]]*(✻[[:space:]]*[^[:space:]]+|•?[[:space:]]*(Worked|Baked|Cooked|Finished))[[:space:]]+for[[:space:]]+[0-9]+[hms]([[:space:]]+[0-9]+[hms])*([[:space:]].*)?$'
   if [ -n "${last_prompt_line:-}" ]; then
     above_no=$(( last_prompt_line - 1 ))
     while [ "$above_no" -ge 1 ]; do
@@ -75,29 +78,42 @@ while IFS= read -r h; do
         continue
       fi
       if printf '%s\n' "$above" | grep -qE '^[[:space:]]*(⎿|└)'; then
-        tip_continuation=""
+        tip_continuation=""; live_continuation=""
+        above_no=$(( above_no - 1 ))
+        continue
+      fi
+      if printf '%s\n' "$above" | grep -qE "$finished_re"; then
+        if [ -z "$live_continuation" ]; then
+          recent="${tip_continuation:-$above}"
+          break
+        fi
         above_no=$(( above_no - 1 ))
         continue
       fi
       if printf '%s\n' "$above" | grep -qE '^[[:space:]]+[^[:space:]]'; then
-        tip_continuation="$above"
+        # The nearest indented row is the fallback; older indented rows are scrollback. A row that
+        # looks like a live status wins over plain wrapped or queued rows between it and the prompt,
+        # unless a finished-turn summary sits nearer, which makes it stale.
+        [ -z "$tip_continuation" ] && tip_continuation="$above"
+        if [ -z "$live_continuation" ]; then
+          if printf '%s\n' "$above" | grep -qiE "$status_line_re|$working_marker_re"; then
+            live_continuation="$above"
+          fi
+        fi
         above_no=$(( above_no - 1 ))
         continue
       fi
-      recent="${tip_continuation:-$above}"
+      recent="${live_continuation:-${tip_continuation:-$above}}"
       break
     done
     # Every row up to the frame top was blank, a separator, or indented: the last indented row
     # is a status line whose own prompt side the frame cut off, not nothing.
-    [ -z "$recent" ] && recent="$tip_continuation"
+    [ -z "$recent" ] && recent="${live_continuation:-$tip_continuation}"
   else
     # No prompt row at all (mid-turn with the input hidden): the last row that is not blank or a
     # separator is where a live status line sits.
     recent=$(grep -vE '^[[:space:]]*$|^[[:space:]]*(─|━|=|_|~|-)+[[:space:]]*$' <<<"$frame_lines" | tail -1)
   fi
-  status_line_re='…[[:space:]]*\(([0-9]+[hms][[:space:]]*)+·'
-  working_marker_re='(\([^()]*esc to interrupt\)|^esc:cancel|^[[:space:]]*(•|✳)[[:space:]]+working[[:space:]]*\()'
-
   verdict=unknown
   if printf '%s' "$lower" | grep -qE "quota reached|resets in [0-9]|rate limit|usage limit|upgrade your subscription"; then
     verdict=limit

@@ -17,7 +17,8 @@ copies. It does not choose contradictions, retirements, or demotions. Run
 `--report <path>` separately when those owner decisions need review, and keep
 the report with the session's acceptance evidence.
 
-Exit 0 means the post-apply check is clean. Exit 1 means violations remain,
+Exit 0 means the post-apply check is clean or has informational-only findings;
+record any INFO lines and continue. Exit 1 means blocking violations remain,
 such as unresolved links, invalid front matter, or a same-name Beads memory
 the curator will not overwrite; record each listed violation and do not
 describe the save as clean. Exit 2 means an input could not be measured, such

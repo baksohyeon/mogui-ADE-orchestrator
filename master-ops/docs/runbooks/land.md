@@ -35,6 +35,8 @@ check below.
 
 `land` rejects exact `true`, exact `:`, `true # comment`, `true #<TAB>c`, `true;`, `: # x`, `exit 0`, blank lines before a no-op, and comment-only lines before a no-op or by themselves before fetching or changing the checkout. Each refused no-op reports `land: refusing no-op gate: <form>` and exits 2.
 
+`land` honors `MOGUI_PYTHON` for its interpreter preflight and exits 2 when that interpreter is missing, not executable, or does not produce the exact `allowed` probe result.
+
 The checkout must not be edited while `land` runs, by anything other than the gate itself: `land`
 is re-checking that checkout from a clean, known start, and any change it did not make is one it
 cannot tell apart from a gate's own (possibly bad) edit. A gate that rewrites a tracked file, or

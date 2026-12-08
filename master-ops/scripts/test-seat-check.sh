@@ -12,6 +12,7 @@
 # on the Seat: line, not on the script's overall exit code, which also carries
 # those later checks.
 set -u
+PY="${MOGUI_PYTHON:-python3}"
 
 cd "$(dirname "$0")/.."
 
@@ -51,7 +52,7 @@ write_role_state() {
 
 write_orca_data() {
   # each arg: id|path|archived
-  python3 - "$TMP/orca-data.json" "$@" <<'EOF'
+  "$PY" - "$TMP/orca-data.json" "$@" <<'EOF'
 import json, sys
 out, rows = sys.argv[1], sys.argv[2:]
 ws = []

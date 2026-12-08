@@ -37,6 +37,7 @@
 # case so a result in one case cannot leak into the next.
 set -u
 
+PY="${MOGUI_PYTHON:-python3}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LAND="${SCRIPT_DIR}/land"
 
@@ -49,13 +50,81 @@ F=0
 ok() { echo "  ok:   $*"; }
 fail() { echo "  FAIL: $*"; F=1; }
 
+EXAMPLE_CONFIG="${SCRIPT_DIR}/../config/instance-runtime.example.json"
+if [ ! -f "$EXAMPLE_CONFIG" ]; then
+  echo "SKIP: template runtime config example is instance-owned in this rendered install"
+elif "$PY" - "$EXAMPLE_CONFIG" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    config = json.load(stream)
+expected_gate = ["PYTHONPATH=src python -m pytest tests -q"]
+if config.get("land_allowed_gates") != expected_gate:
+    raise AssertionError("land_allowed_gates does not match the canonical pytest land gate")
+PY
+then
+  ok "template runtime config registers the canonical pytest land gate"
+else
+  fail "template runtime config does not register the canonical pytest land gate"
+fi
+
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "${WORK_DIR:?}"' EXIT
 RUNTIME_CONFIG="${WORK_DIR}/instance-runtime.json"
+PROBE_GATE="echo pass"
+PROBE_COMMIT="deadbeef"
+
+missing_python="${WORK_DIR}/missing-python"
+set +e
+missing_python_output="$(MOGUI_PYTHON="${missing_python}" "${LAND}" \
+  --repo "${WORK_DIR}" --gate "${PROBE_GATE}" "${PROBE_COMMIT}" 2>&1)"
+missing_python_rc=$?
+set -u
+if [ "${missing_python_rc}" -eq 2 ] \
+  && printf '%s\n' "${missing_python_output}" | grep -qF \
+    "land: configured Python interpreter is unavailable or not executable: ${missing_python}"; then
+  ok "a missing configured Python interpreter names the interpreter before config parsing"
+else
+  fail "a missing configured Python interpreter: rc=${missing_python_rc} output=${missing_python_output}"
+fi
+
+set +e
+empty_probe_output="$(MOGUI_PYTHON=true "${LAND}" \
+  --repo "${WORK_DIR}" --gate "${PROBE_GATE}" "${PROBE_COMMIT}" 2>&1)"
+empty_probe_rc=$?
+set -u
+if [ "${empty_probe_rc}" -eq 2 ] \
+  && printf '%s\n' "${empty_probe_output}" | grep -qF \
+    "land: configured Python interpreter true did not produce allowed"; then
+  ok "a configured interpreter that prints no allow result is refused by name"
+else
+  fail "a configured interpreter that prints no allow result: rc=${empty_probe_rc} output=${empty_probe_output}"
+fi
+
+set +e
+nonzero_empty_probe_output="$(MOGUI_PYTHON=false "${LAND}" \
+  --repo "${WORK_DIR}" --gate "${PROBE_GATE}" "${PROBE_COMMIT}" 2>&1)"
+nonzero_empty_probe_rc=$?
+set -u
+if [ "${nonzero_empty_probe_rc}" -eq 2 ] \
+  && printf '%s\n' "${nonzero_empty_probe_output}" | grep -qF \
+    "land: configured Python interpreter false did not produce an allowed gate"; then
+  ok "a configured interpreter with a nonzero empty probe names the interpreter"
+else
+  fail "a configured interpreter with a nonzero empty probe: rc=${nonzero_empty_probe_rc} output=${nonzero_empty_probe_output}"
+fi
+
+crlf_python="${WORK_DIR}/crlf-python"
+cat >"${crlf_python}" <<'PYTHON'
+#!/usr/bin/env bash
+printf 'allowed\r\n'
+PYTHON
+chmod +x "${crlf_python}"
 
 write_runtime_config() {
   local config_path="$1" gate="$2"
-  python3 - "${config_path}" "${gate}" <<'PY'
+  "$PY" - "${config_path}" "${gate}" <<'PY'
 import json
 import sys
 
@@ -81,6 +150,19 @@ PY
 
 printf '{"land_allowed_gates": []}\n' >"${RUNTIME_CONFIG}"
 export MOGUI_INSTANCE_RUNTIME_CONFIG="${RUNTIME_CONFIG}"
+
+set +e
+crlf_probe_output="$(MOGUI_PYTHON="${crlf_python}" "${LAND}" \
+  --repo "${WORK_DIR}" --gate "${PROBE_GATE}" "${PROBE_COMMIT}" 2>&1)"
+crlf_probe_rc=$?
+set -u
+if [ "${crlf_probe_rc}" -eq 2 ] \
+  && printf '%s\n' "${crlf_probe_output}" | grep -qF "land: ${WORK_DIR} is not a git repository" \
+  && ! printf '%s\n' "${crlf_probe_output}" | grep -qF 'did not produce allowed'; then
+  ok "a carriage return after allowed is accepted before repository validation"
+else
+  fail "a carriage return after allowed is rejected: rc=${crlf_probe_rc} output=${crlf_probe_output}"
+fi
 
 # Isolate git from the operator's own global config (signing, default
 # branch, aliases) so the fixture behaves the same on every machine.
@@ -654,17 +736,38 @@ bare_unlisted="${WORK_DIR}/ag-origin.git"
 start_unlisted="$(git -C "${clone_unlisted}" rev-parse HEAD)"
 unlisted_config="${WORK_DIR}/ag-instance-runtime.json"
 printf '{"land_allowed_gates": ["echo registered"]}\n' >"${unlisted_config}"
-out_unlisted="$(MOGUI_INSTANCE_RUNTIME_CONFIG="${unlisted_config}" "${LAND}" --repo "${clone_unlisted}" --gate "true&&true" "${start_unlisted}" 2>&1)"
+# Side-effect counters: a git wrapper counts every fetch, and the refused gate would create a
+# marker file if it ran. Both must stay at zero, so a refusal that fetched or ran the gate first
+# cannot pass on an unchanged HEAD and remote alone.
+git_bin_ag="$(command -v git)"
+fetch_count_ag="${WORK_DIR}/ag-fetch-count"
+gate_marker_ag="${WORK_DIR}/ag-gate-ran"
+printf '0\n' >"${fetch_count_ag}"
+git_bin_dir_ag="${WORK_DIR}/ag-bin"
+mkdir -p "${git_bin_dir_ag}"
+cat >"${git_bin_dir_ag}/git" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [ "\${arg}" = fetch ]; then
+    printf '%s\n' "\$(( \$(cat "${fetch_count_ag}") + 1 ))" >"${fetch_count_ag}"
+    break
+  fi
+done
+exec "${git_bin_ag}" "\$@"
+EOF
+chmod +x "${git_bin_dir_ag}/git"
+out_unlisted="$(PATH="${git_bin_dir_ag}:${PATH}" MOGUI_INSTANCE_RUNTIME_CONFIG="${unlisted_config}" "${LAND}" --repo "${clone_unlisted}" --gate "true&&touch ${gate_marker_ag}" "${start_unlisted}" 2>&1)"
 rc_unlisted=$?
 head_unlisted="$(git -C "${clone_unlisted}" rev-parse HEAD)"
 remote_unlisted="$(remote_sha "${bare_unlisted}")"
 if [ "${rc_unlisted}" -eq 2 ] && [ "${head_unlisted}" = "${start_unlisted}" ] \
   && [ "${remote_unlisted}" = "${start_unlisted}" ] \
-  && printf '%s' "${out_unlisted}" | rg -Fq "true&&true" \
+  && [ "$(cat "${fetch_count_ag}")" = "0" ] && [ ! -e "${gate_marker_ag}" ] \
+  && printf '%s' "${out_unlisted}" | rg -Fq "true&&touch" \
   && printf '%s' "${out_unlisted}" | rg -Fq "land_allowed_gates"; then
-  ok "unlisted gate is refused before fetch or cherry-pick: exits 2, nothing pushed"
+  ok "unlisted gate is refused before fetch or cherry-pick: exits 2, nothing pushed, no fetch, gate not run"
 else
-  fail "unlisted gate was accepted or changed the fixture: rc=${rc_unlisted} head=${head_unlisted} remote=${remote_unlisted} want=${start_unlisted}"
+  fail "unlisted gate was accepted or had side effects: rc=${rc_unlisted} head=${head_unlisted} remote=${remote_unlisted} want=${start_unlisted} fetches=$(cat "${fetch_count_ag}") gate_ran=$([ -e "${gate_marker_ag}" ] && echo yes || echo no)"
   echo "       output: ${out_unlisted}"
 fi
 

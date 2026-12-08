@@ -112,14 +112,15 @@ def test_i3_index_line_with_paragraph_is_reported(tmp_path: Path):
     assert "I3" in result.stdout
 
 
-def test_i4_over_15_bd_entries_names_dropped_items(tmp_path: Path):
+def test_i4_many_bd_entries_are_checked_from_plain_hook_output(tmp_path: Path):
     memory = tmp_path / "memory"
     memory.mkdir()
     state = tmp_path / "bd-state.json"
     state.write_text(json.dumps({"memories": {f"item-{i:02d}": "x" for i in range(16)}, "kv": {}, "audit": {}}), encoding="utf-8")
     result = run_curate(tmp_path, "--check", "--memory-dir", str(memory))
     assert result.returncode == 1
-    assert "I4" in result.stdout and "item-15" in result.stdout
+    assert "I4" not in result.stdout
+    assert "I6" in result.stdout
 
 
 def test_i4_index_line_limit_is_reported(tmp_path: Path):
@@ -180,6 +181,16 @@ def test_i7_exact_time_is_not_masked(tmp_path: Path):
     result = run_curate(tmp_path, "--check", "--memory-dir", str(memory))
     assert result.returncode == 1
     assert "I7" not in result.stdout
+
+
+def test_info_only_findings_have_a_zero_exit_code():
+    module = import_module()
+    info = [module.Violation("I4", "bd prime", "host output is over the measured limit", "INFO")]
+    blocking = [module.Violation("I4", "MEMORY.md", "index is too large")]
+    assert module._violation_exit_code(info) == 0
+    assert module._violation_exit_code(blocking) == 1
+    assert module._summary_line(info) == "Summary: 1 informational finding(s)"
+    assert module._summary_line([*blocking, *info]) == "Summary: 1 violation(s)"
 
 
 def test_word_elided_in_memory_is_not_a_budget_marker(tmp_path: Path):

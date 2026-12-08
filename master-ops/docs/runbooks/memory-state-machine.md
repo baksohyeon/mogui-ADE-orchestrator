@@ -34,8 +34,11 @@ copy (for Claude Code: the auto-memory directory, pointer files plus index).
 - I2 every derived view is reproducible from the bodies: regenerating it yields byte-identical output.
 - I3 an index line is a pointer: link, title and a one-line hook, at most one line, no state paragraphs.
 - I4 the always-loaded set fits every host's limit: the Git and marked host indexes each stay within 200 lines and
-  25 KB; the bd block stays within the installation's configured cap (default 15 entries, 12 KB). L2 items are
-  on-demand only and have no bd pointer.
+  25 KB; the SessionStart hook text follows bd's default output policy, whose configured `prime.max-memories` and
+  `prime.max-memory-chars` keys apply with MCP adaptation. I4 checks every curator memory heading and reports a
+  missing heading or an oversized `MEMORY.md` index as a blocking warning; output beyond the measured host inline size of 5,897 characters is an
+  informational warning because the host will cut it, with a compact `.beads/PRIME.md` as the workflow-text remedy.
+  I4 does not re-read the `prime.max-*` keys. L2 items are on-demand only and have no bd pointer.
 - I5 session state is not memory: an item whose content is execution state (active tracks, in-flight PRs) with
   `updated` older than the installation's staleness window is flagged; the tracker holds execution state.
 - I6 no orphan views (S5 unreachable after a curator run).
@@ -102,5 +105,9 @@ $ cd "{{OPS_REPO}}" && bd config set prime.max-memories 15
 $ cd "{{OPS_REPO}}" && bd config set prime.max-memory-chars 12000
 ```
 
-These commands are optional. The curator reads the configured values and uses
-15 memories and 12,000 characters when the installation has no overrides.
+These commands are optional. The curator reads the configured values for ordinary apply and proposal work.
+The I4 check measures the text the bd SessionStart hook emits after bd applies its default output policy; it does not
+re-read the `prime.max-*` keys. Missing headings and an oversized `MEMORY.md` index remain blocking warnings. Output longer than 5,897 characters is
+an informational warning because the host will cut it; the message names the measured size and recommends a compact
+`.beads/PRIME.md` for workflow text.
+The curator exits 0 for clean or informational-only findings; exit 1 means a blocking WARN or an ordinary input refusal remains; exit 2 means the input could not be measured, a write failed, or `--apply-proposal` was used without `--answer` or `--answered-on`. Record INFO lines even when the exit code is 0.

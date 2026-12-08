@@ -15,6 +15,7 @@
 # from "a check ran and found a real gap in required infra" (3). A line
 # graded INFO never changes the exit code; the boot is correct without it.
 set -e
+PY="${MOGUI_PYTHON:-python3}"
 
 if [ -z "${WORKSPACE_ROOT:-}" ]; then WORKSPACE_ROOT="{{WORKSPACE_ROOT}}"; fi
 if [ -z "${OPS_REPO:-}" ]; then OPS_REPO="{{OPS_REPO}}"; fi
@@ -55,7 +56,7 @@ informational_warnings=0
 ORCA_BIN="$(command -v orca 2>/dev/null || true)"
 if [ -n "$ORCA_BIN" ]; then
   orca_version=$(orca --version 2>/dev/null || echo "undeterminable")
-  orca_mtime=$(python3 -c "
+  orca_mtime=$("$PY" -c "
 import datetime, os, sys
 print(datetime.datetime.fromtimestamp(os.path.getmtime(sys.argv[1])).isoformat(timespec='seconds'))
 " "$ORCA_BIN" 2>/dev/null || echo "undeterminable")
@@ -131,7 +132,7 @@ template_adoption_probe() {
   # failure (malformed MANIFEST.json) fails the assignment itself and aborts
   # the whole script with no output instead of falling through to the
   # "undecided" case below.
-  probe=$(python3 - "$TEMPLATE_MANIFEST_FILE" << 'EOFTEMPLATE' 2>/dev/null
+  probe=$("$PY" - "$TEMPLATE_MANIFEST_FILE" << 'EOFTEMPLATE' 2>/dev/null
 import json, re, sys
 
 manifest_path = sys.argv[1]
@@ -223,7 +224,7 @@ elif [ -z "$ORCA_WORKSPACE_ID" ]; then
   # Never a soft pass: an unmeasurable seat is the same risk as a wrong one.
   seat_fail "undecided (ORCA_WORKSPACE_ID unset; not an Orca-managed session)"
 else
-  seat_probe=$(ORCA_DATA_PATH="$ORCA_DATA_PATH" python3 - "$ORCA_WORKSPACE_ID" "$recorded_seat" << 'EOFSEAT' 2>/dev/null
+  seat_probe=$(ORCA_DATA_PATH="$ORCA_DATA_PATH" "$PY" - "$ORCA_WORKSPACE_ID" "$recorded_seat" << 'EOFSEAT' 2>/dev/null
 import json, os, sys
 
 wsid, recorded = sys.argv[1], sys.argv[2]
@@ -298,7 +299,7 @@ fi
 # --- Hooks check ---
 # Extract all hook commands from settings, check they exist and are executable.
 # Fail fast if settings is unreadable.
-wired_hooks=$(python3 << EOFPYTHON
+wired_hooks=$("$PY" << EOFPYTHON
 import json
 import sys
 
@@ -330,7 +331,7 @@ hook_missing=""
 # the host uses for these command entries.
 while IFS= read -r cmd; do
   [ -n "$cmd" ] || continue
-  script_path=$(python3 - "$cmd" <<'EOFPATH'
+  script_path=$("$PY" - "$cmd" <<'EOFPATH'
 import shlex
 import sys
 
@@ -514,8 +515,9 @@ fi
 # --- Memory curator check ---
 # Git bodies are optional until an installation has migrated. Once the memory
 # directory exists, ordinary curator WARN findings are reported without
-# stopping boot; an unmeasurable curator run or an injection-cap violation is
-# a blocking warning so it cannot look like a clean measurement.
+# stopping boot; an unmeasurable run or blocking I4 findings such as missing
+# headings or an oversized MEMORY.md index stop boot so measurement is not
+# mistaken for a clean result.
 MEMORY_DIR="${MEMORY_DIR:-$OPS_DIR/memory}"
 MEMORY_CURATE="$OPS_DIR/scripts/memory-curate"
 INSTANCE_RUNTIME_CONFIG="${MOGUI_INSTANCE_RUNTIME_CONFIG:-${INSTANCE_RUNTIME_CONFIG:-$OPS_DIR/config/instance-runtime.json}}"
@@ -545,7 +547,14 @@ else
       blocking_warnings=$((blocking_warnings + 1))
     fi
   elif [ "$memory_rc" -eq 0 ]; then
-    echo "Memory: clean"
+    info_count=0
+    info_count=$(printf '%s\n' "$memory_output" | grep -cE '^INFO ' || true)
+    if [ "$info_count" -gt 0 ]; then
+      echo "Memory: ${info_count} informational curator finding(s)"
+      informational_warnings=$((informational_warnings + info_count))
+    else
+      echo "Memory: clean"
+    fi
   else
     echo "BLOCK: Memory: curator exited unexpectedly ($memory_rc)"
     blocking_warnings=$((blocking_warnings + 1))
@@ -643,7 +652,7 @@ measured_master_host_runtime() {
   # Path passed as argv, not interpolated into the python source string: a
   # path containing a single quote would otherwise break the script with a
   # syntax error, read here as an unmeasurable host.
-  python3 - "$INSTANCE_RUNTIME_CONFIG" <<'EOFHOST' 2>/dev/null
+  "$PY" - "$INSTANCE_RUNTIME_CONFIG" <<'EOFHOST' 2>/dev/null
 import json, sys
 try:
     v = json.load(open(sys.argv[1])).get("master_host_runtime") or ""
@@ -672,7 +681,7 @@ fi
 codex_mcp_reachable() {
   local tool="$1"
   [ -f "$CODEX_MCP_CONFIG" ] || return 1
-  TOOL="$tool" CONFIG="$CODEX_MCP_CONFIG" python3 << 'EOFCODEX'
+  TOOL="$tool" CONFIG="$CODEX_MCP_CONFIG" "$PY" << 'EOFCODEX'
 import os, re, sys
 
 tool = os.environ["TOOL"]
@@ -755,7 +764,7 @@ infra_mcp_status() {
     CLAUDE_PROJECT_PATHS="$WORKSPACE_ROOT:$OPS_DIR" \
     CLAUDE_PROJECT_MCP_FILES="$WORKSPACE_ROOT/.mcp.json:$OPS_DIR/.mcp.json" \
     CLAUDE_SETTINGS_FILES="$CLAUDE_USER_SETTINGS:$WORKSPACE_ROOT/.claude/settings.json:$WORKSPACE_ROOT/.claude/settings.local.json:$OPS_DIR/.claude/settings.json:$OPS_DIR/.claude/settings.local.json" \
-    python3 << 'EOFMCP'
+    "$PY" << 'EOFMCP'
 import json, os
 
 
@@ -909,7 +918,7 @@ else
   else
     orca_status_json=$(infra_with_timeout "$INFRA_TIMEOUT_SECONDS" orca search --index-status --json 2>&1) || orca_status_json=""
     ctx_sources_text=$(infra_with_timeout "$INFRA_TIMEOUT_SECONDS" ctx sources 2>&1) || true
-    ctx_warn=$(CTX_STATUS="$ctx_status_json" ORCA_STATUS="$orca_status_json" CTX_SOURCES="$ctx_sources_text" python3 << 'EOFCTX'
+    ctx_warn=$(CTX_STATUS="$ctx_status_json" ORCA_STATUS="$orca_status_json" CTX_SOURCES="$ctx_sources_text" "$PY" << 'EOFCTX'
 import json, os
 
 def providers_from_status(raw):
@@ -1019,7 +1028,7 @@ else
         ;;
     esac
   else
-    ctx_upgrade_warn=$(CTX_UPGRADE_STATUS="$ctx_upgrade_status_json" python3 << 'EOFCTXUP'
+    ctx_upgrade_warn=$(CTX_UPGRADE_STATUS="$ctx_upgrade_status_json" "$PY" << 'EOFCTXUP'
 import json, os, sys
 
 try:
@@ -1110,7 +1119,7 @@ fi
 crg_warn=""
 crg_launcher_cmd=""
 crg_launcher_spec=""
-crg_parse_out=$(python3 - "$MCP_SERVERS_CONFIG" <<'PYEOF'
+crg_parse_out=$("$PY" - "$MCP_SERVERS_CONFIG" <<'PYEOF'
 import json, sys
 
 path = sys.argv[1]
@@ -1172,7 +1181,7 @@ if [ -z "$crg_warn" ]; then
   elif [ ! -f "$INSTANCE_RUNTIME_CONFIG" ]; then
     crg_warn="workspace repository inventory unavailable (instance runtime config missing: $INSTANCE_RUNTIME_CONFIG)"
   else
-    crg_warn=$(CODE_REVIEW_GRAPH_REGISTRY="$CODE_REVIEW_GRAPH_REGISTRY" CODE_REVIEW_GRAPH_STALE_DAYS="$CODE_REVIEW_GRAPH_STALE_DAYS" INSTANCE_RUNTIME_CONFIG="$INSTANCE_RUNTIME_CONFIG" OPS_DIR="$OPS_DIR" python3 << 'EOFCRG'
+    crg_warn=$(CODE_REVIEW_GRAPH_REGISTRY="$CODE_REVIEW_GRAPH_REGISTRY" CODE_REVIEW_GRAPH_STALE_DAYS="$CODE_REVIEW_GRAPH_STALE_DAYS" INSTANCE_RUNTIME_CONFIG="$INSTANCE_RUNTIME_CONFIG" OPS_DIR="$OPS_DIR" "$PY" << 'EOFCRG'
 import json, math, os, sys, time
 
 def main():
@@ -1220,8 +1229,8 @@ def main():
             unique_expected.append((alias, path))
             expected_paths.add(path)
     expected = unique_expected
-    if not expected:
-        parts.append("workspace repository inventory is empty")
+    if not product_repositories:
+        parts.append("no product repositories listed; product graph checks require product_repositories")
 
     try:
         registry_data = json.load(open(registry_path))
@@ -1297,7 +1306,6 @@ if [ -n "$crg_warn" ]; then
 else
   echo "Infra: code-review-graph OK runs, expected workspace repositories registered and fresh (<= ${CODE_REVIEW_GRAPH_STALE_DAYS}d); foreign registry entries ignored"
 fi
-
 # --- Template currency check ---
 # Attachment point for Upgrade mode: runs at every master boot. Apply stays in
 # onboarding/upgrade.md and scripts/template-apply. Nonzero from this block is
@@ -1316,12 +1324,12 @@ fi
 # install's own config/template-retirements.json) is likewise not absence.
 format_template_currency_line() {
   local report=""
-  if [ "${TEMPLATE_JSON+x}" = x ]; then
+  if [ -n "${TEMPLATE_JSON:-}" ]; then
     report="$TEMPLATE_JSON"
   else
     report=$(cat)
   fi
-  printf '%s' "$report" | TEMPLATE_JSON= TEMPLATE_RC="${TEMPLATE_RC:-0}" python3 -c '
+  printf '%s' "$report" | TEMPLATE_JSON= TEMPLATE_RC="${TEMPLATE_RC:-0}" "$PY" -c '
 import json, os, sys
 data = json.load(sys.stdin)
 rc = int(os.environ["TEMPLATE_RC"])
@@ -1375,7 +1383,7 @@ if [ -x "$TEMPLATE_CHECK" ]; then
     # deliberately discarded here.
     # A formatter failure is still a measured blocking warning when it
     # produces no Template line.
-    template_line=$(printf '%s' "$template_json" | TEMPLATE_RC="$template_rc" format_template_currency_line) || true
+    template_line=$(printf '%s' "$template_json" | TEMPLATE_JSON= TEMPLATE_RC="$template_rc" format_template_currency_line) || true
     echo "$template_line"
     if ! printf '%s\n' "$template_line" | grep -q '^Template:'; then
       echo "BLOCK: Template: formatter produced no Template line"

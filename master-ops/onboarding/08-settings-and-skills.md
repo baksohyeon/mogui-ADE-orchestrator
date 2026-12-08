@@ -284,7 +284,7 @@ When `--transcript` is omitted, consumers such as `{{RUNTIME_ROOT}}/scripts/mode
 - the owner heard the single sentence that everything is on and any piece can be disabled later by asking the master
 - the hook spec is documented, no sensitive implementation was added, and its owner is explicit or unresolved
 - `{{OPS_REPO}}/config/instance-runtime.json` has a `transcript_globs` entry for `master_host_runtime` (and any other runtime names the owner expects to probe) when measurement or an explicit owner value exists; keys are runtime names, not host nicknames; missing globs are left unset rather than guessed
-- `bd dolt remote list` in `{{OPS_REPO}}` lists a remote and `git ls-remote <remote> 'refs/dolt/*'` shows `refs/dolt/data` (or the remote is a non-git Dolt remote the owner named)
+- `bd dolt remote list` in `{{OPS_REPO}}` lists a remote and `git ls-remote <url> 'refs/dolt/*'`, with `<url>` the Git URL that command prints (a leading `git+` removed; the Dolt remote name is not a Git remote), shows `refs/dolt/data` (or the remote is a non-git Dolt remote the owner named)
 - every workspace repository has a `.code-review-graphignore` containing `.orca/**`, and its graph was rebuilt after the line was added
 - `{{WORKSPACE_ROOT}}/.mcp.json` carries the `code-review-graph` entry merged from `templates/mcp-servers.json` with every pre-existing entry preserved, `enabledMcpjsonServers` names it in the master's `.claude/settings.json` with no conflicting `disabledMcpjsonServers` entry in any layered settings file, and every confirmed `{{REPO_LIST}}` member (and `{{OPS_REPO}}`) is registered in the multi-repo registry
 

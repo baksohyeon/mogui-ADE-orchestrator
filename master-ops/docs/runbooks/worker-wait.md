@@ -134,8 +134,9 @@ Background, not a verdict action: `scripts/inbox-drain` records each
 --ledger-event worker_done --dispatch-id <id>`. That call is an endpoint check:
 it compares the dirty and untracked files of the repository's main checkout at
 launch with those at the round end (#289; see "End of a round" in
-`docs/runbooks/dispatch.md`), so a change committed during the round leaves
-both snapshots clean and is not named. A `worker_done` with no dispatch id is
+`docs/runbooks/dispatch.md`), so a change to a path that was clean at launch
+and is committed during the round leaves both snapshots clean and is not
+named. A `worker_done` with no dispatch id is
 skipped, and so is any response whose envelope is not `ok` or whose Orca exit
 was nonzero. Run the same call by hand for a round that was read some other
 way.

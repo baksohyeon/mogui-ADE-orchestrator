@@ -104,7 +104,9 @@ That is an endpoint check: it snapshots the dirty and untracked files of the
 main checkout again and names every path whose status or content differs from
 the launch snapshot, appeared or disappeared (a rewritten file that was already
 dirty counts; so does a new file in an already untracked directory). A change
-committed during the round leaves both snapshots clean and is not named. It
+to a path that was clean at launch and is committed during the round leaves
+both snapshots clean and is not named; a path that was dirty at launch and is
+committed during the round is named, because it drops out of the end snapshot. It
 prints `WARNING: main checkout changed during dispatch <id>`
 with up to ten paths on stderr, keeps them in the ledger row as
 `main_checkout_changed`, sets `main_checkout_check` to `ok`, and removes the

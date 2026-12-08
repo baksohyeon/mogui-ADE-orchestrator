@@ -131,10 +131,13 @@ delivery, for the coordinator to act and then re-run `worker-wait`.
 
 Background, not a verdict action: `scripts/inbox-drain` records each
 `worker_done` it reads that names a dispatch id with `scripts/dispatch
---ledger-event worker_done --dispatch-id <id>`, which names any file that
-changed in the repository's main checkout since launch (#289; see "End
-of a round" in `docs/runbooks/dispatch.md`). A `worker_done` with no dispatch
-id is skipped. Run the same call by hand for a round that was read some other
+--ledger-event worker_done --dispatch-id <id>`. That call is an endpoint check:
+it compares the dirty and untracked files of the repository's main checkout at
+launch with those at the round end (#289; see "End of a round" in
+`docs/runbooks/dispatch.md`), so a change committed during the round leaves
+both snapshots clean and is not named. A `worker_done` with no dispatch id is
+skipped, and so is any response whose envelope is not `ok` or whose Orca exit
+was nonzero. Run the same call by hand for a round that was read some other
 way.
 
 More work for a pane whose dispatch already sent `worker_done` goes as a new

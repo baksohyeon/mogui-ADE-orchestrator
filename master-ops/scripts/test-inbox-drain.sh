@@ -116,6 +116,31 @@ must_fail run_done_case "$(make_drain_copy no-type-check 's/message.get("type") 
 must_fail run_done_case "$(make_drain_copy no-call '/_record_worker_done(message)$/d')" 0
 must_fail run_done_case "$(make_drain_copy exit-changes 's/failure = f"exit {returncode}" if returncode else ""/raise SystemExit(returncode)/')" 7
 
+# A failed envelope (ok not true, or a nonzero orca exit) must record nothing,
+# say so on stderr and exit non-zero, even when it carries a worker_done.
+FAILED_ORCA=$WORK/failed-bin/orca
+mkdir -p "$WORK/failed-bin"
+cat >"$FAILED_ORCA" <<'ORCA'
+#!/usr/bin/env bash
+case "${ORCA_FAILED_MODE:?}" in
+  ok-false) printf '%s\n' '{"ok":false,"result":{"messages":[{"id":"m2","type":"worker_done","from":"t","subject":"d","payload":{"dispatchId":"ctx_done"}}]}}' ;;
+  exit-nonzero) printf '%s\n' '{"ok":true,"result":{"messages":[{"id":"m2","type":"worker_done","from":"t","subject":"d","payload":{"dispatchId":"ctx_done"}}]}}'; exit 5 ;;
+esac
+ORCA
+chmod +x "$FAILED_ORCA"
+run_failed_envelope_case() { # $1: a copy of inbox-drain, $2: ok-false|exit-nonzero
+  local drain_copy=$1 mode=$2 dispatch_calls=$WORK/failed-dispatch-calls err=$WORK/failed.err rc=0
+  rm -f "$dispatch_calls"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>%q\nexit 0\n' "$dispatch_calls" >"$(dirname "$drain_copy")/dispatch"
+  chmod +x "$(dirname "$drain_copy")/dispatch"
+  ORCA_FAILED_MODE=$mode PATH="$WORK/failed-bin:$PATH" "$drain_copy" --run run_test --dir "$RAW_DIR" >/dev/null 2>"$err" || rc=$?
+  [ "$rc" -ne 0 ] || return 1
+  [ ! -s "$dispatch_calls" ] || return 1
+  grep -Fq 'inbox-drain: orca response rejected' "$err" || return 1
+}
+run_failed_envelope_case "$(make_drain_copy failed-ok-false)" ok-false
+run_failed_envelope_case "$(make_drain_copy failed-exit)" exit-nonzero
+
 # A dispatch call that outlives the timeout is stopped with its whole process
 # group, one line says so, and the drain's exit code stays 0. The stub starts a
 # child that would outlive a parent-only kill; the test asserts the child is gone.

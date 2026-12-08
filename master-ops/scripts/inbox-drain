@@ -140,6 +140,16 @@ def main(argv: list[str]) -> int:
         _print_parse_error(raw, error)
         return process.returncode
 
+    # A failed envelope can still carry messages; recording its worker_done would
+    # consume a baseline and suppress the genuine completion.
+    if process.returncode != 0 or document.get("ok") is not True:
+        print(
+            f"inbox-drain: orca response rejected (exit {process.returncode}, ok={document.get('ok')!r}); "
+            "no worker_done was recorded",
+            file=sys.stderr,
+        )
+        return process.returncode or 1
+
     for message in messages:
         print(
             "inbox:",

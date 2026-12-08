@@ -100,10 +100,12 @@ DISPATCH_SCRIPT=<ops-repo>/scripts/dispatch
 "$DISPATCH_SCRIPT" --ledger-event worker_done --dispatch-id "$DISPATCH_ID"
 ```
 
-That snapshots the main checkout again and names every path whose status or
-content changed, appeared or disappeared since launch (a rewritten file that
-was already dirty counts; so does a new file in an already untracked
-directory). It prints `WARNING: main checkout changed during dispatch <id>`
+That is an endpoint check: it snapshots the dirty and untracked files of the
+main checkout again and names every path whose status or content differs from
+the launch snapshot, appeared or disappeared (a rewritten file that was already
+dirty counts; so does a new file in an already untracked directory). A change
+committed during the round leaves both snapshots clean and is not named. It
+prints `WARNING: main checkout changed during dispatch <id>`
 with up to ten paths on stderr, keeps them in the ledger row as
 `main_checkout_changed`, sets `main_checkout_check` to `ok`, and removes the
 spent baseline. Git is run with `--no-optional-locks`, so reading the main

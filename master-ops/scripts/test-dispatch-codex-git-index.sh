@@ -40,11 +40,11 @@ check_dispatch() {
 
   [ -f "$dispatch" ] || return 1
 
-  # Test 1: the linked-worktree guard must use this exact .git path.
+  # Test 1: the linked-worktree guard must use this exact .git path. (A
+  # directory-only guard is caught by the linked-worktree probe, which derives
+  # no shared root from it; the worktree add-dir root and the absolute-path
+  # case are checked by behaviour, not by a negative grep.)
   grep -Fq "$WORKTREE_GIT_GUARD" "$dispatch" || return 1
-
-  # Test 2: the directory-only guard is wrong for linked worktrees.
-  ! grep -Fq '[ -d "$wt_path/.git" ]' "$dispatch" || return 1
 
   # Test 3: locate an uncommented status command inside the exact guard.
   guard_block=$(awk -v guard="$WORKTREE_GIT_GUARD" '
@@ -72,7 +72,6 @@ check_dispatch() {
 
   grep -Fq 'env -u GIT_DIR -u GIT_COMMON_DIR git -C "$wt_path" rev-parse --path-format=absolute --git-dir' "$dispatch" || return 1
   grep -Fq 'env -u GIT_DIR -u GIT_COMMON_DIR git -C "$wt_path" rev-parse --path-format=absolute --git-common-dir' "$dispatch" || return 1
-  grep -Fq 'case "$CODEX_WORKTREE_GIT_DIR:$CODEX_SHARED_GIT_DIR" in /*:/*)' "$dispatch" || return 1
   grep -Fq 'DISPATCH_LEDGER_LOCK_FD' "$dispatch" || return 1
   grep -Fq 'codex shared Git surface changed after dispatch' "$dispatch" || return 1
 }
@@ -91,8 +90,41 @@ check_shared_git_root() {
   [ "$common_line" -lt "$terminal_line" ] || return 1
 
   # A linked worktree's shared Git directory is the only additional root.
-  ! grep -Fq -- '--add-dir $(shell_quote "$wt_path")' "$dispatch" || return 1
   ! grep -Fq -- '--add-dir $(shell_quote "$(dirname "$CODEX_SHARED_GIT_DIR")")' "$dispatch" || return 1
+}
+
+# #296: a git that answers with relative paths must make the launch refuse,
+# and one that answers with absolute paths must not (the control).
+check_relative_git_paths_refused() {
+  local dispatch="$1" work helper_fn capture_fn vars output status
+  work=$(mktemp -d "${TMPDIR:-/tmp}/mogui-dispatch-codex-relative-git.XXXXXX") || return 1
+  trap 'rm -rf "${work:?}"' RETURN
+  helper_fn=$(extract_shell_function "$dispatch" "$RESOLVE_ROOT_HEADER")
+  capture_fn=$(extract_shell_function "$dispatch" "$CAPTURE_SURFACE_HEADER")
+  vars=$(grep -E '^CODEX_(SHARED_GIT_DIR|WORKTREE_GIT_DIR|SHARED_GIT_CONFIG_HASH|SHARED_GIT_HOOKS_LISTING|SHARED_GIT_SURFACE_CAPTURED)=' "$dispatch")
+  [ -n "$helper_fn" ] && [ -n "$capture_fn" ] || return 1
+  mkdir -p "$work/bin" "$work/wt" "$work/abs"
+  : > "$work/wt/.git"
+  cat > "$work/bin/git" <<'SH'
+#!/bin/sh
+case "$*" in
+  *--git-common-dir*) echo "${FAKE_GIT_ROOT}common" ;;
+  *--git-dir*) echo "${FAKE_GIT_ROOT}gitdir" ;;
+esac
+exit 0
+SH
+  chmod +x "$work/bin/git"
+  {
+    echo 'set -u'
+    printf '%s\n' "$vars" "$capture_fn" "$helper_fn"
+    printf 'WORKTREE=%q RESOLVED_WORKTREE_PATH=%q\n' "path:$work/wt" "$work/wt"
+    echo 'resolve_codex_shared_git_roots'
+  } > "$work/run.sh"
+  FAKE_GIT_ROOT="$work/abs/" PATH="$work/bin:$PATH" bash "$work/run.sh" >/dev/null 2>&1 || return 1
+  status=0
+  output=$(FAKE_GIT_ROOT=relative/ PATH="$work/bin:$PATH" bash "$work/run.sh" 2>&1) || status=$?
+  [ "$status" -ne 0 ] || return 1
+  printf '%s\n' "$output" | grep -Fq 'shared git dir could not be resolved' || return 1
 }
 
 check_runtime_root_value() {
@@ -537,12 +569,17 @@ import subprocess
 import sys
 
 lock_path, run_script = sys.argv[1:]
+# #296: a writer that ignores the lock finishes within moments, so a longer
+# wait only makes a loaded runner less likely to mistake a slow start for a
+# blocked writer; the honoring run gets a wider budget for the same reason.
+LOCK_BLOCK_WAIT_SECONDS = 5
+LOCK_HONOR_TIMEOUT_SECONDS = 10
 fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
 try:
     fcntl.flock(fd, fcntl.LOCK_EX)
     no_fd = subprocess.Popen(["bash", run_script])
     try:
-        no_fd.wait(timeout=1)
+        no_fd.wait(timeout=LOCK_BLOCK_WAIT_SECONDS)
     except subprocess.TimeoutExpired:
         no_fd.kill()
         no_fd.wait()
@@ -551,7 +588,7 @@ try:
     env = os.environ.copy()
     env["DISPATCH_LEDGER_LOCK_FD"] = str(fd)
     with_fd = subprocess.run(
-        ["bash", run_script], env=env, pass_fds=(fd,), timeout=2, check=False
+        ["bash", run_script], env=env, pass_fds=(fd,), timeout=LOCK_HONOR_TIMEOUT_SECONDS, check=False
     )
     if with_fd.returncode != 0:
         raise SystemExit("ledger writer did not honor the inherited lock fd")
@@ -704,7 +741,8 @@ PY
 }
 
 if [ "${MUTANT_EXPECTED:-0}" = 1 ]; then
-  check_dispatch "$DISPATCH" && check_shared_git_root "$DISPATCH"
+  check_dispatch "$DISPATCH" && check_shared_git_root "$DISPATCH" \
+    && check_shared_git_root_behavior "$DISPATCH" && check_relative_git_paths_refused "$DISPATCH"
   exit $?
 fi
 
@@ -731,6 +769,12 @@ check_shared_git_root_behavior "$DISPATCH" || {
   exit 1
 }
 echo "✓ real linked-worktree probe matches git's absolute shared Git root with GIT_DIR set"
+
+check_relative_git_paths_refused "$DISPATCH" || {
+  echo "✗ a git that answers with relative paths did not make the launch refuse, or absolute paths were refused" >&2
+  exit 1
+}
+echo "✓ relative git paths refuse the launch, absolute ones do not"
 
 check_unresolvable_id_selector_refuses "$DISPATCH" || {
   echo "✗ an id: selector that cannot be resolved was not refused, naming the selector" >&2
@@ -839,6 +883,21 @@ if MUTANT_EXPECTED=1 DISPATCH="$absolute_case_mutant" "$0"; then
   exit 1
 else
   echo "✓ absolute-path validation mutant failed as expected: relative roots are rejected"
+fi
+
+# A guard that accepts only a .git directory skips every linked worktree (whose
+# .git is a file), so the probe derives no shared root and fails.
+dir_only_mutant="$work/dispatch-dir-only-mutant"
+sed 's/^  if \[ -e "\$wt_path\/\.git" \]; then$/  if [ -d "$wt_path\/.git" ]; then/' "$DISPATCH" > "$dir_only_mutant"
+if cmp -s "$DISPATCH" "$dir_only_mutant"; then
+  echo "✗ directory-only guard mutant changed nothing" >&2
+  exit 1
+fi
+if MUTANT_EXPECTED=1 DISPATCH="$dir_only_mutant" "$0"; then
+  echo "✗ directory-only guard mutant unexpectedly passed: MUTANT_EXPECTED=1 DISPATCH=$(printf '%q' "$dir_only_mutant") $(printf '%q' "$0")" >&2
+  exit 1
+else
+  echo "✓ directory-only guard mutant failed as expected: a linked worktree still resolves its shared Git root"
 fi
 
 extra_root_mutant="$work/dispatch-extra-root-mutant"

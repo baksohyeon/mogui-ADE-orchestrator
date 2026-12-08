@@ -250,6 +250,37 @@ case "$resolved" in
 esac
 echo "ok   : resolver accepts credential-bearing HTTPS, user/port SSH, and .github repositories"
 
+# #305: the other direction. A remote that is not on github.com, or a repository
+# with no origin, is left out of the collision scan with a message, and a config
+# with nothing usable makes the resolver fail so the caller falls back; it never
+# turns into a refusal of the dispatch.
+gitlab_repo="$work/gitlab-repo"
+no_origin_repo="$work/no-origin-repo"
+make_fixture_repo "$gitlab_repo" 'https://gitlab.com/owner/elsewhere.git'
+mkdir -p "$no_origin_repo"
+git -C "$no_origin_repo" init -q
+printf '{"product_repositories":["%s","%s","%s"]}\n' "$https_repo" "$gitlab_repo" "$no_origin_repo" > "$runtime_config"
+resolved=$(run_resolver 2>"$work/resolver-stderr")
+[ "$resolved" = '["owner/https-repo"]' ] || {
+  echo "FAIL: resolver kept a non-GitHub or origin-less repository in the collision scan" >&2
+  printf '  got: %s\n' "$resolved" >&2
+  exit 1
+}
+grep -Fq 'not a github.com URL; excluded from the collision scan' "$work/resolver-stderr" \
+  && grep -Fq 'has no git remote' "$work/resolver-stderr" || {
+  echo "FAIL: resolver did not say why a repository was excluded" >&2
+  cat "$work/resolver-stderr" >&2
+  exit 1
+}
+printf '{"product_repositories":["%s","%s"]}\n' "$gitlab_repo" "$no_origin_repo" > "$runtime_config"
+resolver_status=0
+run_resolver >/dev/null 2>&1 || resolver_status=$?
+[ "$resolver_status" -eq 1 ] || {
+  echo "FAIL: resolver with nothing usable did not return 1 for the caller to fall back (got $resolver_status)" >&2
+  exit 1
+}
+echo "ok   : resolver leaves non-GitHub and origin-less repositories out with a message, and returns 1 when none is usable"
+
 git -C "$work/repo" config --unset-all remote.origin.pushurl 2>/dev/null || true
 git -C "$work/repo" remote set-url origin 'https://token:secret@github.com/owner/.github'
 dot_brief=$(run_case codex "path:$work/repo")
@@ -341,6 +372,18 @@ reused_warning=$(cat "$work/stderr")
   exit 1
 }
 echo "ok   : detached and reused panes deny unmeasured push authorization"
+
+# #305: an id: or folder: selector never reaches the authorized paragraph, even
+# when the repository behind it is measurable; only a path: selector does.
+for non_path_selector in "id:repo::$work/repo" "folder:$work/repo"; do
+  non_path=$(run_case codex "$non_path_selector")
+  [ "$non_path" = "$expected_foreign" ] || {
+    echo "FAIL: $non_path_selector reached an authorized egress paragraph" >&2
+    printf '  got: %s\n' "$non_path" >&2
+    exit 1
+  }
+done
+echo "ok   : id: and folder: selectors always get the no-push paragraph"
 
 git -C "$work/repo" remote set-url --add --push origin git@github.com:baksohyeon/mogui-ADE-orchestrator.git
 push_measured=$(run_case codex "path:$work/repo")
@@ -549,3 +592,32 @@ worker_xerj_feedback_prompt_test() (
   echo "ok   : reused-pane prompt contains the literal XERJ export"
 )
 worker_xerj_feedback_prompt_test "$dispatch" || exit 1
+
+# Mutants for the #305 rows: each edit must make this script fail.
+if [ "${MUTANT_EXPECTED:-0}" != 1 ]; then
+  mutant_must_fail() { # $1: label, $2: sed expression
+    local mutant="$work/mutant-dispatch"
+    sed "$2" "$dispatch" > "$mutant"
+    if cmp -s "$dispatch" "$mutant"; then
+      echo "FAIL: mutant '$1' changed nothing" >&2
+      exit 1
+    fi
+    # The run must stop on one of this script's own assertions ("FAIL: ..."),
+    # not on a syntax error or a missing file in the mutated copy.
+    local mutant_out mutant_status=0
+    mutant_out=$(MUTANT_EXPECTED=1 bash "$0" "$mutant" 2>&1) || mutant_status=$?
+    if [ "$mutant_status" -eq 0 ]; then
+      echo "FAIL: mutant '$1' survived" >&2
+      exit 1
+    fi
+    if ! printf '%s\n' "$mutant_out" | grep -q '^FAIL: '; then
+      echo "FAIL: mutant '$1' stopped without one of this script's assertions: $(printf '%s\n' "$mutant_out" | tail -n 2)" >&2
+      exit 1
+    fi
+    echo "ok   : mutant failed as expected: $1 (MUTANT_EXPECTED=1 $(basename "$0") <mutated dispatch>)"
+  }
+  mutant_must_fail "resolver keeps a repository with no GitHub slug" \
+    's/^    if \[ -n "\$slug" \]; then$/    if true; then/'
+  mutant_must_fail "a folder: selector is read as a path" \
+    's/^    \*) worktree_path="";;$/    folder:*) worktree_path="${worktree_selector#folder:}";; *) worktree_path="";;/'
+fi

@@ -71,6 +71,73 @@ worker's own `config.toml` or `.mcp.json`, so it does not persist past that one 
 master-side wiring — the workspace-root `.mcp.json` merge, `enabledMcpjsonServers`, and multi-repo
 registration — is onboarding's job (`08-settings-and-skills.md` Step 7), not this wrapper's.
 
+## End of a round (#289, #464)
+
+**Report bodies.** Every brief ends its reporting rules with one line telling the
+worker to send `worker_done`, escalation and any long message with
+`--body-file <path>` (or `--body-file -` with a quoted heredoc), and `ask` text
+with single quotes. A `--body "..."` argument runs each backticked span as a
+command in the worker's shell, so the commit, branch or token inside it never
+reaches you. `orca orchestration send` takes `--body-file`; `ask` has only
+`--question` (checked with `--help`, 2026-12-08). The delivered body is still
+untouched by this change: a report that names a commit with no hash is the sign
+to look for.
+
+**Main checkout.** A worker belongs in its own worktree, yet open-PR code has
+reached a repository's main checkout during a round (#289). Right after
+it injects the brief, `scripts/dispatch` snapshots the main checkout of the
+worker's repository, derived from git (a `--terminal` launch without
+`--worktree` uses the terminal's own worktree): every dirty or untracked file,
+one per line, with a content hash, in
+`$STATE_DIR/main-checkout-baseline/<dispatch-id>`. `scripts/inbox-drain` calls
+`dispatch --ledger-event worker_done --dispatch-id <id>` once for each
+`worker_done` message it reads whose payload names a dispatch id; the same call
+by hand records a round that did not come through the drain:
+
+```sh
+DISPATCH_ID=<dispatch-id>
+DISPATCH_SCRIPT=<ops-repo>/scripts/dispatch
+"$DISPATCH_SCRIPT" --ledger-event worker_done --dispatch-id "$DISPATCH_ID"
+```
+
+That is an endpoint check: it snapshots the dirty and untracked files of the
+main checkout again and names every path whose status or content differs from
+the launch snapshot, appeared or disappeared (a rewritten file that was already
+dirty counts; so does a new file in an already untracked directory). A change
+to a path that was clean at launch and is committed during the round leaves
+both snapshots clean and is not named; a path that was dirty at launch and is
+committed during the round is named, because it drops out of the end snapshot. It
+prints `WARNING: main checkout changed during dispatch <id>`
+with up to ten paths on stderr, keeps them in the ledger row as
+`main_checkout_changed`, sets `main_checkout_check` to `ok`, and removes the
+spent baseline. Git is run with `--no-optional-locks`, so reading the main
+checkout never refreshes its index. When the check cannot run it says so:
+`main checkout check skipped` on stderr and `main_checkout_check:
+"skipped:<reason>"` in the row. A launch that could not take a baseline (a
+worker inside the main checkout, no resolvable worktree) gives its specific
+reason on the launch's stderr; the round-end row then says only
+`skipped:no baseline recorded for this dispatch`. Files are hashed in one
+`git hash-object --stdin-paths` process, and past 500 dirty or untracked paths
+the snapshot is not taken: the check records `main_checkout_check:
+"skipped:<n> paths over cap 500"` and prints one line, at launch or at the
+event, whichever sees the count. An unreadable status at the event counts as
+changed; at launch it is reported as an unavailable baseline. The event is
+idempotent: a second `worker_done` for a dispatch already holding one appends
+and settles nothing and prints that it was already recorded, and a `reap` after
+a `worker_done` reports `main_checkout_check: "already-ran"` instead of a skip.
+The check, the settle and the append run under one ledger lock hold, so
+simultaneous callers for one dispatch leave one row and one settle. A
+`worker_done` whose settle failed is recorded with `"settle_failed":true`,
+prints that the dispatch is not settled, and does not count as recorded: a
+retry settles and records again (the retry finds the baseline already spent, so
+its row says `skipped:` for the main checkout check). `scripts/inbox-drain`
+gives each call 120 s (a healthy call takes a few seconds), stops the call's
+whole process group on a timeout, prints one line, and keeps its own exit
+code. An `INBOX_DRAIN_DISPATCH_TIMEOUT` that is not a positive number falls
+back to 120 s with one stderr line; the raw response is still saved. The
+exit status of the settlement does not change. Restore a stray file only after
+saving the patch.
+
 ## Resume before re-dispatch
 
 When a worker exits abnormally, inspect the dispatch ledger row for its

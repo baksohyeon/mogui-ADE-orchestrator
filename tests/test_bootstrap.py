@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from windows_exec_surface import skip_windows_exec_surface
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from master_runtime.core.bootstrap import (
     _detect_dual_instances,
     bootstrap,
 )
+from master_runtime.core.paths import repository_root
 
 
 ROLE_STATE_BLOCK = """```
@@ -30,6 +32,105 @@ Role Lock: ENABLED
 Frozen: all other roles
 Unlock: explicit user instruction only
 ```"""
+
+
+def test_relative_bootstrap_files_use_explicit_repository_root(tmp_path: Path) -> None:
+    checkout = tmp_path / "checkout"
+    (checkout / "docs").mkdir(parents=True)
+    (checkout / "docs" / "charter.md").write_text("# Checkout\n", encoding="utf-8")
+    (checkout / "docs" / "handoff.md").write_text(
+        "## Role State\n\n" + ROLE_STATE_BLOCK + "\n",
+        encoding="utf-8",
+    )
+
+    result = bootstrap(
+        BootstrapConfig(
+            charter_path="docs/charter.md",
+            handoff_path="docs/handoff.md",
+            repo_root=checkout,
+        ),
+        process_probe=lambda: "",
+        ancestor_probe=lambda: None,
+    )
+
+    assert result.role_state is not None
+    assert result.l0_text == "# Checkout\n"
+
+
+def test_relative_bootstrap_files_use_current_directory_without_root(
+    tmp_path: Path, monkeypatch
+) -> None:
+    seat = tmp_path / "seat"
+    checkout = tmp_path / "checkout"
+    (seat / "docs").mkdir(parents=True)
+    (checkout / "docs").mkdir(parents=True)
+    (seat / "docs" / "charter.md").write_text("# Seat\n", encoding="utf-8")
+    (seat / "docs" / "handoff.md").write_text(
+        "## Role State\n\n" + ROLE_STATE_BLOCK + "\n",
+        encoding="utf-8",
+    )
+    (checkout / "docs" / "charter.md").write_text("# Checkout\n", encoding="utf-8")
+    (checkout / "docs" / "handoff.md").write_text("wrong checkout copy\n", encoding="utf-8")
+    monkeypatch.chdir(seat)
+
+    result = bootstrap(
+        BootstrapConfig(
+            charter_path="docs/charter.md",
+            handoff_path="docs/handoff.md",
+        ),
+        process_probe=lambda: "",
+        ancestor_probe=lambda: None,
+    )
+
+    assert result.role_state is not None
+    assert result.l0_text == "# Seat\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation may require elevation")
+def test_explicit_repo_root_expands_and_resolves_symlink(
+    tmp_path: Path, monkeypatch
+) -> None:
+    target = tmp_path / "checkout"
+    target.mkdir()
+    link = tmp_path / "checkout-link"
+    link.symlink_to(target, target_is_directory=True)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    assert repository_root("~/checkout-link") == target.resolve()
+
+
+def _normalized_user_path(path: str) -> Path:
+    candidate = Path(path)
+    try:
+        return candidate.expanduser()
+    except RuntimeError:
+        return candidate
+
+
+def test_unresolvable_user_charter_path_raises_named_error() -> None:
+    charter = "~user-that-does-not-exist/charter.md"
+    with pytest.raises(
+        BootstrapError,
+        match=r"Charter missing: .*user-that-does-not-exist",
+    ) as error:
+        bootstrap(BootstrapConfig(charter_path=charter))
+    prefix = "Charter missing: "
+    assert str(error.value).startswith(prefix)
+    assert Path(str(error.value)[len(prefix) :]) == _normalized_user_path(charter)
+
+
+def test_unresolvable_user_handoff_path_reports_missing_warning(tmp_path: Path) -> None:
+    charter = _file(tmp_path, "charter.md", "# Charter\n")
+    result = bootstrap(
+        BootstrapConfig(
+            charter_path=charter,
+            handoff_path="~user-that-does-not-exist/handoff.md",
+        ),
+        process_probe=lambda: "",
+        ancestor_probe=lambda: None,
+    )
+
+    assert result.warnings == ["HANDOFF_MISSING"]
 
 
 def test_parses_role_state_from_handoff(tmp_path: Path, monkeypatch) -> None:

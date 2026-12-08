@@ -17,6 +17,10 @@ sys.path.insert(0, str(SRC_ROOT))
 sys.path.insert(0, str(MOGUI_LOG_ROOT))
 
 
+from master_runtime.core.instance_runtime_config import (  # noqa: E402
+    InstanceRuntimeConfigError,
+)
+from master_runtime.core.paths import ConfigPathError, StateDirectoryError  # noqa: E402
 from master_runtime.core.worker_reap import ReapError, WorkerReaper  # noqa: E402
 
 try:
@@ -43,18 +47,22 @@ def main(argv: list[str] | None = None) -> int:
     if args.ledger:
         reap_ledger_path = Path(args.ledger)
 
-    reaper = WorkerReaper(reap_ledger_path=reap_ledger_path)
-
     try:
+        reaper = WorkerReaper(reap_ledger_path=reap_ledger_path)
         record = reaper.reap(
             task_id=args.task_id,
             dispatch_id=args.dispatch_id,
             execute=not args.dry_run,
             remove_ignored_media=args.remove_ignored_media,
         )
-    except ReapError as exc:
+    except (
+        ConfigPathError,
+        InstanceRuntimeConfigError,
+        ReapError,
+        StateDirectoryError,
+    ) as exc:
         print(str(exc), file=sys.stderr)
-        return exc.exit_code
+        return getattr(exc, "exit_code", 1)
 
     if not args.dry_run:
         mogui_emit(

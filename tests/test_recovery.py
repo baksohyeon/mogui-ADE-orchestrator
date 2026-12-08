@@ -23,6 +23,15 @@ Frozen: all other roles
 Unlock: explicit user instruction only
 ```"""
 
+
+def _normalized_user_path(path: str) -> Path:
+    candidate = Path(path)
+    try:
+        return candidate.expanduser()
+    except RuntimeError:
+        return candidate
+
+
 GIT_NON_REPO_ERROR = "fatal: not a git repository (or any of the parent directories): .git\n"
 
 PS_COMMAND_OUTPUT = """33196 /bin/zsh /private/tmp/claude-501/0464cb11-aaaa-bbbb-cccc-dddddddddddd/scratchpad/drift-monitor.sh
@@ -102,6 +111,161 @@ def test_missing_charter_is_step0_miss_and_fail_closed(tmp_path: Path) -> None:
     assert _step(payload, "5")["status"] == "SKIP"
     assert payload["repositories"] == []
     assert payload["monitors"] == []
+
+
+def test_recovery_relative_charter_uses_current_directory_like_bootstrap(
+    tmp_path: Path, monkeypatch
+) -> None:
+    seat = tmp_path / "seat"
+    checkout = tmp_path / "checkout"
+    (seat / "docs").mkdir(parents=True)
+    (checkout / "docs").mkdir(parents=True)
+    (seat / "docs" / "charter.md").write_text("# Seat\n", encoding="utf-8")
+    (seat / "docs" / "handoff.md").write_text(
+        "## Role State\n\n" + ROLE_STATE_BLOCK + "\n",
+        encoding="utf-8",
+    )
+    (checkout / "docs" / "charter.md").write_text("# Checkout\n", encoding="utf-8")
+    (checkout / "docs" / "handoff.md").write_text("wrong checkout copy\n", encoding="utf-8")
+    monkeypatch.chdir(seat)
+
+    loaded_charters: list[str] = []
+
+    def capture_bootstrap(cfg):
+        result = bootstrap(cfg, process_probe=lambda: "", ancestor_probe=lambda: None)
+        loaded_charters.append(result.l0_text)
+        return result
+
+    report = recover(
+        RecoveryConfig(
+            charter_path=Path("docs/charter.md"),
+            handoff_path=Path("docs/handoff.md"),
+            ledger_path=None,
+            repo_paths=(),
+            monitor_pgrep_patterns=(),
+        ),
+        bootstrap_fn=capture_bootstrap,
+    )
+
+    payload = report.to_dict()
+    assert _step(payload, "0")["status"] == "OK"
+    assert "charter exists" in _step(payload, "0")["evidence"]
+    assert loaded_charters == ["# Seat\n"]
+
+
+def test_recovery_relative_handoff_uses_explicit_repository_root(
+    tmp_path: Path, monkeypatch
+) -> None:
+    seat = tmp_path / "seat"
+    checkout = tmp_path / "checkout"
+    (seat / "docs").mkdir(parents=True)
+    (checkout / "docs").mkdir(parents=True)
+    (seat / "docs" / "charter.md").write_text("# Seat\n", encoding="utf-8")
+    (seat / "docs" / "handoff.md").write_text("wrong seat handoff\n", encoding="utf-8")
+    (checkout / "docs" / "charter.md").write_text("# Checkout\n", encoding="utf-8")
+    (checkout / "docs" / "handoff.md").write_text(
+        "## Role State\n\n" + ROLE_STATE_BLOCK + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(seat)
+
+    report = recover(
+        RecoveryConfig(
+            charter_path=Path("docs/charter.md"),
+            handoff_path=Path("docs/handoff.md"),
+            ledger_path=None,
+            repo_paths=(),
+            monitor_pgrep_patterns=(),
+            repo_root=checkout,
+        ),
+        bootstrap_fn=lambda cfg: bootstrap(
+            cfg, process_probe=lambda: "", ancestor_probe=lambda: None
+        ),
+    )
+
+    payload = report.to_dict()
+    assert _step(payload, "0")["status"] == "OK"
+    assert _step(payload, "1")["status"] == "OK"
+
+
+def test_recovery_relative_handoff_uses_current_directory_without_repository_root(
+    tmp_path: Path, monkeypatch
+) -> None:
+    seat = tmp_path / "seat"
+    (seat / "docs").mkdir(parents=True)
+    (seat / "docs" / "charter.md").write_text("# Seat\n", encoding="utf-8")
+    (seat / "docs" / "handoff.md").write_text(
+        "## Role State\n\n" + ROLE_STATE_BLOCK + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(seat)
+
+    report = recover(
+        RecoveryConfig(
+            charter_path=Path("docs/charter.md"),
+            handoff_path=Path("docs/handoff.md"),
+            ledger_path=None,
+            repo_paths=(),
+            monitor_pgrep_patterns=(),
+        ),
+        bootstrap_fn=lambda cfg: bootstrap(
+            cfg, process_probe=lambda: "", ancestor_probe=lambda: None
+        ),
+    )
+
+    assert _step(report.to_dict(), "1")["status"] == "OK"
+
+
+def test_unresolvable_user_handoff_is_step1_miss(tmp_path: Path) -> None:
+    charter = _file(tmp_path, "charter.md", "# Charter\n")
+    handoff = "~user-that-does-not-exist/handoff.md"
+
+    report = recover(
+        RecoveryConfig(
+            charter_path=charter,
+            handoff_path=handoff,
+            ledger_path=None,
+            repo_paths=(),
+            monitor_pgrep_patterns=(),
+        ),
+        bootstrap_fn=lambda cfg: bootstrap(
+            cfg, process_probe=lambda: "", ancestor_probe=lambda: None
+        ),
+    )
+
+    step = _step(report.to_dict(), "1")
+    assert step["status"] == "MISS"
+    prefix = "Handoff missing: "
+    assert step["evidence"].startswith(prefix)
+    assert Path(step["evidence"][len(prefix) :]) == _normalized_user_path(handoff)
+
+
+def test_unresolvable_user_charter_is_step0_miss(tmp_path: Path) -> None:
+    charter = "~user-that-does-not-exist/charter.md"
+    handoff = _file(
+        tmp_path,
+        "handoff.md",
+        "## Role State\n\n" + ROLE_STATE_BLOCK + "\n",
+    )
+
+    report = recover(
+        RecoveryConfig(
+            charter_path=charter,
+            handoff_path=handoff,
+            ledger_path=None,
+            repo_paths=(),
+            monitor_pgrep_patterns=(),
+        ),
+        bootstrap_fn=lambda cfg: bootstrap(
+            cfg, process_probe=lambda: "", ancestor_probe=lambda: None
+        ),
+    )
+
+    step = _step(report.to_dict(), "0")
+    assert step["status"] == "MISS"
+    prefix = "Charter missing: "
+    assert step["evidence"].startswith(prefix)
+    assert Path(step["evidence"][len(prefix) :]) == _normalized_user_path(charter)
 
 
 def test_missing_handoff_is_step1_miss(tmp_path: Path) -> None:

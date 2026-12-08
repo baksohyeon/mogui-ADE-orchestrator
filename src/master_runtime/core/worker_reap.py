@@ -19,6 +19,10 @@ from typing import Optional
 from urllib.parse import urlparse
 
 from master_runtime.core.acceptance.process import TIMEOUT_RETURNCODE, run_process
+from master_runtime.core.paths import (
+    default_ledger_path,
+    repository_root,
+)
 
 
 # Agent CLI comm names worth refusing a reap over — a live process here means
@@ -836,8 +840,7 @@ class WorkerReaper:
         )
 
     def _pane_states(self, handles: list[str]) -> Optional[dict[str, str]]:
-        repo_root = Path(__file__).resolve().parents[3]
-        sweep_path = repo_root / "master-ops" / "scripts" / "worker-pane-sweep"
+        sweep_path = repository_root() / "master-ops" / "scripts" / "worker-pane-sweep"
         if not sweep_path.is_file():
             return None
         code, stdout, _stderr = self.orca_runner([str(sweep_path)])
@@ -1115,10 +1118,7 @@ class WorkerReaper:
 
     @staticmethod
     def _default_dispatch_ledger_path() -> Path:
-        state_dir = os.environ.get("MOGUI_STATE_DIR")
-        if state_dir:
-            return Path(state_dir) / "dispatch-ledger.jsonl"
-        return Path.home() / ".mogui" / "dispatch-ledger.jsonl"
+        return default_ledger_path()
 
     def _apply_ledger_metadata(self, dispatch_state: DispatchState) -> None:
         """Apply dispatch-time selector/session measurements to the RPC row."""

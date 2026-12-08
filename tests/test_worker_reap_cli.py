@@ -4,6 +4,9 @@ import contextlib
 import importlib.machinery
 import importlib.util
 import io
+import os
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -74,6 +77,28 @@ class WorkerReapCliTests(unittest.TestCase):
         self.assertEqual(len(stderr.getvalue().splitlines()), 2)
         self.assertIn("deprecated", stderr.getvalue().lower())
         self.assertIn("orca terminal close --worktree <sel> --all", stderr.getvalue())
+
+    def test_invalid_state_dir_is_a_command_line_failure(self) -> None:
+        env = os.environ.copy()
+        env["MOGUI_STATE_DIR"] = "relative/state"
+        env.pop("DISPATCH_GATE_LEDGER", None)
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT_PATH), "--task-id", "t1", "--dry-run"],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(
+            result.stderr.splitlines(),
+            [
+                "Deprecated: worker-reap uses orca terminal close --worktree <sel> --all "
+                "and orca worktree rm --worktree <sel> --delete-branch.",
+                "MOGUI_STATE_DIR must be an absolute path to an existing directory: relative/state",
+            ],
+        )
 
 
 if __name__ == "__main__":

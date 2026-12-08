@@ -1,5 +1,6 @@
 """Dispatch gate for worker scheduler requests."""
 
+
 from __future__ import annotations
 
 import errno
@@ -18,9 +19,10 @@ from enum import Enum
 from pathlib import Path
 from typing import Callable, Iterator, Mapping, Sequence
 
-from master_runtime.core.dispatch_timeline import (
-    default_ledger_path as _dispatch_timeline_default_ledger_path,
-    state_dir as _dispatch_timeline_state_dir,
+from master_runtime.core.paths import (
+    default_ledger_path as _default_dispatch_ledger_path,
+    repository_root,
+    state_dir,
 )
 
 try:
@@ -88,18 +90,15 @@ def normalize_tier_policy_path(path: str) -> str:
 
 
 def _default_ledger_path() -> Path:
-    value = os.environ.get("DISPATCH_GATE_LEDGER")
-    if value:
-        return Path(value)
-    return _dispatch_timeline_default_ledger_path()
+    return _default_dispatch_ledger_path()
 
 
 def _default_ticket_dir() -> Path:
-    return _dispatch_timeline_state_dir() / "dispatch-tickets"
+    return state_dir() / "dispatch-tickets"
 
 
 def _default_known_roots_path() -> Path:
-    return _dispatch_timeline_state_dir() / "known-roots.json"
+    return state_dir() / "known-roots.json"
 
 
 def _model_session_roots(
@@ -198,7 +197,7 @@ def _default_tier_policy_path(
     value = env.get("DISPATCH_TIER_POLICY")
     if value:
         return Path(value)
-    root = repo_root if repo_root is not None else Path(__file__).resolve().parents[3]
+    root = repository_root(repo_root)
     instance_path = root / INSTANCE_TIER_POLICY_RELATIVE_PATH
     if instance_path.is_file():
         return instance_path
@@ -224,7 +223,7 @@ def _default_standing_rules_path(
     value = env.get("DISPATCH_STANDING_RULES")
     if value:
         return Path(value)
-    root = repo_root if repo_root is not None else Path(__file__).resolve().parents[3]
+    root = repository_root(repo_root)
     return root / DEFAULT_STANDING_RULES_RELATIVE_PATH
 
 
@@ -244,7 +243,7 @@ def _default_standing_rules_local_path(
     value = env.get("DISPATCH_STANDING_RULES_LOCAL")
     if value:
         return Path(value)
-    root = repo_root if repo_root is not None else Path(__file__).resolve().parents[3]
+    root = repository_root(repo_root)
     return root / DEFAULT_STANDING_RULES_LOCAL_RELATIVE_PATH
 
 
@@ -258,7 +257,7 @@ def _default_runbook_dir(
     value = env.get("DISPATCH_RUNBOOKS_DIR")
     if value:
         return Path(value)
-    root = repo_root if repo_root is not None else Path(__file__).resolve().parents[3]
+    root = repository_root(repo_root)
     return root / "master-ops" / "docs" / "runbooks"
 
 

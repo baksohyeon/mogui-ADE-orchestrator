@@ -5429,6 +5429,26 @@ def _script() -> Path:
     return Path(__file__).resolve().parents[1] / "scripts" / "dispatch-gate"
 
 
+@skip_windows_exec_surface
+def test_cli_invalid_state_dir_prints_one_line_without_traceback() -> None:
+    env = os.environ.copy()
+    env["MOGUI_STATE_DIR"] = "relative/state"
+    env.pop("DISPATCH_GATE_LEDGER", None)
+    result = subprocess.run(
+        [sys.executable, str(_script()), "report"],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+    assert result.returncode == 1
+    assert "Traceback" not in result.stderr
+    assert result.stderr.strip() == (
+        "MOGUI_STATE_DIR must be an absolute path to an existing directory: relative/state"
+    )
+
+
 def _finish_holder(holder) -> None:
     if holder.poll() is not None:
         return

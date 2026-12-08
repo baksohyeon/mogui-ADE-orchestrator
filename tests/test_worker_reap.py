@@ -16,6 +16,7 @@ from master_runtime.core.worker_reap import (
     ReapRecord,
     WorkerReaper,
 )
+from master_runtime.core.paths import StateDirectoryError
 
 
 class DispatchStateTests(unittest.TestCase):
@@ -248,6 +249,24 @@ class _MeasuredEnvironment:
 
 
 class WorkerReaperTests(unittest.TestCase):
+    def test_dispatch_gate_ledger_override_is_used(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "dispatch-gate.jsonl"
+            with mock.patch.dict(
+                os.environ,
+                {"DISPATCH_GATE_LEDGER": str(ledger), "MOGUI_STATE_DIR": tmp},
+            ):
+                reaper = WorkerReaper(orca_runner=_FakeRunner())
+            self.assertEqual(reaper.dispatch_ledger_path, ledger)
+
+    def test_invalid_state_dir_raises_named_library_error(self) -> None:
+        with mock.patch.dict(os.environ, {"MOGUI_STATE_DIR": "relative/state"}):
+            os.environ.pop("DISPATCH_GATE_LEDGER", None)
+            with self.assertRaisesRegex(
+                StateDirectoryError, "MOGUI_STATE_DIR.*relative/state"
+            ):
+                WorkerReaper(orca_runner=_FakeRunner())
+
     def test_reap_rejects_missing_both_ids(self) -> None:
         reaper = WorkerReaper(orca_runner=_FakeRunner())
         with self.assertRaisesRegex(ReapError, "Either task_id or dispatch_id"):

@@ -21,10 +21,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from master_runtime.core.paths import (
+    ConfigPathError,
+    WORKSPACE_DESCRIPTOR_CONFIG_ENV,
+    WORKSPACE_DESCRIPTOR_CONFIG_ENV_ALT,
+    WORKSPACE_DESCRIPTOR_CONFIG_RELATIVE_PATH,
+    default_workspace_descriptor_config_path,
+    require_config_file,
+    resolve_workspace_descriptor_config_path,
+)
 
-DEFAULT_RELATIVE_CONFIG_PATH = Path("config") / "workspace-descriptor.json"
-CONFIG_PATH_ENV = "WORKSPACE_DESCRIPTOR"
-CONFIG_PATH_ENV_ALT = "MOGUI_WORKSPACE_DESCRIPTOR"
+
+DEFAULT_RELATIVE_CONFIG_PATH = WORKSPACE_DESCRIPTOR_CONFIG_RELATIVE_PATH
+CONFIG_PATH_ENV = WORKSPACE_DESCRIPTOR_CONFIG_ENV
+CONFIG_PATH_ENV_ALT = WORKSPACE_DESCRIPTOR_CONFIG_ENV_ALT
 
 ALLOWED_ROLES = frozenset({"product", "ops"})
 # Documented floor values; the open sets accept additional strings so an
@@ -154,11 +164,7 @@ class WorkspaceDescriptor:
 
 
 def default_config_path(repo_root: Path | None = None) -> Path:
-    if repo_root is not None:
-        root = repo_root
-    else:
-        root = Path(__file__).resolve().parents[3]
-    return (root / DEFAULT_RELATIVE_CONFIG_PATH).resolve()
+    return default_workspace_descriptor_config_path(repo_root).resolve()
 
 
 def resolve_config_path(
@@ -167,14 +173,11 @@ def resolve_config_path(
     repo_root: Path | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> Path:
-    env = environ if environ is not None else os.environ
-    if explicit is not None:
-        return Path(explicit).expanduser().resolve()
-    for key in (CONFIG_PATH_ENV, CONFIG_PATH_ENV_ALT):
-        from_env = env.get(key)
-        if from_env is not None and from_env.strip():
-            return Path(from_env).expanduser().resolve()
-    return default_config_path(repo_root)
+    return resolve_workspace_descriptor_config_path(
+        explicit,
+        repo_root=repo_root,
+        environ=environ,
+    ).path
 
 
 def load_workspace_descriptor(
@@ -185,11 +188,23 @@ def load_workspace_descriptor(
 ) -> WorkspaceDescriptor:
     """Load the descriptor from disk when present.
 
-    A missing file is not an error: callers that need inventory use
+    An explicitly selected missing file raises WorkspaceDescriptorError. The
+    implicit default may remain absent so callers that need inventory use
     require_repositories or is_prohibited after checking source_path.
     """
     env = dict(environ) if environ is not None else dict(os.environ)
-    config_path = resolve_config_path(path, repo_root=repo_root, environ=env)
+    resolved_config = resolve_workspace_descriptor_config_path(
+        path,
+        repo_root=repo_root,
+        environ=env,
+    )
+    try:
+        config_path = require_config_file(
+            resolved_config,
+            label="workspace descriptor",
+        )
+    except ConfigPathError as exc:
+        raise WorkspaceDescriptorError(str(exc)) from exc
     if not config_path.is_file():
         return WorkspaceDescriptor(
             workspace_root_is_plain_folder=True,

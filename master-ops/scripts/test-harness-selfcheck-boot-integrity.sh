@@ -256,7 +256,8 @@ python3 "$TMP/mkstate.py" "$STORE/profile-state.db" "aaaa|$SEAT|0"
 write_json "aaaa|/elsewhere|0"
 expect "live store: one workspace holds the seat path" "Seat: $SEAT (folder:aaaa, sole workspace for the recorded path)" "$(seat_line)"
 
-# A '#' or '?' in the database directory must not truncate the filename or drop mode=ro.
+# A '#' or '?' in the database directory must not truncate the filename: the seat line
+# below is read from the database at that path (this row does not check mode=ro).
 reset_store
 ORIGINAL_STORE="$STORE"
 STORE="$TMP/store#1?x"

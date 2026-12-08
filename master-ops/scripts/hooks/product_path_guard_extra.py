@@ -726,9 +726,16 @@ def cd_target(value, base):
 
 
 SEPARATORS = ("&&", "||", "|&", ";", "\n", "|", "&")
+REDIRECTION_AMPERSAND = ">&"
+
+
+def is_redirection_ampersand(text, index):
+    return text.startswith("&", index) and (text[index - 1:index] in ("<", ">") or text.startswith(">", index + 1))
 
 
 def separator_after(text, index):
+    if is_redirection_ampersand(text, index):
+        return REDIRECTION_AMPERSAND
     return next((operator for operator in SEPARATORS if text.startswith(operator, index)), None)
 
 
@@ -737,23 +744,23 @@ def separator_before(text, index):
     if before.endswith("\n"):
         before = before.rstrip(" \t\n")
         return next((operator for operator in ("&&", "||", "|&", "|") if before.endswith(operator)), "\n")
+    if is_redirection_ampersand(before, len(before) - 1):
+        return REDIRECTION_AMPERSAND
     return next((operator for operator in SEPARATORS if before.endswith(operator)), None)
 
 
-def cd_moves_shell(command_text, segments, position):
-    if "(" in segments[position][0] or ")" in segments[position][0]:
-        return False
-    if separator_before(command_text, segments[position][1]) not in (None, ";", "\n", "&"):
-        return False
-    following = [separator_after(command_text, end) for _segment, _start, end in segments[position:]]
-    if following[0] in ("|", "|&"):
-        return False
-    for operator in following:
-        if operator in (None, ";", "\n"):
-            return True
-        if operator in ("||", "&"):
-            return False
-    return True
+def cd_reach(command_text, segments, position):
+    segment, start, cd_end = segments[position]
+    before = separator_before(command_text, start)
+    if "(" in segment or ")" in segment or before not in (None, ";", "\n", "&", "&&"):
+        return False, cd_end
+    for _segment, _start, end in segments[position:]:
+        operator = separator_after(command_text, end)
+        if end == cd_end and operator in ("|", "|&"):
+            return False, cd_end
+        if operator in (None, ";", "\n", "||", "&"):
+            return before != "&&" and operator in (None, ";", "\n"), end
+    return False, cd_end
 
 
 def drop_continuations_and_comments(text):
@@ -799,12 +806,15 @@ def check_failed_cd(command_text, variables):
         unknown = not resolved or has_dynamic(target) and resolved is None
         target_value = resolved if resolved is not None else target or os.environ.get("HOME", current)
         target_cwd, enterable = cd_target(target_value, current)
-        failed = unknown or not enterable or not cd_moves_shell(command_text, segments, position)
+        moves, earlier_start = cd_reach(command_text, segments, position)
+        failed = unknown or not enterable or not moves
         if failed:
-            tail = command_text[end:].lstrip(";&| \t\n")
-            if tail:
-                for candidate in (current, target_cwd):
-                    verdict = main_result(tail, candidate)
+            tail = command_text[end:]
+            earlier_tail = tail if unknown or not enterable else command_text[earlier_start:]
+            for candidate, text in ((current, earlier_tail), (target_cwd, tail)):
+                text = text.lstrip(";&| \t\n")
+                if text:
+                    verdict = main_result(text, candidate)
                     if verdict is None:
                         deny("failed or unknown cd state could not be classified")
                     if verdict.startswith("DENY\t"):

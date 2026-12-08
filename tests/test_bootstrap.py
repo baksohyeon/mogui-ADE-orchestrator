@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from windows_exec_surface import skip_windows_exec_surface
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from master_runtime.core.bootstrap import (
     _detect_dual_instances,
     bootstrap,
 )
+from master_runtime.core.paths import repository_root
 
 
 ROLE_STATE_BLOCK = """```
@@ -82,6 +84,19 @@ def test_relative_bootstrap_files_use_current_directory_without_root(
 
     assert result.role_state is not None
     assert result.l0_text == "# Seat\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation may require elevation")
+def test_explicit_repo_root_expands_and_resolves_symlink(
+    tmp_path: Path, monkeypatch
+) -> None:
+    target = tmp_path / "checkout"
+    target.mkdir()
+    link = tmp_path / "checkout-link"
+    link.symlink_to(target, target_is_directory=True)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    assert repository_root("~/checkout-link") == target.resolve()
 
 
 def test_parses_role_state_from_handoff(tmp_path: Path, monkeypatch) -> None:

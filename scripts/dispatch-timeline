@@ -19,9 +19,24 @@ sys.path.insert(0, str(SRC_ROOT))
 
 
 from master_runtime.core.dispatch_timeline import DispatchTimelineBuilder  # noqa: E402
+from master_runtime.core.instance_runtime_config import (  # noqa: E402
+    InstanceRuntimeConfigError,
+)
+from master_runtime.core.paths import (  # noqa: E402
+    ConfigPathError,
+    StateDirectoryError,
+)
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return _main(argv)
+    except (ConfigPathError, InstanceRuntimeConfigError, StateDirectoryError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+
+def _main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
 
     ledger_path = Path(args.ledger) if args.ledger else None

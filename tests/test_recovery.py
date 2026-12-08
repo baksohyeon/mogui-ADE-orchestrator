@@ -120,6 +120,13 @@ def test_recovery_relative_charter_uses_current_directory_like_bootstrap(
     (checkout / "docs" / "handoff.md").write_text("wrong checkout copy\n", encoding="utf-8")
     monkeypatch.chdir(seat)
 
+    loaded_charters: list[str] = []
+
+    def capture_bootstrap(cfg):
+        result = bootstrap(cfg, process_probe=lambda: "", ancestor_probe=lambda: None)
+        loaded_charters.append(result.l0_text)
+        return result
+
     report = recover(
         RecoveryConfig(
             charter_path=Path("docs/charter.md"),
@@ -128,14 +135,13 @@ def test_recovery_relative_charter_uses_current_directory_like_bootstrap(
             repo_paths=(),
             monitor_pgrep_patterns=(),
         ),
-        bootstrap_fn=lambda cfg: bootstrap(
-            cfg, process_probe=lambda: "", ancestor_probe=lambda: None
-        ),
+        bootstrap_fn=capture_bootstrap,
     )
 
     payload = report.to_dict()
     assert _step(payload, "0")["status"] == "OK"
     assert "charter exists" in _step(payload, "0")["evidence"]
+    assert loaded_charters == ["# Seat\n"]
 
 
 def test_missing_handoff_is_step1_miss(tmp_path: Path) -> None:

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -17,6 +19,9 @@ from master_runtime.core.dispatch_timeline import (
     default_ledger_path,
     state_dir,
 )
+
+
+SCRIPT_PATH = Path(__file__).resolve().parents[1] / "scripts" / "dispatch-timeline"
 
 
 class JoinOrderTests(unittest.TestCase):
@@ -483,6 +488,27 @@ class LedgerOverrideTests(unittest.TestCase):
                 timeline = builder.build(task_id="task_override")
 
             self.assertTrue(any(row.source == LEDGER_SOURCE for row in timeline.rows))
+
+
+class DispatchTimelineCliTests(unittest.TestCase):
+    def test_invalid_state_dir_prints_one_line_without_traceback(self) -> None:
+        env = os.environ.copy()
+        env["MOGUI_STATE_DIR"] = "relative/state"
+        env.pop("DISPATCH_GATE_LEDGER", None)
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT_PATH), "--since", "1"],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(
+            result.stderr.strip(),
+            "MOGUI_STATE_DIR must be an absolute path to an existing directory: relative/state",
+        )
 
 
 if __name__ == "__main__":

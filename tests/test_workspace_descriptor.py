@@ -79,6 +79,17 @@ def test_explicit_missing_descriptor_raises_named_error(
         load_workspace_descriptor(environ=environ)
 
 
+@pytest.mark.parametrize("selector", [CONFIG_PATH_ENV, CONFIG_PATH_ENV_ALT])
+def test_explicit_directory_descriptor_raises_not_a_file_error(
+    tmp_path: Path,
+    selector: str,
+) -> None:
+    directory = tmp_path / "descriptor-dir"
+    directory.mkdir()
+    with pytest.raises(WorkspaceDescriptorError, match="is not a file"):
+        load_workspace_descriptor(environ={selector: str(directory)})
+
+
 def test_env_path_overrides_default_location(tmp_path: Path) -> None:
     config = _write(
         tmp_path / "from-env.json",

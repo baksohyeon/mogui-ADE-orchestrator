@@ -34,6 +34,13 @@ you build on it.
   ``MOGUI_STATE_DIR`` raises a named library error, and ``MOGUI_OPS_REPO`` is
   documented and tested as a repository fallback rather than a config-file
   path.
+- Bootstrap and recovery now expand ``~`` in ``charter_path`` and
+  ``handoff_path``; an explicit ``repo_root`` is ``~``-expanded and resolved,
+  so a symlinked root resolves to its target; ``BootstrapConfig`` and
+  ``RecoveryConfig`` expose the new ``repo_root`` field; ``WorkerReaper``
+  raises ``StateDirectoryError`` at construction for an invalid
+  ``MOGUI_STATE_DIR``; and the three CLI entry points print one-line
+  configuration and state-directory errors with exit 1.
 - Boot and ops subprocess calls (bootstrap's dual-instance `ps`/`lsof` probes, `master-bootstrap-live`'s `bd` runner, digest loop, recovery, succession, dispatch timeline, worker reap, and adapter doctor) now go through one shared runner with a bounded timeout, instead of each caller re-running `subprocess.run` with no timeout and, for `bd`, discarding the exit code; succession's tty-scoped `ps` probe remains the one documented exception, since it needs distinct timeout semantics the shared runner doesn't expose. An AST-based test keeps every future subprocess call confined to the shared runner or an explicit, reasoned allowlist entry (#468).
 
 ### Fixed

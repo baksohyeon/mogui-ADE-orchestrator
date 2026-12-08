@@ -91,6 +91,7 @@ class WorkerReapCliTests(unittest.TestCase):
         )
 
         self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stderr)
         self.assertIn("MOGUI_STATE_DIR must be an absolute path", result.stderr)
         self.assertIn("relative/state", result.stderr)
 

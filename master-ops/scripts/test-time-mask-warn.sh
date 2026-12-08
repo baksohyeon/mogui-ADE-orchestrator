@@ -190,18 +190,40 @@ check_broken_patterns() {
   cp "$D/time-mask-warn.sh" "$D/time_mask_warn.py" "$m/"
   { cat "$D/time_mask_patterns.py"; printf '\nthis is not valid python (((\n'; } > "$m/time_mask_patterns.py"
   chmod +x "$m/time-mask-warn.sh"
-  local json rc
+  local json rc diagnostic
   json=$(payload remember "$MASKED")
-  printf '%s' "$json" | MOGUI_HOOK_FIRE_LOG="$T/fire-mutant.jsonl" MOGUI_TIME_MASK_OPS_ROOT="$T" "$m/time-mask-warn.sh" >/dev/null 2>&1
+  diagnostic=$(printf '%s' "$json" | MOGUI_HOOK_FIRE_LOG="$T/fire-mutant.jsonl" MOGUI_TIME_MASK_OPS_ROOT="$T" "$m/time-mask-warn.sh" 2>&1 >/dev/null)
   rc=$?
-  if [ "$rc" -eq 0 ]; then
-    echo "  ok:   broken time_mask_patterns.py, exit 0 (fails open)"
+  if [ "$rc" -eq 0 ] && [ "$diagnostic" = "time-mask-warn: skipped (SyntaxError)" ]; then
+    echo "  ok:   broken time_mask_patterns.py, exit 0 with one fail-open diagnostic"
   else
-    echo "  FAIL: broken time_mask_patterns.py rc=$rc"; F=1
+    echo "  FAIL: broken time_mask_patterns.py rc=$rc stderr='$diagnostic'"; F=1
   fi
   rm -rf "$m"
 }
 check_broken_patterns
+
+# M2: removing the fail-open diagnostic must fail the assertion above.
+# The operator-visible signal is part of the row; an exit code alone is insufficient.
+check_diagnostic_mutant() {
+  local m; m=$(mktemp -d)
+  cp "$D/time-mask-warn.sh" "$D/time_mask_warn.py" "$D/time_mask_patterns.py" "$m/"
+  { cat "$D/time_mask_patterns.py"; printf '\nthis is not valid python (((\n'; } > "$m/time_mask_patterns.py"
+  sed '/print(f"time-mask-warn: skipped ({type(exc).__name__})", file=sys.stderr)/d' \
+    "$D/time_mask_warn.py" > "$m/time_mask_warn.py"
+  chmod +x "$m/time-mask-warn.sh"
+  local json rc diagnostic
+  json=$(payload remember "$MASKED")
+  diagnostic=$(printf '%s' "$json" | MOGUI_HOOK_FIRE_LOG="$T/fire-diagnostic-mutant.jsonl" MOGUI_TIME_MASK_OPS_ROOT="$T" "$m/time-mask-warn.sh" 2>&1 >/dev/null)
+  rc=$?
+  if [ "$rc" -eq 0 ] && [ -z "$diagnostic" ]; then
+    echo "  ok:   fail-open diagnostic mutant caught"
+  else
+    echo "  FAIL: fail-open diagnostic mutant was not caught rc=$rc stderr='$diagnostic'"; F=1
+  fi
+  rm -rf "$m"
+}
+check_diagnostic_mutant
 
 # M2: a bad MOGUI_PYTHON must fall back to python3 and still exit 0.
 json=$(payload remember "$MASKED")

@@ -1,3 +1,5 @@
+# Worker-mode grammar for ssh, scp, and rsync
+
 - The product-path guard in worker mode admits `ssh`, `scp`, and `rsync` commands
   that fit a narrow grammar: `-i`/`-F` files and the `ssh` remote command are not
   local write targets, `host:path` operands are remote, local sources and input

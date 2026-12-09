@@ -96,6 +96,7 @@
     "scripts/fixtures/orca-agent-models/cursor.json",
     "scripts/fixtures/orca-agent-models/grok.json",
     "scripts/gate_runner.py",
+    "scripts/guard-probes/host-resolution.py",
     "scripts/guard-probes/parser-failopen.sh",
     "scripts/harness-inventory",
     "scripts/harness-selfcheck.sh",

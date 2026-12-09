@@ -15,6 +15,8 @@ if [ -z "${MOGUI_PYTHON:-}" ]; then
   export MOGUI_PYTHON
 fi
 
+python3 "$ROOT/scripts/guard-probes/host-resolution.py" "$PARSER" || exit 1
+
 python3 - "$HOOK" <<'PY'
 import re
 import sys
@@ -2923,7 +2925,7 @@ expect_blocked "worker mode: ssh &>> redirection split at a colon" run_worker ba
 expect_blocked "worker mode: ssh redirection into a brace expansion" run_worker bash "ssh $ssh_host true > {$ops/r,$ops/r}"
 expect_blocked "worker mode: ssh redirection outside the root before 2>&1" run_worker bash "ssh $ssh_host true > $ops/x 2>&1"
 mdns_domain=local
-expect_allowed "worker mode: ssh to two names that do not resolve in time" run_worker bash "ssh u@guard-unresolved-a.$mdns_domain true; ssh u@guard-unresolved-b.$mdns_domain true"
+expect_blocked "worker mode: ssh to two unresolved names is refused" run_worker bash "ssh u@guard-unresolved-a.$mdns_domain true; ssh u@guard-unresolved-b.$mdns_domain true"
 unresolved_host=guard-unresolved-c.$mdns_domain
 if python3 -c 'import socket, sys, threading; lookup = threading.Thread(target=socket.getaddrinfo, args=(sys.argv[1], 0), daemon=True); lookup.start(); lookup.join(1); sys.exit(0 if lookup.is_alive() else 1)' "$unresolved_host" 2>/dev/null; then
   expect_blocked "worker mode: ssh after a cd that fails, to a name that does not resolve within the extra pass limit" run_worker bash "cd ./missing-dir; ssh u@$unresolved_host true"
@@ -3085,7 +3087,7 @@ MOGUI_PRODUCT_GUARD_HOSTS_FILE="$hosts_file" expect_blocked "worker mode: ssh to
 run_worker_with_default_hosts_file() {
   (unset MOGUI_PRODUCT_GUARD_HOSTS_FILE; run_worker "$@")
 }
-expect_allowed "worker mode: ssh to the same name with the default hosts file" run_worker_with_default_hosts_file bash "ssh $hosts_alias cp ./a $ops/x"
+expect_blocked "worker mode: an unresolved hosts alias with the default hosts file" run_worker_with_default_hosts_file bash "ssh $hosts_alias cp ./a $ops/x"
 ln -s /dev/null "$worker_root/sink"
 run_worker_from_root() {
   (cd "$worker_root" && run_worker "$@")

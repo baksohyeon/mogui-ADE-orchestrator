@@ -7,7 +7,10 @@ CURATE="$ROOT/scripts/memory-curate"
 FAKE_BD="$ROOT/scripts/fixtures/fake_bd.py"
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK:?}"' EXIT
-TEST_PYTHON="$(python3 -c 'import sys; print(sys.executable)')"
+if ! TEST_PYTHON="$(python3 -c 'import sys; print(sys.executable)')" || [ -z "$TEST_PYTHON" ]; then
+  echo 'FAIL: python3 is required to run this test' >&2
+  exit 1
+fi
 export PATH="$(dirname "$TEST_PYTHON"):$PATH"
 FAILED=0
 requested_python="${MOGUI_PYTHON:-}"

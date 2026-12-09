@@ -26,7 +26,10 @@ if [ -z "$SELFCHECK_SOURCE" ]; then
 fi
 TMP=$(mktemp -d)
 trap 'rm -rf "${TMP:?}"' EXIT
-TEST_PYTHON="$(python3 -c 'import sys; print(sys.executable)')"
+if ! TEST_PYTHON="$(python3 -c 'import sys; print(sys.executable)')" || [ -z "$TEST_PYTHON" ]; then
+  echo 'FAIL: python3 is required to run this test' >&2
+  exit 1
+fi
 export PATH="$(dirname "$TEST_PYTHON"):$PATH"
 # Each test owns its home, state, and release report paths.
 export MISE_DATA_DIR="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"

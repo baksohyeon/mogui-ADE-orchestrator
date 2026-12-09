@@ -2781,6 +2781,76 @@ expect_blocked "worker mode: command prefix cannot switch the lookup fixture" ru
 expect_blocked "worker mode: bare backgrounded link-keeping rsync" run_worker bash "rsync -a -e ssh $ssh_host:d out/ &"
 expect_blocked "worker mode: brace-grouped backgrounded link-keeping rsync" run_worker bash "{ rsync -a -e ssh $ssh_host:d out/; } &"
 expect_blocked "worker mode: subshell backgrounded link-keeping rsync" run_worker bash "(rsync -a -e ssh $ssh_host:d out/) &"
+# Each grouped payload is paired with the same command without its grouping.
+expect_worker_group_parity() {
+  local label="$1" verdict="$2" bare="$3" grouped="$4" assertion
+  case "$verdict" in
+    allowed) assertion=expect_allowed ;;
+    blocked) assertion=expect_blocked ;;
+    *) echo "FAIL: unknown group parity verdict $verdict" >&2; exit 1 ;;
+  esac
+  "$assertion" "worker group parity: $label bare" run_worker bash "$bare"
+  "$assertion" "worker group parity: $label grouped" run_worker bash "$grouped"
+}
+expect_worker_group_parity "brace then redirection" blocked \
+  "rsync -a -e ssh $ssh_host:d out/; echo x > out/l/f" \
+  "{ rsync -a -e ssh $ssh_host:d out/; }; echo x > out/l/f"
+expect_worker_group_parity "subshell then cp" blocked \
+  "rsync -a -e ssh $ssh_host:d out/ && cp a out/l/f" \
+  "(rsync -a -e ssh $ssh_host:d out/) && cp a out/l/f"
+expect_worker_group_parity "subshell piped into tee" blocked \
+  "rsync -a -e ssh $ssh_host:d out/ | tee out/l/f" \
+  "(rsync -a -e ssh $ssh_host:d out/) | tee out/l/f"
+expect_worker_group_parity "brace -K -r background" blocked \
+  "rsync -K -r -e ssh $ssh_host:d out/ &" \
+  "{ rsync -K -r -e ssh $ssh_host:d out/; } &"
+expect_worker_group_parity "brace command prefix background" blocked \
+  "command rsync -a -e ssh $ssh_host:d out/ &" \
+  "{ command rsync -a -e ssh $ssh_host:d out/; } &"
+expect_worker_group_parity "subshell exec prefix background" blocked \
+  "exec rsync -a -e ssh $ssh_host:d out/ &" \
+  "(exec rsync -a -e ssh $ssh_host:d out/) &"
+expect_worker_group_parity "brace foreground" allowed \
+  "rsync -a -e ssh $ssh_host:d out/" \
+  "{ rsync -a -e ssh $ssh_host:d out/; }"
+expect_worker_group_parity "subshell foreground" allowed \
+  "rsync -a -e ssh $ssh_host:d out/" \
+  "(rsync -a -e ssh $ssh_host:d out/)"
+expect_worker_group_parity "brace around subshell foreground" allowed \
+  "rsync -a -e ssh $ssh_host:d out/" \
+  "{ (rsync -a -e ssh $ssh_host:d out/); }"
+expect_worker_group_parity "subshell around brace foreground" allowed \
+  "rsync -a -e ssh $ssh_host:d out/" \
+  "({ rsync -a -e ssh $ssh_host:d out/; })"
+expect_worker_group_parity "nested background" blocked \
+  "rsync -a -e ssh $ssh_host:d out/ &" \
+  "{ (rsync -a -e ssh $ssh_host:d out/); } &"
+expect_worker_group_parity "nested command prefix background" blocked \
+  "command rsync -a -e ssh $ssh_host:d out/ &" \
+  "({ command rsync -a -e ssh $ssh_host:d out/; }) &"
+expect_worker_group_parity "nested then cp" blocked \
+  "rsync -a -e ssh $ssh_host:d out/ && cp a out/l/f" \
+  "{ (rsync -a -e ssh $ssh_host:d out/); } && cp a out/l/f"
+expect_worker_group_parity "brace after true" allowed \
+  "true && rsync -a -e ssh $ssh_host:d out/" \
+  "true && { rsync -a -e ssh $ssh_host:d out/; }"
+expect_worker_group_parity "brace before background command" blocked \
+  "rsync -a -e ssh $ssh_host:d out/; make &" \
+  "{ rsync -a -e ssh $ssh_host:d out/; }; make &"
+expect_worker_group_parity "quoted closing parenthesis command" blocked \
+  "rsync -a -e ssh $ssh_host:d out/; ')'" \
+  "{ rsync -a -e ssh $ssh_host:d out/; }; ')'"
+expect_worker_group_parity "quoted closing brace command" blocked \
+  "rsync -a -e ssh $ssh_host:d out/; '}'" \
+  "{ rsync -a -e ssh $ssh_host:d out/; }; '}'"
+for group_links_flag in -av -l --archive --links; do
+  expect_worker_group_parity "brace $group_links_flag background" blocked \
+    "rsync $group_links_flag -e ssh $ssh_host:d out/ &" \
+    "{ rsync $group_links_flag -e ssh $ssh_host:d out/; } &"
+  expect_worker_group_parity "subshell $group_links_flag background" blocked \
+    "rsync $group_links_flag -e ssh $ssh_host:d out/ &" \
+    "(rsync $group_links_flag -e ssh $ssh_host:d out/) &"
+done
 expect_allowed "worker mode: ssh reading an identity file under ~/.ssh" run_worker bash "ssh $ssh_key_opts true"
 expect_allowed "worker mode: ssh with an absolute path in the remote command" run_worker bash "ssh $ssh_key_opts ls $remote_home"
 expect_allowed "worker mode: ssh piped into a file inside the root" run_worker bash "ssh $ssh_key_opts true | gzip > dump.sql.gz"

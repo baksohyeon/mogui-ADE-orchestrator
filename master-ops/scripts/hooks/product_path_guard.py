@@ -2086,6 +2086,43 @@ def lex_whole_words(text):
     lexer.whitespace_split=True
     lexer.commenters=""
     return list(lexer)
+GROUP_OPENERS=("{", "(")
+GROUP_CLOSERS=("}", ")")
+def strip_group_tokens(tokens):
+    start=0
+    while start < len(tokens) and tokens[start] in GROUP_OPENERS:
+        start+=1
+    end=len(tokens)
+    while end > start and tokens[end - 1] in GROUP_CLOSERS:
+        end-=1
+    return tokens[start:end]
+def is_group_closer_segment(segment, words_by_start):
+    words=words_by_start.get(segment[4])
+    return bool(words) and all(word in GROUP_CLOSERS for word in words)
+def strip_group_pairs(pairs):
+    # The whole-word lexer keeps unquoted parentheses attached to words.
+    pairs=list(pairs)
+    while pairs:
+        word, shape=pairs[0]
+        if word in GROUP_OPENERS and word == shape:
+            pairs=pairs[1:]
+        elif word.startswith("(") and shape.startswith("("):
+            pairs[0]=(word[1:], shape[1:])
+            if not word[1:]:
+                pairs=pairs[1:]
+        else:
+            break
+    while pairs:
+        word, shape=pairs[-1]
+        if word in GROUP_CLOSERS and word == shape:
+            pairs=pairs[:-1]
+        elif word.endswith(")") and shape.endswith(")"):
+            pairs[-1]=(word[:-1], shape[:-1])
+            if not word[:-1]:
+                pairs=pairs[:-1]
+        else:
+            break
+    return pairs
 def whole_words_by_segment(text, token_segments):
     if HOME_TILDE in text or "\r" in text:
         return {}
@@ -2110,12 +2147,21 @@ def whole_words_by_segment(text, token_segments):
         word_segments.append(current)
     if len(word_segments) != len(token_segments):
         return {}
-    return {
-        segment[4]: [word for word, _ in pairs]
-        for segment, pairs in zip(token_segments, word_segments)
-        if "".join(segment[0]) == "".join(word for word, _ in pairs).replace(HOME_TILDE, "~")
-        and all(shell_reads_word_as_guard_does(word, shape) for word, shape in pairs)
-    }
+    result={}
+    for segment, pairs in zip(token_segments, word_segments):
+        tokens=segment[0]
+        # Only unquoted closers are syntax; a quoted ")" can name a command.
+        if all(word and all(char in GROUP_CLOSERS for char in word) for word, _ in pairs):
+            if all(word == shape for word, shape in pairs) and "".join(tokens) == "".join(word for word, _ in pairs):
+                result[segment[4]]=tokens
+            continue
+        ungrouped=strip_group_pairs(pairs)
+        if ungrouped and ungrouped[0][0] in REMOTE_SHELL_VALUE_FLAGS and ungrouped != pairs:
+            tokens=strip_group_tokens(tokens)
+            pairs=ungrouped
+        if "".join(tokens) == "".join(word for word, _ in pairs).replace(HOME_TILDE, "~") and all(shell_reads_word_as_guard_does(word, shape) for word, shape in pairs):
+            result[segment[4]]=[word for word, _ in pairs]
+    return result
 def cd_moves_shell(token_segments, position):
     _, boundary, depth, after, _ = token_segments[position]
     if boundary not in (None, ";", "&") or depth or after == "|":
@@ -2129,10 +2175,23 @@ def cd_moves_shell(token_segments, position):
 def remote_shell_admitted_writes(text, token_segments):
     words_by_start=whole_words_by_segment(text, token_segments)
     admitted={}
+    # A separator after a group closes belongs to the command inside it.
+    terminators=[]
     for position, segment in enumerate(token_segments):
+        separator=segment[3]
+        for later in token_segments[position + 1:]:
+            if separator not in (";", None) or not is_group_closer_segment(later, words_by_start):
+                break
+            separator=later[3]
+        terminators.append(separator)
+    for position, segment in enumerate(token_segments):
+        if is_group_closer_segment(segment, words_by_start):
+            continue
         words=words_by_start.get(segment[4])
         writes=words and words[0] in REMOTE_SHELL_VALUE_FLAGS and remote_shell_writes(words, words[0])
-        if writes and not (writes.links_kept and (segment is not token_segments[-1] or segment[3] == "&" or any(earlier[3] not in (";", "&&") for earlier in token_segments[:position]))):
+        ends_the_command=all(is_group_closer_segment(later, words_by_start) for later in token_segments[position + 1:])
+        earlier_terminators=[terminators[index] for index, earlier in enumerate(token_segments[:position]) if not is_group_closer_segment(earlier, words_by_start)]
+        if writes and not (writes.links_kept and (not ends_the_command or terminators[position] == "&" or any(separator not in (";", "&&") for separator in earlier_terminators))):
             admitted[segment[4]]=writes
         elif writes or not words or words[0] not in REMOTE_SHELL_PRECEDING_COMMANDS or exports_function(words[0]) or any(is_redirection_word(word) for word in words):
             break
@@ -2496,6 +2555,11 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
         if nested_command_targets_root(substitution_body, current_cwd, unknown_variables):
             print("DENY\tcommand substitution\tcommand substitution reaches a product path")
             raise SystemExit
+    if WORKER_MODE and raw_parts and (raw_parts[0] in GROUP_OPENERS or raw_parts[-1] in GROUP_CLOSERS):
+        ungrouped_parts=strip_group_tokens(raw_parts)
+        ungrouped_command=unwrap_command_prefix(expand_variable_tokens(ungrouped_parts, shell_variables))[0] if ungrouped_parts else []
+        if ungrouped_command and os.path.basename(ungrouped_command[0]) in REMOTE_SHELL_VALUE_FLAGS:
+            raw_parts=ungrouped_parts
     expanded_raw_parts=expand_variable_tokens(raw_parts, shell_variables)
     parts, leading_assignments, prefix_allowed, wrapper_operands = unwrap_command_prefix(expanded_raw_parts)
     # Wrapper options stay separate from the nested command so their values
@@ -2808,14 +2872,7 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
                 raise SystemExit
     last_command_class=command_class
     remote_shell_targets=remote_shell_admitted.get(segment_start) if name in REMOTE_SHELL_VALUE_FLAGS and parts == raw_parts else None
-    # Grouped remote commands have no direct-command grammar admission.
-    # Classify their command word so a leading brace or parenthesis cannot
-    # hide a transfer, including one that keeps running after this call.
-    grouped_parts=parts
-    while grouped_parts and grouped_parts[0] in ("(", "{"):
-        grouped_parts=grouped_parts[1:]
-    grouped_remote_shell=grouped_parts != parts and bool(grouped_parts) and os.path.basename(grouped_parts[0]) in REMOTE_SHELL_VALUE_FLAGS
-    remote_shell_unfit=WORKER_MODE and (grouped_remote_shell or name in REMOTE_SHELL_VALUE_FLAGS and remote_shell_targets is None)
+    remote_shell_unfit=WORKER_MODE and name in REMOTE_SHELL_VALUE_FLAGS and remote_shell_targets is None
     target_hits=[]
     redirect_hits=[]
     write_hits=[]

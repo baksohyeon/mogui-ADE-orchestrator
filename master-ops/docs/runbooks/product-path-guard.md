@@ -206,8 +206,7 @@ worker mode, `ssh` to a host that has not been verified to belong elsewhere is
 refused. The grammar bounds direct `ssh`, `scp`, and `rsync` commands only;
 interpreter-wrapped forms such as `bash -c 'ssh host true'` are not parsed by
 this grammar. In worker mode only, a segment whose command word is exactly
-`ssh`, `scp`, or
-`rsync` (not a path such as `./ssh`) is read as whole shell words when every
+`ssh`, `scp`, or `rsync` (not a path such as `./ssh`) is read as whole shell words when every
 word fits a narrow grammar. The grammar trusts that name to run the installed
 program, so it applies only while every earlier segment of the command is
 `cat`, `cd`, `echo`, `ls`, `mkdir`, `pwd`, or `true` whose words fit the
@@ -229,16 +228,22 @@ the hook's environment exports a bash function of that name
 (`-a`, `-l`, `--archive`, `--links`), and an `scp -r` from a local source
 into a local destination (OpenSSH runs `cp -r`, which copies a link as a
 link), fit only with one source, whose remote path holds only the characters
-listed below, only as the last foreground segment, and only when every
-earlier segment ends in `;`, `&&`, or a newline: a link one source creates could redirect a
-file from another source, a later write, or a write that runs at the same
+listed below, only as the last segment, only in the foreground, and only
+when every earlier segment ends in `;`, `&&`, or a newline: a link one source
+creates could redirect a file from another source, a later write, or a write that runs at the same
 time after `&` or `|`, all checked before it ran, and the remote shell splits
 and expands a path with spaces, globs, or braces into several sources. The
 guard checks one command at a time, so it refuses a trailing `&` on a
-link-keeping transfer too. Brace and subshell groups that start with `ssh`,
-`scp`, or `rsync` are refused because they have no direct-command grammar
-admission; `{ rsync -a -e ssh host:d out/; } &` and
-`(rsync -a -e ssh host:d out/) &` are included. In worker
+link-keeping transfer too. The regression rows pair each grouped `rsync`
+payload with its bare form: a brace group, a subshell, and groups nested in
+either order get the same verdict. A single foreground transfer is admitted.
+A trailing `&`, a later write after `;` or `&&`, a pipe into `tee`, `-K -r`,
+and `command` or `exec` prefixes are refused in the paired rows. The pairs
+also cover `-av`, `-l`, `--archive`, and `--links` in backgrounded groups, a
+foreground group after `true`, and a group before a later background command.
+Quoted closing delimiters naming a later command are checked as commands.
+The inner transfer uses the bare grammar's own option and prefix checks;
+an unquoted closing delimiter preserves the separator after its group. In worker
 mode an `ssh`, `scp`, or `rsync` segment that does not fit is denied, also
 when a path or a wrapper in `WRAPPER_NAMES` runs it: `env`, `nice`, `nohup`,
 `time`, `command`, `builtin`, `exec`, `xargs`, `timeout`, `stdbuf`, `ionice`,

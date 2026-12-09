@@ -48,8 +48,10 @@ if [ -z "${MISE_DATA_DIR:-}" ] && [ -n "${HOME:-}" ] && [ -d "${HOME:-}/.local/s
 fi
 ```
 
-A command run through `env -i` needs `MISE_DATA_DIR="$MISE_DATA_DIR"` passed
-explicitly because `env -i` clears inherited variables.
+`env -i` clears inherited `MISE_DATA_DIR` and `MOGUI_RUNTIME_ROOT`.
+When these values are configured and needed by the command, pass them
+explicitly as `MISE_DATA_DIR="$MISE_DATA_DIR"` and
+`MOGUI_RUNTIME_ROOT="$MOGUI_RUNTIME_ROOT"`.
 
 ## Verify a test
 

@@ -77,6 +77,19 @@ symlink_row() {
 symlink_row review .review
 symlink_row scratch .review/scratch
 
+# TERM during setup reaches the handler before any background pid exists.
+prefork_row() {
+  local hook="$work/prefork-hook" started="$work/started.prefork" err="$work/prefork.err" rc line
+  line=$(grep -n '^mkdir "\$scratch/tmp"' "$helper" | cut -d: -f1)
+  [ -n "$line" ] || { bad "pre-fork row: no scratch setup line found"; return; }
+  printf '%s\n' '[ "$1" = "'"$line"'" ] && kill -TERM "$2"' >"$hook"
+  (cd "$repo" && env PREFORK_HOOK="$hook" PS4='$(sh "$PREFORK_HOOK" "$LINENO" "$$")' bash -x "$helper" sh -c 'touch "$0"' "$started" 2>"$err"); rc=$?
+  check "TERM before the fork exits 143" 143 "$rc"
+  check "dir removed after TERM before the fork" 0 "$(leftover)"
+  if [ -e "$started" ]; then bad "TERM before the fork started the command"; else ok "TERM before the fork leaves the command unstarted"; fi
+}
+prefork_row
+
 # Signal rows: the helper is signalled while its command sleeps, and the command's own child must not survive.
 # set -m keeps the background job from starting with INT ignored, as a shell does for an async command without job control.
 # signal_row <signal> <want exit>
@@ -118,12 +131,16 @@ prepid_row() {
   local kid="$work/kid.prepid" hook="$work/prepid-hook" rc line
   line=$(grep -n '^child=\$!$' "$helper" | cut -d: -f1)
   [ -n "$line" ] || { bad "pre-pid row: no line in the helper starts the command"; return; }
-  printf '%s\n' '[ "$1" = "'"$line"'" ] && kill -TERM "$2"' >"$hook"
-  (cd "$repo" && env PS4='$(sh '"$hook"' $LINENO $$)' bash -x "$helper" sh -c 'echo $$ > "$0"; exec sleep 30' "$kid" 2>/dev/null); rc=$?
+  printf '%s\n' \
+    '[ "$1" = "'"$line"'" ] || exit 0' \
+    'for _ in $(seq 100); do [ -s "$3" ] && break; sleep 0.05; done' \
+    'kill -TERM "$2"' >"$hook"
+  (cd "$repo" && env PREPID_HOOK="$hook" PREPID_KID="$kid" PS4='$(sh "$PREPID_HOOK" "$LINENO" "$$" "$PREPID_KID")' bash -x "$helper" sh -c 'echo $$ > "$0"; exec sleep 30' "$kid" 2>/dev/null); rc=$?
   check "TERM between fork and pid record exits 143" 143 "$rc"
   check "dir removed after TERM between fork and pid record" 0 "$(leftover)"
   sleep 1
-  if [ -e "$kid" ] && kill -0 "$(cat "$kid")" 2>/dev/null; then bad "TERM between fork and pid record leaves the command running"; kill -KILL "$(cat "$kid")" 2>/dev/null; else ok "TERM between fork and pid record stops the command"; fi
+  [ -s "$kid" ] || { bad "pre-pid row: command never recorded its pid"; return; }
+  if kill -0 "$(cat "$kid")" 2>/dev/null; then bad "TERM between fork and pid record leaves the command running"; kill -KILL "$(cat "$kid")" 2>/dev/null; else ok "TERM between fork and pid record stops the command"; fi
 }
 prepid_row
 

@@ -16,8 +16,10 @@ can survive cleanup.
 Tests cover the caller's runtime-root override, the rendered installed default,
 a descendant that ignores TERM, the fork window, and a `PATH` without `ps`.
 The helper's existing exact symlink-refusal assertions remain in place.
-Existing installations should update the helper and its test with their
-installed runtime root rendered, copy inbox-drain and its test, and update
-the Ops CI runbook.
+Signal handling also tolerates TERM during setup before a background pid
+exists. The fork-window test waits for the command to record its pid and
+requires that file before checking that the command has stopped.
+Existing installations should re-run `template-apply` with their configured
+runtime root to receive the scripts, tests, and Ops CI runbook.
 
 Promotes ops PR #203 at `70113af0` and PR #205 at `0b86745d`.

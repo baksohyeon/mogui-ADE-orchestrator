@@ -32,7 +32,10 @@ group_alive() { kill -0 -- "-$1" 2>/dev/null; }
 # lands between the fork and "child=$!" still finds the pid in $!, which the fork itself sets before any trap can run.
 stop() {
   trap '' INT TERM
-  local pid=${child:-$!} waited=0
+  # Bash 3.2 still errors on an unset $! default under nounset; restore it after reading the pid.
+  set +u
+  local pid=${child:-${!:-}} waited=0
+  set -u
   if [ -z "$finished" ] && [ -n "$pid" ]; then
     kill -TERM -- "-$pid" 2>/dev/null
     while group_alive "$pid" && [ "$waited" -lt "$STOP_GRACE_TENTHS" ]; do sleep 0.1; waited=$((waited + 1)); done

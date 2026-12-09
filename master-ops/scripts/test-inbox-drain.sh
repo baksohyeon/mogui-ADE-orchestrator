@@ -216,8 +216,9 @@ must_fail run_failed_ledger_case "$(make_drain_copy mutant-ledger-exit-zero 's/i
 # Fix 5a: a hung `orca orchestration check` is bounded by ORCA_TIMEOUT_SECONDS,
 # its process tree (including an inner session) is killed, the raw file is still
 # saved, no worker_done is recorded, and inbox-drain exits 124.
-HANG_ORCA=$WORK/hang-bin/orca
-mkdir -p "$WORK/hang-bin"
+hang_bin=$WORK/hang-bin
+HANG_ORCA=$hang_bin/orca
+mkdir -p "$hang_bin"
 cat >"$HANG_ORCA" <<'ORCA'
 #!/usr/bin/env bash
 printf '%s' '{"ok":true,"result":{"messages":[{"id":"m2","type":"worker_done","from":"t","subject":"d","payload":{"dispatchId":"ctx_done"}}]}}'
@@ -248,7 +249,7 @@ run_orca_timeout_case() { # $1: a copy of inbox-drain
   rm -f "$child_pid_file" "$dispatch_calls"
   printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>%q\nexit 0\n' "$dispatch_calls" >"$(dirname "$drain_copy")/dispatch"
   chmod +x "$(dirname "$drain_copy")/dispatch"
-  ORCA_HANG_CHILD_PID=$child_pid_file INBOX_DRAIN_ORCA_TIMEOUT=1 PATH="$WORK/hang-bin:$PATH" \
+  ORCA_HANG_CHILD_PID=$child_pid_file INBOX_DRAIN_ORCA_TIMEOUT=1 PATH="$hang_bin:$PATH" \
     "$drain_copy" --run run_test --dir "$RAW_DIR" >"$out" 2>"$err" || rc=$?
   child_pid=$(cat "$child_pid_file" 2>/dev/null || true)
   cleanup_child() { [ -z "$child_pid" ] || kill -9 "$child_pid" 2>/dev/null || true; }
@@ -308,8 +309,9 @@ must_fail run_timeout_case "$(make_drain_copy timeout-outer-pgid-only 's/_kill_p
 
 # A bad timeout setting (either env var) falls back to its default with one
 # stderr line and the raw response is still saved (raw-save-first).
-CLEAN_DONE_ORCA=$WORK/clean-done-bin/orca
-mkdir -p "$WORK/clean-done-bin"
+clean_bin=$WORK/clean-done-bin
+CLEAN_DONE_ORCA=$clean_bin/orca
+mkdir -p "$clean_bin"
 cat >"$CLEAN_DONE_ORCA" <<'ORCA'
 #!/usr/bin/env bash
 printf '%s\n' '{"ok":true,"result":{"messages":[{"id":"m2","type":"worker_done","from":"t","subject":"d","payload":{"dispatchId":"ctx_done"}}]}}'
@@ -320,7 +322,7 @@ run_bad_timeout_case() { # $1: a copy of inbox-drain, $2: env var name, $3: bad 
   local drain_copy=$1 var_name=$2 value=$3 err=$WORK/badenv.err out=$WORK/badenv.out rc=0 raw=""
   printf '#!/usr/bin/env bash\nexit 0\n' >"$(dirname "$drain_copy")/dispatch"
   chmod +x "$(dirname "$drain_copy")/dispatch"
-  env "$var_name=$value" PATH="$WORK/clean-done-bin:$PATH" "$drain_copy" --run run_test --dir "$RAW_DIR" >"$out" 2>"$err" || rc=$?
+  env "$var_name=$value" PATH="$clean_bin:$PATH" "$drain_copy" --run run_test --dir "$RAW_DIR" >"$out" 2>"$err" || rc=$?
   [ "$rc" -eq 0 ] || return 1
   grep -Fq "${var_name}=" "$err" || return 1
   [ "$(grep -c . "$err")" -eq 1 ] || return 1

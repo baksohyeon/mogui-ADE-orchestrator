@@ -155,6 +155,9 @@ Its exit statuses are:
 | `124` | `orca orchestration check` timed out; the process tree was killed and the partial raw response was saved. |
 | Other nonzero | Orca's own exit status; a signal becomes `128 + signal`. No `worker_done` was recorded. |
 
+Statuses `1`, `2`, and `124` can also be Orca's own exit status passed through,
+and `2` can be an argument-parsing error; stderr names the source.
+
 More work for a pane whose dispatch already sent `worker_done` goes as a new
 dispatch to the same pane (`scripts/dispatch --terminal <handle> --contract
 <path> --spec "<task>" ...`, both required together). When that follow-up

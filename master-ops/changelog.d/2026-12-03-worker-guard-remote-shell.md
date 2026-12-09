@@ -44,10 +44,13 @@
   no `-i` or `-F` file; it can name the path of an `scp://` operand.
   Known limits: this machine's own public or NAT address can pass the bind
   check when it is not assigned locally and can still reach its sshd with a
-  usable key. `ssh -G` runs a `Match exec` command from the ssh config, a
-  `Match command` or `Match sessiontype` block for the target host is not
-  checked, and a host resolved when the guard checks the command can resolve
-  elsewhere when it runs. OpenSSH also records new host keys in
+  usable key. `ssh -G` runs a `Match exec` command from the ssh config.
+  Its query includes the remote command and session flags; scp queries
+  include the sftp subsystem and legacy transfer commands, and rsync queries
+  include both server directions, so `Match command` and `Match sessiontype`
+  blocks can select the host being checked. A host resolved when the guard
+  checks the command can resolve elsewhere when it runs. OpenSSH also records
+  new host keys in
   `~/.ssh/known_hosts`, outside the root. As on `main`, the guard reads a `#`
   after a blank inside `((`, `$[`, zsh `$((`, backquotes, or a `${` with
   nested quotes as a comment to the end of the line, while the shell runs

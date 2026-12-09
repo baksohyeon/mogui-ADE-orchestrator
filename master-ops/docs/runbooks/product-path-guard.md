@@ -279,7 +279,7 @@ The grammar:
   operand holds only letters, digits, and `_ . @ : = / -`, with an optional
   leading `~/`; quotes inside a word and spaces inside a word do not fit.
 - Options: `ssh` takes the flags `46aCfKkNnqsTtvxy` and the values `-i`,
-  `-F`, `-p`, `-l`. `scp` takes `346BCOpqRrv` (not `-T`, which accepts any name the server
+  `-F`, `-p`, `-l`. `scp` takes `346BCOpqrv` (not `-T`, which accepts any name the server
   sends) and `-i`, `-F`, `-P`,
   `-l`, and no option after its first operand. `-o` takes only
   `Key=Value` for `BatchMode`, `Compression`, `ConnectTimeout`,

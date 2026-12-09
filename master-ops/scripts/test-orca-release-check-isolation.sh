@@ -5,6 +5,7 @@ set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CHECK="$ROOT/scripts/orca-release-check"
+CALL_LIST="$ROOT/scripts/orca-call-list"
 GUARD="$ROOT/scripts/lib/seat-state-guard.sh"
 TMP=$(mktemp -d)
 trap 'rm -rf "${TMP:?}"' EXIT
@@ -54,6 +55,47 @@ run_check() {
     "$(grep -o '`task-list`: \*\*[a-z]*\*\*' "$report" | head -1 | sed 's/.*\*\*\(.*\)\*\*/\1/')"
 }
 
+# Readable docs and an unchanged watched digest expose a hidden R2 pass.
+cat >"$TMP/run-code-rows.py" <<'PYCODE'
+import importlib.util
+import json
+import os
+from pathlib import Path
+import sys
+from importlib.machinery import SourceFileLoader
+
+loader = SourceFileLoader("run_code_checker", sys.argv[1])
+spec = importlib.util.spec_from_loader(loader.name, loader)
+module = importlib.util.module_from_spec(spec)
+loader.exec_module(module)
+command = {"command": "task-list", "flags": [], "usage": "orca task-list"}
+baseline = json.loads(Path(sys.argv[3]).read_text())
+baseline["commandDigests"]["task-list"] = module._command_digest(command)
+call = {"command": "task-list", "flags": [], "fields": []}
+os.environ["ORCA_TERMINAL_HANDLE"] = "term_fake"
+failed = False
+cases = (
+    ("error: internal_error: unexpected failure in run_required resolver", "R3", 1, "broken"),
+    ("error: internal_error: resolver failed: error: run_required", "R3", 1, "broken"),
+    ("error: run_required_extra: resolver failed", "R3", 1, "broken"),
+    ("error: run_required", "R2", 0, "unmeasured"),
+    ("error: run_required: a bound Run is required", "R2", 0, "unmeasured"),
+)
+for error, state, code, verdict in cases:
+    os.environ["FAKE_ORCA_ERROR"] = error
+    result = module.run_check(sys.argv[2], baseline, [call],
+                              docs={"state": "ok", "notices": [], "reasons": []})
+    got = (result["state"], result["exit_code"], result["smoke"]["task-list"]["verdict"])
+    passed = got == (state, code, verdict)
+    failed |= not passed
+    print(("PASS" if passed else "FAIL") + ": emitted error-code row: " + error +
+          " (state=%s exit=%s verdict=%s)" % got, flush=True)
+sys.exit(1 if failed else 0)
+PYCODE
+if ! python3 "$TMP/run-code-rows.py" "$CHECK" "$TMP/bin/orca" "$TMP/baseline.json"; then
+  F=1
+fi
+
 # Each caller-context error is measured with and without a terminal handle.
 for error in selector_not_found no_active_terminal run_required; do
   got=$(run_check "$ROOT/scripts" "error: $error")
@@ -76,7 +118,7 @@ got=$(run_check "$ROOT/scripts" "error: boom")
 
 # A blanket caller-context match must fail the unrelated-error row.
 mkdir -p "$TMP/broad-mutant"
-cp "$ROOT/scripts/orca-call-list" "$TMP/broad-mutant/orca-call-list"
+cp "$CALL_LIST" "$TMP/broad-mutant/orca-call-list"
 sed 's/(selector_not_found|no_active_terminal)/(selector_not_found|no_active_terminal|boom)/' "$CHECK" >"$TMP/broad-mutant/orca-release-check"
 chmod +x "$TMP/broad-mutant/orca-release-check"
 got=$(run_check "$TMP/broad-mutant" "error: boom")
@@ -86,7 +128,7 @@ got=$(run_check "$TMP/broad-mutant" "error: boom")
 
 # --- classification mutant: the caller-context pattern never matches, the row must fail ---
 mkdir -p "$TMP/mutant"
-cp "$ROOT/scripts/orca-call-list" "$TMP/mutant/orca-call-list"
+cp "$CALL_LIST" "$TMP/mutant/orca-call-list"
 sed 's/(selector_not_found|no_active_terminal)/(NEVER_MATCHES_9f3a)/' "$CHECK" >"$TMP/mutant/orca-release-check"
 chmod +x "$TMP/mutant/orca-release-check"
 if cmp -s "$CHECK" "$TMP/mutant/orca-release-check"; then
@@ -107,7 +149,7 @@ for error in selector_not_found no_active_terminal run_required; do
 done
 
 # A terminal handle alone cannot supply a missing Run binding.
-sed 's/if RUN_CONTEXT_ERROR_RE.search(str(exc)):/if False:/' "$CHECK" >"$TMP/mutant/orca-release-check"
+sed 's/if RUN_CONTEXT_ERROR_RE.search(error_detail):/if False:/' "$CHECK" >"$TMP/mutant/orca-release-check"
 got=$(run_check "$TMP/mutant" "error: run_required" term_fake)
 [ "$got" = "broken=1 verdict=broken" ] \
   && ok "missing-Run row catches removal of Run-context classification inside a terminal" \
@@ -115,7 +157,7 @@ got=$(run_check "$TMP/mutant" "error: run_required" term_fake)
 
 # --- terminal-context mutant: the handle check is dropped, the terminal row must fail ---
 mkdir -p "$TMP/mutant2"
-cp "$ROOT/scripts/orca-call-list" "$TMP/mutant2/orca-call-list"
+cp "$CALL_LIST" "$TMP/mutant2/orca-call-list"
 sed 's/ and not os.environ.get("ORCA_TERMINAL_HANDLE")//' "$CHECK" >"$TMP/mutant2/orca-release-check"
 chmod +x "$TMP/mutant2/orca-release-check"
 if cmp -s "$CHECK" "$TMP/mutant2/orca-release-check"; then

@@ -2,6 +2,14 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+PS_BIN=/bin/ps
+if [ ! -x "$PS_BIN" ]; then
+  PS_BIN=$(command -v ps || true)
+fi
+if [ -z "$PS_BIN" ] || ! "$PS_BIN" -eo pid=,ppid=,pgid= >/dev/null 2>&1; then
+  echo 'FAIL: process-tree assertions require access to ps -eo pid=,ppid=,pgid=' >&2
+  exit 1
+fi
 PYTHON_BIN_DIR=$(python3 -c 'import os, sys; print(os.path.dirname(sys.executable))')
 export PATH="$PYTHON_BIN_DIR:$PATH"
 
@@ -202,6 +210,9 @@ run_failed_ledger_case() { # $1: a copy of inbox-drain, $2: stub exit code or "m
   fi
   PATH="$WORK/done-bin:$PATH" "$drain_copy" --run run_test --dir "$RAW_DIR" >"$out" 2>"$err" || rc=$?
   [ "$rc" -eq 2 ] || return 1
+  grep -Fqx 'inbox: m1 question t q' "$out" || return 1
+  grep -Fqx 'inbox: m2 worker_done t d' "$out" || return 1
+  grep -Fqx 'inbox: m3 worker_done t no id' "$out" || return 1
   grep -Fqx 'inbox: m4 worker_done t2 blank id' "$out" || return 1
   if [ "$mode" = missing ]; then
     grep -Fq 'inbox-drain: worker_done ledger event for ctx_done failed:' "$err" || return 1
@@ -212,6 +223,7 @@ run_failed_ledger_case() { # $1: a copy of inbox-drain, $2: stub exit code or "m
 run_failed_ledger_case "$(make_drain_copy failed-ledger-7)" 7
 run_failed_ledger_case "$(make_drain_copy failed-ledger-missing)" missing
 must_fail run_failed_ledger_case "$(make_drain_copy mutant-ledger-exit-zero 's/if not ledger_ok:/if False:/')" 7
+must_fail run_failed_ledger_case "$(make_drain_copy mutant-ledger-drops-m1 's/^    for message in messages:$/    for message in messages:\n        if message.get("id") == "m1":\n            continue/')" 7
 
 # Fix 5a: a hung `orca orchestration check` is bounded by ORCA_TIMEOUT_SECONDS,
 # its process tree (including an inner session) is killed, the raw file is still

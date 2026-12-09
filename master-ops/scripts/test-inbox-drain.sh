@@ -2,14 +2,27 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+PS_BIN=/bin/ps
+if [ ! -x "$PS_BIN" ]; then
+  PS_BIN=$(command -v ps || true)
+fi
+if [ -z "$PS_BIN" ] || ! "$PS_BIN" -eo pid=,ppid=,pgid= >/dev/null 2>&1; then
+  echo 'FAIL: process-tree assertions require access to ps -eo pid=,ppid=,pgid=' >&2
+  exit 1
+fi
+PYTHON_BIN_DIR=$(python3 -c 'import os, sys; print(os.path.dirname(sys.executable))')
+export PATH="$PYTHON_BIN_DIR:$PATH"
+
 WORK=$(mktemp -d)
 ORCA_BIN=$WORK/orca
 RAW_DIR=$WORK/raw
 CALLS=$WORK/calls
 GOOD_OUT=$WORK/good.out
-BAD_OUT=$WORK/bad.out
+GOOD_ERR=$WORK/good.err
 DRAIN=$ROOT/scripts/inbox-drain
 trap 'rm -rf "${WORK:?}"' EXIT
+HOME=$(mktemp -d "$WORK/home.XXXXXX")
+export HOME PYTHONDONTWRITEBYTECODE=1
 
 cat >"$ORCA_BIN" <<'ORCA'
 #!/usr/bin/env bash
@@ -19,8 +32,13 @@ case "${ORCA_MODE:?}" in
   json)
     printf '%s\n' '{"ok":true,"result":{"messages":[{"id":"msg_1","type":"question","from":"term_1","subject":"First question"},{"id":"msg_2","type":"worker_done","from":"term_2","subject":"Worker finished"}]}}'
     ;;
+  empty)
+    ;;
   nonjson)
     printf '%s\n' 'not JSON response from stub'
+    ;;
+  bad-schema)
+    printf '%s\n' '{"ok":true,"result":{}}'
     ;;
   fail)
     printf '%s\n' 'stub orca failure' >&2
@@ -35,54 +53,25 @@ ORCA
 chmod +x "$ORCA_BIN"
 
 PATH="$WORK:$PATH" ORCA_CALLS="$CALLS" ORCA_MODE=json "$DRAIN" \
-  --run run_test --dir "$RAW_DIR" >"$GOOD_OUT"
+  --run run_test --dir "$RAW_DIR" >"$GOOD_OUT" 2>"$GOOD_ERR"
 grep -Fqx 'inbox: msg_1 question term_1 First question' "$GOOD_OUT"
 grep -Fqx 'inbox: msg_2 worker_done term_2 Worker finished' "$GOOD_OUT"
+grep -Fqx 'inbox-drain: worker_done msg_2 (from term_2) has no dispatchId; ledger event skipped' "$GOOD_ERR"
 GOOD_RAW=$(sed -n 's/^raw: \(.*\) ([0-9][0-9]* bytes)$/\1/p' "$GOOD_OUT")
 test -n "$GOOD_RAW"
 test -s "$GOOD_RAW"
 grep -Fqx 'orchestration check --run run_test --json' "$CALLS"
-! grep -Fq -- '--peek' "$CALLS"
-! grep -Fq 'ack' "$CALLS"
+if grep -Fq -- '--peek' "$CALLS"; then exit 1; fi
+if grep -Fq 'ack' "$CALLS"; then exit 1; fi
 
-PATH="$WORK:$PATH" ORCA_CALLS="$CALLS" ORCA_MODE=nonjson "$DRAIN" \
-  --run run_test --dir "$RAW_DIR" >"$BAD_OUT"
-grep -Fq 'not JSON response from stub' "$BAD_OUT"
-BAD_RAW=$(sed -n 's/^raw: \(.*\) ([0-9][0-9]* bytes)$/\1/p' "$BAD_OUT")
-test -n "$BAD_RAW"
-test -s "$BAD_RAW"
 FAIL_ERR=$WORK/fail.err
 FAIL_RC=0
 PATH="$WORK:$PATH" ORCA_CALLS="$CALLS" ORCA_MODE=fail "$DRAIN" \
   --run run_test --dir "$RAW_DIR" >/dev/null 2>"$FAIL_ERR" || FAIL_RC=$?
 test "$FAIL_RC" -eq 3
 grep -Fq 'stub orca failure' "$FAIL_ERR"
-test "$(wc -l <"$CALLS" | tr -d ' ')" -eq 3
+test "$(wc -l <"$CALLS" | tr -d ' ')" -eq 2
 
-# #289: a worker_done message with a dispatch id records the round through the
-# dispatch beside inbox-drain (a stub here), once; nothing else does; a failing
-# call prints a line and leaves the exit code alone.
-DONE_ORCA=$WORK/done-bin/orca
-mkdir -p "$WORK/done-bin"
-cat >"$DONE_ORCA" <<'ORCA'
-#!/usr/bin/env bash
-printf '%s\n' '{"ok":true,"result":{"messages":[{"id":"m1","type":"question","from":"t","subject":"q","payload":{"dispatchId":"ctx_question"}},{"id":"m2","type":"worker_done","from":"t","subject":"d","payload":{"dispatchId":"ctx_done"}},{"id":"m3","type":"worker_done","from":"t","subject":"no id"}]}}'
-ORCA
-chmod +x "$DONE_ORCA"
-
-# $1: a copy of inbox-drain to test; $2: exit status the stub dispatch returns.
-run_done_case() {
-  local drain_copy=$1 stub_rc=$2 dispatch_calls=$WORK/dispatch-calls err=$WORK/done.err rc=0
-  rm -f "$dispatch_calls"
-  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>%q\nexit %s\n' "$dispatch_calls" "$stub_rc" >"$(dirname "$drain_copy")/dispatch"
-  chmod +x "$(dirname "$drain_copy")/dispatch"
-  PATH="$WORK/done-bin:$PATH" "$drain_copy" --run run_test --dir "$RAW_DIR" >/dev/null 2>"$err" || rc=$?
-  [ "$rc" -eq 0 ] || return 1
-  [ "$(cat "$dispatch_calls" 2>/dev/null)" = '--ledger-event worker_done --dispatch-id ctx_done' ] || return 1
-  if [ "$stub_rc" -ne 0 ]; then
-    grep -Fq 'inbox-drain: worker_done ledger event for ctx_done failed: exit 7' "$err" || return 1
-  fi
-}
 make_drain_copy() { # $1: directory name, $2: optional sed expression
   mkdir -p "$WORK/$1"
   sed "${2:-}" "$DRAIN" >"$WORK/$1/inbox-drain"
@@ -90,7 +79,7 @@ make_drain_copy() { # $1: directory name, $2: optional sed expression
   # A mutant must differ from the original and still be valid Python, so it
   # fails on its own assertion and not on a bad sed match or a syntax error.
   # This runs inside a command substitution, so a bad mutant leaves a marker
-  # file that the end of the script checks.
+  # file that must_fail and the end of the script check.
   if [ -n "${2:-}" ]; then
     if cmp -s "$DRAIN" "$WORK/$1/inbox-drain"; then
       echo "FAIL: mutant $1 changed nothing" >&2
@@ -102,86 +91,262 @@ make_drain_copy() { # $1: directory name, $2: optional sed expression
   fi
   printf '%s\n' "$WORK/$1/inbox-drain"
 }
+
 # A mutant must make its case fail. A bare "! cmd" never trips set -e, so a
 # surviving mutant would pass unnoticed; this stops the script instead.
 must_fail() {
+  if [ -e "$WORK/invalid-mutant" ]; then
+    echo "FAIL: invalid mutant before must_fail: $*" >&2
+    exit 1
+  fi
   if "$@"; then
     echo "FAIL: mutant survived: $*" >&2
     exit 1
   fi
+  printf 'mutant killed: %s (%s)\n' "$(basename "$(dirname "$2")")" "$1"
 }
-run_done_case "$(make_drain_copy real)" 0
-run_done_case "$(make_drain_copy real)" 7
-must_fail run_done_case "$(make_drain_copy no-type-check 's/message.get("type") != "worker_done" or //')" 0
-must_fail run_done_case "$(make_drain_copy no-call '/_record_worker_done(message)$/d')" 0
-must_fail run_done_case "$(make_drain_copy exit-changes 's/failure = f"exit {returncode}" if returncode else ""/raise SystemExit(returncode)/')" 7
 
-# A failed envelope (ok not true, or a nonzero orca exit) must record nothing,
-# say so on stderr and exit non-zero, even when it carries a worker_done.
+# Fix 1: an empty or unparsable response saves the raw bytes, names the cause,
+# and exits non-zero even when Orca exited 0.
+run_bad_response_case() { # $1: a copy of inbox-drain, $2: empty|nonjson|bad-schema
+  local drain_copy=$1 mode=$2 out=$WORK/bad-$2.out err=$WORK/bad-$2.err rc=0 raw=""
+  PATH="$WORK:$PATH" ORCA_CALLS="$CALLS" ORCA_MODE="$mode" "$drain_copy" \
+    --run run_test --dir "$RAW_DIR" >"$out" 2>"$err" || rc=$?
+  [ "$rc" -eq 1 ] || return 1
+  raw=$(sed -n 's/^raw: \(.*\) ([0-9][0-9]* bytes)$/\1/p' "$out")
+  [ -n "$raw" ] && [ -e "$raw" ] || return 1
+  case "$mode" in
+    empty)
+      [ ! -s "$raw" ] || return 1
+      grep -Fq 'parse error: empty response' "$out" || return 1
+      grep -Fq 'inbox-drain: empty response from orca (exit 0)' "$err" || return 1
+      ;;
+    nonjson)
+      [ -s "$raw" ] || return 1
+      grep -Fq 'not JSON response from stub' "$out" || return 1
+      grep -Fq 'inbox-drain: unparsable response from orca (exit 0):' "$err" || return 1
+      ;;
+    bad-schema)
+      [ -s "$raw" ] || return 1
+      grep -Fq 'parse error: response result has no messages list' "$out" || return 1
+      grep -Fq 'inbox-drain: unparsable response from orca (exit 0): response result has no messages list' "$err" || return 1
+      ;;
+  esac
+}
+run_bad_response_case "$(make_drain_copy bad-empty)" empty
+run_bad_response_case "$(make_drain_copy bad-nonjson)" nonjson
+run_bad_response_case "$(make_drain_copy bad-schema)" bad-schema
+must_fail run_bad_response_case "$(make_drain_copy mutant-empty-zero 's/if not raw.strip():/if not raw.strip():\n        return 0\n    if False:/')" empty
+must_fail run_bad_response_case "$(make_drain_copy mutant-nonjson-zero 's/except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:/except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:\n        return process.returncode/')" nonjson
+must_fail run_bad_response_case "$(make_drain_copy mutant-schema-zero 's/except ValueError as error:/except ValueError as error:\n        return process.returncode/')" bad-schema
+
+# Fix 2 (template #496): a failed envelope (ok not true, or a nonzero orca exit)
+# must record nothing, say so on stderr, and exit non-zero even when it carries
+# a worker_done.
 FAILED_ORCA=$WORK/failed-bin/orca
 mkdir -p "$WORK/failed-bin"
 cat >"$FAILED_ORCA" <<'ORCA'
 #!/usr/bin/env bash
 case "${ORCA_FAILED_MODE:?}" in
   ok-false) printf '%s\n' '{"ok":false,"result":{"messages":[{"id":"m2","type":"worker_done","from":"t","subject":"d","payload":{"dispatchId":"ctx_done"}}]}}' ;;
+  ok-false-error) printf '%s\n' '{"ok":false,"error":{"code":"consumer_fenced","message":"fenced"}}' ;;
   exit-nonzero) printf '%s\n' '{"ok":true,"result":{"messages":[{"id":"m2","type":"worker_done","from":"t","subject":"d","payload":{"dispatchId":"ctx_done"}}]}}'; exit 5 ;;
 esac
 ORCA
 chmod +x "$FAILED_ORCA"
-run_failed_envelope_case() { # $1: a copy of inbox-drain, $2: ok-false|exit-nonzero
-  local drain_copy=$1 mode=$2 dispatch_calls=$WORK/failed-dispatch-calls err=$WORK/failed.err rc=0
+run_failed_envelope_case() { # $1: a copy of inbox-drain, $2: ok-false|ok-false-error|exit-nonzero
+  local drain_copy=$1 mode=$2 dispatch_calls=$WORK/failed-dispatch-calls err=$WORK/failed.err rc=0 expected_rc=1
+  [ "$mode" = exit-nonzero ] && expected_rc=5
   rm -f "$dispatch_calls"
   printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>%q\nexit 0\n' "$dispatch_calls" >"$(dirname "$drain_copy")/dispatch"
   chmod +x "$(dirname "$drain_copy")/dispatch"
   ORCA_FAILED_MODE=$mode PATH="$WORK/failed-bin:$PATH" "$drain_copy" --run run_test --dir "$RAW_DIR" >/dev/null 2>"$err" || rc=$?
-  [ "$rc" -ne 0 ] || return 1
+  [ "$rc" -eq "$expected_rc" ] || return 1
   [ ! -s "$dispatch_calls" ] || return 1
   grep -Fq 'inbox-drain: orca response rejected' "$err" || return 1
 }
 run_failed_envelope_case "$(make_drain_copy failed-ok-false)" ok-false
+run_failed_envelope_case "$(make_drain_copy failed-ok-false-error)" ok-false-error
 run_failed_envelope_case "$(make_drain_copy failed-exit)" exit-nonzero
+must_fail run_failed_envelope_case "$(make_drain_copy mutant-accept-not-ok 's/ or document.get("ok") is not True//')" ok-false
+must_fail run_failed_envelope_case "$(make_drain_copy mutant-accept-nonzero-env 's/if process.returncode != 0 or /if /')" exit-nonzero
 
-# A dispatch call that outlives the timeout is stopped with its whole process
-# group, one line says so, and the drain's exit code stays 0. The stub starts a
-# child that would outlive a parent-only kill; the test asserts the child is gone.
+# Fix 3 & #289: a worker_done message with a dispatch id records the round
+# through the dispatch beside inbox-drain once; nothing else does; each skipped
+# worker_done without a dispatch id prints one stderr line naming the message.
+DONE_ORCA=$WORK/done-bin/orca
+mkdir -p "$WORK/done-bin"
+cat >"$DONE_ORCA" <<'ORCA'
+#!/usr/bin/env bash
+printf '%s\n' '{"ok":true,"result":{"messages":[{"id":"m1","type":"question","from":"t","subject":"q","payload":{"dispatchId":"ctx_question"}},{"id":"m2","type":"worker_done","from":"t","subject":"d","payload":{"dispatchId":"ctx_done"}},{"id":"m3","type":"worker_done","from":"t","subject":"no id"},{"id":"m4","type":"worker_done","from":"t2","subject":"blank id","payload":{"dispatchId":""}}]}}'
+ORCA
+chmod +x "$DONE_ORCA"
+
+run_done_and_skip_case() { # $1: a copy of inbox-drain
+  local drain_copy=$1 dispatch_calls=$WORK/dispatch-calls out=$WORK/done.out err=$WORK/done.err rc=0
+  rm -f "$dispatch_calls"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>%q\nexit 0\n' "$dispatch_calls" >"$(dirname "$drain_copy")/dispatch"
+  chmod +x "$(dirname "$drain_copy")/dispatch"
+  PATH="$WORK/done-bin:$PATH" "$drain_copy" --run run_test --dir "$RAW_DIR" >"$out" 2>"$err" || rc=$?
+  [ "$rc" -eq 0 ] || return 1
+  [ "$(cat "$dispatch_calls" 2>/dev/null)" = '--ledger-event worker_done --dispatch-id ctx_done' ] || return 1
+  grep -Fqx 'inbox-drain: worker_done m3 (from t) has no dispatchId; ledger event skipped' "$err" || return 1
+  grep -Fqx 'inbox-drain: worker_done m4 (from t2) has no dispatchId; ledger event skipped' "$err" || return 1
+  [ "$(grep -c . "$err")" -eq 2 ] || return 1
+}
+run_done_and_skip_case "$(make_drain_copy real-done)"
+must_fail run_done_and_skip_case "$(make_drain_copy no-type-check 's/if message.get("type") != "worker_done":/if False:/')"
+must_fail run_done_and_skip_case "$(make_drain_copy no-call 's/if not _record_worker_done(message):/if False:/')"
+must_fail run_done_and_skip_case "$(make_drain_copy mutant-silent-skip 's/if not dispatch_id:/if not dispatch_id:\n        return True\n    if False:/')"
+
+# Fix 4: a failing dispatch --ledger-event call prints its cause on stderr,
+# still prints every consumed message in the batch, and exits 2 (never 0).
+run_failed_ledger_case() { # $1: a copy of inbox-drain, $2: stub exit code or "missing"
+  local drain_copy=$1 mode=$2 dispatch_calls=$WORK/failed-ledger-calls out=$WORK/failed-ledger.out err=$WORK/failed-ledger.err rc=0
+  rm -f "$dispatch_calls" "$(dirname "$drain_copy")/dispatch"
+  if [ "$mode" != missing ]; then
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>%q\nexit %s\n' "$dispatch_calls" "$mode" >"$(dirname "$drain_copy")/dispatch"
+    chmod +x "$(dirname "$drain_copy")/dispatch"
+  fi
+  PATH="$WORK/done-bin:$PATH" "$drain_copy" --run run_test --dir "$RAW_DIR" >"$out" 2>"$err" || rc=$?
+  [ "$rc" -eq 2 ] || return 1
+  grep -Fqx 'inbox: m1 question t q' "$out" || return 1
+  grep -Fqx 'inbox: m2 worker_done t d' "$out" || return 1
+  grep -Fqx 'inbox: m3 worker_done t no id' "$out" || return 1
+  grep -Fqx 'inbox: m4 worker_done t2 blank id' "$out" || return 1
+  if [ "$mode" = missing ]; then
+    grep -Fq 'inbox-drain: worker_done ledger event for ctx_done failed:' "$err" || return 1
+  else
+    grep -Fq "inbox-drain: worker_done ledger event for ctx_done failed: exit $mode" "$err" || return 1
+  fi
+}
+run_failed_ledger_case "$(make_drain_copy failed-ledger-7)" 7
+run_failed_ledger_case "$(make_drain_copy failed-ledger-missing)" missing
+must_fail run_failed_ledger_case "$(make_drain_copy mutant-ledger-exit-zero 's/if not ledger_ok:/if False:/')" 7
+must_fail run_failed_ledger_case "$(make_drain_copy mutant-ledger-drops-m1 's/^    for message in messages:$/    for message in messages:\n        if message.get("id") == "m1":\n            continue/')" 7
+
+# Fix 5a: a hung `orca orchestration check` is bounded by ORCA_TIMEOUT_SECONDS,
+# its process tree (including an inner session) is killed, the raw file is still
+# saved, no worker_done is recorded, and inbox-drain exits 124.
+hang_bin=$WORK/hang-bin
+HANG_ORCA=$hang_bin/orca
+mkdir -p "$hang_bin"
+cat >"$HANG_ORCA" <<'ORCA'
+#!/usr/bin/env bash
+printf '%s' '{"ok":true,"result":{"messages":[{"id":"m2","type":"worker_done","from":"t","subject":"d","payload":{"dispatchId":"ctx_done"}}]}}'
+printf '%s\n' 'request id: req_hang' >&2
+python3 - "${ORCA_HANG_CHILD_PID:?}" "${HANG_SLEEP:-10}" <<'PY'
+import subprocess, sys
+pid_path, hang_sleep = sys.argv[1], sys.argv[2]
+inner = """
+import subprocess, sys
+child = subprocess.Popen(
+    ["sleep", sys.argv[2]],
+    stdin=subprocess.DEVNULL,
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+)
+open(sys.argv[1], "w", encoding="utf-8").write(str(child.pid))
+child.wait()
+"""
+proc = subprocess.Popen(["python3", "-c", inner, pid_path, hang_sleep], start_new_session=True)
+proc.wait()
+PY
+ORCA
+chmod +x "$HANG_ORCA"
+
+run_orca_timeout_case() { # $1: a copy of inbox-drain
+  local drain_copy=$1 out=$WORK/orca-timeout.out err=$WORK/orca-timeout.err rc=0
+  local child_pid_file=$WORK/orca-hang-child.pid dispatch_calls=$WORK/orca-timeout-dispatch child_pid="" waited=0 raw=""
+  rm -f "$child_pid_file" "$dispatch_calls"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>%q\nexit 0\n' "$dispatch_calls" >"$(dirname "$drain_copy")/dispatch"
+  chmod +x "$(dirname "$drain_copy")/dispatch"
+  ORCA_HANG_CHILD_PID=$child_pid_file INBOX_DRAIN_ORCA_TIMEOUT=1 PATH="$hang_bin:$PATH" \
+    "$drain_copy" --run run_test --dir "$RAW_DIR" >"$out" 2>"$err" || rc=$?
+  child_pid=$(cat "$child_pid_file" 2>/dev/null || true)
+  cleanup_child() { [ -z "$child_pid" ] || kill -9 "$child_pid" 2>/dev/null || true; }
+  [ "$rc" -eq 124 ] || { cleanup_child; return 1; }
+  [ ! -s "$dispatch_calls" ] || { cleanup_child; return 1; }
+  grep -Fq 'inbox-drain: orca orchestration check timed out after 1 s' "$err" || { cleanup_child; return 1; }
+  raw=$(sed -n 's/^raw: \(.*\) ([0-9][0-9]* bytes)$/\1/p' "$out")
+  [ -n "$raw" ] && [ -s "$raw" ] && [ -s "${raw%.json}.stderr" ] || { cleanup_child; return 1; }
+  [ -n "$child_pid" ] || return 1
+  while kill -0 "$child_pid" 2>/dev/null && [ "$waited" -lt 10 ]; do sleep 0.05; waited=$((waited + 1)); done
+  if kill -0 "$child_pid" 2>/dev/null; then
+    cleanup_child
+    return 1
+  fi
+}
+run_orca_timeout_case "$(make_drain_copy orca-timeout-real)"
+HANG_SLEEP=2 must_fail run_orca_timeout_case "$(make_drain_copy mutant-orca-timeout-none 's/orca_proc.communicate(timeout=ORCA_TIMEOUT_SECONDS)/orca_proc.communicate()/')"
+must_fail run_orca_timeout_case "$(make_drain_copy mutant-orca-parent-only 's/_kill_process_tree(orca_proc.pid)/orca_proc.kill()/')"
+
+# Fix 5b: a dispatch --ledger-event call that outlives DISPATCH_TIMEOUT_SECONDS
+# is stopped with its whole process tree, including the inner session that
+# ledger_locked_command starts, one stderr line says so, and inbox-drain exits 2.
 run_timeout_case() { # $1: a copy of inbox-drain
   local drain_copy=$1 err=$WORK/timeout.err rc=0 child_pid_file=$WORK/timeout-child.pid child_pid="" waited=0
   rm -f "$child_pid_file"
-  printf '#!/usr/bin/env bash\nsleep 30 &\necho $! >%q\nwait\n' "$child_pid_file" >"$(dirname "$drain_copy")/dispatch"
+  cat >"$(dirname "$drain_copy")/dispatch" <<EOF
+#!/usr/bin/env bash
+exec python3 - "$child_pid_file" "\${HANG_SLEEP:-10}" <<'PY'
+import subprocess, sys
+pid_path, hang_sleep = sys.argv[1], sys.argv[2]
+inner = """
+import subprocess, sys
+child = subprocess.Popen(["sleep", sys.argv[2]])
+open(sys.argv[1], "w", encoding="utf-8").write(str(child.pid))
+child.wait()
+"""
+proc = subprocess.Popen(["python3", "-c", inner, pid_path, hang_sleep], start_new_session=True)
+proc.wait()
+PY
+EOF
   chmod +x "$(dirname "$drain_copy")/dispatch"
   INBOX_DRAIN_DISPATCH_TIMEOUT=1 PATH="$WORK/done-bin:$PATH" "$drain_copy" --run run_test --dir "$RAW_DIR" >/dev/null 2>"$err" || rc=$?
   child_pid=$(cat "$child_pid_file" 2>/dev/null || true)
-  [ "$rc" -eq 0 ] || return 1
-  grep -Fq 'inbox-drain: worker_done ledger event for ctx_done failed: timed out after 1 s' "$err" || { [ -z "$child_pid" ] || kill "$child_pid" 2>/dev/null; return 1; }
+  cleanup_child() { [ -z "$child_pid" ] || kill -9 "$child_pid" 2>/dev/null || true; }
+  [ "$rc" -eq 2 ] || { cleanup_child; return 1; }
+  grep -Fq 'inbox-drain: worker_done ledger event for ctx_done failed: timed out after 1 s' "$err" || { cleanup_child; return 1; }
   [ -n "$child_pid" ] || return 1
-  while kill -0 "$child_pid" 2>/dev/null && [ "$waited" -lt 20 ]; do sleep 0.1; waited=$((waited + 1)); done
+  while kill -0 "$child_pid" 2>/dev/null && [ "$waited" -lt 10 ]; do sleep 0.05; waited=$((waited + 1)); done
   if kill -0 "$child_pid" 2>/dev/null; then
-    kill "$child_pid" 2>/dev/null
+    cleanup_child
     return 1
   fi
 }
 run_timeout_case "$(make_drain_copy timeout-real)"
-must_fail run_timeout_case "$(make_drain_copy timeout-none 's/process.wait(timeout=DISPATCH_TIMEOUT_SECONDS)/process.wait()/')"
-must_fail run_timeout_case "$(make_drain_copy timeout-parent-only 's/os.killpg(process.pid, signal.SIGKILL)/process.kill()/')"
+HANG_SLEEP=2 must_fail run_timeout_case "$(make_drain_copy timeout-none 's/process.wait(timeout=DISPATCH_TIMEOUT_SECONDS)/process.wait()/')"
+must_fail run_timeout_case "$(make_drain_copy timeout-outer-pgid-only 's/_kill_process_tree(process.pid)/os.killpg(process.pid, signal.SIGKILL)/')"
 
-# A bad timeout setting falls back to the default with one stderr line and the raw
-# response is still saved (raw-save-first).
-run_bad_timeout_case() { # $1: a copy of inbox-drain, $2: the bad value
-  local drain_copy=$1 value=$2 err=$WORK/badenv.err out=$WORK/badenv.out rc=0
+# A bad timeout setting (either env var) falls back to its default with one
+# stderr line and the raw response is still saved (raw-save-first).
+clean_bin=$WORK/clean-done-bin
+CLEAN_DONE_ORCA=$clean_bin/orca
+mkdir -p "$clean_bin"
+cat >"$CLEAN_DONE_ORCA" <<'ORCA'
+#!/usr/bin/env bash
+printf '%s\n' '{"ok":true,"result":{"messages":[{"id":"m2","type":"worker_done","from":"t","subject":"d","payload":{"dispatchId":"ctx_done"}}]}}'
+ORCA
+chmod +x "$CLEAN_DONE_ORCA"
+
+run_bad_timeout_case() { # $1: a copy of inbox-drain, $2: env var name, $3: bad value
+  local drain_copy=$1 var_name=$2 value=$3 err=$WORK/badenv.err out=$WORK/badenv.out rc=0 raw=""
   printf '#!/usr/bin/env bash\nexit 0\n' >"$(dirname "$drain_copy")/dispatch"
   chmod +x "$(dirname "$drain_copy")/dispatch"
-  INBOX_DRAIN_DISPATCH_TIMEOUT=$value PATH="$WORK/done-bin:$PATH" "$drain_copy" --run run_test --dir "$RAW_DIR" >"$out" 2>"$err" || rc=$?
+  env "$var_name=$value" PATH="$clean_bin:$PATH" "$drain_copy" --run run_test --dir "$RAW_DIR" >"$out" 2>"$err" || rc=$?
   [ "$rc" -eq 0 ] || return 1
-  grep -Fq 'INBOX_DRAIN_DISPATCH_TIMEOUT=' "$err" || return 1
+  grep -Fq "${var_name}=" "$err" || return 1
   [ "$(grep -c . "$err")" -eq 1 ] || return 1
-  local raw
   raw=$(sed -n 's/^raw: \(.*\) ([0-9][0-9]* bytes)$/\1/p' "$out")
   [ -n "$raw" ] && [ -s "$raw" ]
 }
 for bad_value in abc 0 -5 nan inf; do
-  run_bad_timeout_case "$(make_drain_copy "bad-timeout-$bad_value")" "$bad_value"
+  run_bad_timeout_case "$(make_drain_copy "bad-orca-timeout-$bad_value")" INBOX_DRAIN_ORCA_TIMEOUT "$bad_value"
+  run_bad_timeout_case "$(make_drain_copy "bad-dispatch-timeout-$bad_value")" INBOX_DRAIN_DISPATCH_TIMEOUT "$bad_value"
 done
-must_fail run_bad_timeout_case "$(make_drain_copy bad-timeout-raw 's/^DISPATCH_TIMEOUT_SECONDS = _dispatch_timeout()$/DISPATCH_TIMEOUT_SECONDS = float(os.environ.get("INBOX_DRAIN_DISPATCH_TIMEOUT", "120"))/')" abc
+must_fail run_bad_timeout_case "$(make_drain_copy bad-orca-timeout-raw 's/^ORCA_TIMEOUT_SECONDS = _orca_timeout()$/ORCA_TIMEOUT_SECONDS = float(os.environ.get("INBOX_DRAIN_ORCA_TIMEOUT", "30"))/')" INBOX_DRAIN_ORCA_TIMEOUT abc
+must_fail run_bad_timeout_case "$(make_drain_copy bad-timeout-raw 's/^DISPATCH_TIMEOUT_SECONDS = _dispatch_timeout()$/DISPATCH_TIMEOUT_SECONDS = float(os.environ.get("INBOX_DRAIN_DISPATCH_TIMEOUT", "120"))/')" INBOX_DRAIN_DISPATCH_TIMEOUT abc
 
 [ ! -e "$WORK/invalid-mutant" ] || { echo "FAIL: a mutant copy was unchanged or not valid Python" >&2; exit 1; }
 echo "test-inbox-drain: OK"

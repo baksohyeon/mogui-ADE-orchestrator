@@ -129,17 +129,36 @@ delivery, for the coordinator to act and then re-run `worker-wait`.
 - **`UNKNOWN`** or a bare sweep-class row — read the pane; this is the
   contract's own answer for a case it cannot resolve from measured state.
 
-Background, not a verdict action: `scripts/inbox-drain` records each
+`scripts/inbox-drain` records each
 `worker_done` it reads that names a dispatch id with `scripts/dispatch
 --ledger-event worker_done --dispatch-id <id>`. That call is an endpoint check:
 it compares the dirty and untracked files of the repository's main checkout at
 launch with those at the round end (#289; see "End of a round" in
 `docs/runbooks/dispatch.md`), so a change to a path that was clean at launch
 and is committed during the round leaves both snapshots clean and is not
-named. A `worker_done` with no dispatch id is
-skipped, and so is any response whose envelope is not `ok` or whose Orca exit
-was nonzero. Run the same call by hand for a round that was read some other
-way.
+named. Each `worker_done` with no dispatch id prints one stderr line naming
+the message and is skipped. Run the ledger call by hand for a round that was
+read some other way, or when the drain reports a ledger failure.
+
+Run the drain in the foreground. It bounds `orca orchestration check` at
+30 s (`INBOX_DRAIN_ORCA_TIMEOUT`) and each `dispatch --ledger-event` call at
+120 s (`INBOX_DRAIN_DISPATCH_TIMEOUT`). On expiry it kills the whole descendant
+process tree, including the inner session `ledger_locked_command` creates.
+When `ps` is unavailable or cannot enumerate processes, timeout cleanup reaches
+only the outer process group, so descendants in separate sessions can remain.
+It saves the raw stdout and any stderr before parsing or reporting failure.
+Its exit statuses are:
+
+| Status | Meaning |
+|---|---|
+| `0` | Batch saved, parsed with `ok: true`, printed, and each `worker_done` with a dispatch id passed to the ledger; `dispatch` can also exit `0` after saving an unsettled `worker_done` row marked `settle_failed`; stderr says `settlement failed; recording the event as not settled`, and a retry of the same dispatch is accepted. |
+| `1` | Raw response could not be saved, or Orca exited `0` with an empty, unparsable, or rejected (`ok` is not `true`) response; no `worker_done` was recorded. |
+| `2` | Batch consumed and printed, and at least one `dispatch --ledger-event worker_done` call failed or timed out; the stderr line names each failure. |
+| `124` | `orca orchestration check` timed out; the process tree was killed and the partial raw response was saved. |
+| Other nonzero | Orca's own exit status; a signal becomes `128 + signal`. No `worker_done` was recorded. |
+
+Statuses `1`, `2`, and `124` can also be Orca's own exit status passed through,
+and `2` can be an argument-parsing error; stderr names the source.
 
 More work for a pane whose dispatch already sent `worker_done` goes as a new
 dispatch to the same pane (`scripts/dispatch --terminal <handle> --contract

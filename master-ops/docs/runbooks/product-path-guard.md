@@ -210,10 +210,14 @@ and can still reach this machine's sshd with a usable key.
 The grammar bounds direct `ssh`, `scp`, and `rsync` commands only. Worker
 mode refuses `sftp`, including `sftp -b` and commands piped to it, and
 `ssh-copy-id` outright, also behind `command`, `exec`, `env`, `nice`, `timeout`,
-`sudo`, a backslash, an absolute path or a variable holding the name, and the
-message names the tool; sftp batch files are not parsed. Master-mode verdicts do
-not change. Interpreter-wrapped forms such as `bash -c 'ssh host true'`
-are not parsed by it either. In worker mode only, a segment whose command
+`sudo`, a backslash, an absolute path or a variable holding the name, in any
+letter case, and wherever the word stands in command position: after `{`, `(`,
+`!`, `if`, `then`, `else`, `elif`, `do`, `while` or `until`, and inside a
+function body. The message names the tool; sftp batch files are not parsed.
+Master-mode verdicts do not change. Interpreter-wrapped forms such as
+`bash -c 'ssh host true'`, and wrappers that run a command without parsing it
+(`setsid`, `caffeinate`, `watch`, `parallel`, `find -exec`, `env -S`, a name
+split across a variable such as `t=sft; $t"p"`), are not parsed by it either. In worker mode only, a segment whose command
 word is exactly `ssh`, `scp`, or `rsync` (not a path such as `./ssh`) is read
 as whole shell words when every word fits a narrow grammar. The grammar
 trusts that name to run the installed

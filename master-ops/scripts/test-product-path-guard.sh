@@ -3097,6 +3097,17 @@ hosts_alias=guard-hosts-alias
 hosts_file="$TMP/hosts"
 printf '127.0.0.1 %s\n' "$hosts_alias" >"$hosts_file"
 MOGUI_PRODUCT_GUARD_HOSTS_FILE="$hosts_file" expect_blocked "worker mode: ssh to a name the hosts file maps to loopback" run_worker bash "ssh $hosts_alias cp ./a $ops/x"
+# sftp and ssh-copy-id are refused outright in worker mode (mgm-eysb); master mode does not move.
+expect_blocked "worker mode: piped sftp batch is refused" run_worker bash "echo 'get /x /etc/y' | sftp 192.0.2.1"
+expect_blocked "worker mode: sftp -b with an in-root batch file is refused" run_worker bash "sftp -b ./cmds 192.0.2.1"
+expect_blocked "worker mode: command sftp is refused" run_worker bash "command sftp 192.0.2.1"
+expect_blocked "worker mode: absolute-path sftp is refused" run_worker bash "/usr/bin/sftp 192.0.2.1"
+expect_blocked "worker mode: exec env nice timeout sftp is refused" run_worker bash "exec env A=1 nice timeout 5 sftp 192.0.2.1"
+expect_blocked "worker mode: sudo sftp is refused" run_worker bash "sudo sftp 192.0.2.1"
+expect_blocked "worker mode: backslash sftp is refused" run_worker bash "\\sftp 192.0.2.1"
+expect_blocked "worker mode: variable holding sftp is refused" run_worker bash "t=sftp; \$t 192.0.2.1"
+expect_blocked "worker mode: ssh-copy-id is refused" run_worker bash "ssh-copy-id 192.0.2.1"
+expect_allowed "master mode: sftp verdict is unchanged" run_bash "sftp 192.0.2.1" "$ops"
 run_worker_with_default_hosts_file() {
   (unset MOGUI_PRODUCT_GUARD_HOSTS_FILE; run_worker "$@")
 }

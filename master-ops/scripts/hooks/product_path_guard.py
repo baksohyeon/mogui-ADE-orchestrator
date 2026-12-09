@@ -1980,6 +1980,8 @@ REMOTE_SHELL_EXPANSION_RE=re.compile(r"[$`]|" + SUBSTITUTION_MARKER)
 REMOTE_SHELL_UNQUOTED_RE=re.compile(r"[A-Za-z0-9_.@:/,+%~=-]*\Z")
 REMOTE_SHELL_ENTRY_NAME_RE=re.compile(r"(?!\.\.?\Z)[A-Za-z0-9_.@:=,+%-]+\Z")
 QUOTED_CHAR="_"
+# Remote-shell tools the grammar below does not parse; worker mode refuses them outright.
+REMOTE_SHELL_REFUSED=("sftp", "ssh-copy-id")
 REMOTE_SHELL_BOOLEAN_FLAGS={"ssh": "46aCfKkNnqsTtvxy", "scp": "346BCOpqrv", "rsync": "0468aAbcCdDEgHhIiklLmnoOpPqrStuvWxXyz"}
 REMOTE_SHELL_VALUE_FLAGS={"ssh": "iFplo", "scp": "iFPlo", "rsync": "e"}
 SSH_PLAIN_OPTION_KEYS={"batchmode", "compression", "connecttimeout", "connectionattempts", "identitiesonly", "loglevel", "port", "requesttty", "serveralivecountmax", "serveraliveinterval", "stricthostkeychecking", "tcpkeepalive", "user"}
@@ -2706,6 +2708,9 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
         raise SystemExit
     name=os.path.basename(parts[0])
     bare_name = parts[0] == name
+    if WORKER_MODE and name in REMOTE_SHELL_REFUSED:
+        print("DENY\t" + name + "\t" + name + " is refused in worker mode: its batch or key install writes are not parsed")
+        raise SystemExit
     function_body_readonly=None
     for function_name, definition_position, body_readonly in reversed(function_definition_positions):
         if function_name == name and definition_position <= segment_start:

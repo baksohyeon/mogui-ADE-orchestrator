@@ -4,7 +4,9 @@
 # HOME is a fresh directory under <worktree>/.review/scratch/ and TMPDIR a subdirectory of it. The worker write guard
 # refuses writes outside the worktree, so scratch stays inside it. MISE_DATA_DIR is carried in from the caller's
 # environment, else from the caller's real ~/.local/share/mise when that exists, so mise shims keep resolving to what is
-# installed instead of downloading tools over GitHub's unauthenticated API.
+# installed instead of downloading tools over GitHub's unauthenticated API. MOGUI_RUNTIME_ROOT (the ADE runtime that
+# scripts/dispatch finds its gate in) is carried the same way: the caller's value, else what dispatch would resolve from
+# the caller's real HOME, since dispatch falls back to $HOME/dev/personal/mogui/mogui-ADE-orchestrator.
 # The command runs in its own process group; INT and TERM stop and reap that whole group, so nothing it started outlives it.
 # A symlinked .review or .review/scratch is refused, since it would put HOME outside the worktree.
 # Prints nothing of its own on success; exits with the command's status (128+n when a signal ended it).
@@ -20,12 +22,25 @@ mkdir -p "$base" || exit 2
 scratch=$(mktemp -d "$base/home.XXXXXX") || exit 2
 
 child=""
+finished=""
+# After TERM the group has this many tenths of a second to exit before it gets KILL.
+STOP_GRACE_TENTHS=30
 cleanup() { rm -rf -- "${scratch:?}"; }
-# A signal stops the child's whole process group and reaps it, then exits, which runs the EXIT trap.
+group_alive() { kill -0 -- "-$1" 2>/dev/null; }
+# A signal stops the child's whole process group, waits until no member is left (KILL after the grace period), reaps the
+# child, then exits, which runs the EXIT trap, so scratch is never removed under a running descendant. A signal that lands
+# between the fork and "child=$!" still finds the pid in $!, which the fork itself sets before any trap can run.
 stop() {
-  if [ -n "$child" ]; then
-    kill -TERM -- "-$child" 2>/dev/null
-    wait "$child" 2>/dev/null
+  trap '' INT TERM
+  local pid=${child:-$!} waited=0
+  if [ -z "$finished" ] && [ -n "$pid" ]; then
+    kill -TERM -- "-$pid" 2>/dev/null
+    while group_alive "$pid" && [ "$waited" -lt "$STOP_GRACE_TENTHS" ]; do sleep 0.1; waited=$((waited + 1)); done
+    if group_alive "$pid"; then
+      kill -KILL -- "-$pid" 2>/dev/null
+      while group_alive "$pid"; do sleep 0.1; done
+    fi
+    wait "$pid" 2>/dev/null
   fi
   exit "$1"
 }
@@ -40,6 +55,13 @@ if [ -z "${MISE_DATA_DIR:-}" ] && [ -n "${HOME:-}" ] && [ -d "${HOME:-}/.local/s
 fi
 [ -z "${MISE_DATA_DIR:-}" ] || export MISE_DATA_DIR
 
+# Same resolution as scripts/dispatch: the sibling of the ops repository, else under the caller's real HOME.
+if [ -z "${MOGUI_RUNTIME_ROOT:-}" ]; then
+  ops="${MOGUI_OPS_REPO:-$(cd "${0%/*}/.." 2>/dev/null && pwd)}"
+  MOGUI_RUNTIME_ROOT=$(cd "$ops/../mogui-ADE-orchestrator" 2>/dev/null && pwd || printf '%s\n' "${HOME:-}/dev/personal/mogui/mogui-ADE-orchestrator")
+fi
+if [ -d "$MOGUI_RUNTIME_ROOT" ]; then export MOGUI_RUNTIME_ROOT; else unset MOGUI_RUNTIME_ROOT; fi
+
 export HOME="$scratch" TMPDIR="$scratch/tmp"
 # Backgrounded and waited on so a signal reaches the trap at once; <&0 keeps the caller's stdin. set -m gives the job its
 # own process group (the group id is the job's pid), which is what stop signals.
@@ -49,5 +71,5 @@ child=$!
 set +m
 wait "$child"
 rc=$?
-child=""
+finished=1
 exit "$rc"

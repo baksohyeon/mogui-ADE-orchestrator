@@ -107,9 +107,23 @@ ORCA_TIMEOUT_SECONDS = _orca_timeout()
 DISPATCH_TIMEOUT_SECONDS = _dispatch_timeout()
 
 
+STANDARD_PS_PATHS = ("/bin/ps", "/usr/bin/ps")
+
+
+def _resolve_ps() -> str | None:
+    found = shutil.which("ps")
+    if found is not None:
+        return found
+    # A PATH without /bin (a scratch or minimal environment) still has ps at its standard home.
+    for candidate in STANDARD_PS_PATHS:
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
 # Resolved once; None on a host with no usable `ps` (the tree kill then reaches
 # only the outer process group of each child).
-PS_BIN = shutil.which("ps")
+PS_BIN = _resolve_ps()
 
 
 def _ps_table() -> list[tuple[int, int, int]]:

@@ -222,7 +222,7 @@ def _caller_has_no_run(orca_bin: str | list[str]) -> bool:
     if not isinstance(payload, dict) or payload.get("ok") is not True:
         return False
     result = payload.get("result")
-    return isinstance(result, dict) and "run" in result and result["run"] is None
+    return isinstance(result, dict) and "runId" in result and result["runId"] is None
 
 
 def _smoke_command(orca_bin: str | list[str], call: dict[str, Any], baseline: dict[str, Any]) -> tuple[str, str, list[str]]:

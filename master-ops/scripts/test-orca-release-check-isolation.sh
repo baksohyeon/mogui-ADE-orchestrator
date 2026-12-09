@@ -45,12 +45,14 @@ case "$*" in
     echo '{"schemaVersion":1,"commandCount":1,"commands":[{"command":"task-list","flags":[],"usage":"orca task-list"}]}' ;;
   "orchestration run-current --json")
     case "${FAKE_ORCA_RUN_CONTEXT:-none}" in
-      none) echo '{"ok":true,"result":{"run":null}}' ;;
-      bound) echo '{"ok":true,"result":{"run":{"id":"fixture-run"}}}' ;;
+      none) echo '{"ok":true,"result":{"runId":null}}' ;;
+      bound) echo '{"ok":true,"result":{"runId":"fixture-run","objective":"fixture objective"}}' ;;
       unreadable) echo 'error: unavailable' >&2; exit 1 ;;
       missing) echo '{"ok":true,"result":{}}' ;;
+      non_object) echo '{"ok":true,"result":[]}' ;;
+      legacy) echo '{"ok":true,"result":{"run":null}}' ;;
       invalid) echo 'invalid JSON' ;;
-      failed) echo '{"ok":false,"result":{"run":null}}' ;;
+      failed) echo '{"ok":false,"result":{"runId":null}}' ;;
     esac ;;
   "task-list --help") echo "Usage: orca task-list" ;;
   "task-list --json")
@@ -102,7 +104,16 @@ baseline["commandDigests"]["task-list"] = module._command_digest(command)
 call = {"command": "task-list", "flags": [], "fields": []}
 os.environ["ORCA_TERMINAL_HANDLE"] = "term_fake"
 failed = False
-for run_context in ("bound", "unreadable", "missing", "invalid", "failed"):
+os.environ["FAKE_ORCA_RUN_CONTEXT"] = "none"
+os.environ["FAKE_ORCA_ERROR"] = "error: run_required"
+result = module.run_check(sys.argv[2], baseline, [call],
+                          docs={"state": "ok", "notices": [], "reasons": []})
+got = (result["state"], result["exit_code"], result["smoke"]["task-list"]["verdict"])
+passed = got == ("R2", 0, "unmeasured")
+failed |= not passed
+print(("PASS" if passed else "FAIL") + ": unbound runId is null" +
+      " (state=%s exit=%s verdict=%s)" % got, flush=True)
+for run_context in ("bound", "unreadable", "missing", "invalid", "failed", "non_object", "legacy"):
     os.environ["FAKE_ORCA_RUN_CONTEXT"] = run_context
     os.environ["FAKE_ORCA_ERROR"] = "error: run_required"
     result = module.run_check(sys.argv[2], baseline, [call],

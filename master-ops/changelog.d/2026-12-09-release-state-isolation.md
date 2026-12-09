@@ -17,3 +17,7 @@ Existing installs must manually apply the state-root block to their instance-own
 `scripts/harness-selfcheck.sh`, including version writes and release-file defaults,
 using `MOGUI_STATE_DIR`, then `STATE_DIR`, then `~/.mogui` precedence;
 `test-selfcheck-state-isolation.sh` fails until that adopter step is complete.
+
+The absent-Run probe requires a successful response with an explicit null
+`result.runId`; bound IDs, missing keys, invalid results, and failed calls keep
+the smoke broken.

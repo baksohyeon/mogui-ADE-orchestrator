@@ -1,15 +1,18 @@
 # Worker-mode grammar for ssh, scp, and rsync
 
 - The product-path guard in worker mode admits `ssh`, `scp`, and `rsync` commands
-  that fit a narrow grammar: `-i`/`-F` files and the `ssh` remote command are not
+  that fit a narrow grammar. `sftp`, including `sftp -b` and commands piped
+  to it, and `ssh-copy-id` are not parsed by this grammar.
+  For covered commands, `-i`/`-F` files and the `ssh` remote command are not
   local write targets, `host:path` operands are remote, local sources and input
   redirections are read, and a local destination or a writing redirection
   outside the root stays denied. The grammar needs the bare command
   name with nothing earlier in the command that could rebind it (such as a `PATH`
-  assignment, `hash`, or an expansion like `$((PATH=1))`), a host that is not
-  this machine (by name, by the `HostName`, `ProxyCommand`, `LocalCommand`, or
-  `KnownHostsCommand` that `ssh -G` reports for it, or an address this
-  machine can bind), no `ProxyJump` other than `none` in what `ssh -G`
+  assignment, `hash`, or an expansion like `$((PATH=1))`), a given host name
+  and configured `HostName` that pass the local-name checks, resolved addresses
+  that pass the address filters and fail a local bind with `EADDRNOTAVAIL`,
+  no `ProxyCommand`, `LocalCommand`, or `KnownHostsCommand` from `ssh -G`,
+  no `ProxyJump` other than `none` in what `ssh -G`
   reports, and a `-F` file
   spelled `~/.ssh/...` or as the absolute path under `HOME/.ssh/`, whose real
   path stays under `~/.ssh`. Every word, the `ssh` remote command's too,
@@ -39,7 +42,9 @@
   so is a `#` after a blank inside `${...}` or right after a
   backslash-newline. A grammar denial names no `host:path` remote path and
   no `-i` or `-F` file; it can name the path of an `scp://` operand.
-  Known limits: `ssh -G` runs a `Match exec` command from the ssh config, a
+  Known limits: this machine's own public or NAT address can pass the bind
+  check when it is not assigned locally and can still reach its sshd with a
+  usable key. `ssh -G` runs a `Match exec` command from the ssh config, a
   `Match command` or `Match sessiontype` block for the target host is not
   checked, and a host resolved when the guard checks the command can resolve
   elsewhere when it runs. OpenSSH also records new host keys in

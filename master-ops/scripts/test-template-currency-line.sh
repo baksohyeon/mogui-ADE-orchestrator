@@ -28,6 +28,14 @@ fi
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
+# Each test owns its home, state, and release report paths.
+export MISE_DATA_DIR="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
+export HOME="$TMP/test-home"
+export MOGUI_STATE_DIR="$TMP/test-state"
+export STATE_DIR="$MOGUI_STATE_DIR"
+export ORCA_RELEASE_STATE="$STATE_DIR/orca-release-state.json"
+export ORCA_RELEASE_REPORT="$STATE_DIR/orca-release-report.md"
+mkdir -p "$HOME" "$STATE_DIR"
 
 pass=0
 fail=0

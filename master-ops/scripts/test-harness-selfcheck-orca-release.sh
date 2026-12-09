@@ -26,6 +26,19 @@ if [ -z "$SELFCHECK_SOURCE" ]; then
 fi
 TMP=$(mktemp -d)
 trap 'rm -rf "${TMP:?}"' EXIT
+if ! TEST_PYTHON="$(python3 -c 'import sys; print(sys.executable)')" || [ -z "$TEST_PYTHON" ]; then
+  echo 'FAIL: python3 is required to run this test' >&2
+  exit 1
+fi
+export PATH="$(dirname "$TEST_PYTHON"):$PATH"
+# Each test owns its home, state, and release report paths.
+export MISE_DATA_DIR="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
+export HOME="$TMP/test-home"
+export MOGUI_STATE_DIR="$TMP/test-state"
+export STATE_DIR="$MOGUI_STATE_DIR"
+export ORCA_RELEASE_STATE="$STATE_DIR/orca-release-state.json"
+export ORCA_RELEASE_REPORT="$STATE_DIR/orca-release-report.md"
+mkdir -p "$HOME" "$STATE_DIR"
 # The instance-owned fallback must require an actual ownership entry, not a
 # comment or stale string that happens to mention the self-check path.
 OWNERSHIP_FIXTURE="$TMP/ownership-check"

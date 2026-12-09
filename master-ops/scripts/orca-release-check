@@ -45,6 +45,9 @@ READ_ONLY_IDENTIFIER_FLAGS = {
     # not the command.
     "terminal show": "--terminal",
 }
+# Caller-context exemptions require an exact emitted error code.
+CALLER_CONTEXT_ERROR_RE = re.compile(r"(selector_not_found|no_active_terminal)")
+RUN_CONTEXT_ERROR_RE = re.compile(r"run_required")
 DOC_URLS = (
     "https://orca.dev/changelog",
     "https://orca.dev/docs/cli/orchestration",
@@ -194,6 +197,34 @@ def _help_has_flag(help_text: str, flag: str) -> bool:
     return bool(re.search(rf"(?<![A-Za-z0-9_-]){re.escape(normalized)}(?![A-Za-z0-9_-])", help_text))
 
 
+def _emitted_error_code(exc: MeasurementError) -> str | None:
+    detail = str(exc).partition(" failed: ")[2]
+    try:
+        payload, end = json.JSONDecoder().raw_decode(detail)
+    except json.JSONDecodeError:
+        pass
+    else:
+        if not isinstance(payload, dict):
+            return None
+        error = payload.get("error")
+        if isinstance(error, dict) and "code" in error:
+            return error["code"] if isinstance(error["code"], str) else None
+        detail = detail[end:].lstrip()
+    match = re.match(r"error:\s*([a-z][a-z0-9_]*)(?::|$)", detail)
+    return match.group(1) if match else None
+
+
+def _caller_has_no_run(orca_bin: str | list[str]) -> bool:
+    try:
+        payload = _json_call(orca_bin, ["orchestration", "run-current", "--json"])
+    except MeasurementError:
+        return False
+    if not isinstance(payload, dict) or payload.get("ok") is not True:
+        return False
+    result = payload.get("result")
+    return isinstance(result, dict) and "runId" in result and result["runId"] is None
+
+
 def _smoke_command(orca_bin: str | list[str], call: dict[str, Any], baseline: dict[str, Any]) -> tuple[str, str, list[str]]:
     name = str(call["command"])
     args = name.split()
@@ -221,6 +252,11 @@ def _smoke_command(orca_bin: str | list[str], call: dict[str, Any], baseline: di
     try:
         payload = _json_call(orca_bin, [*args, *smoke_args, "--json"])
     except MeasurementError as exc:
+        error_code = _emitted_error_code(exc)
+        if RUN_CONTEXT_ERROR_RE.fullmatch(error_code or "") and _caller_has_no_run(orca_bin):
+            return "unmeasured", f"caller has no bound Run; smoke skipped ({exc})", fields
+        if CALLER_CONTEXT_ERROR_RE.fullmatch(error_code or "") and not os.environ.get("ORCA_TERMINAL_HANDLE"):
+            return "unmeasured", f"caller has no terminal context; smoke skipped ({exc})", fields
         return "broken", str(exc), fields
     if isinstance(payload, dict) and payload.get("ok") is True and "result" in payload:
         payload = payload["result"]

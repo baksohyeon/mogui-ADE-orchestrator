@@ -1454,12 +1454,12 @@ orca_turn_signal_test() (
   set -u
   local dispatch="$1" work fn name block markers script_file out status mutant_fns fns=""
 
-  for name in orca_json_read pane_classify_text pane_classification delivery_result orca_turn_stage; do
+  for name in orca_json_read pane_classify_text pane_classification delivery_result orca_turn_stage orca_worker_activity resolve_unknown_delivery; do
     fn=$(awk -v h="$name() {" '$0==h{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
     [ -n "$fn" ] || { echo "FAIL: could not extract $name" >&2; return 1; }
     fns="$fns$fn"$'\n'
   done
-  markers=$(grep -E '^(LIMIT_MARKERS|HOOK_TRUST_MARKERS|PREPARED_PROMPT_MARKERS|PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS|ORCA_TURN_POLLS)=' "$dispatch")
+  markers=$(grep -E '^(LIMIT_MARKERS|HOOK_TRUST_MARKERS|PREPARED_PROMPT_MARKERS|PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS|ORCA_TURN_POLLS|UNVERIFIED_NO_TURN|UNVERIFIED_STAGE_UNREADABLE)=' "$dispatch")
   block=$(sed -n '/^# 6\. delivery check/,$p' "$dispatch")
   [ -n "$block" ] || { echo "FAIL: could not extract the step-6 delivery block" >&2; return 1; }
 
@@ -1574,15 +1574,16 @@ BIN
   echo "ok   : orca turn signal · a completed dispatch reads class=done source=dispatch:completed, line and fire log agree"
 
   # A reused pane already mid-turn: worker-show's activity follows the pane,
-  # so its `working` belongs to the old turn and must not decide.
+  # so its `working` belongs to the old turn and must not decide. The unknown
+  # branch reads activity once and keeps the delivery warning.
   run_case "$fns" "$unsupported" "$working" "  • Working (4s • esc to interrupt)" working
   if [ "$status" -ne 0 ] || ! printf '%s\n' "$out" | grep -q '^delivery pre=working post=working .*class=unknown source=pane-read$' \
-      || grep -q 'worker-show' "$work/calls"; then
-    echo "FAIL: a pane already working before inject should skip worker-show and read unknown from the pane loop (status=$status)" >&2
+      || [ "$(grep -c '^orchestration worker-show$' "$work/calls")" -ne 1 ]; then
+    echo "FAIL: a pane already working before inject should read activity once and keep delivery unknown (status=$status)" >&2
     printf '%s\n' "$out" >&2; cat "$work/calls" >&2
     return 1
   fi
-  echo "ok   : orca turn signal · a pane already working before inject skips worker-show and reads class=unknown source=pane-read"
+  echo "ok   : orca turn signal · a pane already working before inject reads activity once and keeps class=unknown source=pane-read"
 
   # Failability: drop delivery_result's turn_started branch; the first case
   # must then stop reading agent-started, since the pane was never read.

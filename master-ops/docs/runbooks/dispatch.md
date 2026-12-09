@@ -138,6 +138,10 @@ back to 120 s with one stderr line; the raw response is still saved. The
 exit status of the settlement does not change. Restore a stray file only after
 saving the patch.
 
+## Unverified delivery
+
+When delivery reads `class=unknown`, `scripts/dispatch` reads `projection.stage.activity` once with `orca orchestration worker-show --dispatch <id> --json --full`. An activity of `working` or `done` keeps the `delivery UNVERIFIED` warning and exit 0. Any other activity, including `idle` after a short finished turn, exits 5 through the tracker claim release path with `reason=delivery-unverified-no-turn`; an unreadable activity uses `reason=delivery-stage-unreadable`. The delivery line and the `dispatch_launched` ledger finding carry the reason. The pane stays open: read it before any re-dispatch, because a second inject could deliver the brief twice if the first arrives late. Model identity warnings are separate from this delivery check.
+
 ## Resume before re-dispatch
 
 When a worker exits abnormally, inspect the dispatch ledger row for its

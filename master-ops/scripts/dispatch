@@ -2651,6 +2651,45 @@ orca_turn_stage() {
   echo "${inject_stage:-absent}"
 }
 
+# Orca's activity for one dispatch, read once from `worker-show --full`:
+# `working`, `done`, `idle`, `unknown`, or `unreadable` when Orca gave no
+# answer. `worker.stage` is `context_only` for every `dispatch --inject`
+# worker, working or not (measured 2026-12-08), so the activity is what says
+# whether a turn started.
+orca_worker_activity() {
+  local activity
+  activity=$("${ORCA_BIN:-orca}" orchestration worker-show --dispatch "$1" --json --full 2>/dev/null | python3 -c "
+import json, sys
+try:
+    stage = json.load(sys.stdin)['result']['projection']['stage']
+    print(stage['activity'] or '')
+except (ValueError, KeyError, TypeError):
+    print('')
+")
+  echo "${activity:-unreadable}"
+}
+
+# Reason codes a delivery that stays unverified fails with; both print on the
+# failure line and land in the dispatch_launched ledger event.
+UNVERIFIED_NO_TURN=delivery-unverified-no-turn
+UNVERIFIED_STAGE_UNREADABLE=delivery-stage-unreadable
+
+# Called when the delivery class is `unknown`. Sets UNVERIFIED_REASON to a
+# reason code when delivery cannot be shown, and leaves it empty when Orca
+# shows a turn started (today's warning, exit 0). Any other activity, `idle`
+# included, fails closed: the prompt is never sent a second time, because a
+# first prompt that lands late would then arrive twice.
+resolve_unknown_delivery() {
+  local activity
+  UNVERIFIED_REASON=""
+  activity=$(orca_worker_activity "$DISP")
+  case "$activity" in
+    unreadable) UNVERIFIED_REASON=$UNVERIFIED_STAGE_UNREADABLE; return;;
+    working|done) return;;
+  esac
+  UNVERIFIED_REASON=$UNVERIFIED_NO_TURN
+}
+
 # Codex has its own ready state and its own gates, neither of which the markers
 # above were written for. Measured 2026-10-01 on a peer install (codex-cli
 # 0.159.2 to 0.159.3): a bare `codex --model <id>` launch opened a model-
@@ -4857,11 +4896,17 @@ DELIVERY_CLASS=$(delivery_result "$PRE_INJECT_CLASS" "$POST_INJECT_CLASS" "$DISP
 if [ "$DELIVERY_CLASS" = done ]; then
   DELIVERY_SOURCE=dispatch:completed
 fi
-echo "delivery pre=$PRE_INJECT_CLASS post=$POST_INJECT_CLASS status=$DISPATCH_STATUS class=$DELIVERY_CLASS source=$DELIVERY_SOURCE"
+UNVERIFIED_REASON=""
+[ "$DELIVERY_CLASS" != unknown ] || resolve_unknown_delivery
+echo "delivery pre=$PRE_INJECT_CLASS post=$POST_INJECT_CLASS status=$DISPATCH_STATUS class=$DELIVERY_CLASS source=$DELIVERY_SOURCE${UNVERIFIED_REASON:+ reason=$UNVERIFIED_REASON}"
 case "$DELIVERY_CLASS" in
   agent-started|done) record_dispatch_launched pass "" "$DELIVERY_SOURCE";;
   hook-trust|limit|approval) record_dispatch_launched finding "$DELIVERY_CLASS" "$DELIVERY_SOURCE";;
-  *) record_dispatch_launched undetermined "$DELIVERY_CLASS" "$DELIVERY_SOURCE";;
+  *) if [ -n "$UNVERIFIED_REASON" ]; then
+       record_dispatch_launched finding "$UNVERIFIED_REASON" "$DELIVERY_SOURCE"
+     else
+       record_dispatch_launched undetermined "$DELIVERY_CLASS" "$DELIVERY_SOURCE"
+     fi;;
 esac
 case "$DELIVERY_CLASS" in
   hook-trust)
@@ -4895,6 +4940,11 @@ case "$DELIVERY_CLASS" in
     echo "  Read the pane to verify the contracted work: orca terminal read --terminal $TERMINAL --limit 40"
     DELIVERY_SUCCEEDED=1;;
   *)
+    if [ -n "$UNVERIFIED_REASON" ]; then
+      echo "✗ delivery FAILED · reason=$UNVERIFIED_REASON · delivery stayed unverified and Orca does not show a turn started"
+      echo "  The pane is left open and the brief may still arrive late: read it before any re-dispatch: orca terminal read --terminal $TERMINAL --limit 40"
+      fail_after_tracker_claim "delivery FAILED · reason=$UNVERIFIED_REASON · the worker did not show a turn started" 5
+    fi
     echo "⚠ delivery UNVERIFIED · pane is not a recognized prepared prompt"
     echo "  Verify before trusting the dispatch: orca terminal read --terminal $TERMINAL --limit 40";;
 esac

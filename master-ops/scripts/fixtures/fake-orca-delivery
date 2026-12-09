@@ -1,0 +1,25 @@
+#!/bin/bash
+# Fake `orca` for scripts/test-dispatch-unverified-delivery.sh. Driven by env:
+#   FAKE_CALLS          file the invoked "<cmd> <sub>" lines are appended to
+#   FAKE_ACTIVITY_SEQ   space separated worker-show activities, one per call,
+#                       the last one repeating; `unreadable` exits 1 with no output
+#   FAKE_RETRY_JSON     what `orchestration dispatch` answers
+#   FAKE_PANE           what `terminal read` prints
+#   FAKE_STATE_DIR      scratch directory for the worker-show call counter
+echo "$1 $2" >> "$FAKE_CALLS"
+case "$1 $2" in
+  "terminal read") printf '%s\n' "$FAKE_PANE";;
+  "orchestration dispatch") printf '%s\n' "$FAKE_RETRY_JSON";;
+  "orchestration dispatch-show") echo '{"ok":true,"result":{"dispatch":{"status":"dispatched"}}}';;
+  "orchestration worker-show")
+    counter="$FAKE_STATE_DIR/worker-show-count"
+    n=$(( $(cat "$counter" 2>/dev/null || echo 0) + 1 ))
+    echo "$n" > "$counter"
+    read -r -a seq <<< "$FAKE_ACTIVITY_SEQ"
+    idx=$(( n - 1 ))
+    [ "$idx" -lt "${#seq[@]}" ] || idx=$(( ${#seq[@]} - 1 ))
+    activity="${seq[$idx]}"
+    [ "$activity" != unreadable ] || exit 1
+    printf '{"ok":true,"result":{"projection":{"stage":{"worker":"unsupervised","dispatch":"dispatched","detail":null,"activity":"%s"}}}}\n' "$activity";;
+  *) exit 1;;
+esac

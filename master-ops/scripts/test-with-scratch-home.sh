@@ -43,14 +43,17 @@ check "MISE_DATA_DIR stays unset when the caller has no mise dir" unset "$(cat "
 (cd "$repo" && MISE_DATA_DIR=/carried/in "$helper" sh -c 'echo "$MISE_DATA_DIR" > "$0"' "$seen")
 check "MISE_DATA_DIR from the caller wins" /carried/in "$(cat "$seen")"
 
-# MOGUI_RUNTIME_ROOT: the caller's value wins; else the dir dispatch would pick from the caller's real HOME.
-mkdir -p "$fake_home/dev/personal/mogui/mogui-ADE-orchestrator"
-(cd "$repo" && env -u MOGUI_RUNTIME_ROOT -u MOGUI_OPS_REPO HOME="$fake_home" "$helper" sh -c 'echo "${MOGUI_RUNTIME_ROOT-unset}" > "$0"' "$seen")
-check "MOGUI_RUNTIME_ROOT defaults to the caller's real HOME runtime" "$fake_home/dev/personal/mogui/mogui-ADE-orchestrator" "$(cat "$seen")"
+# MOGUI_RUNTIME_ROOT: the caller's value wins; the rendered fallback is the installed runtime root.
+installed_runtime_root="{{RUNTIME_ROOT}}"
 (cd "$repo" && MOGUI_RUNTIME_ROOT="$work" "$helper" sh -c 'echo "$MOGUI_RUNTIME_ROOT" > "$0"' "$seen")
 check "MOGUI_RUNTIME_ROOT from the caller wins" "$work" "$(cat "$seen")"
-(cd "$repo" && env -u MOGUI_RUNTIME_ROOT -u MOGUI_OPS_REPO HOME="$work/bare-home" "$helper" sh -c 'echo "${MOGUI_RUNTIME_ROOT-unset}" > "$0"' "$seen")
-check "MOGUI_RUNTIME_ROOT stays unset when no runtime exists" unset "$(cat "$seen")"
+(cd "$repo" && env -u MOGUI_RUNTIME_ROOT HOME="$fake_home" "$helper" sh -c 'echo "${MOGUI_RUNTIME_ROOT-unset}" > "$0"' "$seen")
+case "$installed_runtime_root" in
+  *'{{'*) check "an unrendered runtime placeholder stays unset" unset "$(cat "$seen")";;
+  *) check "MOGUI_RUNTIME_ROOT defaults to the installed runtime root" "$installed_runtime_root" "$(cat "$seen")";;
+esac
+(cd "$repo" && MOGUI_RUNTIME_ROOT="$work/missing-runtime" "$helper" sh -c 'echo "${MOGUI_RUNTIME_ROOT-unset}" > "$0"' "$seen")
+check "MOGUI_RUNTIME_ROOT stays unset when the selected directory is absent" unset "$(cat "$seen")"
 
 printf 'piped' | run sh -c 'cat > "$0"' "$seen"
 check "stdin reaches the command" piped "$(cat "$seen")"

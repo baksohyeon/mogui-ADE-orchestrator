@@ -79,6 +79,31 @@ for name in names:
         mutant, count = re.subn(r'^export ' + key + r'=.*\n', '', block, count=1, flags=re.M)
         expect(count == 1 and not owns_paths(mutant), name + ' catches missing ' + key + ' export')
 
+# The product-path guard also exercises the default hook event-log path.
+product_source = (root / 'scripts/test-product-path-guard.sh').read_text()
+product_start = re.search(r'^TMP=.*mktemp.*\n', product_source, re.M)
+assert product_start is not None
+product_end = product_source.index('mkdir -p "$HOME"\n', product_start.start())
+product_end += len('mkdir -p "$HOME"\n')
+product_block = product_source[product_start.start():product_end]
+
+
+def owns_hook_home(block):
+    inherited = str(work / 'inherited-hook-home')
+    env = os.environ.copy()
+    env['HOME'] = inherited
+    result = subprocess.run(['bash', '-eu', '-c', block +
+                             '\nprintf "%s\\n%s\\n" "$TMP" "$HOME"'],
+                            env=env, capture_output=True, text=True)
+    lines = result.stdout.splitlines()
+    return result.returncode == 0 and len(lines) == 2 and lines[1] == lines[0] + '/test-home'
+
+
+expect(owns_hook_home(product_block), 'product-path guard owns the default hook event-log home')
+product_mutant, count = re.subn(r'^export HOME=.*\n', '', product_block, count=1, flags=re.M)
+expect(count == 1 and not owns_hook_home(product_mutant),
+       'product-path guard catches missing HOME export')
+
 # The self-check is instance-owned. CI provides the template source beside
 # the rendered install through GITHUB_WORKSPACE, as its other boot tests do.
 candidates = [root / 'scripts/harness-selfcheck.sh']

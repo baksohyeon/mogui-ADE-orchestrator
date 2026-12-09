@@ -6,3 +6,4 @@ root as its release files. Both template shell-test jobs inspect only their own
 scratch homes for default-path release writes and name the responsible test.
 Selector errors without a terminal handle and missing-Run errors leave the smoke unmeasured;
 changed watched commands remain R5 until they can be measured with context.
+The product-path guard regression also uses a scratch home for default hook event-log writes.

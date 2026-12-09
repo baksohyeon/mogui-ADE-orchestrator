@@ -37,6 +37,10 @@ TMP=$(mktemp -d) || {
 }
 PRIVATE_FOLDED_SEPARATE=""
 trap 'if [ -n "${TMP:-}" ]; then rm -rf "$TMP"; fi' EXIT
+# Hook fixtures must keep default event-log writes inside this test's home.
+export MISE_DATA_DIR="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
+export HOME="$TMP/test-home"
+mkdir -p "$HOME"
 TMP_CANONICAL=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$TMP") || {
   echo "FAIL: could not canonicalize test temporary directory" >&2
   exit 1

@@ -3,9 +3,17 @@
 Self-check and release-check tests own their scratch home, state, and report
 paths. The self-check stores its version record in the same configurable state
 root as its release files. Both template shell-test jobs inspect only their own
-scratch homes for default-path release writes and name the responsible test.
-Selector errors without a terminal handle and missing-Run errors leave the smoke unmeasured;
-changed watched commands remain R5 until they can be measured with context.
+scratch homes for `orca-release-state.json` and `orca-version.txt` writes and
+name the responsible test.
+Selector errors without a terminal handle leave the smoke unmeasured. Missing-Run
+errors require a confirmed absent Run binding; bound or unreadable bindings keep
+the smoke broken. A broken command takes R3 precedence over an unmeasured
+changed command when docs are readable.
 The product-path guard regression also uses a scratch home for default hook event-log writes.
 Release smoke classification matches the emitted Run error code; composite
 internal-error messages remain broken when their detail mentions that code.
+
+Existing installs must manually apply the state-root block to their instance-owned
+`scripts/harness-selfcheck.sh`, including version writes and release-file defaults,
+using `MOGUI_STATE_DIR`, then `STATE_DIR`, then `~/.mogui` precedence;
+`test-selfcheck-state-isolation.sh` fails until that adopter step is complete.

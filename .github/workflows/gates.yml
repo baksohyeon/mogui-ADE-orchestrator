@@ -97,11 +97,12 @@ jobs:
         shell: bash
         run: |
           job_home="$(mktemp -d "$RUNNER_TEMP/release-home.XXXXXX")"
-          mkdir -p "$job_home/.mogui" "$job_home/state"
+          job_state="$job_home/state"
+          mkdir -p "$job_home/.mogui" "$job_state"
           {
             echo "JOB_HOME=$job_home"
             echo "HOME=$job_home"
-            echo "MOGUI_STATE_DIR=$job_home/state"
+            echo "MOGUI_STATE_DIR=$job_state"
           } >> "$GITHUB_ENV"
       - uses: actions/setup-python@v7.0.0
         with:
@@ -199,11 +200,12 @@ jobs:
         shell: bash
         run: |
           job_home="$(mktemp -d "$RUNNER_TEMP/release-home.XXXXXX")"
-          mkdir -p "$job_home/.mogui" "$job_home/state"
+          job_state="$job_home/state"
+          mkdir -p "$job_home/.mogui" "$job_state"
           {
             echo "JOB_HOME=$job_home"
             echo "HOME=$job_home"
-            echo "MOGUI_STATE_DIR=$job_home/state"
+            echo "MOGUI_STATE_DIR=$job_state"
           } >> "$GITHUB_ENV"
       - uses: actions/setup-python@v7.0.0
         with:

@@ -12,11 +12,12 @@
 # file is removed so the next check attributes only its own writes, and the exit code is 1.
 set -eu
 
+USAGE="usage: seat-state-guard.sh check <scratch-home> [label]"
 WATCHED_FILES=(orca-release-state.json orca-version.txt)
 
 case "${1:-}" in
   check)
-    scratch_home="${2:?usage: seat-state-guard.sh check <scratch-home> [label]}"
+    scratch_home="${2:?$USAGE}"
     label="${3:-unmeasured: the checks did not run between tests}"
     rc=0
     for name in "${WATCHED_FILES[@]}"; do
@@ -31,7 +32,7 @@ case "${1:-}" in
     exit "$rc"
     ;;
   *)
-    echo "usage: seat-state-guard.sh check <scratch-home> [label]" >&2
+    echo "$USAGE" >&2
     exit 2
     ;;
 esac

@@ -7,14 +7,8 @@ CURATE="$ROOT/scripts/memory-curate"
 FAKE_BD="$ROOT/scripts/fixtures/fake_bd.py"
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK:?}"' EXIT
-# Each test owns its home, state, and release report paths.
-export MISE_DATA_DIR="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
-export HOME="$WORK/test-home"
-export MOGUI_STATE_DIR="$WORK/test-state"
-export STATE_DIR="$MOGUI_STATE_DIR"
-export ORCA_RELEASE_STATE="$STATE_DIR/orca-release-state.json"
-export ORCA_RELEASE_REPORT="$STATE_DIR/orca-release-report.md"
-mkdir -p "$HOME" "$STATE_DIR"
+TEST_PYTHON="$(python3 -c 'import sys; print(sys.executable)')"
+export PATH="$(dirname "$TEST_PYTHON"):$PATH"
 FAILED=0
 requested_python="${MOGUI_PYTHON:-}"
 
@@ -42,8 +36,17 @@ if [[ -n "$requested_python" ]]; then
     exit 1
   fi
 else
-  harness_python="$(python3 -c 'import sys; print(sys.executable)')"
+  harness_python="$TEST_PYTHON"
 fi
+
+# Each test owns its home, state, and release report paths.
+export MISE_DATA_DIR="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
+export HOME="$WORK/test-home"
+export MOGUI_STATE_DIR="$WORK/test-state"
+export STATE_DIR="$MOGUI_STATE_DIR"
+export ORCA_RELEASE_STATE="$STATE_DIR/orca-release-state.json"
+export ORCA_RELEASE_REPORT="$STATE_DIR/orca-release-report.md"
+mkdir -p "$HOME" "$STATE_DIR"
 
 expect_contains() {
   local haystack="$1" needle="$2" label="$3"

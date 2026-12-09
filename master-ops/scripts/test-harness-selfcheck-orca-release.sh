@@ -26,6 +26,8 @@ if [ -z "$SELFCHECK_SOURCE" ]; then
 fi
 TMP=$(mktemp -d)
 trap 'rm -rf "${TMP:?}"' EXIT
+TEST_PYTHON="$(python3 -c 'import sys; print(sys.executable)')"
+export PATH="$(dirname "$TEST_PYTHON"):$PATH"
 # Each test owns its home, state, and release report paths.
 export MISE_DATA_DIR="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
 export HOME="$TMP/test-home"

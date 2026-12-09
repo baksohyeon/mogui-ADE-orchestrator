@@ -28,14 +28,19 @@ adjacent lock file. A report path can be supplied with `--report`.
 | R3 measured-breaking | At least one watched command failed its smoke, or a removal notice names a command we call. |
 | R5 unmeasurable | Orca, network, or docs could not be read. |
 
-A smoke ending in `selector_not_found` or `no_active_terminal` with
+A smoke emitted as `selector_not_found` or `no_active_terminal` with
 `ORCA_TERMINAL_HANDLE` unset records `unmeasured` and names the missing terminal
 context. With a terminal handle set, those selector errors are `broken` and give
-R3. A `run_required` error identifies a missing bound Run, including inside a
-terminal, and records `unmeasured` (see [the measured Run requirement](dispatch-smoke.md#orca-vocabulary-measured-for-this-contract)).
-A changed watched command left unmeasured gives R5; an unchanged command keeps
-its skip visible in the report. Other failures remain `broken`. Run the check
-from a terminal with the required Run binding to measure context-dependent calls.
+R3. A `run_required` error records `unmeasured` only after
+`orca orchestration run-current --json` confirms that no Run is bound to the
+caller (see [the measured Run requirement](dispatch-smoke.md#orca-vocabulary-measured-for-this-contract)).
+A bound Run or an unreadable binding check keeps the smoke `broken`.
+JSON-first failures use their emitted `error.code`; a code mentioned inside an
+internal error's message keeps that internal error `broken`.
+With readable docs, a changed watched command left unmeasured gives R5 only
+when no command is broken. A broken command takes precedence as R3 with exit 1.
+An unchanged command keeps its skip visible in the report. Run the check from
+a terminal with the required Run binding to measure context-dependent calls.
 
 The command exits 0 for R0 and R2, 1 for R3, and 2 for R5. A docs R5 keeps
 the measurable surface verdict visible, changes the overall state to R5, and
@@ -72,8 +77,9 @@ calls, not only the watched list.
 At boot, `harness-selfcheck.sh` prints the normal `Orca:` installation line
 and an `Orca release:` state line. R3 is a warning and R5 is informational so
 the remaining boot evidence remains available. Neither state silently prints
-an OK verdict. Existing generated operations repositories need the normal
-template adoption step before this instance-owned self-check block is present.
+an OK verdict. Existing generated operations repositories adopt the checker
+and tests through the normal template process. Their instance-owned self-check
+needs the manual state-root update described under test isolation below.
 
 Before dispatch, the wrapper reads the state file. A matching R0 or R2 version
 takes the cached path. A changed version runs the full check before task-create
@@ -107,6 +113,18 @@ contract.
 share that root. Explicit `ORCA_RELEASE_STATE` and `ORCA_RELEASE_REPORT` paths
 override the corresponding release files.
 
+Existing installs must apply this state-root block to their instance-owned
+`scripts/harness-selfcheck.sh` by hand; template adoption skips that file:
+
+```bash
+STATE_DIR="${MOGUI_STATE_DIR:-${STATE_DIR:-$HOME/.mogui}}"
+```
+
+Use that root for `orca-version.txt` and its directory creation, and for the
+release state and report defaults while retaining the explicit release-file
+overrides. `test-selfcheck-state-isolation.sh` fails until this manual update is
+present. This keeps boot and dispatch reading the same state root.
+
 Each self-check and release-check test exports its own scratch `HOME`,
 `MOGUI_STATE_DIR`, `STATE_DIR`, `ORCA_RELEASE_STATE`, and `ORCA_RELEASE_REPORT`.
 Keep the state directory outside the scratch home's `.mogui` directory so a
@@ -125,7 +143,8 @@ scratch home; concurrent activity in the operator's home cannot affect it.
 `test-orca-release-check-isolation.sh` exercises caller-context classification
 and the scratch-home guard against removal mutants. `test-selfcheck-state-isolation.sh`
 checks state-root precedence and every test's isolation exports against removal
-mutants. The test jobs check actual default-path writes after every test.
+mutants. After every test, the test jobs check the job's scratch home for
+`orca-release-state.json` and `orca-version.txt`.
 
 ## Baseline refresh procedure
 

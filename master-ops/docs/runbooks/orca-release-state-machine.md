@@ -124,8 +124,9 @@ Use that root for `orca-version.txt` and its directory creation, and for the
 release state and report defaults while retaining the explicit release-file
 overrides. `test-selfcheck-state-isolation.sh` fails until this manual update is
 present. Dispatch reads `MOGUI_STATE_DIR` and otherwise uses `~/.mogui`.
-An install that relocates its state sets `MOGUI_STATE_DIR`, which both boot and
-dispatch read. `STATE_DIR` alone moves only the self-check.
+For boot and dispatch to share a relocated state root, set `MOGUI_STATE_DIR`
+to an absolute path to an existing directory, as dispatch requires.
+`STATE_DIR` alone moves only the self-check.
 
 Each self-check and release-check test exports its own scratch `HOME`,
 `MOGUI_STATE_DIR`, `STATE_DIR`, `ORCA_RELEASE_STATE`, and `ORCA_RELEASE_REPORT`.

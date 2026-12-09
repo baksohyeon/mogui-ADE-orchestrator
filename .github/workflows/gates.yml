@@ -68,7 +68,7 @@ jobs:
             echo "$sum  gitleaks.pkg" | sha256sum -c -
           fi
           if [ "$RUNNER_OS" = "Windows" ]; then
-            unzip -q gitleaks.pkg gitleaks.exe
+            python -c "import zipfile; zipfile.ZipFile('gitleaks.pkg').extract('gitleaks.exe')"
             mkdir -p "$RUNNER_TEMP/bin"
             cp gitleaks.exe "$RUNNER_TEMP/bin/gitleaks.exe"
             echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"

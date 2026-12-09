@@ -952,9 +952,7 @@ failure_out=$(MOGUI_OPS_REPO="$T/ops" MOGUI_RUNTIME_ROOT="$T/runtime" \
 # still recorded, marked settle_failed, so the same call retries the settle.
 if [ "$failure_status" -eq 4 ] \
     && printf '%s\n' "$failure_out" | grep -qF 'settlement failed; recording the event' \
-    && grep -q '"kind":"worker_done"' "$failure_ledger" \
-    && grep -q '"job_id":"unknown-settlement"' "$failure_ledger" \
-    && grep -q '"settle_failed":true' "$failure_ledger"; then
+    && grep -Eq '"job_id":"unknown-settlement".*"kind":"worker_done".*"settle_failed":true' "$failure_ledger"; then
   ok "settle failure still records the worker_done event and exits 4"
 else
   fail "settle failure event case: rc=$failure_status out=$failure_out ledger=$(cat "$failure_ledger" 2>/dev/null || true)"

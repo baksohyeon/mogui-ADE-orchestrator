@@ -157,15 +157,17 @@ Its exit statuses are:
 | `2` | Batch consumed and printed, and at least one `worker_done` was not settled: its ledger call failed, timed out or exited nonzero (including dispatch status `4`), or the message has no dispatch id. The stderr line names each failure. |
 | `3` | `orca orchestration check` exited nonzero, including Orca's own `2` and `124`; stderr names Orca's status. No `worker_done` was recorded. |
 | `124` | `orca orchestration check` timed out; the process tree was killed and the partial raw response was saved. |
-| `130`, `143` | The drain received SIGINT or SIGTERM, stopped and reaped the Orca or ledger child process groups it started, and reported the signal on stderr. |
+| Signal death | SIGINT, SIGTERM or SIGHUP stops and reaps the Orca or ledger child process groups, then restores the signal's default action and re-raises it. Callers see `WIFSIGNALED` or Python's negative `returncode`; shells report `130` (INT), `143` (TERM) or `129` (HUP). Stderr names the signal. |
 
 An argument-parsing error also exits `2`; stderr names the source. When
 `dispatch --ledger-event worker_done` or `reap` writes the event row but the
 settle fails, it exits `4` and marks the row `settle_failed`. Re-run the same
 ledger call for that dispatch id to retry settlement.
 
-Orca may already have marked an interrupted batch handled. Inspect the saved
-`.json` and `.stderr` files when present and re-run the ledger call for each
+A signal received while a child is spawning is deferred until the child is
+owned by the reaping context. Orca may already have marked an interrupted batch
+handled. Inspect the saved `.json` and `.stderr` files when present and re-run
+the ledger call for each
 `worker_done` dispatch id in the batch. The `ps` fallback described above also
 applies to interrupted child cleanup.
 

@@ -348,10 +348,11 @@ guard_fail() {
   printf 'test-inbox-drain: %s guard fired in %s\n' "$1" "${FUNCNAME[1]}" >&2
   return 1
 }
-run_signal_case() { # $1: a copy of inbox-drain, $2: orca|ledger, $3: TERM|INT
+run_signal_case() { # $1: a copy of inbox-drain, $2: orca|ledger, $3: TERM|INT|HUP
   local drain_copy=$1 where=$2 sig=$3 err=$WORK/signal.err rc=0 drain_pid="" child_pid="" waited=0
   local child_pid_file=$WORK/signal-child.pid bin_dir=$HANG_BIN want_rc=143
   [ "$sig" = INT ] && want_rc=130
+  [ "$sig" = HUP ] && want_rc=129
   rm -f "$child_pid_file"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$(dirname "$drain_copy")/dispatch"
   chmod +x "$(dirname "$drain_copy")/dispatch"
@@ -388,6 +389,94 @@ HANG_SLEEP=2 must_fail run_signal_case "$(make_drain_copy mutant-no-handler-ledg
 NO_REAP_SED='s/^        _kill_process_tree(process.pid)$/        pass/;s/^        process.wait()$/        pass/'
 must_fail run_signal_case "$(make_drain_copy mutant-no-reap "$NO_REAP_SED")" ledger TERM
 must_fail run_signal_case "$(make_drain_copy mutant-no-reap-orca "$NO_REAP_SED")" orca TERM
+
+# SIGHUP stops the drain like SIGTERM (a closed terminal sends it).
+HANG_SLEEP=2 run_signal_case "$(make_drain_copy signal-orca-hup)" orca HUP
+HANG_SLEEP=2 run_signal_case "$(make_drain_copy signal-ledger-hup)" ledger HUP
+HANG_SLEEP=2 must_fail run_signal_case "$(make_drain_copy mutant-no-hup 's/for signum in STOP_SIGNALS:/for signum in (signal.SIGINT, signal.SIGTERM):/')" orca HUP
+
+# After reaping, the drain dies by the signal itself. A caller checking
+# WIFSIGNALED sees it (Python reports -n).
+run_reraise_case() { # $1: a copy of inbox-drain, $2: INT|TERM|HUP
+  local drain_copy=$1 sig=$2 child_pid_file=$WORK/reraise-child.pid out=""
+  rm -f "$child_pid_file"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$(dirname "$drain_copy")/dispatch"
+  chmod +x "$(dirname "$drain_copy")/dispatch"
+  out=$(ORCA_HANG_CHILD_PID=$child_pid_file HANG_SLEEP=2 PATH="$HANG_BIN:$PATH" python3 -I -c '
+import signal, subprocess, sys, time
+drain, pid_file, name = sys.argv[1:4]
+proc = subprocess.Popen([drain, "--run", "run_test", "--dir", sys.argv[4]],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+deadline = time.time() + 10
+while time.time() < deadline:
+    try:
+        if open(pid_file).read().strip():
+            break
+    except OSError:
+        pass
+    time.sleep(0.05)
+proc.send_signal(getattr(signal, "SIG" + name))
+print(proc.wait(timeout=15), -int(getattr(signal, "SIG" + name)))
+' "$drain_copy" "$child_pid_file" "$sig" "$RAW_DIR") || { guard_fail "driver-failed"; return; }
+  set -- $out
+  [ "$1" = "$2" ] || { guard_fail "not-signaled (returncode $1, want $2)"; return; }
+}
+for reraise_sig in INT TERM HUP; do
+  run_reraise_case "$(make_drain_copy "reraise-$reraise_sig")" "$reraise_sig"
+done
+must_fail run_reraise_case "$(make_drain_copy mutant-return-128 's/^        signal.raise_signal(stop.signum)$/        pass/')" TERM
+
+# A stop signal between Popen and the reaping context must still reap the child.
+# Unit-level: a Popen wrapper delivers SIGTERM to the drain right after the real
+# spawn, the only moment the child has no owner. The child must be dead after.
+run_spawn_window_case() { # $1: a copy of inbox-drain
+  local drain_copy=$1 out=""
+  printf '#!/usr/bin/env bash\nexec sleep 30\n' >"$(dirname "$drain_copy")/dispatch"
+  chmod +x "$(dirname "$drain_copy")/dispatch"
+  out=$(python3 -I -c '
+import importlib.machinery, importlib.util, os, signal, subprocess, sys, time
+path = sys.argv[1]
+loader = importlib.machinery.SourceFileLoader("drain_under_test", path)
+module = importlib.util.module_from_spec(importlib.util.spec_from_loader("drain_under_test", loader))
+loader.exec_module(module)
+for number in module.STOP_SIGNALS:
+    signal.signal(number, module._raise_interrupted)
+real_popen = subprocess.Popen
+spawned = []
+def popen_then_signal(*args, **kwargs):
+    process = real_popen(*args, **kwargs)
+    spawned.append(process)
+    os.kill(os.getpid(), signal.SIGTERM)
+    return process
+module.subprocess.Popen = popen_then_signal
+message = {"type": "worker_done", "dispatchId": "ctx_window"}
+try:
+    module._record_worker_done(message)
+    print("no-interrupt")
+except module._Interrupted:
+    time.sleep(0.2)
+    print("dead" if spawned and spawned[0].poll() is not None else "orphaned")
+finally:
+    for process in spawned:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+' "$drain_copy") || { guard_fail "driver-failed"; return; }
+  [ "$out" = dead ] || { guard_fail "child-$out"; return; }
+}
+run_spawn_window_case "$(make_drain_copy spawn-window)"
+must_fail run_spawn_window_case "$(make_drain_copy mutant-spawn-window 's/^    if _spawning:$/    if False:/')"
+
+# `ps` is resolved once from PATH with shutil.which.
+! grep -Fq '/bin/ps' "$DRAIN" || { echo "FAIL: /bin/ps literal in inbox-drain" >&2; exit 1; }
+python3 -I -c '
+import importlib.machinery, importlib.util, shutil, sys
+loader = importlib.machinery.SourceFileLoader("drain_ps", sys.argv[1])
+module = importlib.util.module_from_spec(importlib.util.spec_from_loader("drain_ps", loader))
+loader.exec_module(module)
+assert module.PS_BIN == shutil.which("ps"), module.PS_BIN
+assert module._ps_table(), "ps table empty"
+' "$DRAIN"
 
 # A bad timeout setting (either env var) falls back to its default with one
 # stderr line and the raw response is still saved (raw-save-first).

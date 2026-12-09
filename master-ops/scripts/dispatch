@@ -751,7 +751,7 @@ if [ -n "$LEDGER_EVENT" ]; then
       "$GATE" "${SETTLE_ARGS[@]}" >/dev/null || {
         SETTLE_STATUS=$?
         LEDGER_SETTLE_FAILED=1
-        echo "⚠ $LEDGER_EVENT settlement failed; recording the event as not settled, so a retry of this dispatch is still accepted" >&2
+        echo "⚠ $LEDGER_EVENT settlement failed (gate exit $SETTLE_STATUS, reported as $LEDGER_SETTLE_FAILED_STATUS); recording the event as not settled, so a retry of this dispatch is still accepted" >&2
       }
       ;;
     resume_attempt)

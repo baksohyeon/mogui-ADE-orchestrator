@@ -53,10 +53,13 @@ check "dir removed after unset HOME" 0 "$(leftover)"
 # A symlinked scratch base would put HOME outside the worktree, so the helper refuses it.
 # symlink_row <link path inside the repository>
 symlink_row() {
-  local linked="$work/linked.$1" outside="$work/outside.$1"
+  local linked="$work/linked.$1" outside="$work/outside.$1" stderr_file="$work/symlink-error.$1"
   git init -q "$linked"; mkdir -p "$outside" "$(dirname "$linked/$2")"
   ln -s "$outside" "$linked/$2"
-  (cd "$linked" && "$helper" true 2>/dev/null); check "symlinked $2 refused with exit 2" 2 $?
+  (cd "$linked" && "$helper" true 2>"$stderr_file"); check "symlinked $2 refused with exit 2" 2 $?
+  check "symlinked $2 reports the symlink refusal" \
+    "with-scratch-home: $linked/$2 is a symlink; scratch must stay inside the worktree" \
+    "$(cat "$stderr_file")"
   check "nothing created behind symlinked $2" 0 "$(find "$outside" -mindepth 1 | wc -l | tr -d ' ')"
 }
 symlink_row review .review

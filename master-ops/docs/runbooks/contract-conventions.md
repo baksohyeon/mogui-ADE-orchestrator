@@ -318,6 +318,10 @@ added, against a suite of roughly 450. The number was honest and the gate was no
 was caught only because the same worker had reported 450 on an earlier pass, which is luck
 rather than a check.
 
+A contract that asks for a test run under a scratch `HOME` names
+`scripts/with-scratch-home` and points to [Ops CI](ops-ci.md) for its usage,
+cleanup behavior, and interpreter preservation.
+
 ### The reading surface is not the thing
 
 Behind every verification failure recorded here sits one mistake, and it is worth naming

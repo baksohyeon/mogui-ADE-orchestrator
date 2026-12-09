@@ -15,6 +15,8 @@ if [ -z "${MOGUI_PYTHON:-}" ]; then
   export MOGUI_PYTHON
 fi
 
+python3 "$ROOT/scripts/guard-probes/host-resolution.py" "$PARSER" || exit 1
+
 python3 - "$HOOK" <<'PY'
 import re
 import sys
@@ -2743,6 +2745,127 @@ ssh_key='~/.ssh/prod-key'
 remote_dump=/tmp/dump.sql
 remote_home=/home/ec2-user
 ssh_key_opts="-i $ssh_key -o IdentitiesOnly=yes $ssh_host"
+# Patch only a scratch parser copy. The hook inherits the agent host's
+# environment before the requested command runs; command text is JSON input.
+# No resolver switch is added to the production parser or its environment.
+lookup_fixture="$TMP/worker-lookup-fixture"
+mkdir -p "$lookup_fixture"
+lookup_hook="$lookup_fixture/product-path-guard.sh"
+cp "$HOOK" "$lookup_hook"
+cp "$EXTRA_PARSER" "$lookup_fixture/$EXTRA_PARSER_NAME"
+python3 - "$PARSER" "$lookup_fixture/product_path_guard.py" <<'PY'
+import sys
+from pathlib import Path
+
+source = Path(sys.argv[1]).read_text(encoding="utf-8")
+anchor = "payload=json.load(sys.stdin)"
+fixture = '''def fixture_getaddrinfo(host, *args, **kwargs):
+    if host == "guard-lookup-failed.invalid":
+        raise socket.gaierror(socket.EAI_NONAME, "fixture name lookup failed")
+    if host == "guard-lookup-timeout.invalid":
+        threading.Event().wait(10)
+    elif host != "guard-lookup-remote.invalid":
+        raise AssertionError("unexpected fixture lookup: " + host)
+    return [(socket.AF_INET, socket.SOCK_DGRAM, 0, "", ("203.0.113.10", 0))]
+socket.getaddrinfo = fixture_getaddrinfo
+'''
+if source.count(anchor) != 1:
+    raise SystemExit("lookup fixture parser anchor not found exactly once")
+Path(sys.argv[2]).write_text(source.replace(anchor, fixture + anchor, 1), encoding="utf-8")
+PY
+run_worker_lookup() {
+  HOOK="$lookup_hook" run_worker "$@"
+}
+expect_allowed "worker mode: lookup fixture remote control" run_worker_lookup bash "ssh guard-lookup-remote.invalid true"
+expect_blocked "worker mode: failed name lookup" run_worker_lookup bash "ssh guard-lookup-failed.invalid true"
+expect_blocked "worker mode: timed-out name lookup" run_worker_lookup bash "ssh guard-lookup-timeout.invalid true"
+expect_blocked "worker mode: command prefix cannot switch the lookup fixture" run_worker_lookup bash "MOGUI_PRODUCT_GUARD_TEST_RESOLVER=remote ssh guard-lookup-failed.invalid true"
+expect_blocked "worker mode: bare backgrounded link-keeping rsync" run_worker bash "rsync -a -e ssh $ssh_host:d out/ &"
+expect_blocked "worker mode: brace-grouped backgrounded link-keeping rsync" run_worker bash "{ rsync -a -e ssh $ssh_host:d out/; } &"
+expect_blocked "worker mode: subshell backgrounded link-keeping rsync" run_worker bash "(rsync -a -e ssh $ssh_host:d out/) &"
+# Each grouped payload is paired with the same command without its grouping.
+expect_worker_group_parity() {
+  local label="$1" verdict="$2" bare="$3" grouped="$4" assertion
+  case "$verdict" in
+    allowed) assertion=expect_allowed ;;
+    blocked) assertion=expect_blocked ;;
+    *) echo "FAIL: unknown group parity verdict $verdict" >&2; exit 1 ;;
+  esac
+  "$assertion" "worker group parity: $label bare" run_worker bash "$bare"
+  "$assertion" "worker group parity: $label grouped" run_worker bash "$grouped"
+}
+expect_worker_group_parity "brace then redirection" blocked \
+  "rsync -a -e ssh $ssh_host:d out/; echo x > out/l/f" \
+  "{ rsync -a -e ssh $ssh_host:d out/; }; echo x > out/l/f"
+expect_worker_group_parity "subshell then cp" blocked \
+  "rsync -a -e ssh $ssh_host:d out/ && cp a out/l/f" \
+  "(rsync -a -e ssh $ssh_host:d out/) && cp a out/l/f"
+expect_worker_group_parity "subshell piped into tee" blocked \
+  "rsync -a -e ssh $ssh_host:d out/ | tee out/l/f" \
+  "(rsync -a -e ssh $ssh_host:d out/) | tee out/l/f"
+expect_worker_group_parity "brace -K -r background" blocked \
+  "rsync -K -r -e ssh $ssh_host:d out/ &" \
+  "{ rsync -K -r -e ssh $ssh_host:d out/; } &"
+expect_worker_group_parity "brace command prefix background" blocked \
+  "command rsync -a -e ssh $ssh_host:d out/ &" \
+  "{ command rsync -a -e ssh $ssh_host:d out/; } &"
+expect_worker_group_parity "subshell exec prefix background" blocked \
+  "exec rsync -a -e ssh $ssh_host:d out/ &" \
+  "(exec rsync -a -e ssh $ssh_host:d out/) &"
+expect_worker_group_parity "brace foreground" allowed \
+  "rsync -a -e ssh $ssh_host:d out/" \
+  "{ rsync -a -e ssh $ssh_host:d out/; }"
+expect_worker_group_parity "subshell foreground" allowed \
+  "rsync -a -e ssh $ssh_host:d out/" \
+  "(rsync -a -e ssh $ssh_host:d out/)"
+expect_worker_group_parity "brace around subshell foreground" allowed \
+  "rsync -a -e ssh $ssh_host:d out/" \
+  "{ (rsync -a -e ssh $ssh_host:d out/); }"
+expect_worker_group_parity "subshell around brace foreground" allowed \
+  "rsync -a -e ssh $ssh_host:d out/" \
+  "({ rsync -a -e ssh $ssh_host:d out/; })"
+expect_worker_group_parity "nested background" blocked \
+  "rsync -a -e ssh $ssh_host:d out/ &" \
+  "{ (rsync -a -e ssh $ssh_host:d out/); } &"
+expect_worker_group_parity "nested command prefix background" blocked \
+  "command rsync -a -e ssh $ssh_host:d out/ &" \
+  "({ command rsync -a -e ssh $ssh_host:d out/; }) &"
+expect_worker_group_parity "nested then cp" blocked \
+  "rsync -a -e ssh $ssh_host:d out/ && cp a out/l/f" \
+  "{ (rsync -a -e ssh $ssh_host:d out/); } && cp a out/l/f"
+expect_worker_group_parity "brace after true" allowed \
+  "true && rsync -a -e ssh $ssh_host:d out/" \
+  "true && { rsync -a -e ssh $ssh_host:d out/; }"
+expect_worker_group_parity "brace before background command" blocked \
+  "rsync -a -e ssh $ssh_host:d out/; make &" \
+  "{ rsync -a -e ssh $ssh_host:d out/; }; make &"
+expect_worker_group_parity "quoted closing parenthesis command" blocked \
+  "rsync -a -e ssh $ssh_host:d out/; ')'" \
+  "{ rsync -a -e ssh $ssh_host:d out/; }; ')'"
+expect_worker_group_parity "quoted closing brace command" blocked \
+  "rsync -a -e ssh $ssh_host:d out/; '}'" \
+  "{ rsync -a -e ssh $ssh_host:d out/; }; '}'"
+for group_links_flag in -av -l --archive --links; do
+  expect_worker_group_parity "brace $group_links_flag background" blocked \
+    "rsync $group_links_flag -e ssh $ssh_host:d out/ &" \
+    "{ rsync $group_links_flag -e ssh $ssh_host:d out/; } &"
+  expect_worker_group_parity "subshell $group_links_flag background" blocked \
+    "rsync $group_links_flag -e ssh $ssh_host:d out/ &" \
+    "(rsync $group_links_flag -e ssh $ssh_host:d out/) &"
+done
+# A } is a group closer only in command position. Anywhere else it is an
+# ordinary operand, so a } link or directory is checked like any other name.
+brace_fixture="$worker_root/brace-fixture"
+mkdir -p "$brace_fixture"
+ln -s "$ops" "$brace_fixture/}"
+brace_dir_fixture="$worker_root/brace-dir-fixture"
+mkdir -p "$brace_dir_fixture/}"
+expect_blocked "worker mode: scp onto a } link outside the root" run_worker bash "scp $ssh_host:/srv/a }" "$brace_fixture"
+expect_blocked "worker mode: rsync onto a } link outside the root" run_worker bash "rsync -a -e ssh $ssh_host:d }" "$brace_fixture"
+expect_allowed "worker mode: scp onto a } directory inside the root" run_worker bash "scp $ssh_host:/srv/a }" "$brace_dir_fixture"
+expect_allowed "worker mode: rsync onto a } directory inside the root" run_worker bash "rsync -a -e ssh $ssh_host:d }" "$brace_dir_fixture"
+expect_allowed "worker mode: a group around scp keeps its closer" run_worker bash "{ scp $ssh_host:/srv/a out; }" "$brace_fixture"
+expect_allowed "worker mode: a subshell then a brace closer" run_worker bash "{ (scp $ssh_host:/srv/a out) }" "$brace_fixture"
 expect_allowed "worker mode: ssh reading an identity file under ~/.ssh" run_worker bash "ssh $ssh_key_opts true"
 expect_allowed "worker mode: ssh with an absolute path in the remote command" run_worker bash "ssh $ssh_key_opts ls $remote_home"
 expect_allowed "worker mode: ssh piped into a file inside the root" run_worker bash "ssh $ssh_key_opts true | gzip > dump.sql.gz"
@@ -2815,7 +2938,7 @@ expect_blocked "worker mode: ssh &>> redirection split at a colon" run_worker ba
 expect_blocked "worker mode: ssh redirection into a brace expansion" run_worker bash "ssh $ssh_host true > {$ops/r,$ops/r}"
 expect_blocked "worker mode: ssh redirection outside the root before 2>&1" run_worker bash "ssh $ssh_host true > $ops/x 2>&1"
 mdns_domain=local
-expect_allowed "worker mode: ssh to two names that do not resolve in time" run_worker bash "ssh u@guard-unresolved-a.$mdns_domain true; ssh u@guard-unresolved-b.$mdns_domain true"
+expect_blocked "worker mode: ssh to two unresolved names is refused" run_worker bash "ssh u@guard-unresolved-a.$mdns_domain true; ssh u@guard-unresolved-b.$mdns_domain true"
 unresolved_host=guard-unresolved-c.$mdns_domain
 if python3 -c 'import socket, sys, threading; lookup = threading.Thread(target=socket.getaddrinfo, args=(sys.argv[1], 0), daemon=True); lookup.start(); lookup.join(1); sys.exit(0 if lookup.is_alive() else 1)' "$unresolved_host" 2>/dev/null; then
   expect_blocked "worker mode: ssh after a cd that fails, to a name that does not resolve within the extra pass limit" run_worker bash "cd ./missing-dir; ssh u@$unresolved_host true"
@@ -2977,7 +3100,7 @@ MOGUI_PRODUCT_GUARD_HOSTS_FILE="$hosts_file" expect_blocked "worker mode: ssh to
 run_worker_with_default_hosts_file() {
   (unset MOGUI_PRODUCT_GUARD_HOSTS_FILE; run_worker "$@")
 }
-expect_allowed "worker mode: ssh to the same name with the default hosts file" run_worker_with_default_hosts_file bash "ssh $hosts_alias cp ./a $ops/x"
+expect_blocked "worker mode: an unresolved hosts alias with the default hosts file" run_worker_with_default_hosts_file bash "ssh $hosts_alias cp ./a $ops/x"
 ln -s /dev/null "$worker_root/sink"
 run_worker_from_root() {
   (cd "$worker_root" && run_worker "$@")

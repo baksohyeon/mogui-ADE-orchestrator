@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-import atexit, collections, functools, json, os, re, shlex, socket, subprocess, sys, threading
+import atexit, collections, errno, functools, ipaddress, json, os, re, shlex, signal, socket, subprocess, sys, threading, time
 payload=json.load(sys.stdin)
 tool=payload.get("tool_input", {})
 command=tool.get("command", "")
@@ -1980,12 +1980,17 @@ REMOTE_SHELL_EXPANSION_RE=re.compile(r"[$`]|" + SUBSTITUTION_MARKER)
 REMOTE_SHELL_UNQUOTED_RE=re.compile(r"[A-Za-z0-9_.@:/,+%~=-]*\Z")
 REMOTE_SHELL_ENTRY_NAME_RE=re.compile(r"(?!\.\.?\Z)[A-Za-z0-9_.@:=,+%-]+\Z")
 QUOTED_CHAR="_"
-REMOTE_SHELL_BOOLEAN_FLAGS={"ssh": "46aCfKkNnqsTtvxy", "scp": "346BCOpqRrv", "rsync": "0468aAbcCdDEgHhIiklLmnoOpPqrStuvWxXyz"}
+REMOTE_SHELL_BOOLEAN_FLAGS={"ssh": "46aCfKkNnqsTtvxy", "scp": "346BCOpqrv", "rsync": "0468aAbcCdDEgHhIiklLmnoOpPqrStuvWxXyz"}
 REMOTE_SHELL_VALUE_FLAGS={"ssh": "iFplo", "scp": "iFPlo", "rsync": "e"}
 SSH_PLAIN_OPTION_KEYS={"batchmode", "compression", "connecttimeout", "connectionattempts", "identitiesonly", "loglevel", "port", "requesttty", "serveralivecountmax", "serveraliveinterval", "stricthostkeychecking", "tcpkeepalive", "user"}
 SSH_CONFIG_DIR="/.ssh/"
 SSH_COMMAND_SETTINGS={"proxycommand", "localcommand", "knownhostscommand"}
 SSH_LOOKUP_SECONDS=2
+HOST_LOOKUP_BUDGET=4.0
+LOOKUP_DEADLINE=[]
+SCP_SESSIONS=((("-s",), ("sftp",)), ((), ("scp", "-t", "--", "x")), ((), ("scp", "-f", "--", "x")))
+RSYNC_SESSIONS=(((), ("rsync", "--server", "--sender", ".")), ((), ("rsync", "--server", ".")))
+NEVER_THIS_MACHINE=tuple(ipaddress.ip_network(net) for net in ("0.0.0.0/8", "::/96", "64:ff9b::/96"))
 RSYNC_FLAG_LONG_OPTIONS={"--archive", "--checksum", "--compress", "--delete", "--dry-run", "--human-readable", "--ignore-existing", "--itemize-changes", "--links", "--mkpath", "--no-group", "--no-owner", "--no-perms", "--omit-dir-times", "--partial", "--perms", "--progress", "--quiet", "--recursive", "--size-only", "--stats", "--times", "--update", "--verbose"}
 RSYNC_PATTERN_LONG_OPTIONS={"--chmod", "--exclude", "--include"}
 RSYNC_PLAIN_LONG_OPTIONS={"--bwlimit", "--timeout"}
@@ -2074,6 +2079,9 @@ def shell_leaves_word_alone(word, shape):
         return False
     if is_redirection_word(shape):
         return True
+    # A lone } outside command position is an ordinary operand.
+    if word == shape == "}":
+        return True
     return bool(REMOTE_SHELL_UNQUOTED_RE.match(shape)) and not shape.startswith(("=", "~")) and "==" not in shape and not ("~" in shape and "=" in shape)
 def shell_reads_word_as_guard_does(word, shape):
     if is_redirection_word(word) != is_redirection_word(shape):
@@ -2086,6 +2094,56 @@ def lex_whole_words(text):
     lexer.whitespace_split=True
     lexer.commenters=""
     return list(lexer)
+GROUP_OPENERS=("{", "(")
+GROUP_CLOSERS=("}", ")")
+def brace_closes(words, shapes, index, start=0):
+    # Bash reads } as a group closer only in command position: first in the
+    # group, right after a ) that ends a command, or right after another
+    # closing }. After any other word it is an ordinary operand.
+    if index <= start:
+        return True
+    if shapes[index - 1].endswith(")"):
+        return True
+    return words[index - 1] == "}" and shapes[index - 1] == "}" and brace_closes(words, shapes, index - 1, start)
+def strip_group_tokens(tokens):
+    start=0
+    while start < len(tokens) and tokens[start] in GROUP_OPENERS:
+        start+=1
+    end=len(tokens)
+    while end > start and tokens[end - 1] in GROUP_CLOSERS:
+        if tokens[end - 1] == "}" and not brace_closes(tokens, tokens, end - 1, start):
+            break
+        end-=1
+    return tokens[start:end]
+def is_group_closer_segment(segment, words_by_start):
+    words=words_by_start.get(segment[4])
+    return bool(words) and all(word in GROUP_CLOSERS for word in words)
+def strip_group_pairs(pairs):
+    # The whole-word lexer keeps unquoted parentheses attached to words.
+    pairs=list(pairs)
+    while pairs:
+        word, shape=pairs[0]
+        if word in GROUP_OPENERS and word == shape:
+            pairs=pairs[1:]
+        elif word.startswith("(") and shape.startswith("("):
+            pairs[0]=(word[1:], shape[1:])
+            if not word[1:]:
+                pairs=pairs[1:]
+        else:
+            break
+    while pairs:
+        word, shape=pairs[-1]
+        if word == "}" and shape == "}" and not brace_closes([w for w, _ in pairs], [sh for _, sh in pairs], len(pairs) - 1):
+            break
+        if word in GROUP_CLOSERS and word == shape:
+            pairs=pairs[:-1]
+        elif word.endswith(")") and shape.endswith(")"):
+            pairs[-1]=(word[:-1], shape[:-1])
+            if not word[:-1]:
+                pairs=pairs[:-1]
+        else:
+            break
+    return pairs
 def whole_words_by_segment(text, token_segments):
     if HOME_TILDE in text or "\r" in text:
         return {}
@@ -2110,12 +2168,21 @@ def whole_words_by_segment(text, token_segments):
         word_segments.append(current)
     if len(word_segments) != len(token_segments):
         return {}
-    return {
-        segment[4]: [word for word, _ in pairs]
-        for segment, pairs in zip(token_segments, word_segments)
-        if "".join(segment[0]) == "".join(word for word, _ in pairs).replace(HOME_TILDE, "~")
-        and all(shell_reads_word_as_guard_does(word, shape) for word, shape in pairs)
-    }
+    result={}
+    for segment, pairs in zip(token_segments, word_segments):
+        tokens=segment[0]
+        # Only unquoted closers are syntax; a quoted ")" can name a command.
+        if all(word and all(char in GROUP_CLOSERS for char in word) for word, _ in pairs):
+            if all(word == shape for word, shape in pairs) and "".join(tokens) == "".join(word for word, _ in pairs):
+                result[segment[4]]=tokens
+            continue
+        ungrouped=strip_group_pairs(pairs)
+        if ungrouped and ungrouped[0][0] in REMOTE_SHELL_VALUE_FLAGS and ungrouped != pairs:
+            tokens=strip_group_tokens(tokens)
+            pairs=ungrouped
+        if "".join(tokens) == "".join(word for word, _ in pairs).replace(HOME_TILDE, "~") and all(shell_reads_word_as_guard_does(word, shape) for word, shape in pairs):
+            result[segment[4]]=[word for word, _ in pairs]
+    return result
 def cd_moves_shell(token_segments, position):
     _, boundary, depth, after, _ = token_segments[position]
     if boundary not in (None, ";", "&") or depth or after == "|":
@@ -2129,10 +2196,23 @@ def cd_moves_shell(token_segments, position):
 def remote_shell_admitted_writes(text, token_segments):
     words_by_start=whole_words_by_segment(text, token_segments)
     admitted={}
+    # A separator after a group closes belongs to the command inside it.
+    terminators=[]
     for position, segment in enumerate(token_segments):
+        separator=segment[3]
+        for later in token_segments[position + 1:]:
+            if separator not in (";", None) or not is_group_closer_segment(later, words_by_start):
+                break
+            separator=later[3]
+        terminators.append(separator)
+    for position, segment in enumerate(token_segments):
+        if is_group_closer_segment(segment, words_by_start):
+            continue
         words=words_by_start.get(segment[4])
         writes=words and words[0] in REMOTE_SHELL_VALUE_FLAGS and remote_shell_writes(words, words[0])
-        if writes and not (writes.links_kept and (segment is not token_segments[-1] or any(earlier[3] not in (";", "&&") for earlier in token_segments[:position]))):
+        ends_the_command=all(is_group_closer_segment(later, words_by_start) for later in token_segments[position + 1:])
+        earlier_terminators=[terminators[index] for index, earlier in enumerate(token_segments[:position]) if not is_group_closer_segment(earlier, words_by_start)]
+        if writes and not (writes.links_kept and (not ends_the_command or terminators[position] == "&" or any(separator not in (";", "&&") for separator in earlier_terminators))):
             admitted[segment[4]]=writes
         elif writes or not words or words[0] not in REMOTE_SHELL_PRECEDING_COMMANDS or exports_function(words[0]) or any(is_redirection_word(word) for word in words):
             break
@@ -2148,33 +2228,72 @@ def addresses_of(host):
     except (OSError, UnicodeError):
         return []
 def binds_here(family, address):
-    with socket.socket(family, socket.SOCK_DGRAM) as probe:
-        try:
-            probe.bind(address)
-        except OSError:
-            return False
-    return True
+    try:
+        ip=ipaddress.ip_address(address[0].partition("%")[0])
+    except (ValueError, IndexError):
+        return True
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip=ip.ipv4_mapped
+    if ip.is_loopback or ip.is_unspecified or ip.is_link_local or ip.is_multicast:
+        return True
+    if any(ip in network for network in NEVER_THIS_MACHINE):
+        return True
+    # A successful bind identifies a local interface address. EADDRNOTAVAIL
+    # classifies it as remote; a public/NAT route back here can still pass.
+    try:
+        with socket.socket(socket.AF_INET6 if ip.version == 6 else socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.bind((str(ip), 0))
+        return True
+    except OSError as error:
+        return error.errno != errno.EADDRNOTAVAIL
+def lookup_time_left():
+    if not LOOKUP_DEADLINE:
+        LOOKUP_DEADLINE.append(time.monotonic() + HOST_LOOKUP_BUDGET)
+    return max(0, min(SSH_LOOKUP_SECONDS, LOOKUP_DEADLINE[0] - time.monotonic()))
 def resolves_to_this_machine(host):
     addresses=[]
     lookup=threading.Thread(target=lambda: addresses.extend(addresses_of(host)), daemon=True)
     lookup.start()
-    lookup.join(SSH_LOOKUP_SECONDS)
-    return any(binds_here(family, address) for family, address in list(addresses))
-@functools.lru_cache(maxsize=None)
-def ssh_settings(host, ssh_args):
-    try:
-        completed=subprocess.run(["ssh", "-G", *ssh_args, "--", host], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=SSH_LOOKUP_SECONDS, check=False)
-    except (OSError, subprocess.TimeoutExpired):
+    lookup.join(lookup_time_left())
+    found=list(addresses)
+    return not found or any(binds_here(family, address) for family, address in found)
+def run_ssh_config_query(command, timeout):
+    if timeout <= 0:
         return None
-    settings=dict(line.partition(" ")[::2] for line in completed.stdout.decode("utf-8", "replace").splitlines())
-    return settings if completed.returncode == 0 and "hostname" in settings else None
-def runs_local_command(host, ssh_args):
-    settings=ssh_settings(host, ssh_args)
-    return settings is None or bool(SSH_COMMAND_SETTINGS & set(settings)) or settings.get("proxyjump", "none") != "none"
-def reaches_this_machine(host, ssh_args):
-    if is_this_machine(host) or runs_local_command(host, ssh_args):
+    try:
+        child=subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+    except OSError:
+        return None
+    try:
+        output, _=child.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # Match exec can leave a child holding stdout open after ssh exits.
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            child.communicate(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
+        return None
+    return output if child.returncode == 0 else None
+@functools.lru_cache(maxsize=None)
+def ssh_settings(host, ssh_args, session):
+    flags, command=session
+    output=run_ssh_config_query(["ssh", "-G", *ssh_args, *flags, "--", host, *command], lookup_time_left())
+    if output is None:
+        return None
+    pairs=(line.split(None, 1) for line in output.splitlines())
+    settings={pair[0]: pair[1] for pair in pairs if len(pair) == 2}
+    return settings if "hostname" in settings else None
+def runs_local_command(host, ssh_args, session):
+    settings=ssh_settings(host, ssh_args, session)
+    return settings is None or any(settings.get(key, "none") != "none" for key in SSH_COMMAND_SETTINGS | {"proxyjump"})
+def reaches_this_machine(host, ssh_args, session):
+    if is_this_machine(host) or runs_local_command(host, ssh_args, session):
         return True
-    hostname=ssh_settings(host, ssh_args)["hostname"]
+    hostname=ssh_settings(host, ssh_args, session)["hostname"]
     return is_this_machine(hostname) or resolves_to_this_machine(hostname)
 def ssh_lookup_args(name, flag, value):
     if name == "scp" and flag == "l":
@@ -2219,6 +2338,8 @@ def take_option(words, index, name, ssh_args):
         raise RemoteShellMismatch
     for position, flag in enumerate(flags, 1):
         if flag in REMOTE_SHELL_BOOLEAN_FLAGS[name]:
+            if name == "ssh" and flag in "Ns":
+                ssh_args.append("-" + flag)
             continue
         if flag not in REMOTE_SHELL_VALUE_FLAGS[name]:
             raise RemoteShellMismatch
@@ -2275,7 +2396,8 @@ def take_redirections(words, index):
 def remote_path_of(word, hosts, name):
     host, colon, remote_path=word.partition(":")
     if not colon:
-        plain_word(word)
+        if word != "}":
+            plain_word(word)
         return None
     if remote_path.startswith("//"):
         if (name, host) != ("scp", "scp"):
@@ -2306,6 +2428,7 @@ def remote_shell_writes(words, name):
         source_paths=[]
         redirections=[]
         ssh_args=[]
+        remote_command=[]
         hosts=[]
         index=1
         options_done=False
@@ -2328,6 +2451,7 @@ def remote_shell_writes(words, name):
                     continue
                 else:
                     options_done=True
+                    remote_command.append(word)
                 index += 1
                 continue
             if not options_done and word == "--":
@@ -2367,7 +2491,8 @@ def remote_shell_writes(words, name):
             index += 1
         if not operands or (name == "rsync" and remote_paths and not transport_given):
             raise RemoteShellMismatch
-        if any(reaches_this_machine(host, tuple(ssh_args)) for host in hosts):
+        sessions=(((), tuple(remote_command)),) if name == "ssh" else SCP_SESSIONS if name == "scp" else RSYNC_SESSIONS
+        if any(reaches_this_machine(host, tuple(ssh_args), session) for host in hosts for session in sessions):
             raise RemoteShellMismatch
         destination=operands[-1]
         local_destination=bool(local) and local[-1] == destination
@@ -2496,6 +2621,11 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
         if nested_command_targets_root(substitution_body, current_cwd, unknown_variables):
             print("DENY\tcommand substitution\tcommand substitution reaches a product path")
             raise SystemExit
+    if WORKER_MODE and raw_parts and (raw_parts[0] in GROUP_OPENERS or raw_parts[-1] in GROUP_CLOSERS):
+        ungrouped_parts=strip_group_tokens(raw_parts)
+        ungrouped_command=unwrap_command_prefix(expand_variable_tokens(ungrouped_parts, shell_variables))[0] if ungrouped_parts else []
+        if ungrouped_command and os.path.basename(ungrouped_command[0]) in REMOTE_SHELL_VALUE_FLAGS:
+            raw_parts=ungrouped_parts
     expanded_raw_parts=expand_variable_tokens(raw_parts, shell_variables)
     parts, leading_assignments, prefix_allowed, wrapper_operands = unwrap_command_prefix(expanded_raw_parts)
     # Wrapper options stay separate from the nested command so their values

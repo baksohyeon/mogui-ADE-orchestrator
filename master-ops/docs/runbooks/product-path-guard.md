@@ -201,10 +201,19 @@ What it leaves out, by design or as a known gap:
 
 ### Remote shells: `ssh`, `scp`, `rsync`
 
-A worker may reach a server over `ssh` and copy from it into its root. In
-worker mode only, a segment whose command word is exactly `ssh`, `scp`, or
-`rsync` (not a path such as `./ssh`) is read as whole shell words when every
-word fits a narrow grammar. The grammar trusts that name to run the installed
+A worker may reach a server over `ssh` and copy from it into its root. The
+host check applies name and address-class checks, then requires each resolved
+address's local bind attempt to fail with `EADDRNOTAVAIL`. This machine's own
+public or NAT address can pass when it is not assigned to a local interface,
+and can still reach this machine's sshd with a usable key.
+
+The grammar bounds direct `ssh`, `scp`, and `rsync` commands only. `sftp`,
+including `sftp -b` and commands piped to it, and `ssh-copy-id` are not parsed
+by this grammar. Interpreter-wrapped forms such as `bash -c 'ssh host true'`
+are not parsed by it either. In worker mode only, a segment whose command
+word is exactly `ssh`, `scp`, or `rsync` (not a path such as `./ssh`) is read
+as whole shell words when every word fits a narrow grammar. The grammar
+trusts that name to run the installed
 program, so it applies only while every earlier segment of the command is
 `cat`, `cd`, `echo`, `ls`, `mkdir`, `pwd`, or `true` whose words fit the
 character rule below and hold no redirection (so no expansion such as
@@ -225,13 +234,22 @@ the hook's environment exports a bash function of that name
 (`-a`, `-l`, `--archive`, `--links`), and an `scp -r` from a local source
 into a local destination (OpenSSH runs `cp -r`, which copies a link as a
 link), fit only with one source, whose remote path holds only the characters
-listed below, only as the last segment, and only when every earlier segment
-ends in `;`, `&&`, or a newline: a link one source creates could redirect a
-file from another source, a later write, or a write that runs at the same
+listed below, only as the last segment, only in the foreground, and only
+when every earlier segment ends in `;`, `&&`, or a newline: a link one source
+creates could redirect a file from another source, a later write, or a write that runs at the same
 time after `&` or `|`, all checked before it ran, and the remote shell splits
 and expands a path with spaces, globs, or braces into several sources. The
-guard checks one command at a time, so a link that an earlier command still
-running in the background creates can redirect a write in a later command. In worker
+guard checks one command at a time, so it refuses a trailing `&` on a
+link-keeping transfer too. The regression rows pair each grouped `rsync`
+payload with its bare form: a brace group, a subshell, and groups nested in
+either order get the same verdict. A single foreground transfer is admitted.
+A trailing `&`, a later write after `;` or `&&`, a pipe into `tee`, `-K -r`,
+and `command` or `exec` prefixes are refused in the paired rows. The pairs
+also cover `-av`, `-l`, `--archive`, and `--links` in backgrounded groups, a
+foreground group after `true`, and a group before a later background command.
+Quoted closing delimiters naming a later command are checked as commands.
+The inner transfer uses the bare grammar's own option and prefix checks;
+an unquoted closing delimiter preserves the separator after its group. In worker
 mode an `ssh`, `scp`, or `rsync` segment that does not fit is denied, also
 when a path or a wrapper in `WRAPPER_NAMES` runs it: `env`, `nice`, `nohup`,
 `time`, `command`, `builtin`, `exec`, `xargs`, `timeout`, `stdbuf`, `ionice`,
@@ -261,7 +279,7 @@ The grammar:
   operand holds only letters, digits, and `_ . @ : = / -`, with an optional
   leading `~/`; quotes inside a word and spaces inside a word do not fit.
 - Options: `ssh` takes the flags `46aCfKkNnqsTtvxy` and the values `-i`,
-  `-F`, `-p`, `-l`. `scp` takes `346BCOpqRrv` (not `-T`, which accepts any name the server
+  `-F`, `-p`, `-l`. `scp` takes `346BCOpqrv` (not `-T`, which accepts any name the server
   sends) and `-i`, `-F`, `-P`,
   `-l`, and no option after its first operand. `-o` takes only
   `Key=Value` for `BatchMode`, `Compression`, `ConnectTimeout`,
@@ -295,9 +313,9 @@ The grammar:
   operand is a local path and holds no `:`. An `rsync` with a remote operand
   fits only with an explicit `-e ssh` or `--rsh=ssh`, which overrides
   `RSYNC_RSH`.
-- Hosts: a destination or remote operand host that reaches this machine
-  does not fit. The guard first checks the name as written: `localhost`, a
-  name ending in `.localhost`, this machine's host name (also as
+- Hosts: the guard checks the name as written against local names and
+  loopback spellings: `localhost`, a name ending in `.localhost`, this
+  machine's host name (also as
   `<short name>.local`), `localhost.localdomain`, `ip6-localhost`,
   `ip6-loopback`, a name the hosts file maps to a loopback address (the file
   `MOGUI_PRODUCT_GUARD_HOSTS_FILE` names, or `DEFAULT_HOSTS_FILE` in
@@ -306,17 +324,32 @@ The grammar:
   or `2130706433`. IPv6 addresses such as `::1` hold a `:` and do not fit
   either. It then runs `ssh -G` with the segment's own `-F`, `-o`, `-p`
   (`scp -P`), `ssh -l`, and `-i` values and the operand's user, `scp://` included,
-  which reads the ssh configuration
-  without connecting. A host does not fit when `ssh -G` fails or takes more
+  the remote command and `-N` or `-s` session flags. For `scp` it checks the
+  sftp subsystem and both legacy scp transfer commands; for `rsync` it checks
+  both server directions. These queries read the ssh configuration without
+  connecting, so `Match command` and `Match sessiontype` can change the host
+  being checked. `scp -R` does not fit because it delegates a connection to
+  another machine's ssh configuration.
+  A host does not fit when `ssh -G` fails or takes more
   than `SSH_LOOKUP_SECONDS`, when the configuration sets `ProxyCommand`,
   `LocalCommand`, or `KnownHostsCommand` (each runs a local command), when the
-  resolved `HostName` is a name above, or when any address the resolver
-  gives for it within `SSH_LOOKUP_SECONDS` is one this machine can bind, which
-  covers its network addresses and a DNS name for one of them. A name that
-  does not resolve in time counts as another machine. After a `cd` that fails
-  or does not lead its list, the extra pass looks the name up again within its
-  own shorter time limit, so a name that does not resolve within that limit is
-  denied there. A host for which
+  resolved `HostName` is a name above, or when any resolved address is
+  loopback, unspecified, link-local, multicast, or one this machine can bind.
+  IPv4-mapped IPv6 addresses receive the same IPv4 checks. Addresses in
+  `0.0.0.0/8`, `::/96`, and `64:ff9b::/96` also stay outside the grammar.
+  For every returned address that passes those filters, `binds_here` attempts
+  a local socket bind. A successful bind refuses the host; `EADDRNOTAVAIL`
+  classifies the address as remote. This machine's public or NAT address,
+  such as a cloud elastic IP or a router's forwarded address, can pass when
+  it is not assigned locally and can still reach this machine's sshd with
+  a usable key. One rejected address refuses the host. Empty answers,
+  resolver errors, lookup timeouts, malformed addresses, and bind failures other than
+  `EADDRNOTAVAIL` refuse it too. Configuration and DNS lookups share a
+  `HOST_LOOKUP_BUDGET` of four seconds per parser invocation; each lookup
+  has at most `SSH_LOOKUP_SECONDS`. A timed-out ssh query terminates its
+  process group, including a `Match exec` child holding its output pipe.
+  After a `cd` that fails or does not lead its list, the extra pass checks
+  the command again within its own shorter time limit. A host for which
   `ssh -G` reports a `ProxyJump` other than `none` does not fit, and neither
   do `-J` and `-o ProxyJump=...`: ssh runs each jump through a shell and
   expands `%` tokens in it.
@@ -347,11 +380,9 @@ scp writes through the links inside it. `rsync` without `-K` replaces a link
 in the root instead of writing through it. The `-i` and `-F`
 files are read, not written, so a key under `~/.ssh` is admitted. Known
 limits: `ssh -G` runs a `Match exec` command from the ssh configuration, as
-`ssh` itself would, and the guard does not pass the remote command to it, so
-a `Match command` or `Match sessiontype` block for the target host is not
-checked. The guard resolves a host when it checks the command, so
-a name whose address changes before the command runs, or that does not
-resolve in time, can still reach this machine. `ssh -G`, like `ssh`, reads
+`ssh` itself would. The guard resolves a host when it checks the command, so
+a name whose address changes before the command runs can still reach this
+machine. `ssh -G`, like `ssh`, reads
 the configuration in the account's home directory, not under `HOME`.
 OpenSSH also records new
 host keys in `~/.ssh/known_hosts`. The guard reads only its own
@@ -428,7 +459,11 @@ plus dedicated cases for `git blame`, `git worktree list`, `git fetch`,
 `git branch --show-current`, and `git branch <name>` staying denied, and a
 worker-mode block: a file-tool write and a Bash redirection inside the root
 pass, the same two outside the root deny and name the root and the path, and
-the remote-shell cases above pass or deny the same way.
+the remote-shell cases above pass or deny the same way. The host-resolution
+probe loads the remote grammar definitions and supplies deterministic DNS,
+bind, and ssh-configuration responses. It covers special address ranges,
+mixed answers, resolution and socket failures, command and session matches,
+and a remote address and this machine's interface as controls.
 
 ## Further Reading
 

@@ -2,21 +2,27 @@
 """Consume an Orca inbox batch after saving its raw response.
 
 Exit statuses:
-  0    Batch saved, parsed with ok=true, printed, and every worker_done with a
-       dispatchId recorded (each worker_done without a dispatchId prints one
-       line on stderr and is skipped).
+  0    Batch saved, parsed with ok=true, printed, and every worker_done recorded
+       in the ledger and settled.
   1    Raw response could not be saved, or Orca exited 0 with an empty,
        unparsable, or rejected (ok is not true) response.
-  2    Batch was consumed and printed, and at least one worker_done ledger call
-       failed or timed out.
+  2    Batch was consumed and printed, and at least one worker_done was not
+       settled: its ledger call failed, timed out or exited non-zero (including
+       dispatch's own status 4, recorded but not settled), or the message has
+       no dispatchId (that one prints a skip line on stderr as well).
+  3    `orca orchestration check` itself exited non-zero, whatever its own
+       status (2 and 124 included); stderr names Orca's status and the saved
+       .stderr file holds its text. No worker_done was recorded.
   124  `orca orchestration check` timed out after ORCA_TIMEOUT_SECONDS (default
        30 s, override INBOX_DRAIN_ORCA_TIMEOUT) and its process tree was killed.
-  n    Orca's own non-zero exit status (128 + signal if killed by a signal).
+  130, 143  Interrupted by SIGINT or SIGTERM (128 + signal). The Orca and ledger
+       child process groups it started were stopped first.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import json
 import os
@@ -183,12 +189,41 @@ def _kill_process_tree(root_pid: int) -> None:
                 pass
 
 
+# Orca's own status can be 2 or 124 and then collides with the drain's ledger
+# failure and timeout, so any non-zero Orca exit reports this one status.
+ORCA_FAILED_STATUS = 3
+
+
 def _orca_exit_status(returncode: int) -> int:
-    if returncode > 0:
-        return returncode
-    if returncode < 0:
-        return 128 - returncode
+    if returncode != 0:
+        return ORCA_FAILED_STATUS
     return 1
+
+
+class _Interrupted(BaseException):
+    """SIGINT or SIGTERM arrived; BaseException so no `except Exception` swallows it."""
+
+    def __init__(self, signum: int) -> None:
+        super().__init__(signum)
+        self.signum = signum
+
+
+def _raise_interrupted(signum: int, _frame: object) -> None:
+    # Ignore a second signal so it cannot cut the reaping short.
+    for ignored in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(ignored, signal.SIG_IGN)
+    raise _Interrupted(signum)
+
+
+@contextlib.contextmanager
+def _reaped(process: subprocess.Popen[bytes]):
+    """On any exit by exception, kill the child's whole process tree and wait for it."""
+    try:
+        yield process
+    except BaseException:
+        _kill_process_tree(process.pid)
+        process.wait()
+        raise
 
 
 def _one_line(value: object, fallback: str) -> str:
@@ -216,7 +251,8 @@ def _record_worker_done(message: dict[str, object]) -> bool:
             f"inbox-drain: worker_done {message_id} (from {sender}) has no dispatchId; ledger event skipped",
             file=sys.stderr,
         )
-        return True
+        # The round is not in the ledger, so the drain must not exit 0 for it.
+        return False
     try:
         # Own session; _kill_process_tree also reaches the inner session that
         # ledger_locked_command in scripts/dispatch starts.
@@ -224,13 +260,14 @@ def _record_worker_done(message: dict[str, object]) -> bool:
             [str(DISPATCH), "--ledger-event", "worker_done", "--dispatch-id", dispatch_id],
             start_new_session=True,
         )
-        try:
-            returncode = process.wait(timeout=DISPATCH_TIMEOUT_SECONDS)
-            failure = f"exit {returncode}" if returncode else ""
-        except subprocess.TimeoutExpired:
-            _kill_process_tree(process.pid)
-            process.wait()
-            failure = f"timed out after {DISPATCH_TIMEOUT_SECONDS:g} s"
+        with _reaped(process):
+            try:
+                returncode = process.wait(timeout=DISPATCH_TIMEOUT_SECONDS)
+                failure = f"exit {returncode}" if returncode else ""
+            except subprocess.TimeoutExpired:
+                _kill_process_tree(process.pid)
+                process.wait()
+                failure = f"timed out after {DISPATCH_TIMEOUT_SECONDS:g} s"
     except OSError as error:
         failure = str(error)
     if failure:
@@ -241,6 +278,21 @@ def _record_worker_done(message: dict[str, object]) -> bool:
 
 def main(argv: list[str]) -> int:
     args = _arguments(argv)
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(signum, _raise_interrupted)
+    try:
+        return _drain(args)
+    except _Interrupted as stop:
+        # Both children were reaped on the way up (see _reaped).
+        print(
+            f"inbox-drain: stopped by {signal.Signals(stop.signum).name}; "
+            "child processes reaped",
+            file=sys.stderr,
+        )
+        return 128 + stop.signum
+
+
+def _drain(args: argparse.Namespace) -> int:
     directory = Path(args.directory)
     orca_timed_out = False
     try:
@@ -252,18 +304,19 @@ def main(argv: list[str]) -> int:
             stderr=subprocess.PIPE,
             start_new_session=True,
         )
-        try:
-            stdout_bytes, stderr_bytes = orca_proc.communicate(timeout=ORCA_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired as expired:
-            orca_timed_out = True
-            _kill_process_tree(orca_proc.pid)
+        with _reaped(orca_proc):
             try:
-                stdout_bytes, stderr_bytes = orca_proc.communicate(timeout=0.2)
-            except subprocess.TimeoutExpired:
-                orca_proc.kill()
-                orca_proc.wait()
-                stdout_bytes = expired.stdout or b""
-                stderr_bytes = expired.stderr or b""
+                stdout_bytes, stderr_bytes = orca_proc.communicate(timeout=ORCA_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired as expired:
+                orca_timed_out = True
+                _kill_process_tree(orca_proc.pid)
+                try:
+                    stdout_bytes, stderr_bytes = orca_proc.communicate(timeout=0.2)
+                except subprocess.TimeoutExpired:
+                    orca_proc.kill()
+                    orca_proc.wait()
+                    stdout_bytes = expired.stdout or b""
+                    stderr_bytes = expired.stderr or b""
         process = subprocess.CompletedProcess(
             orca_proc.args, orca_proc.returncode, stdout_bytes, stderr_bytes
         )

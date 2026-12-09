@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Run a command under a scratch HOME inside the worktree, then remove the scratch directory.
+# Usage: scripts/with-scratch-home <command> [args...]
+# HOME is a fresh directory under <worktree>/.review/scratch/ and TMPDIR a subdirectory of it. The worker write guard
+# refuses writes outside the worktree, so scratch stays inside it. MISE_DATA_DIR is carried in from the caller's
+# environment, else from the caller's real ~/.local/share/mise when that exists, so mise shims keep resolving to what is
+# installed instead of downloading tools over GitHub's unauthenticated API.
+# Prints nothing of its own on success; exits with the command's status (128+n when a signal ended it).
+set -u
+[ "$#" -ge 1 ] || { echo "usage: with-scratch-home <command> [args...]" >&2; exit 2; }
+top=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "with-scratch-home: not inside a git worktree" >&2; exit 2; }
+base="$top/.review/scratch"
+mkdir -p "$base" || exit 2
+scratch=$(mktemp -d "$base/home.XXXXXX") || exit 2
+
+child=""
+cleanup() { rm -rf -- "${scratch:?}"; }
+# A signal stops the child first, then exits, which runs the EXIT trap.
+stop() { [ -z "$child" ] || kill "$child" 2>/dev/null; exit "$1"; }
+trap cleanup EXIT
+trap 'stop 130' INT
+trap 'stop 143' TERM
+
+mkdir "$scratch/tmp" || exit 2
+
+if [ -z "${MISE_DATA_DIR:-}" ] && [ -d "$HOME/.local/share/mise" ]; then
+  MISE_DATA_DIR="$HOME/.local/share/mise"
+fi
+[ -z "${MISE_DATA_DIR:-}" ] || export MISE_DATA_DIR
+
+export HOME="$scratch" TMPDIR="$scratch/tmp"
+# Backgrounded and waited on so a signal reaches the trap at once; <&0 keeps the caller's stdin.
+"$@" <&0 &
+child=$!
+wait "$child"
+rc=$?
+child=""
+exit "$rc"

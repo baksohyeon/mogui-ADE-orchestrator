@@ -74,6 +74,29 @@ by a non-interpreter command, or as stdin data alongside an explicit `-c`
 script, is not treated this way — only an interpreter reading its own code
 from the heredoc is.
 
+## Comments
+
+An unquoted `#` starts a comment after a blank, a newline, or at the start
+of the command. A `#` right after `;`, `&`, `|`, `(`, or `)` is denied as
+unparseable, in every mode: the shell reads `true;#x` and `(true)#x` as a
+comment, but `x=(a)#x` only in zsh, and `$(( (1)#x ))`, `${x:-a;#b}`, and a
+zsh `(#i)` glob as words, so a guard that guessed could hide a `cd` the
+shell skips or a write the shell runs. A `#` after a blank inside an unquoted
+`${`, counted to its closing `}`, is denied for the same reason
+(`echo ${x:- #}; touch y` runs `touch`). A `#` right after a
+backslash-newline is denied too: the shell removes the backslash-newline and
+then reads the `#` by what comes before it, so `true;\` and a `#` on the next
+line count as `true;#`, and `(( 1 \` and a `#` on the next line hide a later
+`touch` the shell runs.
+
+Known limits: the guard reads a `#` after a blank as a comment to the end
+of the line even where the shell runs what comes after it. Inside `((`,
+`$[`, and zsh `$((`, the shell expands the rest (`(( 1 #$(touch y) ))` runs
+`touch`), and after `((` it goes on to the next command. Inside backquotes
+the comment ends at the closing backquote, and inside a `${` that holds
+nested double quotes (`"${x:-" #"}"`) the `#` is text. Each of these hides a
+write from the guard, as it does on `main`.
+
 ## Interpreter arguments
 
 An interpreter command (`bash`, `sh`, `dash`, `ksh`, `zsh`, `python`,
@@ -176,6 +199,196 @@ What it leaves out, by design or as a known gap:
   outside the root and denied. A worker keeps its temporary files inside its
   worktree, untracked.
 
+### Remote shells: `ssh`, `scp`, `rsync`
+
+A worker may reach a server over `ssh` and copy from it into its root. In
+worker mode only, a segment whose command word is exactly `ssh`, `scp`, or
+`rsync` (not a path such as `./ssh`) is read as whole shell words when every
+word fits a narrow grammar. The grammar trusts that name to run the installed
+program, so it applies only while every earlier segment of the command is
+`cat`, `cd`, `echo`, `ls`, `mkdir`, `pwd`, or `true` whose words fit the
+character rule below and hold no redirection (so no expansion such as
+`$((PATH=1))`), whose name no exported bash function takes, and, for `cd`,
+whose operands are `.` or start with `/`, `./`, or `~` and hold no `..` (bash
+looks up any other name in `CDPATH` first, `cd -` goes to `OLDPWD`, and `cd`
+undoes `..` as text while the guard resolves it through links) and that
+leads its list: it is the first command or follows `;`, `&`, or the end of a
+line that does not end in `&&`, `||`, `|`, or `|&`, it is
+not in a pipeline (`|&` is a pipe too) or a list run in the background with `&`, and no `||`
+follows it before the next `;` (otherwise the shell may skip it, run it in a
+subshell, or go on after it fails), or
+another `ssh`, `scp`, or `rsync` segment that fits the grammar itself: anything
+else before it, such as a `PATH` assignment, `hash`, `alias`, or `source`,
+could change what the name runs. For the same reason it does not apply while
+the hook's environment exports a bash function of that name
+(`BASH_FUNC_ssh%%`). An `rsync` into a local destination that keeps links
+(`-a`, `-l`, `--archive`, `--links`), and an `scp -r` from a local source
+into a local destination (OpenSSH runs `cp -r`, which copies a link as a
+link), fit only with one source, whose remote path holds only the characters
+listed below, only as the last segment, and only when every earlier segment
+ends in `;`, `&&`, or a newline: a link one source creates could redirect a
+file from another source, a later write, or a write that runs at the same
+time after `&` or `|`, all checked before it ran, and the remote shell splits
+and expands a path with spaces, globs, or braces into several sources. The
+guard checks one command at a time, so a link that an earlier command still
+running in the background creates can redirect a write in a later command. In worker
+mode an `ssh`, `scp`, or `rsync` segment that does not fit is denied, also
+when a path or a wrapper in `WRAPPER_NAMES` runs it: `env`, `nice`, `nohup`,
+`time`, `command`, `builtin`, `exec`, `xargs`, `timeout`, `stdbuf`, `ionice`,
+`chrt`, `taskset`, `sudo`, or `doas`. An `ssh`, `scp`, or `rsync` that the
+command starts any other way gets no grammar check, so there `-J`, a
+`ProxyJump` or `ProxyCommand`, and a host that is this machine are not denied:
+after another wrapper such as `setsid` or `caffeinate`, inside a `bash -c` or
+`sh -c` string or an `eval` body, through `find -exec`, or through git's
+`core.sshCommand` or `GIT_SSH_COMMAND`.
+
+The grammar:
+
+- Characters: the shell, zsh as much as bash, must pass every word through
+  unchanged. Outside quotes (a backslash quotes the character after it), a
+  word holds only letters, digits, and `_ . @ : / , + % - = ~`. It does not
+  start with `=` or `~`, except a leading `~/` that the shell expands to the
+  home directory, holds no `==`, and holds no `~` when it holds `=`. So zsh
+  `=cmd` and `=(...)`, glob qualifiers such as `*(e:...:)`, globs, braces,
+  `!`, and bash's `name=~/x` do not fit, in the `ssh` remote command too;
+  quoted, they go to the server as written. No word, quoted or not, holds
+  `$`, a backtick, or a command substitution, and no unquoted word is
+  punctuation alone (`|&`) unless it is a redirection. A quoted or escaped
+  `>` or `<` is not a redirection, so it does not fit, and the command holds
+  no carriage return, which Python's word splitting treats as a space and
+  the shell keeps inside a word.
+- Local words: outside the `ssh` remote command, an option value or a local
+  operand holds only letters, digits, and `_ . @ : = / -`, with an optional
+  leading `~/`; quotes inside a word and spaces inside a word do not fit.
+- Options: `ssh` takes the flags `46aCfKkNnqsTtvxy` and the values `-i`,
+  `-F`, `-p`, `-l`. `scp` takes `346BCOpqRrv` (not `-T`, which accepts any name the server
+  sends) and `-i`, `-F`, `-P`,
+  `-l`, and no option after its first operand. `-o` takes only
+  `Key=Value` for `BatchMode`, `Compression`, `ConnectTimeout`,
+  `ConnectionAttempts`, `IdentitiesOnly`, `LogLevel`, `Port`, `RequestTTY`,
+  `ServerAliveCountMax`, `ServerAliveInterval`, `StrictHostKeyChecking`,
+  `TCPKeepAlive`, and `User`. `rsync` takes single-letter flags without a
+  value. It refuses `-K`, which writes through a link to a directory in the
+  root, and `-R`, which recreates the sender's path, links in it included.
+  Its long options are the sets `RSYNC_FLAG_LONG_OPTIONS` (such as
+  `--archive`, `--delete`, `--links`), `RSYNC_PATTERN_LONG_OPTIONS`
+  (`--exclude`, `--include`, `--chmod`), and `RSYNC_PLAIN_LONG_OPTIONS`
+  (`--bwlimit`, `--timeout`) in `product_path_guard.py`, and one `-e` or
+  `--rsh` only when the value is `ssh` with options that fit. A second `-e`
+  or `--rsh` does not fit: rsync runs only the last one.
+  The `-i` and `-F` values are files under `~/.ssh/`, spelled with `~/` or
+  as the absolute path under the `HOME` the hook runs with, whose real path,
+  links and `..` resolved, stays under `~/.ssh/`. OpenSSH expands a
+  leading `~` in `-i` itself but not in `-F`, so a `-F` value fits only as
+  its own unquoted word starting with `~/.ssh/`, which the shell expands; a
+  quoted, escaped, or attached `~`, or one inside an `-e` value, would name a
+  `~` directory under the working directory. Forwarding flags
+  (`-A`, `-X`, `-Y`, `-g`, `-L`, `-R`, `-D`) do not fit.
+- Operands: `[user@]host:path`, with no `/` in the host part, is remote. A
+  path starting with `//` fits only in the lowercase `scp://` form of an
+  `scp` operand, since scp and rsync connect to the host before the colon of
+  any other `host://...`. An
+  `scp://` path with `%` or `+`, which scp decodes, or with a `:` in its
+  user, does not fit; its
+  path may hold any characters but space and is the server's to expand. An
+  rsync daemon operand (`host::module` or `rsync://`) does not fit. Any other
+  operand is a local path and holds no `:`. An `rsync` with a remote operand
+  fits only with an explicit `-e ssh` or `--rsh=ssh`, which overrides
+  `RSYNC_RSH`.
+- Hosts: a destination or remote operand host that reaches this machine
+  does not fit. The guard first checks the name as written: `localhost`, a
+  name ending in `.localhost`, this machine's host name (also as
+  `<short name>.local`), `localhost.localdomain`, `ip6-localhost`,
+  `ip6-loopback`, a name the hosts file maps to a loopback address (the file
+  `MOGUI_PRODUCT_GUARD_HOSTS_FILE` names, or `DEFAULT_HOSTS_FILE` in
+  `product_path_guard.py` when it is unset or empty), `0.0.0.0`, or any
+  `127.0.0.0/8` address, including short and numeric forms such as `127.1`
+  or `2130706433`. IPv6 addresses such as `::1` hold a `:` and do not fit
+  either. It then runs `ssh -G` with the segment's own `-F`, `-o`, `-p`
+  (`scp -P`), `ssh -l`, and `-i` values and the operand's user, `scp://` included,
+  which reads the ssh configuration
+  without connecting. A host does not fit when `ssh -G` fails or takes more
+  than `SSH_LOOKUP_SECONDS`, when the configuration sets `ProxyCommand`,
+  `LocalCommand`, or `KnownHostsCommand` (each runs a local command), when the
+  resolved `HostName` is a name above, or when any address the resolver
+  gives for it within `SSH_LOOKUP_SECONDS` is one this machine can bind, which
+  covers its network addresses and a DNS name for one of them. A name that
+  does not resolve in time counts as another machine. After a `cd` that fails
+  or does not lead its list, the extra pass looks the name up again within its
+  own shorter time limit, so a name that does not resolve within that limit is
+  denied there. A host for which
+  `ssh -G` reports a `ProxyJump` other than `none` does not fit, and neither
+  do `-J` and `-o ProxyJump=...`: ssh runs each jump through a shell and
+  expands `%` tokens in it.
+- `ssh`: the destination holds no `/` or `:`. Options after it are still
+  options, as OpenSSH parses them, except `-l` and `-o User=`, which do not
+  fit there: ssh keeps a user the destination names, while `ssh -G` would
+  take theirs. A destination without a user gets the same rule, which only
+  denies more. The first word after them starts the remote command, whose
+  words meet the character rule and are otherwise not checked.
+- Redirections: after the first redirection, the rest is redirections whose
+  targets are local paths, except fd duplications such as `2>&1` and `>&-`.
+  A file descriptor is one unquoted digit touching the operator (`2>`). The
+  `2` in `2 >` is an operand, and a segment with a longer number touching an
+  operator (`10>`) does not fit, because zsh passes that number as an operand.
+
+In a segment that fits, a local destination and the targets of redirections
+that write (any operator with `>`, `<>` included, except a descriptor
+duplication) are the write targets, each resolved as one path against the
+working directory; a local source and an input redirection (`<`, `<<<`, a
+heredoc) are read, so they may be outside the root;
+`/dev/null` and the other writable devices stay exempt. When `scp`
+copies into an existing local directory, the name each source gets there
+(the last part of its path, remote or local) is a write target too, so a link
+of that name in the root that points outside is denied; a source whose last
+part is not a plain name (empty, `.`, `..`, a glob, `~`) does not fit. `scp -r`
+into a directory where that name already is a directory is denied, because
+scp writes through the links inside it. `rsync` without `-K` replaces a link
+in the root instead of writing through it. The `-i` and `-F`
+files are read, not written, so a key under `~/.ssh` is admitted. Known
+limits: `ssh -G` runs a `Match exec` command from the ssh configuration, as
+`ssh` itself would, and the guard does not pass the remote command to it, so
+a `Match command` or `Match sessiontype` block for the target host is not
+checked. The guard resolves a host when it checks the command, so
+a name whose address changes before the command runs, or that does not
+resolve in time, can still reach this machine. `ssh -G`, like `ssh`, reads
+the configuration in the account's home directory, not under `HOME`.
+OpenSSH also records new
+host keys in `~/.ssh/known_hosts`. The guard reads only its own
+environment: an alias or function for `ssh`, `scp`, `rsync`, `cd`, `ls`, or
+another command that the user's shell profile defines, and that the agent's
+shell loads, can change what a command that fits runs. Inside an interpreter
+`-c` string or an `eval` body, an `ssh`, `scp`, or `rsync` segment gets the
+older token check instead of the grammar. That check does not deny `-J`, a
+`ProxyJump` or `ProxyCommand`, or a host that is this machine, and does not
+read a bare `..` as a path, so `eval 'scp host:f ..'` writes outside the root,
+as `eval 'cp a ..'` does on `main`. The guard reads `cd -` as a directory
+named `-` and does not follow `CDPATH`, so after such a `cd` a relative path
+in any command is checked against a directory the shell may not be in; the
+grammar does not apply after such a `cd`. A `cd` that does not lead its list,
+or sits in parentheses, leaves two working directories the shell may be in, so the extra pass checks
+the rest of the command from both, in every mode. A `cd` in a subshell whose
+parentheses are in other segments, as in `(true; cd x; )`, is read as moving
+the shell. The extra pass reads the `&` of a `2>&1`, `&>`, or `>&` as a
+background `&`, so a `cd` with one later in its list counts as not leading it
+too. Checking from the earlier directory can then deny a write that stays in
+the root, as in `cd x && touch ../y 2>&1` or `ls && cd x && touch ../y`. End
+the list at the `cd` with `;` or a newline, or put the `cd` first, as in
+`cd x; touch ../y 2>&1`, `ls; cd x && touch ../y`, or
+`cd x && ls && touch ../y`; a subshell such as `(cd x && touch ../y)` is still
+denied. A narrower check let a write outside the root through three ways: an
+escaped `<` or `>` before a background `&`, a piped `cd` with a `2>&1`, and an
+`&&` chain that ends inside parentheses. Fixtures in
+`scripts/test-product-path-guard.sh` deny each of them. The grammar applies in
+worker mode only.
+
+In every mode every Python the hook starts runs with `-I`, so neither the
+working directory nor `PYTHONPATH` nor the user site directory is on its
+import path, and a `json.py` in the working directory is not imported. A
+parser result that is not one `ALLOW` or `DENY` line with a non-empty class
+and reason after the decision (the reason runs to the end of the line,
+tabs included), optionally followed by one `OUTSIDE` line, is denied.
+
 ### How a worker gets it
 
 `scripts/dispatch` writes one settings file per claude dispatch at
@@ -214,7 +427,8 @@ observation on 2026-11-12 recorded 7 `~/.mogui` writes denied with none escalate
 plus dedicated cases for `git blame`, `git worktree list`, `git fetch`,
 `git branch --show-current`, and `git branch <name>` staying denied, and a
 worker-mode block: a file-tool write and a Bash redirection inside the root
-pass, the same two outside the root deny and name the root and the path.
+pass, the same two outside the root deny and name the root and the path, and
+the remote-shell cases above pass or deny the same way.
 
 ## Further Reading
 

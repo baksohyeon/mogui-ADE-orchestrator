@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-import atexit, json, os, re, shlex, sys
+import atexit, collections, functools, json, os, re, shlex, socket, subprocess, sys, threading
 payload=json.load(sys.stdin)
 tool=payload.get("tool_input", {})
 command=tool.get("command", "")
@@ -32,7 +32,13 @@ WRAPPER_NAMES = {
     "timeout", "stdbuf", "ionice", "chrt", "taskset", "sudo", "doas",
 }
 SHELL_REDIRECTION_OPERATORS = {"<", "<<", ">", ">>", "2>", "2>>", "&>", ">&", ">|"}
-SHELL_OPERATOR_TOKENS = {";", "&&", "||", "|", "&"} | SHELL_REDIRECTION_OPERATORS
+SEGMENT_SEPARATORS = {";", "&&", "||", "|", "&"}
+SHELL_OPERATOR_TOKENS = SEGMENT_SEPARATORS | SHELL_REDIRECTION_OPERATORS
+SHELL_PUNCTUATION_CHARS = ";&|><"
+CD_FD_SENTINEL_OPEN = "MOGUICDFDSENTINEL"
+CD_FD_SENTINEL_CLOSE = "ENDSENTINEL"
+SUBSTITUTION_MARKER = "MOGUISUBSTITUTION"
+DEFAULT_HOSTS_FILE = "/etc/hosts"
 SAFE_ASSIGNMENT_NAMES = {"LANG", "TZ", "GIT_DIR", "GIT_WORK_TREE", "REDACTION_REQUIRE_EXTRA"}
 SQ=chr(39)
 WRITE_REDIRECTION_OPERATORS={">",">>","2>","2>>","&>",">&",">|"}
@@ -59,14 +65,6 @@ TAG_VALUE_OPTIONS={"--contains","--no-contains","--points-at","--merged","--no-m
 TAG_OPTION_PREFIXES=("--sort=","--format=","--color","--contains=","--no-contains=","--points-at=")
 HEREDOC_OPERATOR_RE = re.compile(r"<<(?!<)(-)?\s*(?:" + SQ + r"([^" + SQ + r"]*)" + SQ + r"|\"([^\"]*)\"|\\(\S+)|([^\s<>|&;()]+))")
 def unquoted_mask(line):
-    # A comment span resets at each newline (quotes do not: bash lets a quoted
-    # string continue across physical lines), and a newline counts as a
-    # boundary before # the same way a space or tab does, so a later physical
-    # line that opens with # is still recognized on multi-line text. A
-    # boundary character that was itself backslash-escaped (foo\ #) is a
-    # literal part of the word, not a separator, so it cannot start a
-    # comment; prev_escaped carries that state from the character own
-    # escape handling into the next character boundary test.
     mask=[]
     comment_mask=[]
     in_single=False
@@ -75,15 +73,36 @@ def unquoted_mask(line):
     escaped=False
     prev_char=""
     prev_escaped=False
-    for ch in line:
+    brace_depth=0
+    hash_denied=False
+    after_continuation=False
+    index=0
+    while index < len(line):
+        ch=line[index]
+        if ch == "\\" and not in_single and not in_comment and not escaped and line.startswith("\n", index + 1):
+            mask.extend([not in_double] * 2)
+            comment_mask.extend([False] * 2)
+            index+=2
+            after_continuation=True
+            continue
         if ch == "\n":
             in_comment=False
-        if not in_single and not in_double and not in_comment and ch == "#" and prev_char in ("", " ", "\t", "\n") and not prev_escaped:
-            in_comment=True
+        if not in_single and not in_double and not in_comment and ch == "#" and not prev_escaped:
+            if after_continuation or prev_char in (";", "&", "|", "(", ")") or brace_depth and prev_char in ("", " ", "\t", "\n"):
+                hash_denied=True
+            elif prev_char in ("", " ", "\t", "\n"):
+                in_comment=True
         mask.append(not in_single and not in_double and not in_comment)
         comment_mask.append(in_comment)
+        if not in_single and not in_double and not in_comment and not escaped:
+            if ch == "{" and (brace_depth or prev_char == "$" and not prev_escaped):
+                brace_depth+=1
+            elif ch == "}" and brace_depth:
+                brace_depth-=1
         prev_char=ch
         prev_escaped=escaped
+        after_continuation=False
+        index+=1
         if in_comment:
             continue
         if escaped:
@@ -95,16 +114,16 @@ def unquoted_mask(line):
             in_single = not in_single
         elif ch == chr(34) and not in_single:
             in_double = not in_double
-    return mask, comment_mask
+    return mask, comment_mask, hash_denied
 def strip_unquoted_comments(text):
     # The default shlex comment handling (commenters="#") discards the
     # newline along with the rest of the commented line, which would merge
     # the next physical line into the same segment; dropping only the
     # comment text here keeps the newline as its own token for the lexer.
-    _, comment_mask=unquoted_mask(text)
+    _, comment_mask, _=unquoted_mask(text)
     return "".join(ch for ch, in_comment in zip(text, comment_mask) if not in_comment)
 def find_heredoc_operators(line):
-    mask, _=unquoted_mask(line)
+    mask, _, _=unquoted_mask(line)
     operators=[]
     for match in HEREDOC_OPERATOR_RE.finditer(line):
         start=match.start()
@@ -124,13 +143,13 @@ def find_heredoc_operators(line):
     return operators
 def heredoc_bearing_interpreter_segments(line):
     try:
-        line_tokens=list(shlex.shlex(line, posix=True, punctuation_chars=";&|><"))
+        line_tokens=list(shlex.shlex(line, posix=True, punctuation_chars=SHELL_PUNCTUATION_CHARS))
     except Exception:
         return []
     segments=[]
     current=[]
     for token in line_tokens:
-        if token in {";","&&","||","|","&"}:
+        if token in SEGMENT_SEPARATORS:
             if current: segments.append(current)
             current=[]
         else:
@@ -246,7 +265,7 @@ def contains_cd_token(value):
     return re.search(r"(^|[\s;&|()])cd([\s;&|()]|$)", value) is not None
 def redirects_into_root(value, base):
     try:
-        body_tokens=list(shlex.shlex(value, posix=True, punctuation_chars=";&|><"))
+        body_tokens=list(shlex.shlex(value, posix=True, punctuation_chars=SHELL_PUNCTUATION_CHARS))
     except Exception:
         return False
     i=0
@@ -1063,7 +1082,7 @@ def function_body_is_readonly(body_tokens):
     current=[]
     commands=[]
     for token in body_tokens:
-        if token in {";", "&&", "||", "|", "&"}:
+        if token in SEGMENT_SEPARATORS:
             if current:
                 commands.append(current)
             current=[]
@@ -1140,7 +1159,7 @@ def function_body_commands(body_tokens):
     current=[]
     commands=[]
     for token in body_tokens:
-        if token in {";", "&&", "||", "|", "&"}:
+        if token in SEGMENT_SEPARATORS:
             if current:
                 commands.append(current)
             current=[]
@@ -1224,7 +1243,7 @@ def body_targets_root(value, base):
         if looks_path_shaped and under(resolve(base, expand_home_var(token))):
             return True
     return False
-FD_SENTINEL_RE=re.compile(r"^MOGUICDFDSENTINEL(\d+)ENDSENTINEL$")
+FD_SENTINEL_RE=re.compile("^" + CD_FD_SENTINEL_OPEN + r"(\d+)" + CD_FD_SENTINEL_CLOSE + "$")
 def mark_unquoted_newlines(text):
     # An unquoted, unescaped newline ends a command, so it becomes " ; " (the
     # spaces keep it from fusing with a neighbouring && or |). A backslash
@@ -1233,6 +1252,7 @@ def mark_unquoted_newlines(text):
     out=[]
     in_single=False
     in_double=False
+    operator_tail=""
     i=0
     n=len(text)
     while i < n:
@@ -1242,6 +1262,7 @@ def mark_unquoted_newlines(text):
                 i += 2
                 continue
             out.append(text[i:i + 2])
+            operator_tail=""
             i += 2
             continue
         if ch == SQ and not in_double:
@@ -1249,9 +1270,18 @@ def mark_unquoted_newlines(text):
         elif ch == chr(34) and not in_single:
             in_double=not in_double
         elif ch == "\n" and not in_single and not in_double:
-            out.append(" ; ")
+            if operator_tail.endswith(("&&", "|")):
+                out.append(" ")
+            else:
+                out.append(" ; ")
             i += 1
             continue
+        if ch == "&" and not in_single and not in_double and out and out[-1] == "|":
+            ch=" "
+        elif ch in "|&" and not in_single and not in_double:
+            operator_tail=(operator_tail + ch)[-2:]
+        elif ch not in " \t":
+            operator_tail=""
         out.append(ch)
         i += 1
     return "".join(out)
@@ -1327,7 +1357,7 @@ def mark_attached_cd_fds(text):
     # when it starts at a real word boundary (start of text, unquoted
     # whitespace, or one of ; & | (); a digit stuck to the end of a word
     # (/product2>, file2>out) is part of that word text, never a fd.
-    mask, _=unquoted_mask(text)
+    mask, _, _=unquoted_mask(text)
     out=[]
     i=0
     n=len(text)
@@ -1338,7 +1368,7 @@ def mark_attached_cd_fds(text):
             while j < n and mask[j] and text[j].isdigit():
                 j += 1
             if j < n and mask[j] and text[j] in "><":
-                out.append("MOGUICDFDSENTINEL" + text[i:j] + "ENDSENTINEL")
+                out.append(CD_FD_SENTINEL_OPEN + text[i:j] + CD_FD_SENTINEL_CLOSE)
             else:
                 out.append(text[i:j])
             i=j
@@ -1651,7 +1681,7 @@ def mask_command_substitutions(text):
     cursor=0
     for start, end, body in spans:
         masked.append(text[cursor:start])
-        marker=f"MOGUISUBSTITUTION{len(bodies)}"
+        marker=f"{SUBSTITUTION_MARKER}{len(bodies)}"
         bodies.append((marker, body))
         masked.append(marker)
         cursor=end
@@ -1668,7 +1698,7 @@ def nested_command_targets_root(text, base, unknown_variables):
         return True
     try:
         lexing_command=mark_attached_cd_fds(mark_unquoted_newlines(strip_unquoted_comments(text)))
-        lexer=shlex.shlex(lexing_command, posix=True, punctuation_chars=";&|><")
+        lexer=shlex.shlex(lexing_command, posix=True, punctuation_chars=SHELL_PUNCTUATION_CHARS)
         lexer.commenters=""
         nested_tokens=join_home_expansion_tokens(list(lexer))
     except Exception:
@@ -1691,7 +1721,7 @@ def nested_command_targets_root(text, base, unknown_variables):
     current_start=None
     segment_boundary=None
     for token_index, token in enumerate(nested_tokens):
-        if token in {";", "&&", "||", "|", "&"}:
+        if token in SEGMENT_SEPARATORS:
             if current:
                 nested_segments.append((current, segment_boundary, current_start))
             current=[]
@@ -1921,7 +1951,7 @@ def nested_command_targets_root(text, base, unknown_variables):
         )
         if xargs_pipeline_input and not xargs_command_readonly:
             write_shape=True
-        unresolved_destination=any("MOGUISUBSTITUTION" in value for value in path_values)
+        unresolved_destination=any(SUBSTITUTION_MARKER in value for value in path_values)
         if unresolved_destination and write_shape:
             return True
         root_reference=any(
@@ -1942,6 +1972,414 @@ def nested_command_targets_root(text, base, unknown_variables):
         else:
             previous_nested_segment_touches = nested_touches
     return False
+class RemoteShellMismatch(Exception):
+    pass
+REMOTE_SHELL_PLAIN_WORD_RE=re.compile(r"(?:~/)?[A-Za-z0-9_.@:=/-]+\Z")
+REMOTE_SHELL_PATTERN_VALUE_RE=re.compile(r"\S*\Z")
+REMOTE_SHELL_EXPANSION_RE=re.compile(r"[$`]|" + SUBSTITUTION_MARKER)
+REMOTE_SHELL_UNQUOTED_RE=re.compile(r"[A-Za-z0-9_.@:/,+%~=-]*\Z")
+REMOTE_SHELL_ENTRY_NAME_RE=re.compile(r"(?!\.\.?\Z)[A-Za-z0-9_.@:=,+%-]+\Z")
+QUOTED_CHAR="_"
+REMOTE_SHELL_BOOLEAN_FLAGS={"ssh": "46aCfKkNnqsTtvxy", "scp": "346BCOpqRrv", "rsync": "0468aAbcCdDEgHhIiklLmnoOpPqrStuvWxXyz"}
+REMOTE_SHELL_VALUE_FLAGS={"ssh": "iFplo", "scp": "iFPlo", "rsync": "e"}
+SSH_PLAIN_OPTION_KEYS={"batchmode", "compression", "connecttimeout", "connectionattempts", "identitiesonly", "loglevel", "port", "requesttty", "serveralivecountmax", "serveraliveinterval", "stricthostkeychecking", "tcpkeepalive", "user"}
+SSH_CONFIG_DIR="/.ssh/"
+SSH_COMMAND_SETTINGS={"proxycommand", "localcommand", "knownhostscommand"}
+SSH_LOOKUP_SECONDS=2
+RSYNC_FLAG_LONG_OPTIONS={"--archive", "--checksum", "--compress", "--delete", "--dry-run", "--human-readable", "--ignore-existing", "--itemize-changes", "--links", "--mkpath", "--no-group", "--no-owner", "--no-perms", "--omit-dir-times", "--partial", "--perms", "--progress", "--quiet", "--recursive", "--size-only", "--stats", "--times", "--update", "--verbose"}
+RSYNC_PATTERN_LONG_OPTIONS={"--chmod", "--exclude", "--include"}
+RSYNC_PLAIN_LONG_OPTIONS={"--bwlimit", "--timeout"}
+REMOTE_SHELL_PRECEDING_COMMANDS={"cat", "cd", "echo", "ls", "mkdir", "pwd", "true"}
+RESOLVER_LOOPBACK_NAMES={"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"}
+HOME_TILDE="MOGUIHOMETILDE"
+RemoteShellWrites=collections.namedtuple("RemoteShellWrites", "paths destination entry_names recursive links_kept")
+def exports_function(name):
+    return bool({"BASH_FUNC_" + name + "%%", "BASH_FUNC_" + name + "()"} & set(os.environ))
+def cd_target_unfixed(words):
+    return words[0] == "cd" and any(".." in word.split("/") or (word != "." and not word.startswith(("/", "./", "~", HOME_TILDE))) for word in words[1:])
+def is_loopback_address(address):
+    try:
+        packed=socket.inet_aton(address)
+    except OSError:
+        try:
+            return socket.inet_pton(socket.AF_INET6, address) in (bytes(15) + bytes([1]), bytes(16))
+        except OSError:
+            return False
+    return packed[0] == 127 or packed == bytes(4)
+@functools.lru_cache(maxsize=None)
+def this_machine_names():
+    host_name=socket.gethostname().lower().rstrip(".")
+    short_name=host_name.partition(".")[0]
+    names=RESOLVER_LOOPBACK_NAMES | {host_name, short_name, short_name + ".local"}
+    try:
+        with open(os.environ.get("MOGUI_PRODUCT_GUARD_HOSTS_FILE") or DEFAULT_HOSTS_FILE, encoding="utf-8", errors="replace") as hosts:
+            for line in hosts:
+                fields=line.partition("#")[0].split()
+                if len(fields) > 1 and is_loopback_address(fields[0]):
+                    names.update(name.lower().rstrip(".") for name in fields[1:])
+    except OSError:
+        pass
+    return names
+def mark_home_tildes(text):
+    out=[]
+    in_single=False
+    in_double=False
+    at_word_start=True
+    i=0
+    while i < len(text):
+        ch=text[i]
+        if ch == "\\" and not in_single:
+            out.append(text[i:i + 2])
+            i += 2
+            at_word_start=False
+            continue
+        if ch == "~" and at_word_start and not in_single and not in_double and text.startswith("~/", i):
+            out.append(HOME_TILDE)
+            i += 1
+            at_word_start=False
+            continue
+        if ch == SQ and not in_double:
+            in_single=not in_single
+        elif ch == chr(34) and not in_single:
+            in_double=not in_double
+        at_word_start=not in_single and not in_double and ch in " \t;&|()<>"
+        out.append(ch)
+        i += 1
+    return "".join(out)
+def blank_quoted_chars(text):
+    out=[]
+    quote=""
+    escaped=False
+    for ch in text:
+        if escaped:
+            out.append(QUOTED_CHAR)
+            escaped=False
+        elif quote and ch == quote:
+            quote=""
+            out.append(ch)
+        elif ch == "\\" and quote != SQ:
+            escaped=True
+            out.append(QUOTED_CHAR if quote else ch)
+        elif quote:
+            out.append(QUOTED_CHAR)
+        else:
+            if ch in (SQ, chr(34)):
+                quote=ch
+            out.append(ch)
+    return "".join(out)
+def is_redirection_word(word):
+    return bool(word) and set(word) <= set("<>&|") and bool(set(word) & set("<>"))
+def shell_leaves_word_alone(word, shape):
+    if REMOTE_SHELL_EXPANSION_RE.search(word):
+        return False
+    if is_redirection_word(shape):
+        return True
+    return bool(REMOTE_SHELL_UNQUOTED_RE.match(shape)) and not shape.startswith(("=", "~")) and "==" not in shape and not ("~" in shape and "=" in shape)
+def shell_reads_word_as_guard_does(word, shape):
+    if is_redirection_word(word) != is_redirection_word(shape):
+        return False
+    if CD_FD_SENTINEL_OPEN in word and not (word == shape and REDIRECTION_FD_RE.match(word)):
+        return False
+    return shell_leaves_word_alone(word, shape)
+def lex_whole_words(text):
+    lexer=shlex.shlex(text, posix=True, punctuation_chars=SHELL_PUNCTUATION_CHARS)
+    lexer.whitespace_split=True
+    lexer.commenters=""
+    return list(lexer)
+def whole_words_by_segment(text, token_segments):
+    if HOME_TILDE in text or "\r" in text:
+        return {}
+    marked=mark_home_tildes(text)
+    try:
+        words=lex_whole_words(marked)
+        shapes=lex_whole_words(blank_quoted_chars(marked))
+    except ValueError:
+        return {}
+    if len(words) != len(shapes):
+        return {}
+    word_segments=[]
+    current=[]
+    for word, shape in zip(words, shapes):
+        if shape in SEGMENT_SEPARATORS:
+            if current:
+                word_segments.append(current)
+            current=[]
+            continue
+        current.append((word, shape))
+    if current:
+        word_segments.append(current)
+    if len(word_segments) != len(token_segments):
+        return {}
+    return {
+        segment[4]: [word for word, _ in pairs]
+        for segment, pairs in zip(token_segments, word_segments)
+        if "".join(segment[0]) == "".join(word for word, _ in pairs).replace(HOME_TILDE, "~")
+        and all(shell_reads_word_as_guard_does(word, shape) for word, shape in pairs)
+    }
+def cd_moves_shell(token_segments, position):
+    _, boundary, depth, after, _ = token_segments[position]
+    if boundary not in (None, ";", "&") or depth or after == "|":
+        return False
+    for _, _, _, separator, _ in token_segments[position:]:
+        if separator in (None, ";"):
+            return True
+        if separator in ("||", "&"):
+            return False
+    return True
+def remote_shell_admitted_writes(text, token_segments):
+    words_by_start=whole_words_by_segment(text, token_segments)
+    admitted={}
+    for position, segment in enumerate(token_segments):
+        words=words_by_start.get(segment[4])
+        writes=words and words[0] in REMOTE_SHELL_VALUE_FLAGS and remote_shell_writes(words, words[0])
+        if writes and not (writes.links_kept and (segment is not token_segments[-1] or any(earlier[3] not in (";", "&&") for earlier in token_segments[:position]))):
+            admitted[segment[4]]=writes
+        elif writes or not words or words[0] not in REMOTE_SHELL_PRECEDING_COMMANDS or exports_function(words[0]) or any(is_redirection_word(word) for word in words):
+            break
+        elif words[0] == "cd" and (cd_target_unfixed(words) or not cd_moves_shell(token_segments, position)):
+            break
+    return admitted
+def is_this_machine(host):
+    name=host.rpartition("@")[2].lower().rstrip(".")
+    return name in this_machine_names() or name.endswith(".localhost") or is_loopback_address(name)
+def addresses_of(host):
+    try:
+        return [(info[0], info[4]) for info in socket.getaddrinfo(host, 0, type=socket.SOCK_DGRAM)]
+    except (OSError, UnicodeError):
+        return []
+def binds_here(family, address):
+    with socket.socket(family, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.bind(address)
+        except OSError:
+            return False
+    return True
+def resolves_to_this_machine(host):
+    addresses=[]
+    lookup=threading.Thread(target=lambda: addresses.extend(addresses_of(host)), daemon=True)
+    lookup.start()
+    lookup.join(SSH_LOOKUP_SECONDS)
+    return any(binds_here(family, address) for family, address in list(addresses))
+@functools.lru_cache(maxsize=None)
+def ssh_settings(host, ssh_args):
+    try:
+        completed=subprocess.run(["ssh", "-G", *ssh_args, "--", host], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=SSH_LOOKUP_SECONDS, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    settings=dict(line.partition(" ")[::2] for line in completed.stdout.decode("utf-8", "replace").splitlines())
+    return settings if completed.returncode == 0 and "hostname" in settings else None
+def runs_local_command(host, ssh_args):
+    settings=ssh_settings(host, ssh_args)
+    return settings is None or bool(SSH_COMMAND_SETTINGS & set(settings)) or settings.get("proxyjump", "none") != "none"
+def reaches_this_machine(host, ssh_args):
+    if is_this_machine(host) or runs_local_command(host, ssh_args):
+        return True
+    hostname=ssh_settings(host, ssh_args)["hostname"]
+    return is_this_machine(hostname) or resolves_to_this_machine(hostname)
+def ssh_lookup_args(name, flag, value):
+    if name == "scp" and flag == "l":
+        return []
+    return ["-" + ("p" if name == "scp" and flag == "P" else flag), value.replace(HOME_TILDE, os.path.expanduser("~"))]
+def plain_word(word, colon=True):
+    if not REMOTE_SHELL_PLAIN_WORD_RE.match(word) or (not colon and ":" in word):
+        raise RemoteShellMismatch
+    return word
+def check_option_value(name, flag, value, ssh_args):
+    if name == "rsync":
+        ssh_words=value.split()
+        if not ssh_words or ssh_words[0] != "ssh":
+            raise RemoteShellMismatch
+        index=1
+        while index < len(ssh_words):
+            if not ssh_words[index].startswith("-"):
+                raise RemoteShellMismatch
+            index=take_option(ssh_words, index, "ssh", ssh_args)
+        return
+    plain_word(value)
+    if flag == "o" and value.partition("=")[0].lower() not in SSH_PLAIN_OPTION_KEYS:
+        raise RemoteShellMismatch
+    if flag in "iF":
+        home=os.path.expanduser("~")
+        spelled=value.replace(HOME_TILDE, home)
+        if flag == "i" and spelled.startswith("~/"):
+            spelled=home + spelled[1:]
+        if not os.path.realpath(spelled).startswith(os.path.realpath(home + SSH_CONFIG_DIR) + "/"):
+            raise RemoteShellMismatch
+        if flag == "F" and not value.startswith((HOME_TILDE + SSH_CONFIG_DIR, home + SSH_CONFIG_DIR)):
+            raise RemoteShellMismatch
+def boolean_flags(word, name):
+    flags=word[1:]
+    for position, flag in enumerate(flags):
+        if flag in REMOTE_SHELL_VALUE_FLAGS[name]:
+            return flags[:position]
+    return flags
+def take_option(words, index, name, ssh_args):
+    flags=plain_word(words[index])[1:]
+    if not flags:
+        raise RemoteShellMismatch
+    for position, flag in enumerate(flags, 1):
+        if flag in REMOTE_SHELL_BOOLEAN_FLAGS[name]:
+            continue
+        if flag not in REMOTE_SHELL_VALUE_FLAGS[name]:
+            raise RemoteShellMismatch
+        value=flags[position:]
+        if not value:
+            index += 1
+            if index >= len(words):
+                raise RemoteShellMismatch
+            value=words[index]
+        check_option_value(name, flag, value, ssh_args)
+        if name != "rsync":
+            ssh_args += ssh_lookup_args(name, flag, value)
+        break
+    return index + 1
+def take_rsync_long_option(words, index, ssh_args):
+    option, has_value, value=words[index].partition("=")
+    if option in RSYNC_FLAG_LONG_OPTIONS and not has_value:
+        return index + 1
+    if option not in RSYNC_PATTERN_LONG_OPTIONS | RSYNC_PLAIN_LONG_OPTIONS | {"--rsh"}:
+        raise RemoteShellMismatch
+    if not has_value:
+        index += 1
+        if index >= len(words):
+            raise RemoteShellMismatch
+        value=words[index]
+    if option == "--rsh":
+        check_option_value("rsync", "e", value, ssh_args)
+    elif option in RSYNC_PATTERN_LONG_OPTIONS:
+        if not value or not REMOTE_SHELL_PATTERN_VALUE_RE.match(value):
+            raise RemoteShellMismatch
+    else:
+        plain_word(value)
+    return index + 1
+REDIRECTION_FD_RE=re.compile(CD_FD_SENTINEL_OPEN + r"\d" + CD_FD_SENTINEL_CLOSE + r"\Z")
+def starts_redirection(words, index):
+    if is_redirection_word(words[index]):
+        return True
+    return bool(REDIRECTION_FD_RE.match(words[index])) and index + 1 < len(words) and is_redirection_word(words[index + 1])
+def take_redirections(words, index):
+    targets=[]
+    while index < len(words):
+        if not starts_redirection(words, index):
+            raise RemoteShellMismatch
+        if not is_redirection_word(words[index]):
+            index += 1
+        operator=words[index]
+        if index + 1 >= len(words):
+            raise RemoteShellMismatch
+        target=words[index + 1]
+        if ">" in operator and not (operator == ">&" and (target.isdigit() or target == "-")):
+            targets.append(plain_word(target, colon=False))
+        index += 2
+    return targets
+def remote_path_of(word, hosts, name):
+    host, colon, remote_path=word.partition(":")
+    if not colon:
+        plain_word(word)
+        return None
+    if remote_path.startswith("//"):
+        if (name, host) != ("scp", "scp"):
+            raise RemoteShellMismatch
+        authority, _, remote_path=remote_path[2:].partition("/")
+        user, at, authority=plain_word(authority).rpartition("@")
+        if ":" in user or authority.startswith("[") or "%" in remote_path or "+" in remote_path:
+            raise RemoteShellMismatch
+        host=user + at + authority.partition(":")[0]
+    if "/" in plain_word(host) or remote_path.startswith(":") or word.lower().startswith("rsync://") or not REMOTE_SHELL_PATTERN_VALUE_RE.match(remote_path):
+        raise RemoteShellMismatch
+    hosts.append(host)
+    return remote_path
+def entry_name(source_path):
+    name=source_path.rstrip("/").rpartition("/")[2]
+    if not REMOTE_SHELL_ENTRY_NAME_RE.match(name):
+        raise RemoteShellMismatch
+    return name
+def names_user(lookup_args):
+    return lookup_args[:1] == ["-l"] or lookup_args[:1] == ["-o"] and lookup_args[1].partition("=")[0].lower() == "user"
+def remote_shell_writes(words, name):
+    try:
+        if words[0] != name or exports_function(name):
+            raise RemoteShellMismatch
+        local=[]
+        remote_paths=[]
+        operands=[]
+        source_paths=[]
+        redirections=[]
+        ssh_args=[]
+        hosts=[]
+        index=1
+        options_done=False
+        recursive=False
+        links_kept=False
+        transport_given=False
+        while index < len(words):
+            word=words[index]
+            if starts_redirection(words, index):
+                redirections=take_redirections(words, index)
+                break
+            if name == "ssh" and operands:
+                if not options_done and word == "--":
+                    options_done=True
+                elif not options_done and word.startswith("-"):
+                    given=len(ssh_args)
+                    index=take_option(words, index, name, ssh_args)
+                    if names_user(ssh_args[given:]):
+                        raise RemoteShellMismatch
+                    continue
+                else:
+                    options_done=True
+                index += 1
+                continue
+            if not options_done and word == "--":
+                options_done=True
+            elif not options_done and name == "rsync" and word.startswith("--"):
+                if word.partition("=")[0] == "--rsh":
+                    if transport_given:
+                        raise RemoteShellMismatch
+                    transport_given=True
+                links_kept |= word in ("--archive", "--links")
+                index=take_rsync_long_option(words, index, ssh_args)
+                continue
+            elif not options_done and word.startswith("-"):
+                if name == "scp" and operands:
+                    raise RemoteShellMismatch
+                if name == "rsync" and "e" in word[1:]:
+                    if transport_given:
+                        raise RemoteShellMismatch
+                    transport_given=True
+                recursive |= "r" in boolean_flags(plain_word(word), name)
+                links_kept |= name == "rsync" and bool(set("al") & set(boolean_flags(plain_word(word), name)))
+                index=take_option(words, index, name, ssh_args)
+                continue
+            elif name == "ssh":
+                if "/" in plain_word(word) or ":" in word:
+                    raise RemoteShellMismatch
+                hosts.append(word)
+                operands.append(word)
+            else:
+                operands.append(word)
+                remote_path=remote_path_of(word, hosts, name)
+                if remote_path is None:
+                    local.append(word)
+                else:
+                    remote_paths.append(remote_path)
+                source_paths.append(word if remote_path is None else remote_path)
+            index += 1
+        if not operands or (name == "rsync" and remote_paths and not transport_given):
+            raise RemoteShellMismatch
+        if any(reaches_this_machine(host, tuple(ssh_args)) for host in hosts):
+            raise RemoteShellMismatch
+        destination=operands[-1]
+        local_destination=bool(local) and local[-1] == destination
+        entry_names=[]
+        if name == "scp" and local_destination:
+            entry_names=[entry_name(source_path) for source_path in source_paths[:-1]]
+        links_kept=(links_kept or name == "scp" and recursive and len(local) > 1) and local_destination
+        if links_kept and (len(operands) != 2 or not all(REMOTE_SHELL_UNQUOTED_RE.match(remote_path) for remote_path in remote_paths)):
+            raise RemoteShellMismatch
+        return RemoteShellWrites((local[-1:] if local_destination else []) + redirections, destination, entry_names, recursive, links_kept)
+    except RemoteShellMismatch:
+        return None
 heredoc_stripped_command, heredoc_forced_deny_name=strip_heredocs(command)
 if heredoc_stripped_command is None:
     print("DENY\tunparseable\t" + (heredoc_forced_deny_name or "unparseable command"))
@@ -1949,7 +2387,7 @@ if heredoc_stripped_command is None:
 if heredoc_forced_deny_name:
     print("DENY\t" + heredoc_forced_deny_name + "\topaque interpreter heredoc body may contain an unparsed write")
     raise SystemExit
-if "MOGUICDFDSENTINEL" in heredoc_stripped_command:
+if CD_FD_SENTINEL_OPEN in heredoc_stripped_command:
     # The sentinel mark_attached_cd_fds injects must be unique in the text it
     # marks; if the literal token already occurs in the source, a mark would
     # be indistinguishable from source text and the fd/operand split below
@@ -1962,6 +2400,9 @@ if has_ansi_c_quote_opener(heredoc_stripped_command):
     # quote, and an apostrophe there could otherwise open a single-quoted
     # span that hides a later opener on a real command line.
     print("DENY\tunparseable\tansi-c quote")
+    raise SystemExit
+if unquoted_mask(heredoc_stripped_command)[2]:
+    print("DENY\tunparseable\ta # right after ; & | ( ) or a backslash-newline is a comment in some positions and shells and a word in others")
     raise SystemExit
 try:
     # A newline ends a segment the same way ; does, but only an unquoted,
@@ -1982,7 +2423,7 @@ try:
         print("DENY\tunparseable\tcommand substitution")
         raise SystemExit
     lexing_command=mark_attached_cd_fds(mark_unquoted_newlines(masked_command))
-    lexer=shlex.shlex(lexing_command, posix=True, punctuation_chars=";&|><")
+    lexer=shlex.shlex(lexing_command, posix=True, punctuation_chars=SHELL_PUNCTUATION_CHARS)
     lexer.commenters=""
     tokens=join_home_expansion_tokens(list(lexer))
 except Exception:
@@ -2005,7 +2446,7 @@ else:
 segments=[]; current=[]; current_start=None
 segment_boundary=None; segment_depth=0; nesting_depth=0
 for token_index, token in enumerate(tokens):
-    if token in {";","&&","||","|","&"}:
+    if token in SEGMENT_SEPARATORS:
         if current: segments.append((current, segment_boundary, segment_depth, token, current_start))
         current=[]; current_start=None
         segment_boundary=token
@@ -2019,6 +2460,7 @@ for token_index, token in enumerate(tokens):
     elif token in (")", "}") and nesting_depth:
         nesting_depth -= 1
 if current: segments.append((current, segment_boundary, segment_depth, None, current_start))
+remote_shell_admitted=remote_shell_admitted_writes(lexing_command, segments) if WORKER_MODE else {}
 current_cwd=cwd
 # False once a segment could have moved the shell by a path the cd branch
 # does not model: pushd, popd, a subshell, builtin, eval, exec, source, env.
@@ -2103,7 +2545,7 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
                     exported_assignments[variable_name]=shell_variables[variable_name]
                 elif variable_name in leading_assignments:
                     resolved_value=resolve_assignment_value(leading_assignments[variable_name], shell_variables)
-                    if "$(" in resolved_value or "`" in resolved_value or "MOGUISUBSTITUTION" in resolved_value or VARIABLE_REF_RE.search(resolved_value):
+                    if "$(" in resolved_value or "`" in resolved_value or SUBSTITUTION_MARKER in resolved_value or VARIABLE_REF_RE.search(resolved_value):
                         unknown_variables.add(variable_name)
                         exported_assignments.pop(variable_name, None)
                     else:
@@ -2112,7 +2554,7 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
         if top_level_assignment:
             for variable_name, variable_value in leading_assignments.items():
                 resolved_value=resolve_assignment_value(variable_value, shell_variables)
-                if "$(" in resolved_value or "`" in resolved_value or "MOGUISUBSTITUTION" in resolved_value or VARIABLE_REF_RE.search(resolved_value):
+                if "$(" in resolved_value or "`" in resolved_value or SUBSTITUTION_MARKER in resolved_value or VARIABLE_REF_RE.search(resolved_value):
                     unknown_variables.add(variable_name)
                     shell_variables.pop(variable_name, None)
                 elif variable_name not in unknown_variables:
@@ -2365,6 +2807,8 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
                 print("DENY\torca\topaque pane input may contain an unparsed write")
                 raise SystemExit
     last_command_class=command_class
+    remote_shell_targets=remote_shell_admitted.get(segment_start) if name in REMOTE_SHELL_VALUE_FLAGS and parts == raw_parts else None
+    remote_shell_unfit=WORKER_MODE and name in REMOTE_SHELL_VALUE_FLAGS and remote_shell_targets is None
     target_hits=[]
     redirect_hits=[]
     write_hits=[]
@@ -2407,13 +2851,24 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
             unknown_path_reference |= has_unknown_variable(value, unknown_variables)
             target_hits.append(resolve(current_cwd, value))
             write_hits.append(target_hits[-1])
-        elif i not in data_indices and "=" in token and not token.startswith("-") and path_like(token.split("=", 1)[1]) and name not in PLAIN_PATH_TARGET_EXEMPT:
+        elif remote_shell_targets is None and i not in data_indices and "=" in token and not token.startswith("-") and path_like(token.split("=", 1)[1]) and name not in PLAIN_PATH_TARGET_EXEMPT:
             value=token.split("=", 1)[1]
             unknown_path_reference |= has_unknown_variable(value, unknown_variables)
             target_hits.append(resolve(current_cwd, value))
-        elif i not in data_indices and path_like(token) and name not in PLAIN_PATH_TARGET_EXEMPT:
+        elif remote_shell_targets is None and i not in data_indices and path_like(token) and name not in PLAIN_PATH_TARGET_EXEMPT:
             unknown_path_reference |= has_unknown_variable(token, unknown_variables)
             target_hits.append(resolve(current_cwd, token))
+    if remote_shell_targets:
+        for word in remote_shell_targets.paths:
+            target_hits.append(resolve(current_cwd, word.replace(HOME_TILDE, "~")))
+        destination_directory=remote_shell_targets.entry_names and resolve(current_cwd, remote_shell_targets.destination.replace(HOME_TILDE, "~"))
+        if destination_directory and os.path.isdir(destination_directory):
+            for entry_name in remote_shell_targets.entry_names:
+                entry_path=os.path.realpath(os.path.join(destination_directory, entry_name))
+                target_hits.append(entry_path)
+                if remote_shell_targets.recursive and os.path.isdir(entry_path) and not under(entry_path):
+                    print("DENY\t" + command_class + "\tscp -r into an existing directory follows the links inside it")
+                    raise SystemExit
     git_dir_touches=bool(git_dir and under(git_dir))
     touches=under(target) or git_dir_touches or any(under(x) for x in target_hits)
     if "-exec" in parts and mentions_root(" ".join(parts)):
@@ -2524,7 +2979,7 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
                     write_targets.append(token)
         for value in write_targets:
             unknown_path_reference |= has_unknown_variable(value, unknown_variables)
-            unknown_path_reference |= "MOGUISUBSTITUTION" in value
+            unknown_path_reference |= SUBSTITUTION_MARKER in value
             target_hits.append(resolve(current_cwd, value))
             write_hits.append(target_hits[-1])
         touches=under(target) or git_dir_touches or any(under(x) for x in target_hits)
@@ -2576,7 +3031,7 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
         previous_segment_touches = previous_segment_touches or touches
     else:
         previous_segment_touches = touches
-    if not touches:
+    if not touches and not remote_shell_unfit:
         continue
     if WORKER_MODE:
         # Name a path only where the deny below rests on it: a write target for
@@ -2589,7 +3044,9 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
             candidates=redirect_hits
         else:
             candidates=[target] + target_hits
-        deny_cause[:]=[x for x in candidates if under(x)][:1]
+        read_flags=(":", "-i", "-F") if name in ("ssh", "scp") else (":",)
+        not_written={resolve(current_cwd, parts[i + 1]) for i in range(1, len(parts) - 1) if parts[i] in read_flags} if remote_shell_unfit else set()
+        deny_cause[:]=[x for x in candidates if under(x) and x not in not_written][:1]
     if write_capable and touches:
         print("DENY\t"+command_class+"\twrite-capable argument is not admitted")
         raise SystemExit
@@ -2598,6 +3055,9 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
         raise SystemExit
     if any(redirection_is_writing(parts, index) for index in range(1, len(parts))):
         print("DENY\t"+command_class+"\tshell redirection is a write")
+        raise SystemExit
+    if remote_shell_unfit:
+        print("DENY\t" + command_class + "\tremote-shell command does not fit the worker grammar")
         raise SystemExit
     if os.environ["FAIL_CLOSED"] == "1" and (not prefix_allowed or not bare_name):
         print("DENY\t"+command_class+"\tcommand prefix is not admitted")

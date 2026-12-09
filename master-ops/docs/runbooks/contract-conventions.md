@@ -318,13 +318,9 @@ added, against a suite of roughly 450. The number was honest and the gate was no
 was caught only because the same worker had reported 450 on an earlier pass, which is luck
 rather than a check.
 
-A contract that asks for a test run under a scratch `HOME` names the helper:
-`scripts/with-scratch-home <command>`, run from the operations repository
-(for example `scripts/with-scratch-home bash scripts/test-<name>.sh`). It creates the scratch
-directory inside the worktree under `.review/scratch/`, carries `MISE_DATA_DIR` in, runs the
-command, removes the directory when the command ends or is interrupted, and exits with the
-command's status. The helper handles cleanup, so the host's destructive-command
-confirmation does not stop the run. See [Ops CI](ops-ci.md) for interpreter preservation.
+A contract that asks for a test run under a scratch `HOME` names
+`scripts/with-scratch-home` and points to [Ops CI](ops-ci.md) for its usage,
+cleanup behavior, and interpreter preservation.
 
 ### The reading surface is not the thing
 

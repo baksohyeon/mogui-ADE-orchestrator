@@ -4,6 +4,8 @@
 set -u
 here=$(cd "${0%/*}/.." && pwd) || exit 2
 helper=${HELPER:-$here/scripts/with-scratch-home}
+# A relative override is read against the caller's directory; the rows below run from inside the throwaway repository.
+case $helper in /*) ;; *) helper="$PWD/$helper";; esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/with-scratch-home-test.XXXXXX") || exit 2
 # git reports the resolved path (macOS /var is a symlink to /private/var), so compare against the resolved one.
 work=$(cd "$work" && pwd -P) || exit 2
@@ -44,15 +46,40 @@ check "MISE_DATA_DIR from the caller wins" /carried/in "$(cat "$seen")"
 printf 'piped' | run sh -c 'cat > "$0"' "$seen"
 check "stdin reaches the command" piped "$(cat "$seen")"
 
-# TERM: the helper is signalled while its command sleeps.
-ready="$work/ready"
-(cd "$repo" && exec "$helper" sh -c 'touch "$0"; sleep 30' "$ready") &
-pid=$!
-for _ in $(seq 100); do [ -e "$ready" ] && break; sleep 0.1; done
-[ -e "$ready" ] || bad "TERM row: command never started"
-kill -TERM "$pid"; wait "$pid"; rc=$?
-check "TERM exits 143" 143 "$rc"
-check "dir removed after TERM" 0 "$(leftover)"
+# unset HOME: the mise fallback is skipped instead of aborting the helper.
+(cd "$repo" && env -u HOME -u MISE_DATA_DIR "$helper" true); check "unset HOME still runs the command" 0 $?
+check "dir removed after unset HOME" 0 "$(leftover)"
+
+# A symlinked scratch base would put HOME outside the worktree, so the helper refuses it.
+# symlink_row <link path inside the repository>
+symlink_row() {
+  local linked="$work/linked.$1" outside="$work/outside.$1"
+  git init -q "$linked"; mkdir -p "$outside" "$(dirname "$linked/$2")"
+  ln -s "$outside" "$linked/$2"
+  (cd "$linked" && "$helper" true 2>/dev/null); check "symlinked $2 refused with exit 2" 2 $?
+  check "nothing created behind symlinked $2" 0 "$(find "$outside" -mindepth 1 | wc -l | tr -d ' ')"
+}
+symlink_row review .review
+symlink_row scratch .review/scratch
+
+# Signal rows: the helper is signalled while its command sleeps, and the command's own child must not survive.
+# set -m keeps the background job from starting with INT ignored, as a shell does for an async command without job control.
+# signal_row <signal> <want exit>
+signal_row() {
+  local ready="$work/ready.$1" kid="$work/kid.$1" pid rc
+  set -m
+  (cd "$repo" && exec "$helper" sh -c 'sleep 30 & echo $! > "$1"; touch "$0"; wait' "$ready" "$kid") &
+  pid=$!
+  set +m
+  for _ in $(seq 100); do [ -e "$ready" ] && break; sleep 0.1; done
+  [ -e "$ready" ] || bad "$1 row: command never started"
+  kill -"$1" "$pid"; wait "$pid"; rc=$?
+  check "$1 exits $2" "$2" "$rc"
+  check "dir removed after $1" 0 "$(leftover)"
+  if kill -0 "$(cat "$kid")" 2>/dev/null; then bad "$1 leaves the command's child running"; kill "$(cat "$kid")" 2>/dev/null; else ok "$1 reaps the command's child"; fi
+}
+signal_row TERM 143
+signal_row INT 130
 
 [ "$fail" = 0 ] && echo "with-scratch-home tests passed"
 exit "$fail"

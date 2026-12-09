@@ -12,8 +12,12 @@ Run commands in this runbook from the operations repository.
 Use `scripts/with-scratch-home <command>` (for example
 `scripts/with-scratch-home bash scripts/test-<name>.sh`). It creates `HOME` under
 the worktree's `.review/scratch/`, places `TMPDIR` below it, preserves
-`MISE_DATA_DIR`, removes the scratch directory after success, failure, INT or
-TERM, and exits with the command's status. The helper handles cleanup.
+`MISE_DATA_DIR`, removes the scratch directory after success or failure, and
+exits with the command's status. It refuses a symlinked `.review` or
+`.review/scratch` with exit 2 before creating directories behind the link.
+The command runs in its own process group; INT and TERM stop and reap the
+whole group before scratch cleanup, then the helper exits 130 or 143.
+The helper handles cleanup.
 
 ## Preserve installed interpreters
 
@@ -23,12 +27,13 @@ The shim can then attempt a download, which can fail when GitHub's API rate
 limit is reached.
 
 The helper preserves an existing `MISE_DATA_DIR`. When it is empty or unset,
-the helper uses the caller's `$HOME/.local/share/mise` if that directory exists.
-A test that redirects `HOME` itself must pin the installed tool directory
-before the redirect:
+the helper uses the caller's `$HOME/.local/share/mise` if `HOME` is set and
+that directory exists. An unset `HOME` skips this fallback. A test that
+redirects `HOME` itself must pin the installed tool directory before the
+redirect:
 
 ```bash
-if [ -z "${MISE_DATA_DIR:-}" ] && [ -d "$HOME/.local/share/mise" ]; then
+if [ -z "${MISE_DATA_DIR:-}" ] && [ -n "${HOME:-}" ] && [ -d "${HOME:-}/.local/share/mise" ]; then
   export MISE_DATA_DIR="$HOME/.local/share/mise"
 fi
 ```

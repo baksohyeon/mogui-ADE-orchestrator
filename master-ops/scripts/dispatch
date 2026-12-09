@@ -85,6 +85,7 @@ usage() {
   echo "                [--tier-policy FILE]"
   echo "                [--est-chars N] [--transcript-glob GLOB] [--check-only]"
   echo "       dispatch --ledger-event TYPE --dispatch-id ID [event options]"
+  echo "         exits 4 when worker_done/reap was recorded but its settle failed (retry the same call)"
   echo "         git_escalation: --worktree-path PATH --operation add|commit|fetch|push"
   echo "           --escalated yes|no --refusal TEXT"
   echo "       dispatch --resume-reattach-settings --resume-command TEXT \\"
@@ -132,6 +133,9 @@ TOP_APPROVED=""
 TGLOB=""
 RESUME_REATTACH_SETTINGS=0
 RESUME_COMMAND_IN=""
+# --ledger-event worker_done|reap: the event row is recorded but the gate settle failed, so the dispatch
+# is still retryable. Its own status, so a caller cannot read it as success or as the gate's own code.
+LEDGER_SETTLE_FAILED_STATUS=4
 LEDGER_EVENT=""
 LEDGER_EVENT_DISPATCH_ID=""
 LEDGER_EVENT_RESULT=""
@@ -747,7 +751,7 @@ if [ -n "$LEDGER_EVENT" ]; then
       "$GATE" "${SETTLE_ARGS[@]}" >/dev/null || {
         SETTLE_STATUS=$?
         LEDGER_SETTLE_FAILED=1
-        echo "⚠ $LEDGER_EVENT settlement failed; recording the event as not settled, so a retry of this dispatch is still accepted" >&2
+        echo "⚠ $LEDGER_EVENT settlement failed (gate exit $SETTLE_STATUS, reported as $LEDGER_SETTLE_FAILED_STATUS); recording the event as not settled, so a retry of this dispatch is still accepted" >&2
       }
       ;;
     resume_attempt)
@@ -800,11 +804,11 @@ if [ -n "$LEDGER_EVENT" ]; then
   esac
   record_ledger_event
   RECORD_STATUS=$?
-  if [ "$SETTLE_STATUS" -ne 0 ] && [ "$RECORD_STATUS" -eq 0 ]; then
-    exit 0
-  fi
-  [ "$SETTLE_STATUS" -ne 0 ] && exit "$SETTLE_STATUS"
-  exit "$RECORD_STATUS"
+  # A row that could not be written wins; otherwise a failed settle exits with its own
+  # status (the row is marked settle_failed, so the same call retries the settle).
+  [ "$RECORD_STATUS" -ne 0 ] && exit "$RECORD_STATUS"
+  [ "$SETTLE_STATUS" -ne 0 ] && exit "$LEDGER_SETTLE_FAILED_STATUS"
+  exit 0
 fi
 
 # A recorded Claude resume command is input data only. Parse its session id,

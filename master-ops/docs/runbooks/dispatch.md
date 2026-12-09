@@ -128,15 +128,21 @@ a `worker_done` reports `main_checkout_check: "already-ran"` instead of a skip.
 The check, the settle and the append run under one ledger lock hold, so
 simultaneous callers for one dispatch leave one row and one settle. A
 `worker_done` whose settle failed is recorded with `"settle_failed":true`,
-prints that the dispatch is not settled, and does not count as recorded: a
-retry settles and records again (the retry finds the baseline already spent, so
+prints the gate's original exit status and the reported status 4, exits 4,
+and remains retryable: a retry settles and records again (the retry finds the
+baseline already spent, so
 its row says `skipped:` for the main checkout check). `scripts/inbox-drain`
 gives each call 120 s (a healthy call takes a few seconds), stops the call's
-whole process group on a timeout, prints one line, and keeps its own exit
-code. An `INBOX_DRAIN_DISPATCH_TIMEOUT` that is not a positive number falls
-back to 120 s with one stderr line; the raw response is still saved. The
-exit status of the settlement does not change. Restore a stray file only after
-saving the patch.
+whole process group on a timeout, and prints one line. The drain exits 2 when
+any ledger call fails, times out or exits nonzero (exit 4 included) and when a
+`worker_done` carries no dispatch id; 3 when `orca orchestration check` exits
+nonzero, Orca's own 2 and 124 included. After SIGINT, SIGTERM or SIGHUP, it reaps
+the Orca and ledger child process groups, restores the default signal action
+and re-raises the signal. A shell reports 130, 143 or 129; callers that inspect
+signal death see the signal itself (exit table in `worker-wait.md`). An
+`INBOX_DRAIN_DISPATCH_TIMEOUT` that is not a positive number falls back to
+120 s with one stderr line; the raw response is still
+saved. Restore a stray file only after saving the patch.
 
 ## Unverified delivery
 

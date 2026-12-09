@@ -162,17 +162,18 @@ e2e_state="$work/e2e-state"
 mkdir -p "$e2e_state/$baseline_subdir"
 printf '%s\n' "$main" > "$e2e_state/$baseline_subdir/disp-e2e"
 status=0
-e2e_out=$(MOGUI_STATE_DIR="$e2e_state" bash "$rdispatch" --ledger-event worker_done --dispatch-id disp-e2e 2>&1) || status=$?
-[ "$status" -eq 0 ] || fail "worker_done event exited $status: $e2e_out"
+e2e_out=$(FAKE_GATE_DENY=settle:NO_MATCHING_TICKET:2 MOGUI_STATE_DIR="$e2e_state" bash "$rdispatch" --ledger-event worker_done --dispatch-id disp-e2e 2>&1) || status=$?
+# The fake gate denies these dispatch ids with NO_MATCHING_TICKET; the event exits 4.
+[ "$status" -eq 4 ] || fail "worker_done event exited $status, not 4: $e2e_out"
 printf '%s\n' "$e2e_out" | grep -Fq 'WARNING: main checkout changed during dispatch disp-e2e' || fail "round-end event did not warn: $e2e_out"
 grep -Fq '"main_checkout_changed":[' "$e2e_state/dispatch-ledger.jsonl" || fail "ledger row lacks main_checkout_changed"
 grep -Fq 'already-dirty.txt' "$e2e_state/dispatch-ledger.jsonl" || fail "ledger row does not name the file"
-ok "dispatch --ledger-event worker_done warns, exits 0 and keeps the files in the ledger row"
+ok "dispatch --ledger-event worker_done warns, exits 4 on the failed settle and keeps the files in the ledger row"
 
 # An event with no baseline says so on stderr and in the ledger row.
 status=0
-skip_out=$(MOGUI_STATE_DIR="$e2e_state" bash "$rdispatch" --ledger-event worker_done --dispatch-id disp-no-baseline 2>&1) || status=$?
-[ "$status" -eq 0 ] || fail "worker_done without a baseline exited $status: $skip_out"
+skip_out=$(FAKE_GATE_DENY=settle:NO_MATCHING_TICKET:2 MOGUI_STATE_DIR="$e2e_state" bash "$rdispatch" --ledger-event worker_done --dispatch-id disp-no-baseline 2>&1) || status=$?
+[ "$status" -eq 4 ] || fail "worker_done without a baseline exited $status, not 4: $skip_out"
 printf '%s\n' "$skip_out" | grep -Fq 'main checkout check skipped for dispatch disp-no-baseline' || fail "a missing baseline was skipped silently: $skip_out"
 grep -F '"job_id":"disp-no-baseline"' "$e2e_state/dispatch-ledger.jsonl" | grep -Fq '"main_checkout_check":"skipped:' || fail "ledger row lacks main_checkout_check skipped"
 grep -F '"job_id":"disp-e2e"' "$e2e_state/dispatch-ledger.jsonl" | grep -Fq '"main_checkout_check":"ok"' || fail "a completed check is not marked ok in the ledger row"
@@ -214,7 +215,9 @@ ok "six concurrent worker_done calls for one dispatch leave one row and one sett
 
 # A failed settle leaves the dispatch retryable: the row is marked, stderr says so,
 # and a later call settles and records again. Once settled, a third is refused.
-fail_out=$(FAKE_GATE_DENY=settle:NO_MATCHING_TICKET:2 run_event worker_done disp-retry)
+fail_status=0
+fail_out=$(FAKE_GATE_DENY=settle:NO_MATCHING_TICKET:2 run_event worker_done disp-retry) || fail_status=$?
+[ "$fail_status" -eq 4 ] || fail "a failed settle exited $fail_status, not 4: $fail_out"
 printf '%s\n' "$fail_out" | grep -Fq 'not settled' || fail "a failed settle did not say the dispatch is retryable: $fail_out"
 grep -F '"job_id":"disp-retry"' "$e2e_state/dispatch-ledger.jsonl" | grep -Fq '"settle_failed":true' || fail "a failed settle left no settle_failed mark on the row"
 retry_out=$(run_event worker_done disp-retry)

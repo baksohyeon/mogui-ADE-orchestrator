@@ -947,11 +947,13 @@ failure_out=$(MOGUI_OPS_REPO="$T/ops" MOGUI_RUNTIME_ROOT="$T/runtime" \
   DISPATCH_STANDING_RULES="$S/../rules/standing-rules.md" PATH="$T/bin:$PATH" \
   bash "$T/harness/dispatch-production" \
   --ledger-event worker_done --dispatch-id unknown-settlement 2>&1) || failure_status=$?
-if [ "$failure_status" -eq 0 ] \
-    && printf '%s\n' "$failure_out" | grep -qF 'settlement failed; recording the event' \
-    && grep -q '"kind":"worker_done"' "$failure_ledger" \
-    && grep -q '"job_id":"unknown-settlement"' "$failure_ledger"; then
-  ok "settle failure still records the worker_done event"
+# A settle failure exits 4: a caller (scripts/inbox-drain) that only reads
+# the exit status must not take an unsettled round for a settled one. The row is
+# still recorded, marked settle_failed, so the same call retries the settle.
+if [ "$failure_status" -eq 4 ] \
+    && printf '%s\n' "$failure_out" | grep -qF 'settlement failed (gate exit 2, reported as 4); recording the event' \
+    && grep -Eq '"job_id":"unknown-settlement".*"kind":"worker_done".*"settle_failed":true' "$failure_ledger"; then
+  ok "settle failure still records the worker_done event and exits 4"
 else
   fail "settle failure event case: rc=$failure_status out=$failure_out ledger=$(cat "$failure_ledger" 2>/dev/null || true)"
 fi

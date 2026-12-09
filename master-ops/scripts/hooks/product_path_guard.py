@@ -2079,6 +2079,9 @@ def shell_leaves_word_alone(word, shape):
         return False
     if is_redirection_word(shape):
         return True
+    # A lone } outside command position is an ordinary operand.
+    if word == shape == "}":
+        return True
     return bool(REMOTE_SHELL_UNQUOTED_RE.match(shape)) and not shape.startswith(("=", "~")) and "==" not in shape and not ("~" in shape and "=" in shape)
 def shell_reads_word_as_guard_does(word, shape):
     if is_redirection_word(word) != is_redirection_word(shape):
@@ -2093,12 +2096,23 @@ def lex_whole_words(text):
     return list(lexer)
 GROUP_OPENERS=("{", "(")
 GROUP_CLOSERS=("}", ")")
+def brace_closes(words, shapes, index, start=0):
+    # Bash reads } as a group closer only in command position: first in the
+    # group, right after a ) that ends a command, or right after another
+    # closing }. After any other word it is an ordinary operand.
+    if index <= start:
+        return True
+    if shapes[index - 1].endswith(")"):
+        return True
+    return words[index - 1] == "}" and shapes[index - 1] == "}" and brace_closes(words, shapes, index - 1, start)
 def strip_group_tokens(tokens):
     start=0
     while start < len(tokens) and tokens[start] in GROUP_OPENERS:
         start+=1
     end=len(tokens)
     while end > start and tokens[end - 1] in GROUP_CLOSERS:
+        if tokens[end - 1] == "}" and not brace_closes(tokens, tokens, end - 1, start):
+            break
         end-=1
     return tokens[start:end]
 def is_group_closer_segment(segment, words_by_start):
@@ -2119,6 +2133,8 @@ def strip_group_pairs(pairs):
             break
     while pairs:
         word, shape=pairs[-1]
+        if word == "}" and shape == "}" and not brace_closes([w for w, _ in pairs], [sh for _, sh in pairs], len(pairs) - 1):
+            break
         if word in GROUP_CLOSERS and word == shape:
             pairs=pairs[:-1]
         elif word.endswith(")") and shape.endswith(")"):
@@ -2380,7 +2396,8 @@ def take_redirections(words, index):
 def remote_path_of(word, hosts, name):
     host, colon, remote_path=word.partition(":")
     if not colon:
-        plain_word(word)
+        if word != "}":
+            plain_word(word)
         return None
     if remote_path.startswith("//"):
         if (name, host) != ("scp", "scp"):

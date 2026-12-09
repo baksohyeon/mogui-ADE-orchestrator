@@ -2853,6 +2853,19 @@ for group_links_flag in -av -l --archive --links; do
     "rsync $group_links_flag -e ssh $ssh_host:d out/ &" \
     "(rsync $group_links_flag -e ssh $ssh_host:d out/) &"
 done
+# A } is a group closer only in command position. Anywhere else it is an
+# ordinary operand, so a } link or directory is checked like any other name.
+brace_fixture="$worker_root/brace-fixture"
+mkdir -p "$brace_fixture"
+ln -s "$ops" "$brace_fixture/}"
+brace_dir_fixture="$worker_root/brace-dir-fixture"
+mkdir -p "$brace_dir_fixture/}"
+expect_blocked "worker mode: scp onto a } link outside the root" run_worker bash "scp $ssh_host:/srv/a }" "$brace_fixture"
+expect_blocked "worker mode: rsync onto a } link outside the root" run_worker bash "rsync -a -e ssh $ssh_host:d }" "$brace_fixture"
+expect_allowed "worker mode: scp onto a } directory inside the root" run_worker bash "scp $ssh_host:/srv/a }" "$brace_dir_fixture"
+expect_allowed "worker mode: rsync onto a } directory inside the root" run_worker bash "rsync -a -e ssh $ssh_host:d }" "$brace_dir_fixture"
+expect_allowed "worker mode: a group around scp keeps its closer" run_worker bash "{ scp $ssh_host:/srv/a out; }" "$brace_fixture"
+expect_allowed "worker mode: a subshell then a brace closer" run_worker bash "{ (scp $ssh_host:/srv/a out) }" "$brace_fixture"
 expect_allowed "worker mode: ssh reading an identity file under ~/.ssh" run_worker bash "ssh $ssh_key_opts true"
 expect_allowed "worker mode: ssh with an absolute path in the remote command" run_worker bash "ssh $ssh_key_opts ls $remote_home"
 expect_allowed "worker mode: ssh piped into a file inside the root" run_worker bash "ssh $ssh_key_opts true | gzip > dump.sql.gz"

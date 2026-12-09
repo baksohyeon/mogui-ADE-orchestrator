@@ -45,6 +45,9 @@ READ_ONLY_IDENTIFIER_FLAGS = {
     # not the command.
     "terminal show": "--terminal",
 }
+# These errors leave the smoke unmeasured when the caller has no terminal context.
+CALLER_CONTEXT_ERROR_RE = re.compile(r"\b(selector_not_found|no_active_terminal)\b")
+RUN_CONTEXT_ERROR_RE = re.compile(r"\brun_required\b")
 DOC_URLS = (
     "https://orca.dev/changelog",
     "https://orca.dev/docs/cli/orchestration",
@@ -221,6 +224,11 @@ def _smoke_command(orca_bin: str | list[str], call: dict[str, Any], baseline: di
     try:
         payload = _json_call(orca_bin, [*args, *smoke_args, "--json"])
     except MeasurementError as exc:
+        # run_required identifies a missing bound Run even inside a terminal.
+        if RUN_CONTEXT_ERROR_RE.search(str(exc)):
+            return "unmeasured", f"caller has no terminal or Run context; smoke skipped ({exc})", fields
+        if CALLER_CONTEXT_ERROR_RE.search(str(exc)) and not os.environ.get("ORCA_TERMINAL_HANDLE"):
+            return "unmeasured", f"caller has no terminal or Run context; smoke skipped ({exc})", fields
         return "broken", str(exc), fields
     if isinstance(payload, dict) and payload.get("ok") is True and "result" in payload:
         payload = payload["result"]

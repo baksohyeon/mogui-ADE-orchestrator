@@ -25,6 +25,7 @@ if [ -z "${OPS_REPO:-}" ]; then OPS_REPO="{{OPS_REPO}}"; fi
 # card end to end and a successor following it in order hit a false failure.
 # The seat verdict still comes from ORCA_WORKSPACE_ID, never from $PWD.
 OPS_DIR="${OPS_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+STATE_DIR="${MOGUI_STATE_DIR:-${STATE_DIR:-$HOME/.mogui}}"
 SETTINGS_FILE="$WORKSPACE_ROOT/.claude/settings.json"
 SKILLS_DISCOVERY_PATH="$WORKSPACE_ROOT/.claude/skills"
 HOOKS_REPO_DIR="$OPS_DIR/scripts/hooks"
@@ -60,7 +61,7 @@ if [ -n "$ORCA_BIN" ]; then
 import datetime, os, sys
 print(datetime.datetime.fromtimestamp(os.path.getmtime(sys.argv[1])).isoformat(timespec='seconds'))
 " "$ORCA_BIN" 2>/dev/null || echo "undeterminable")
-  orca_version_state="$HOME/.mogui/orca-version.txt"
+  orca_version_state="$STATE_DIR/orca-version.txt"
   orca_line="Orca: $orca_version (last install $orca_mtime)"
   if [ -f "$orca_version_state" ]; then
     orca_prev_version=$(cat "$orca_version_state" 2>/dev/null || true)
@@ -68,9 +69,9 @@ print(datetime.datetime.fromtimestamp(os.path.getmtime(sys.argv[1])).isoformat(t
       orca_line="$orca_line, changed since $orca_prev_version"
     fi
   fi
-  # Best-effort: an unwritable $HOME must not trip `set -e` and abort this
+  # Best-effort: an unwritable state directory must not trip `set -e` and abort this
   # script before it reports the remaining checks below.
-  if mkdir -p "$HOME/.mogui" 2>/dev/null; then
+  if mkdir -p "$STATE_DIR" 2>/dev/null; then
     printf '%s\n' "$orca_version" > "$orca_version_state" 2>/dev/null || true
   fi
   echo "$orca_line"
@@ -85,8 +86,8 @@ fi
 # boot, while the self-check keeps running so an operator can see the rest of
 # the boot evidence in the same invocation.
 ORCA_RELEASE_CHECK="${ORCA_RELEASE_CHECK:-$OPS_DIR/scripts/orca-release-check}"
-ORCA_RELEASE_STATE="${ORCA_RELEASE_STATE:-${STATE_DIR:-$HOME/.mogui}/orca-release-state.json}"
-ORCA_RELEASE_REPORT="${ORCA_RELEASE_REPORT:-${STATE_DIR:-$HOME/.mogui}/orca-release-report.md}"
+ORCA_RELEASE_STATE="${ORCA_RELEASE_STATE:-$STATE_DIR/orca-release-state.json}"
+ORCA_RELEASE_REPORT="${ORCA_RELEASE_REPORT:-$STATE_DIR/orca-release-report.md}"
 release_status=0
 release_output=$(ORCA_BIN="${ORCA_BIN:-orca}" "$ORCA_RELEASE_CHECK" --check \
   --root "$(cd "$OPS_DIR/.." && pwd)" --state "$ORCA_RELEASE_STATE" \

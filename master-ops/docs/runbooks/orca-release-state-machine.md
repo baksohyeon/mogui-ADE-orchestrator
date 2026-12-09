@@ -28,6 +28,15 @@ adjacent lock file. A report path can be supplied with `--report`.
 | R3 measured-breaking | At least one watched command failed its smoke, or a removal notice names a command we call. |
 | R5 unmeasurable | Orca, network, or docs could not be read. |
 
+A smoke ending in `selector_not_found` or `no_active_terminal` with
+`ORCA_TERMINAL_HANDLE` unset records `unmeasured` and names the missing terminal
+context. With a terminal handle set, those selector errors are `broken` and give
+R3. A `run_required` error identifies a missing bound Run, including inside a
+terminal, and records `unmeasured` (see [the measured Run requirement](dispatch-smoke.md#orca-vocabulary-measured-for-this-contract)).
+A changed watched command left unmeasured gives R5; an unchanged command keeps
+its skip visible in the report. Other failures remain `broken`. Run the check
+from a terminal with the required Run binding to measure context-dependent calls.
+
 The command exits 0 for R0 and R2, 1 for R3, and 2 for R5. A docs R5 keeps
 the measurable surface verdict visible, changes the overall state to R5, and
 sets the exit to 2 whether or not the surface was measurable. The report
@@ -90,6 +99,33 @@ available, and a JSON field removed while the command help text is unchanged.
 The lock prevents a concurrent check from leaving a partial JSON state file,
 and the checker version invalidates a cached state produced by an older smoke
 contract.
+
+## Test isolation
+
+`harness-selfcheck.sh` resolves its state root from `MOGUI_STATE_DIR`, then
+`STATE_DIR`, then `~/.mogui`. Its version record, release state, lock, and report
+share that root. Explicit `ORCA_RELEASE_STATE` and `ORCA_RELEASE_REPORT` paths
+override the corresponding release files.
+
+Each self-check and release-check test exports its own scratch `HOME`,
+`MOGUI_STATE_DIR`, `STATE_DIR`, `ORCA_RELEASE_STATE`, and `ORCA_RELEASE_REPORT`.
+Keep the state directory outside the scratch home's `.mogui` directory so a
+default-path write remains observable. A hand-run suite also needs a scratch
+home for tests that exercise other home-relative hooks.
+
+The `shell-tests` and `rendered-shell-tests` jobs in `.github/workflows/gates.yml`
+set `HOME` to a fresh directory under `RUNNER_TEMP` and put `MOGUI_STATE_DIR`
+beside its `.mogui` directory. After each test, `scripts/lib/seat-state-guard.sh
+check SCRATCH_HOME LABEL` fails if `orca-release-state.json` or `orca-version.txt`
+appears under that scratch `.mogui`. It names the file and test, then removes the
+hit so the next test gets its own attribution. The final `always()` check labels
+unattributed writes as unmeasured. CI bases its verdict solely on the job's
+scratch home; concurrent activity in the operator's home cannot affect it.
+
+`test-orca-release-check-isolation.sh` exercises caller-context classification
+and the scratch-home guard against removal mutants. `test-selfcheck-state-isolation.sh`
+checks state-root precedence and every test's isolation exports against removal
+mutants. The test jobs check actual default-path writes after every test.
 
 ## Baseline refresh procedure
 

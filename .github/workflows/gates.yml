@@ -93,6 +93,16 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7.0.1
+      - name: Isolate release metadata under the job scratch home
+        shell: bash
+        run: |
+          job_home="$(mktemp -d "$RUNNER_TEMP/release-home.XXXXXX")"
+          mkdir -p "$job_home/.mogui" "$job_home/state"
+          {
+            echo "JOB_HOME=$job_home"
+            echo "HOME=$job_home"
+            echo "MOGUI_STATE_DIR=$job_home/state"
+          } >> "$GITHUB_ENV"
       - uses: actions/setup-python@v7.0.0
         with:
           python-version: "3.13.17"
@@ -141,9 +151,15 @@ jobs:
             out="$tmpdir/$name.out"
             if bash "$test_file" >"$out" 2>&1; then
               code=0
-              passed=$((passed + 1))
             else
               code=$?
+            fi
+            if ! bash master-ops/scripts/lib/seat-state-guard.sh check "$JOB_HOME" "$name"; then
+              code=1
+            fi
+            if [ "$code" -eq 0 ]; then
+              passed=$((passed + 1))
+            else
               failed=$((failed + 1))
             fi
             file_skip="$(grep -c 'SKIP' "$out" || true)"
@@ -157,6 +173,12 @@ jobs:
           done < <(printf '%s\n' "${tests[@]}" | LC_ALL=C sort)
           echo "passed $passed failed $failed skip-lines $skip_lines"
           [ "$failed" -eq 0 ]
+
+      - name: Check the job scratch home for release metadata
+        if: always()
+        shell: bash
+        run: |
+          bash master-ops/scripts/lib/seat-state-guard.sh check "$JOB_HOME" "unmeasured: final job check"
 
   rendered-shell-tests:
     # Renders master-ops into a scratch ops install the way an operator's
@@ -173,6 +195,16 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7.0.1
+      - name: Isolate release metadata under the job scratch home
+        shell: bash
+        run: |
+          job_home="$(mktemp -d "$RUNNER_TEMP/release-home.XXXXXX")"
+          mkdir -p "$job_home/.mogui" "$job_home/state"
+          {
+            echo "JOB_HOME=$job_home"
+            echo "HOME=$job_home"
+            echo "MOGUI_STATE_DIR=$job_home/state"
+          } >> "$GITHUB_ENV"
       - uses: actions/setup-python@v7.0.0
         with:
           python-version: "3.13.17"
@@ -232,9 +264,15 @@ jobs:
             out="$tmpdir/$name.out"
             if bash "$test_file" >"$out" 2>&1; then
               code=0
-              passed=$((passed + 1))
             else
               code=$?
+            fi
+            if ! bash master-ops/scripts/lib/seat-state-guard.sh check "$JOB_HOME" "$name"; then
+              code=1
+            fi
+            if [ "$code" -eq 0 ]; then
+              passed=$((passed + 1))
+            else
               failed=$((failed + 1))
             fi
             file_skip="$(grep -c 'SKIP' "$out" || true)"
@@ -251,6 +289,11 @@ jobs:
           done < <(printf '%s\n' "${tests[@]}" | LC_ALL=C sort)
           echo "rendered: passed $passed failed $failed skip-lines $skip_lines"
           [ "$failed" -eq 0 ]
+      - name: Check the job scratch home for release metadata
+        if: always()
+        shell: bash
+        run: |
+          bash master-ops/scripts/lib/seat-state-guard.sh check "$JOB_HOME" "unmeasured: final job check"
 
   changelog-fragment:
     # pull_request only: a fragment is a per-PR requirement, not something a

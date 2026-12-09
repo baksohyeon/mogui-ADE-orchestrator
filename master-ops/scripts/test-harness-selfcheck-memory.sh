@@ -7,6 +7,14 @@ CURATE="$ROOT/scripts/memory-curate"
 FAKE_BD="$ROOT/scripts/fixtures/fake_bd.py"
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK:?}"' EXIT
+# Each test owns its home, state, and release report paths.
+export MISE_DATA_DIR="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
+export HOME="$WORK/test-home"
+export MOGUI_STATE_DIR="$WORK/test-state"
+export STATE_DIR="$MOGUI_STATE_DIR"
+export ORCA_RELEASE_STATE="$STATE_DIR/orca-release-state.json"
+export ORCA_RELEASE_REPORT="$STATE_DIR/orca-release-report.md"
+mkdir -p "$HOME" "$STATE_DIR"
 FAILED=0
 requested_python="${MOGUI_PYTHON:-}"
 

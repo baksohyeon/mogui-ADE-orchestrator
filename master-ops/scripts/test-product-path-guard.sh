@@ -2743,6 +2743,44 @@ ssh_key='~/.ssh/prod-key'
 remote_dump=/tmp/dump.sql
 remote_home=/home/ec2-user
 ssh_key_opts="-i $ssh_key -o IdentitiesOnly=yes $ssh_host"
+# Patch only a scratch parser copy. The hook inherits the agent host's
+# environment before the requested command runs; command text is JSON input.
+# No resolver switch is added to the production parser or its environment.
+lookup_fixture="$TMP/worker-lookup-fixture"
+mkdir -p "$lookup_fixture"
+lookup_hook="$lookup_fixture/product-path-guard.sh"
+cp "$HOOK" "$lookup_hook"
+cp "$EXTRA_PARSER" "$lookup_fixture/$EXTRA_PARSER_NAME"
+python3 - "$PARSER" "$lookup_fixture/product_path_guard.py" <<'PY'
+import sys
+from pathlib import Path
+
+source = Path(sys.argv[1]).read_text(encoding="utf-8")
+anchor = "payload=json.load(sys.stdin)"
+fixture = '''def fixture_getaddrinfo(host, *args, **kwargs):
+    if host == "guard-lookup-failed.invalid":
+        raise socket.gaierror(socket.EAI_NONAME, "fixture name lookup failed")
+    if host == "guard-lookup-timeout.invalid":
+        threading.Event().wait(10)
+    elif host != "guard-lookup-remote.invalid":
+        raise AssertionError("unexpected fixture lookup: " + host)
+    return [(socket.AF_INET, socket.SOCK_DGRAM, 0, "", ("203.0.113.10", 0))]
+socket.getaddrinfo = fixture_getaddrinfo
+'''
+if source.count(anchor) != 1:
+    raise SystemExit("lookup fixture parser anchor not found exactly once")
+Path(sys.argv[2]).write_text(source.replace(anchor, fixture + anchor, 1), encoding="utf-8")
+PY
+run_worker_lookup() {
+  HOOK="$lookup_hook" run_worker "$@"
+}
+expect_allowed "worker mode: lookup fixture remote control" run_worker_lookup bash "ssh guard-lookup-remote.invalid true"
+expect_blocked "worker mode: failed name lookup" run_worker_lookup bash "ssh guard-lookup-failed.invalid true"
+expect_blocked "worker mode: timed-out name lookup" run_worker_lookup bash "ssh guard-lookup-timeout.invalid true"
+expect_blocked "worker mode: command prefix cannot switch the lookup fixture" run_worker_lookup bash "MOGUI_PRODUCT_GUARD_TEST_RESOLVER=remote ssh guard-lookup-failed.invalid true"
+expect_blocked "worker mode: bare backgrounded link-keeping rsync" run_worker bash "rsync -a -e ssh $ssh_host:d out/ &"
+expect_blocked "worker mode: brace-grouped backgrounded link-keeping rsync" run_worker bash "{ rsync -a -e ssh $ssh_host:d out/; } &"
+expect_blocked "worker mode: subshell backgrounded link-keeping rsync" run_worker bash "(rsync -a -e ssh $ssh_host:d out/) &"
 expect_allowed "worker mode: ssh reading an identity file under ~/.ssh" run_worker bash "ssh $ssh_key_opts true"
 expect_allowed "worker mode: ssh with an absolute path in the remote command" run_worker bash "ssh $ssh_key_opts ls $remote_home"
 expect_allowed "worker mode: ssh piped into a file inside the root" run_worker bash "ssh $ssh_key_opts true | gzip > dump.sql.gz"

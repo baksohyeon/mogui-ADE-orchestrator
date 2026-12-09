@@ -2132,7 +2132,7 @@ def remote_shell_admitted_writes(text, token_segments):
     for position, segment in enumerate(token_segments):
         words=words_by_start.get(segment[4])
         writes=words and words[0] in REMOTE_SHELL_VALUE_FLAGS and remote_shell_writes(words, words[0])
-        if writes and not (writes.links_kept and (segment is not token_segments[-1] or any(earlier[3] not in (";", "&&") for earlier in token_segments[:position]))):
+        if writes and not (writes.links_kept and (segment is not token_segments[-1] or segment[3] == "&" or any(earlier[3] not in (";", "&&") for earlier in token_segments[:position]))):
             admitted[segment[4]]=writes
         elif writes or not words or words[0] not in REMOTE_SHELL_PRECEDING_COMMANDS or exports_function(words[0]) or any(is_redirection_word(word) for word in words):
             break
@@ -2808,7 +2808,14 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
                 raise SystemExit
     last_command_class=command_class
     remote_shell_targets=remote_shell_admitted.get(segment_start) if name in REMOTE_SHELL_VALUE_FLAGS and parts == raw_parts else None
-    remote_shell_unfit=WORKER_MODE and name in REMOTE_SHELL_VALUE_FLAGS and remote_shell_targets is None
+    # Grouped remote commands have no direct-command grammar admission.
+    # Classify their command word so a leading brace or parenthesis cannot
+    # hide a transfer, including one that keeps running after this call.
+    grouped_parts=parts
+    while grouped_parts and grouped_parts[0] in ("(", "{"):
+        grouped_parts=grouped_parts[1:]
+    grouped_remote_shell=grouped_parts != parts and bool(grouped_parts) and os.path.basename(grouped_parts[0]) in REMOTE_SHELL_VALUE_FLAGS
+    remote_shell_unfit=WORKER_MODE and (grouped_remote_shell or name in REMOTE_SHELL_VALUE_FLAGS and remote_shell_targets is None)
     target_hits=[]
     redirect_hits=[]
     write_hits=[]

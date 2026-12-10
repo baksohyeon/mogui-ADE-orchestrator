@@ -16,10 +16,13 @@ the worktree's `.review/scratch/`, places `TMPDIR` below it, preserves
 success or failure, and exits with the command's status. It refuses a symlinked
 `.review` or `.review/scratch` with exit 2 before creating directories behind the link.
 The command runs in its own process group; INT and TERM send TERM to the whole
-group, wait up to three seconds, then send KILL if needed and wait until the
-group is gone before reaping the command and removing scratch. The helper
-then exits 130 or 143. A signal between the fork and recording the command's
-pid also stops that group.
+group, wait up to three seconds, then send KILL if needed and wait up to three
+more seconds for the group to disappear before reaping the command and
+removing scratch. The helper then exits 130 or 143. A signal between the fork
+and recording the command's pid also stops that group. A signal after the
+command has finished keeps the command's own status. If a group member remains
+after the post-KILL wait, the helper prints one warning naming the group and
+leaves scratch in place.
 Processes that leave the command's group through `setsid` or their own job
 control are outside this cleanup and can survive after scratch is removed.
 The helper handles cleanup.

@@ -68,6 +68,10 @@ language-specific reviewer.
 
 Call the Workflow tool.
 
+If the diff is empty, stop: "Nothing to review." Otherwise call the Workflow tool with a non-empty `diff`.
+
+If the Workflow tool errors, report the failure; do not fall back to a hand-rolled review or imply the diff was approved.
+
 ```jsonc
 Workflow({
   scriptPath: "workflows/orch-review.workflow.js",

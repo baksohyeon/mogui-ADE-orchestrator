@@ -18,6 +18,7 @@ This is the same pattern as CI pipeline gates — automated, deterministic check
 
 | Check | Mechanism | On Hit |
 |-------|-----------|--------|
+| Rationalization patterns | Regex on transcript tail | **Warning only** (never blocks) |
 | Stale learning libraries | mtime on 5 configurable paths | Warning if some stale; **Block** if >=3 stale OR growth-log stale + complex task |
 | Disk space < 50GB | `shutil.disk_usage` | Reminder |
 | Disk space < 30GB | `shutil.disk_usage` | Warning |

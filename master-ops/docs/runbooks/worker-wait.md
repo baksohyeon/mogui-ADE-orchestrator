@@ -27,7 +27,9 @@ is the mode to reach for when inspecting a Run you are not the coordinator
 of — unless combined with `--reap` (see below), which performs real closes
 and removals regardless of `--once`.
 
-Use one `worker-wait` per Run. `worker-wait` also
+Only one `worker-wait` may hold a given Run: a second one refuses with exit 2
+rather than corrupting the first's wait state (measured 2026-09-29: two
+waiters on one Run corrupted each other's signal file). `worker-wait` also
 exits 2, never 0, when `orca orchestration worker-list` itself fails or
 returns malformed JSON — a listing failure is not evidence the Run has
 settled, and reporting it as one would be the exact false-success bug the

@@ -11,7 +11,9 @@ A native port of **orch-pipeline Phase 5 (Review)**.
 The gated outer loop (Gate 1 after Plan, Gate 2 before Commit) **stays in the main conversation** — native workflows run autonomously in the background and cannot pause for interactive approval. This script owns only the segment *between* the gates:
 
 1. **Review** — one reviewer agent per dimension, in parallel:
+   - `code-reviewer` (correctness and quality) runs for every review
    - language dimension uses the vendored `code-reviewer` map when `args.language` is provided
+   - `silent-failure-hunter` runs when the security trigger matches the diff or paths
 2. **Dedup** — independent reviewers routinely flag the same line, so findings are merged across dimensions keyed on evidence plus location identity. Each surviving finding records which `dimensions` reported it and keeps the strictest-severity payload.
 3. **Verify** — every *unique* `CRITICAL`/`HIGH` finding is handed to an independent adversarial verifier that keeps uncertain findings **blocking** (fail closed) rather than refuting them. `MEDIUM`/`LOW` pass through as advisory.
 

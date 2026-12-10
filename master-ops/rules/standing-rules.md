@@ -107,8 +107,7 @@ Orca, beads, `ctx`, and code-review-graph are workspace infrastructure.
 Prefer code-review-graph's tools (impact, cross-repo search) over reading
 whole files with `rg` when a graph query answers the same question. Use
 `bd` for tracking instead of ad hoc notes. Use `ctx` for questions about
-past sessions instead of re-deriving them from transcripts. `bd` is the one
-`ctx` is
+past sessions instead of re-deriving them from transcripts. `bd` is the one tool `scripts/dispatch` checks on the master's PATH before a launch (the `required-tool:` line above). `ctx` is
 useful, not launch-blocking, so an installation without it is not refused.
 If `ctx`, or any other tool, is missing, disabled, or unreachable, say so
 plainly in the completion message rather than working around its absence

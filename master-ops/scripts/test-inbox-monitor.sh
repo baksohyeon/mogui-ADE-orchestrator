@@ -4,6 +4,8 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
+PYTHON=$(command -v python3)
+DRIVER="$WORK/drive.py"
 
 cat >"$WORK/orca" <<'ORCA'
 #!/usr/bin/env bash
@@ -49,7 +51,6 @@ chmod +x "$WORK/orca"
 
 seen="$WORK/seen"
 monitor="${INBOX_MONITOR:-$ROOT/scripts/inbox-monitor}"
-PYTHON=$(command -v python3)
 ORCA_CALLS="$WORK/calls" PATH="$WORK:$PATH" "$PYTHON" "$monitor" \
   --run run_test --seen-file "$seen" --once >"$WORK/out"
 
@@ -92,9 +93,15 @@ case "$mode" in
   badentry)   printf '%s\n' '{"ok":true,"result":{"messages":[7]}}' ;;
   hang)       exec sleep 5 ;;
   slow)       printf '%s\n' '{"ok":true,"result":{"messages":[]}}'; exec >&- 2>&-; sleep 1 ;;
-  keepalive)  printf '%s\n' '{"_keepalive":true,"elapsedMs":15002}' '{"ok":true,"result":{"messages":[{"id":"msg_keepalive","type":"worker_done","from":"term_keepalive","subject":"Keepalive"}]}}' '{"_keepalive":true}' >&2 ;;
-  stderr_error) printf '%s\n' '{"ok":true,"result":{"messages":[{"id":"msg_stderr","type":"worker_done","from":"term_stderr","subject":"Stderr"}]}}'; printf '%s\n' 'transient stderr status' >&2 ;;
-  malformed) printf '%s\n' '{"ok":true,"result":{"messages":[{"id":42,"type":"worker_done","from":"term_bad","subject":"Bad id"},{"type":"worker_done","from":"term_missing","subject":"Missing id"},{"id":"","type":"worker_done","from":"term_empty","subject":"Empty id"},{"id":" bad ","type":"worker_done","from":"term_space","subject":"Space id"},{"id":"msg_after","type":"worker_done","from":"term_after","subject":"After"}]}}' ;;
+  one_msg)    printf '%s\n' '{"ok":true,"result":{"messages":['"$msg"']}}' ;;
+  keepalive)  printf '%s\n' '{"_keepalive":true,"elapsedMs":15002}' '{"_keepalive":true,"elapsedMs":30004}' >&2
+              printf '%s\n' '{"ok":true,"result":{"messages":['"$msg"']}}' ;;
+  stderr_text) printf '%s\n' 'orca: warning: slow daemon' >&2
+              printf '%s\n' '{"ok":true,"result":{"messages":['"$msg"']}}' ;;
+  result_on_stderr) printf '%s\n' '{"ok":true,"result":{"messages":['"$msg"']}}' >&2 ;;
+  malformed)  printf '%s\n' '{"ok":true,"result":{"messages":[{"id":7,"type":"worker_done"},{"type":"worker_done","from":"term_noid"},{"id":"msg a b","type":"worker_done"},{"id":"msg_good","type":"worker_done","from":"term_good","subject":"ok"}]}}' ;;
+  nonascii)   printf '%s\n' '{"ok":true,"result":{"messages":[{"id":"msg_é","type":"worker_done","from":"term_u8","subject":"s"}]}}' ;;
+  emptyid)    printf '%s\n' '{"ok":true,"result":{"messages":[{"id":"","type":"worker_done","from":"term_empty"}]}}' ;;
   newline)    printf '%s\n' '{"ok":true,"result":{"messages":[{"id":"msg_nl","type":"worker_done","from":"term_nl","subject":"first\r\nsecond\nthird"}]}}' ;;
   *)          echo "unexpected mode '$mode' on call $n" >&2; exit 1 ;;
 esac
@@ -103,23 +110,13 @@ chmod +x "$WORK/orca_seq"
 
 # Loads the monitor as a module so the 30 s pause and the wait bound can shrink,
 # and ends a loop that never stops on its own with exit 99.
-cat >"$WORK/load_monitor.py" <<'PY'
-import importlib.machinery
-import importlib.util
+cat >"$DRIVER" <<'PY'
+import importlib.machinery, importlib.util, os, sys, time, types
 
-
-def load_monitor(path):
-    loader = importlib.machinery.SourceFileLoader("inbox_monitor", path)
-    spec = importlib.util.spec_from_loader("inbox_monitor", loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
-PY
-cat >"$WORK/drive.py" <<'PY'
-import os, sys, time, types
-from load_monitor import load_monitor
-
-mod = load_monitor(sys.argv[1])
+loader = importlib.machinery.SourceFileLoader("inbox_monitor", sys.argv[1])
+spec = importlib.util.spec_from_loader("inbox_monitor", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
 mod.PAUSE_S = 0
 mod.WAIT_MS = 500
 mod.WAIT_MARGIN_S = 1
@@ -135,6 +132,17 @@ def stop_after_limit(_seconds):
 
 # The monitor gets its own clock; patching the shared time module would also catch subprocess's internal sleeps.
 mod.time = types.SimpleNamespace(sleep=stop_after_limit, monotonic=time.monotonic, time=time.time)
+if os.environ.get("DRIVE_REQUIRE_FLUSH"):
+    real_print = print
+
+    def checked_print(*args, **kwargs):
+        # A wake line that is not flushed can sit in a pipe buffer while the master's Monitor waits.
+        if not kwargs.get("flush"):
+            real_print("NOFLUSH:", *args)
+            raise SystemExit(97)
+        real_print(*args, **kwargs)
+
+    mod.print = checked_print
 sys.exit(mod.main(sys.argv[2:]))
 PY
 
@@ -151,7 +159,7 @@ run_seq() {
   local rc=0 start=$SECONDS
   # shellcheck disable=SC2086
   ORCA_CALLS="$d/calls" ORCA_MODES="$d/modes" DRIVE_LIMIT=$DRIVE_LIMIT PATH="$d/bin:$PATH" \
-    "$PYTHON" "$WORK/drive.py" "$monitor" --run run_seq --seen-file "$d/seen" $extra \
+    "$PYTHON" "$DRIVER" "$monitor" --run run_seq --seen-file "$d/seen" $extra \
     >"$d/out" 2>&1 || rc=$?
   echo "$rc" >"$d/rc"; echo $((SECONDS - start)) >"$d/secs"
 }
@@ -195,7 +203,7 @@ row_bounded() {
 row row_wait_is_bounded row_bounded
 row_missing_orca() {
   local d="$WORK/missing"; mkdir -p "$d/empty"; local rc=0
-  PATH="$d/empty" DRIVE_LIMIT=$DRIVE_LIMIT "$PYTHON" "$WORK/drive.py" "$monitor" --run run_seq --seen-file "$d/seen" >"$d/out" 2>&1 || rc=$?
+  PATH="$d/empty" DRIVE_LIMIT=$DRIVE_LIMIT "$PYTHON" "$DRIVER" "$monitor" --run run_seq --seen-file "$d/seen" >"$d/out" 2>&1 || rc=$?
   echo "$rc" >"$d/rc"
   [ "$rc" = 2 ] && ! grep -q Traceback "$d/out" && grep -Eq '^inbox-monitor: orca unavailable' "$d/out" || { show missing; return 1; }
 }
@@ -216,41 +224,6 @@ row_survives() {
 }
 row row_survives_isolated_bad_reads row_survives
 
-row_keepalive() {
-  run_seq keepalive '--once' keepalive
-  [ "$(cat "$WORK/keepalive/rc")" = 0 ] \
-    && grep -Fqx 'inbox: msg_keepalive worker_done term_keepalive Keepalive' "$WORK/keepalive/out" \
-    && ! grep -q '^inbox-monitor:' "$WORK/keepalive/out" || { show keepalive; return 1; }
-}
-row row_keepalive_lines_on_stderr_are_skipped row_keepalive
-
-row_stderr_error() {
-  run_seq stderr_error '--once' stderr_error
-  [ "$(cat "$WORK/stderr_error/rc")" = 0 ] \
-    && grep -Fq 'inbox: msg_stderr worker_done term_stderr Stderr' "$WORK/stderr_error/out" \
-    && grep -Fq 'inbox-monitor: not json: transient stderr status' "$WORK/stderr_error/out" || { show stderr_error; return 1; }
-}
-row row_non_json_stderr_is_a_failed_read row_stderr_error
-
-row_malformed() {
-  run_seq malformed '--once' malformed
-  [ "$(cat "$WORK/malformed/rc")" = 0 ] \
-    && [ "$(grep -c '^inbox-monitor:' "$WORK/malformed/out")" -eq 4 ] \
-    && grep -Fq 'inbox-monitor: message id is empty' "$WORK/malformed/out" \
-    && grep -Fq 'inbox: msg_after worker_done term_after After' "$WORK/malformed/out" \
-    && ! grep -q Traceback "$WORK/malformed/out" || { show malformed; return 1; }
-}
-row row_malformed_messages_report_and_continue row_malformed
-
-row_malformed_once() {
-  run_seq malformed_once '' malformed malformed ok_empty ok_empty ok_empty ok_empty ok_empty ok_empty ok_empty
-  [ "$(cat "$WORK/malformed_once/rc")" = 99 ] \
-    && [ "$(grep -c '^inbox-monitor:' "$WORK/malformed_once/out")" -eq 4 ] \
-    && grep -Fq 'inbox: msg_after worker_done term_after After' "$WORK/malformed_once/out" \
-    && ! grep -q Traceback "$WORK/malformed_once/out" || { show malformed_once; return 1; }
-}
-row row_malformed_messages_warn_once_per_run row_malformed_once
-
 # 6. The driver's fake clock is its own: subprocess.run keeps the real time.sleep while it waits on a slow orca,
 # so those waits are not counted as monitor pauses and cannot end the run with exit 99.
 row_own_clock() {
@@ -259,180 +232,120 @@ row_own_clock() {
 }
 row row_driver_clock_not_shared_with_subprocess row_own_clock
 
-# 7. An interrupted wake print leaves the id unrecorded so the next run can print it.
-cat >"$WORK/seen_after_print.py" <<'PY'
-import builtins
-import json
-import sys
-import types
-from pathlib import Path
-from load_monitor import load_monitor
-
-monitor_path, seen_path = sys.argv[1:]
-mod = load_monitor(monitor_path)
-payload = json.dumps({
-    "ok": True,
-    "result": {"messages": [{
-        "id": "msg_seen", "type": "worker_done", "from": "term_seen", "subject": "Wake"
-    }]},
-})
-mod.subprocess.run = lambda *args, **kwargs: types.SimpleNamespace(
-    returncode=0, stdout=payload, stderr=""
-)
-seen = Path(seen_path)
-original_print = builtins.print
-
-
-def interrupted_print(*args, **kwargs):
-    if kwargs.get("flush") is not True:
-        raise SystemExit("wake line must be printed with flush=True")
-    raise RuntimeError("wake print interrupted")
-
-
-builtins.print = interrupted_print
-try:
-    mod.one_wait("run_seen", seen)
-except RuntimeError as error:
-    if str(error) != "wake print interrupted":
-        raise
-finally:
-    builtins.print = original_print
-
-if seen.exists() and seen.read_text().strip():
-    original_print("interrupted wake print recorded the id before printing")
-    raise SystemExit(1)
-
-printed = []
-
-
-def capture_print(*args, **kwargs):
-    printed.append((" ".join(str(arg) for arg in args), kwargs))
-
-
-builtins.print = capture_print
-try:
-    result = mod.one_wait("run_seen", seen)
-finally:
-    builtins.print = original_print
-
-if result != 0 or not any(
-    line == "inbox: msg_seen worker_done term_seen Wake" and options.get("flush") is True
-    for line, options in printed
-):
-    original_print("the next run did not print the wake line")
-    raise SystemExit(1)
-if seen.read_text().split() != ["msg_seen"]:
-    original_print("the next run did not record the id")
-    raise SystemExit(1)
-PY
-row_seen_after_print() {
-  "$PYTHON" "$WORK/seen_after_print.py" "$monitor" "$WORK/seen_after_print"
+# 7. The wake line is printed and flushed before its id is recorded in the seen file.
+row_print_before_seen() {
+  local d="$WORK/print_first"; mkdir -p "$d"; : >"$d/seen"; chmod 444 "$d/seen"
+  if ( : >>"$d/seen" ) 2>/dev/null; then echo "     (seen file stayed writable, row cannot run as this user)"; return 0; fi
+  DRIVE_REQUIRE_FLUSH=1 run_seq print_first '--once' one_msg
+  chmod 644 "$d/seen"
+  grep -Fq 'inbox: msg_1 worker_done term_seq s' "$d/out" && ! grep -q Traceback "$d/out" \
+    && ! grep -q '^NOFLUSH' "$d/out" \
+    && grep -Eq '^inbox-monitor: .*seen' "$d/out" || { show print_first; return 1; }
 }
-row row_seen_file_follows_wake_line row_seen_after_print
+row row_wake_line_printed_before_seen_is_recorded row_print_before_seen
 
-row_flush_mutant() {
-  local mutant="$WORK/monitor_no_flush"
-  cp "$monitor" "$mutant"
-  sed -i.bak 's/print(\*line, flush=True)/print(*line)/' "$mutant"
-  if "$PYTHON" "$WORK/seen_after_print.py" "$mutant" "$WORK/seen_after_print_mutant" >"$WORK/flush_mutant.out" 2>&1; then
-    sed 's/^/     | /' "$WORK/flush_mutant.out"
-    return 1
-  fi
+# 8. Orca's `check --wait` heartbeats are JSON lines on stderr: skipped, and the result still delivered.
+row_keepalive() {
+  run_seq keepalive '' $(rep keepalive 10)
+  [ "$(cat "$WORK/keepalive/rc")" = 99 ] && grep -Fq 'inbox: msg_1 worker_done term_seq s' "$WORK/keepalive/out" \
+    && ! grep -q '^inbox-monitor:' "$WORK/keepalive/out" || { show keepalive; return 1; }
 }
-row row_seen_file_test_catches_missing_flush row_flush_mutant
-
-cat >"$WORK/seen_read_error.py" <<'PY'
-import builtins
-import sys
-import types
-from pathlib import Path
-from load_monitor import load_monitor
-
-monitor_path, root = sys.argv[1:]
-mod = load_monitor(monitor_path)
-original_print = builtins.print
-
-for kind in ("directory", "invalid-utf8"):
-    seen = Path(root) / kind
-    if kind == "directory":
-        seen.mkdir(parents=True)
-    else:
-        seen.write_bytes(b"\xff\xfe\n")
-    calls = []
-    mod.subprocess.run = lambda *args, **kwargs: calls.append(args) or types.SimpleNamespace(
-        returncode=0, stdout='{"ok":true,"result":{"messages":[]}}', stderr=""
-    )
-    lines = []
-    builtins.print = lambda *args, **kwargs: lines.append(" ".join(str(arg) for arg in args))
-    try:
-        result = mod.one_wait("seen-read", seen)
-    finally:
-        builtins.print = original_print
-    if result != 1 or len(lines) != 1 or not lines[0].startswith("inbox-monitor: could not read seen file:") or calls:
-        original_print(f"{kind} read did not fail once: result={result}, lines={lines}, calls={calls}")
-        raise SystemExit(1)
-PY
-row_seen_read_error() {
-  "$PYTHON" "$WORK/seen_read_error.py" "$monitor" "$WORK/seen_read_error"
+row row_keepalive_lines_on_stderr_are_skipped row_keepalive
+row_result_on_stderr() {
+  run_seq result_on_stderr '' $(rep result_on_stderr 10)
+  [ "$(cat "$WORK/result_on_stderr/rc")" = 99 ] && grep -Fq 'inbox: msg_1 worker_done term_seq s' "$WORK/result_on_stderr/out" \
+    && ! grep -q '^inbox-monitor:' "$WORK/result_on_stderr/out" || { show result_on_stderr; return 1; }
 }
-row row_seen_file_read_errors_fail_once row_seen_read_error
+row row_result_read_from_stderr_too row_result_on_stderr
 
-cat >"$WORK/tempdir.py" <<'PY'
-import sys
-from pathlib import Path
-from load_monitor import load_monitor
-
-monitor_path, tempdir = sys.argv[1:]
-mod = load_monitor(monitor_path)
-captured = []
-
-
-def fake_wait(run, seen_path, types, malformed_seen):
-    captured.append(seen_path)
-    return 0
-
-
-mod.one_wait = fake_wait
-mod.tempfile.gettempdir = lambda: tempdir
-result = mod.main(["--run", "tempdir", "--once"])
-expected = Path(tempdir) / "inbox-monitor-tempdir.seen"
-if result != 0 or captured != [expected]:
-    print(f"expected tempdir path {expected}, got {captured}")
-    raise SystemExit(1)
-PY
-row_tempdir() {
-  "$PYTHON" "$WORK/tempdir.py" "$monitor" "$WORK/tempdir"
+# 9. A wait that delivered its result is not a failed read because of an extra non-JSON stderr line.
+row_stderr_text() {
+  run_seq stderr_text '' $(rep stderr_text 10)
+  [ "$(cat "$WORK/stderr_text/rc")" = 99 ] && grep -Fq 'inbox: msg_1 worker_done term_seq s' "$WORK/stderr_text/out" \
+    && ! grep -q '^inbox-monitor:' "$WORK/stderr_text/out" || { show stderr_text; return 1; }
 }
-row row_default_seen_file_uses_tempdir row_tempdir
+row row_stderr_text_does_not_fail_a_good_wait row_stderr_text
 
-cat >"$WORK/missing_seen_dir.py" <<'PY'
-import sys
-import types
-from pathlib import Path
-from load_monitor import load_monitor
-
-monitor_path, seen_path = sys.argv[1:]
-mod = load_monitor(monitor_path)
-payload = '{"ok":true,"result":{"messages":[{"id":"msg_dir","type":"worker_done","from":"term_dir","subject":"Directory"}]}}'
-mod.subprocess.run = lambda *args, **kwargs: types.SimpleNamespace(
-    returncode=0, stdout=payload, stderr=""
-)
-seen = Path(seen_path)
-result = mod.one_wait("missing-dir", seen)
-if result != 0 or seen.read_text().splitlines() != ["msg_dir"]:
-    print(f"seen file was not created in its missing directory: {seen}")
-    raise SystemExit(1)
-PY
-row_seen_missing_dir() {
-  "$PYTHON" "$WORK/missing_seen_dir.py" "$monitor" "$WORK/missing/parent/seen"
+# 10. A message with a non-string id, no id, or whitespace in its id prints one warning and the loop goes on.
+row_malformed() {
+  run_seq malformed '--once' malformed
+  [ "$(cat "$WORK/malformed/rc")" = 0 ] && ! grep -q Traceback "$WORK/malformed/out" \
+    && [ "$(grep -c '^inbox-monitor:' "$WORK/malformed/out")" = 3 ] \
+    && grep -Fqx 'inbox: msg_good worker_done term_good ok' "$WORK/malformed/out" || { show malformed; return 1; }
 }
-row row_seen_file_creates_missing_directory row_seen_missing_dir
+row row_malformed_messages_warn_and_continue row_malformed
 
-row_test_tooling() {
-  [ "$(grep -n 'python3' "$0" | grep -v 'command -v python3' | grep -v 'grep -E' | wc -l | tr -d ' ')" -eq 0 ] \
-    && [ "$(grep -c '^from load_monitor import load_monitor$' "$0")" -eq 5 ] || return 1
+# 10b. The same malformed message comes back on every `--peek` wait, so it is warned about once per monitor run.
+row_warn_once() {
+  run_seq warn_once '' $(rep malformed 10)
+  [ "$(cat "$WORK/warn_once/rc")" = 99 ] && ! grep -q Traceback "$WORK/warn_once/out" \
+    && [ "$(grep -c '^inbox-monitor:' "$WORK/warn_once/out")" = 3 ] \
+    && [ "$(grep -c '^inbox: msg_good ' "$WORK/warn_once/out")" = 1 ] || { show warn_once; return 1; }
 }
-row row_test_uses_one_python_variable_and_loader row_test_tooling
+row row_malformed_message_warned_once_per_run row_warn_once
+
+# 10c. An empty id is named as empty, not as whitespace.
+row_empty_id() {
+  run_seq empty_id '--once' emptyid
+  grep -Eq '^inbox-monitor: skipped a message with an empty id' "$WORK/empty_id/out" \
+    && ! grep -qi 'whitespace' "$WORK/empty_id/out" || { show empty_id; return 1; }
+}
+row row_empty_id_has_its_own_message row_empty_id
+
+# 10d. An unreadable or non-UTF-8 seen file is a failed wait (named line, exit 2 after three), not a traceback.
+row_seen_unreadable() {
+  local kind ok=0 d
+  for kind in directory badbytes; do
+    d="$WORK/seen_$kind"; mkdir -p "$d"
+    if [ "$kind" = directory ]; then mkdir "$d/seenfile"; else printf '\377\376\n' >"$d/seenfile"; fi
+    run_seq "seen_$kind" "--seen-file $d/seenfile" $(rep one_msg 10)
+    if [ "$(cat "$d/rc")" != 2 ] || grep -q Traceback "$d/out" \
+      || ! grep -Eq '^inbox-monitor: cannot read seen file' "$d/out"; then
+      echo "     seen file $kind: want rc=2, a named line, no traceback"; show "seen_$kind"; ok=1
+    fi
+  done
+  return $ok
+}
+row row_unreadable_seen_file_is_a_failed_wait row_seen_unreadable
+
+# 11. A seen-file directory that does not exist is created; one that cannot be created is a named exit 2.
+row_seen_dir() {
+  local d="$WORK/seen_dir"
+  run_seq seen_dir "--once --seen-file $d/a/b/seen" one_msg
+  [ "$(cat "$d/rc")" = 0 ] && ! grep -q Traceback "$d/out" && grep -Fq 'inbox: msg_1 ' "$d/out" \
+    && grep -Fxq msg_1 "$d/a/b/seen" || { show seen_dir; return 1; }
+  : >"$WORK/blocker"
+  run_seq seen_dir_blocked "--once --seen-file $WORK/blocker/x/seen" one_msg
+  [ "$(cat "$WORK/seen_dir_blocked/rc")" = 2 ] && ! grep -q Traceback "$WORK/seen_dir_blocked/out" \
+    && grep -Eq '^inbox-monitor: .*seen' "$WORK/seen_dir_blocked/out" || { show seen_dir_blocked; return 1; }
+}
+row row_missing_seen_dir_is_created_or_named row_seen_dir
+
+# 12. The default seen path follows the platform temp dir ($TMPDIR), not a hardcoded /tmp.
+row_default_seen() {
+  local d="$WORK/default_seen" leaked=/tmp/inbox-monitor-run_default_seen.seen
+  mkdir -p "$d/bin" "$d/tmp"
+  cp "$WORK/orca_seq" "$d/bin/orca"; printf '%s\n' one_msg >"$d/modes"; : >"$d/calls"
+  ORCA_CALLS="$d/calls" ORCA_MODES="$d/modes" TMPDIR="$d/tmp" PATH="$d/bin:$PATH" \
+    "$PYTHON" "$DRIVER" "$monitor" --run run_default_seen --once >"$d/out" 2>&1 || true
+  [ -f "$d/tmp/inbox-monitor-run_default_seen.seen" ] && [ ! -e "$leaked" ] || { rm -f "$leaked"; show default_seen; return 1; }
+}
+row row_default_seen_path_uses_tempdir row_default_seen
+
+# 13. The seen file is UTF-8 whatever the locale: under LC_ALL=C with Python's UTF-8 mode off (3.7+ turns it on for
+# the C locale on its own, which would hide the bug), a non-ASCII id is recorded, and the second run reads it back
+# and treats it as seen (no wake line, exit 0). PYTHONIOENCODING stays UTF-8 so stdout is not what this row tests.
+row_utf8_seen() {
+  local d="$WORK/utf8_seen" rc1 rc2
+  ( export LC_ALL=C PYTHONCOERCECLOCALE=0 PYTHONUTF8=0 PYTHONIOENCODING=utf-8
+    run_seq utf8_seen '--once' nonascii
+    run_seq utf8_seen2 "--once --seen-file $d/seen" nonascii )
+  rc1=$(cat "$d/rc"); rc2=$(cat "$WORK/utf8_seen2/rc")
+  [ -s "$d/seen" ] && [ "$rc1" = 0 ] && [ "$rc2" = 0 ] \
+    && ! grep -q 'inbox:' "$WORK/utf8_seen2/out" && ! grep -q Traceback "$d/out" "$WORK/utf8_seen2/out" \
+    || { echo "     rc1=$rc1 rc2=$rc2"; show utf8_seen; show utf8_seen2; return 1; }
+}
+row row_seen_file_is_utf8_under_the_c_locale row_utf8_seen
 
 [ "$FAILED" = 0 ] || { echo "inbox-monitor hardening rows failed"; exit 1; }
 echo "inbox-monitor regression tests passed"

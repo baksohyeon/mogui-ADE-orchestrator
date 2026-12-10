@@ -1414,7 +1414,9 @@ def test_supplied_kickoff_crlf_bytes_are_accepted(tmp_path: Path) -> None:
 def test_supplied_kickoff_crlf_file_matches_lf_text(tmp_path: Path) -> None:
     kickoff_text = "start here docs/runbooks/succession-boot-card.md\n"
     kickoff_path = tmp_path / "kickoff.md"
-    kickoff_path.write_bytes(kickoff_text.replace("\n", "\r\n").encode("utf-8"))
+    kickoff_bytes = kickoff_text.replace("\n", "\r\n").encode("utf-8")
+    kickoff_path.write_bytes(kickoff_bytes)
+    before = kickoff_path.read_bytes()
 
     report = spawn_successor(
         workspace_selector="folder:unit-a",
@@ -1426,12 +1428,15 @@ def test_supplied_kickoff_crlf_file_matches_lf_text(tmp_path: Path) -> None:
     )
 
     assert report.status == "DRY_RUN"
+    assert kickoff_path.read_bytes() == before
 
 
 def test_supplied_kickoff_lf_file_matches_crlf_text(tmp_path: Path) -> None:
     kickoff_text = "start here docs/runbooks/succession-boot-card.md\r\n"
     kickoff_path = tmp_path / "kickoff.md"
-    kickoff_path.write_bytes(kickoff_text.replace("\r\n", "\n").encode("utf-8"))
+    kickoff_bytes = kickoff_text.replace("\r\n", "\n").encode("utf-8")
+    kickoff_path.write_bytes(kickoff_bytes)
+    before = kickoff_path.read_bytes()
 
     report = spawn_successor(
         workspace_selector="folder:unit-a",
@@ -1443,6 +1448,7 @@ def test_supplied_kickoff_lf_file_matches_crlf_text(tmp_path: Path) -> None:
     )
 
     assert report.status == "DRY_RUN"
+    assert kickoff_path.read_bytes() == before
 
 
 def _startup_command_kickoff_path(startup_command: str) -> str:
@@ -1451,6 +1457,37 @@ def _startup_command_kickoff_path(startup_command: str) -> str:
     assert instruction.startswith(prefix)
     assert instruction.endswith(".")
     return json.loads(instruction[len(prefix) : -1])
+
+
+def test_cli_spawn_dry_run_accepts_bare_cr_kickoff(tmp_path: Path, capsys) -> None:
+    kickoff_path = tmp_path / "kickoff.md"
+    kickoff_bytes = b"start docs/runbooks/succession-boot-card.md\rnext\r"
+    kickoff_path.write_bytes(kickoff_bytes)
+    script = runpy.run_path(
+        str(Path(__file__).resolve().parent.parent / "scripts" / "master-succeed"),
+        run_name="master_succeed_bare_cr_test",
+    )
+
+    exit_code = script["main"](
+        [
+            "spawn",
+            "--workspace-selector",
+            "folder:unit-a",
+            "--kickoff-file",
+            str(kickoff_path),
+            "--root",
+            str(tmp_path),
+            "--title",
+            "successor",
+            "--dry-run",
+            "--json",
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert exit_code == 0, captured.err
+    assert json.loads(captured.out)["status"] == "DRY_RUN"
+    assert kickoff_path.read_bytes() == kickoff_bytes
 
 
 def test_default_kickoff_path_requires_existing_root(tmp_path: Path) -> None:

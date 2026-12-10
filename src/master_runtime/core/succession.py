@@ -701,7 +701,7 @@ def _default_kickoff_path(root: str, title: str, kickoff_text: str) -> Path:
 
 
 def _normalize_kickoff_line_endings(text: str) -> str:
-    return text.replace("\r\n", "\n")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _next_kickoff_path(base_path: Path, kickoff_text: str) -> Path:

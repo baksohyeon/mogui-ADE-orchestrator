@@ -1,0 +1,3 @@
+# Orca-managed worker worktrees are separate checkouts of mogui-ADE-orchestrator; indexing them puts every symbol in the
+# graph once per worktree (16 copies of scripts/dispatch on 2026-12-04) and makes every query ambiguous.
+.orca/**

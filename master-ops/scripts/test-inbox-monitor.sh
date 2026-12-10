@@ -90,6 +90,7 @@ case "$mode" in
   badmessages) printf '%s\n' '{"ok":true,"result":{"messages":"oops"}}' ;;
   badentry)   printf '%s\n' '{"ok":true,"result":{"messages":[7]}}' ;;
   hang)       exec sleep 5 ;;
+  slow)       printf '%s\n' '{"ok":true,"result":{"messages":[]}}'; exec >&- 2>&-; sleep 1 ;;
   newline)    printf '%s\n' '{"ok":true,"result":{"messages":[{"id":"msg_nl","type":"worker_done","from":"term_nl","subject":"first\r\nsecond\nthird"}]}}' ;;
   *)          echo "unexpected mode '$mode' on call $n" >&2; exit 1 ;;
 esac
@@ -99,7 +100,7 @@ chmod +x "$WORK/orca_seq"
 # Loads the monitor as a module so the 30 s pause and the wait bound can shrink,
 # and ends a loop that never stops on its own with exit 99.
 cat >"$WORK/drive.py" <<'PY'
-import importlib.machinery, importlib.util, os, sys
+import importlib.machinery, importlib.util, os, sys, time, types
 
 loader = importlib.machinery.SourceFileLoader("inbox_monitor", sys.argv[1])
 spec = importlib.util.spec_from_loader("inbox_monitor", loader)
@@ -118,7 +119,8 @@ def stop_after_limit(_seconds):
         raise SystemExit(99)
 
 
-mod.time.sleep = stop_after_limit
+# The monitor gets its own clock; patching the shared time module would also catch subprocess's internal sleeps.
+mod.time = types.SimpleNamespace(sleep=stop_after_limit, monotonic=time.monotonic, time=time.time)
 sys.exit(mod.main(sys.argv[2:]))
 PY
 
@@ -200,6 +202,14 @@ row_survives() {
   [ "$(cat "$WORK/survives/rc")" = 99 ] || { show survives; return 1; }
 }
 row row_survives_isolated_bad_reads row_survives
+
+# 6. The driver's fake clock is its own: subprocess.run keeps the real time.sleep while it waits on a slow orca,
+# so those waits are not counted as monitor pauses and cannot end the run with exit 99.
+row_own_clock() {
+  run_seq own_clock '--once' slow
+  [ "$(cat "$WORK/own_clock/rc")" = 0 ] || { show own_clock; return 1; }
+}
+row row_driver_clock_not_shared_with_subprocess row_own_clock
 
 [ "$FAILED" = 0 ] || { echo "inbox-monitor hardening rows failed"; exit 1; }
 echo "inbox-monitor regression tests passed"

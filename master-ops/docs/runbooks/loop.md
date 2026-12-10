@@ -99,9 +99,12 @@ items, and anything the standing rules route to the owner stay outside it.
    `scripts/dispatch`, register. Wait on the dispatch with
    [worker-wait](worker-wait.md). For a message-only wake path, arm
    `scripts/inbox-monitor` for peek visibility and run `scripts/inbox-drain`
-   to consume the batch before re-arming the monitor. If the drain fails,
-   retry `scripts/inbox-drain` until it succeeds before re-arming; the message
-   remains in Orca's inbox while the monitor's seen file records its id.
+   to consume the batch before re-arming the monitor. The drain saves the raw
+   response in its `--dir` before parsing or recording ledger events. If the
+   drain reports failure after printing a `raw:` path, read that saved JSON,
+   replay each `worker_done` ledger event it contains with
+   `scripts/dispatch --ledger-event worker_done --dispatch-id <dispatch-id>`,
+   then re-arm the monitor.
 7. **dispatched → verifying**, on `worker_done`. Run the existing clone
    verification: scope, gates, hygiene, redaction, PR body, in the shape
    [dispatch-smoke](dispatch-smoke.md)'s localization table uses to name

@@ -3,10 +3,12 @@ from __future__ import annotations
 from windows_exec_surface import skip_windows_exec_surface
 import json
 import os
+import re
 import runpy
 import shlex
 import subprocess
 import tempfile
+import time
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -26,8 +28,10 @@ from master_runtime.core.succession import (
     SuccessionError,
     _default_orca_runner,
     _default_process_probe,
+    _default_kickoff_path,
     _default_tty_probe,
     _measured_spawn_time,
+    _next_kickoff_path,
     _reissued_terminal_candidates,
     _spawn_startup_command,
     _worktrees_match,
@@ -40,6 +44,9 @@ from master_runtime.core.succession import (
     spawn_successor,
     verify_successor,
 )
+
+
+_CHECKOUT_ROOT = Path.cwd()
 
 
 ORCA_LIST_JSON = json.dumps(
@@ -1089,11 +1096,18 @@ def test_retire_pane_surviving_close_is_refused() -> None:
 
 def test_spawn_successor_creates_and_verifies_worktree(tmp_path: Path) -> None:
     calls = []
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
     predecessor = _list_terminal("term-predecessor", "folder:unit-a", "predecessor")
     kickoff_path = tmp_path / "kickoff.md"
     kickoff_path.write_text(
         "start here docs/runbooks/succession-boot-card.md\n", encoding="utf-8"
+    )
+    kickoff_text = kickoff_path.read_text(encoding="utf-8")
+    create_command = _spawn_create_command(
+        "folder:unit-a",
+        kickoff_text,
+        str(tmp_path),
+        "successor",
+        kickoff_path=kickoff_path,
     )
     runner = _recording_runner(
         {
@@ -1121,8 +1135,8 @@ def test_spawn_successor_creates_and_verifies_worktree(tmp_path: Path) -> None:
     ):
         report = spawn_successor(
             workspace_selector="folder:unit-a",
-            kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            kickoff_text=kickoff_text,
+            root=str(tmp_path),
             title="successor",
             orca_runner=runner,
             kickoff_path=kickoff_path,
@@ -1147,12 +1161,14 @@ def test_measured_spawn_time_has_local_offset() -> None:
     assert datetime.fromisoformat(measured).utcoffset() is not None
 
 
-def _spawn_append_error_report(kickoff_path: Path):
+def _spawn_append_error_report(kickoff_path: Path, root: Path):
+    kickoff_text = kickoff_path.read_text(encoding="utf-8")
     create_command = _spawn_create_command(
         "folder:unit-a",
-        "start here docs/runbooks/succession-boot-card.md",
-        "/repo/example",
+        kickoff_text,
+        str(root),
         "successor",
+        kickoff_path=kickoff_path,
     )
     runner = _recording_runner(
         {
@@ -1190,22 +1206,28 @@ def _spawn_append_error_report(kickoff_path: Path):
     ):
         return spawn_successor(
             workspace_selector="folder:unit-a",
-            kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            kickoff_text=kickoff_text,
+            root=str(root),
             title="successor",
             orca_runner=runner,
             kickoff_path=kickoff_path,
         )
 
 
-def _assert_cli_spawn_kickoff_append_error(kickoff_path, capsys) -> None:
+def _assert_cli_spawn_kickoff_append_error(
+    kickoff_path, capsys, root: Path
+) -> None:
     kickoff_text = (
         kickoff_path.read_text(encoding="utf-8")
         if kickoff_path is not None
         else "start here docs/runbooks/succession-boot-card.md"
     )
     create_command = _spawn_create_command(
-        "folder:unit-a", kickoff_text, "/repo/example", "successor"
+        "folder:unit-a",
+        kickoff_text,
+        str(root),
+        "successor",
+        kickoff_path=kickoff_path,
     )
     runner = _recording_runner(
         {
@@ -1259,7 +1281,7 @@ def _assert_cli_spawn_kickoff_append_error(kickoff_path, capsys) -> None:
                 "folder:unit-a",
                 *kickoff_args,
                 "--root",
-                "/repo/example",
+                str(root),
                 "--title",
                 "successor",
                 "--json",
@@ -1289,34 +1311,230 @@ def test_cli_spawn_read_only_kickoff_reports_append_error(tmp_path: Path, capsys
     )
     kickoff_path.chmod(0o444)
     try:
-        report = _spawn_append_error_report(kickoff_path)
+        report = _spawn_append_error_report(kickoff_path, tmp_path)
         assert report.status == "CREATED"
         assert report.kickoff_append_error
-        _assert_cli_spawn_kickoff_append_error(kickoff_path, capsys)
+        _assert_cli_spawn_kickoff_append_error(kickoff_path, capsys, tmp_path)
     finally:
         kickoff_path.chmod(0o644)
 
 
 @skip_windows_exec_surface
-def test_cli_spawn_text_kickoff_has_no_append_error(capsys) -> None:
-    _assert_cli_spawn_kickoff_append_error(None, capsys)
+def test_cli_spawn_text_kickoff_has_no_append_error(
+    capsys, tmp_path: Path
+) -> None:
+    _assert_cli_spawn_kickoff_append_error(None, capsys, tmp_path)
 
 
-def test_spawn_missing_kickoff_directory_reports_append_error(tmp_path: Path) -> None:
+def test_spawn_missing_kickoff_directory_is_rejected_before_create(tmp_path: Path) -> None:
     kickoff_path = tmp_path / "missing" / "kickoff.md"
-    report = _spawn_append_error_report(kickoff_path)
-    assert report.status == "CREATED"
-    assert report.kickoff_append_error
+    calls = []
+    with unittest.TestCase().assertRaisesRegex(
+        SuccessionError, "not a readable regular file"
+    ):
+        spawn_successor(
+            workspace_selector="folder:unit-a",
+            kickoff_text="start here docs/runbooks/succession-boot-card.md",
+            root=str(tmp_path),
+            title="successor",
+            orca_runner=lambda command: calls.append(tuple(command))
+            or (1, "", "unexpected call"),
+            kickoff_path=kickoff_path,
+        )
+    assert calls == []
 
 
-def test_spawn_dangling_kickoff_symlink_reports_append_error(tmp_path: Path) -> None:
+def test_spawn_kickoff_symlink_is_rejected_before_create(tmp_path: Path) -> None:
+    kickoff_text = "start here docs/runbooks/succession-boot-card.md"
     kickoff_path = tmp_path / "kickoff-link.md"
-    kickoff_path.symlink_to(tmp_path / "missing-target.md")
-    report = _spawn_append_error_report(kickoff_path)
-    assert report.status == "CREATED"
-    assert report.kickoff_append_error
+    target_path = tmp_path / "outside.md"
+    target_path.write_text(kickoff_text, encoding="utf-8")
+    kickoff_path.symlink_to(target_path)
+    calls = []
+    with unittest.TestCase().assertRaisesRegex(
+        SuccessionError, "kickoff path is a symlink"
+    ):
+        spawn_successor(
+            workspace_selector="folder:unit-a",
+            kickoff_text=kickoff_text,
+            root=str(tmp_path),
+            title="successor",
+            orca_runner=lambda command: calls.append(tuple(command))
+            or (1, "", "unexpected call"),
+            kickoff_path=kickoff_path,
+        )
+    assert calls == []
     assert kickoff_path.is_symlink()
-    assert not (tmp_path / "missing-target.md").exists()
+    assert target_path.read_text(encoding="utf-8") == kickoff_text
+
+
+def test_text_kickoff_symlink_candidate_is_rejected(tmp_path: Path) -> None:
+    kickoff_text = "start here docs/runbooks/succession-boot-card.md"
+    candidate = _default_kickoff_path(str(tmp_path), "successor", kickoff_text)
+    candidate.parent.mkdir(parents=True)
+    target_path = tmp_path / "outside.md"
+    target_path.write_text(kickoff_text, encoding="utf-8")
+    candidate.symlink_to(target_path)
+
+    with unittest.TestCase().assertRaisesRegex(
+        SuccessionError, "kickoff path is a symlink"
+    ):
+        spawn_successor(
+            workspace_selector="folder:unit-a",
+            kickoff_text=kickoff_text,
+            root=str(tmp_path),
+            title="successor",
+            dry_run=True,
+        )
+
+    assert target_path.read_text(encoding="utf-8") == kickoff_text
+
+
+def test_supplied_kickoff_crlf_bytes_are_accepted(tmp_path: Path) -> None:
+    kickoff_text = "start here docs/runbooks/succession-boot-card.md\r\n"
+    kickoff_path = tmp_path / "kickoff.md"
+    kickoff_path.write_bytes(kickoff_text.encode("utf-8"))
+
+    report = spawn_successor(
+        workspace_selector="folder:unit-a",
+        kickoff_text=kickoff_text,
+        root=str(tmp_path),
+        title="successor",
+        dry_run=True,
+        kickoff_path=kickoff_path,
+    )
+
+    assert report.status == "DRY_RUN"
+    assert kickoff_path.read_bytes() == kickoff_text.encode("utf-8")
+
+
+def test_supplied_kickoff_crlf_file_matches_lf_text(tmp_path: Path) -> None:
+    kickoff_text = "start here docs/runbooks/succession-boot-card.md\n"
+    kickoff_path = tmp_path / "kickoff.md"
+    kickoff_bytes = kickoff_text.replace("\n", "\r\n").encode("utf-8")
+    kickoff_path.write_bytes(kickoff_bytes)
+    before = kickoff_path.read_bytes()
+
+    report = spawn_successor(
+        workspace_selector="folder:unit-a",
+        kickoff_text=kickoff_text,
+        root=str(tmp_path),
+        title="successor",
+        dry_run=True,
+        kickoff_path=kickoff_path,
+    )
+
+    assert report.status == "DRY_RUN"
+    assert kickoff_path.read_bytes() == before
+
+
+def test_supplied_kickoff_lf_file_matches_crlf_text(tmp_path: Path) -> None:
+    kickoff_text = "start here docs/runbooks/succession-boot-card.md\r\n"
+    kickoff_path = tmp_path / "kickoff.md"
+    kickoff_bytes = kickoff_text.replace("\r\n", "\n").encode("utf-8")
+    kickoff_path.write_bytes(kickoff_bytes)
+    before = kickoff_path.read_bytes()
+
+    report = spawn_successor(
+        workspace_selector="folder:unit-a",
+        kickoff_text=kickoff_text,
+        root=str(tmp_path),
+        title="successor",
+        dry_run=True,
+        kickoff_path=kickoff_path,
+    )
+
+    assert report.status == "DRY_RUN"
+    assert kickoff_path.read_bytes() == before
+
+
+def _startup_command_kickoff_path(startup_command: str) -> str:
+    instruction = shlex.split(startup_command)[-1]
+    prefix = "Read and follow the kickoff at "
+    assert instruction.startswith(prefix)
+    assert instruction.endswith(".")
+    return json.loads(instruction[len(prefix) : -1])
+
+
+def test_cli_spawn_dry_run_accepts_bare_cr_kickoff(tmp_path: Path, capsys) -> None:
+    kickoff_path = tmp_path / "kickoff.md"
+    kickoff_bytes = b"start docs/runbooks/succession-boot-card.md\rnext\r"
+    kickoff_path.write_bytes(kickoff_bytes)
+    script = runpy.run_path(
+        str(Path(__file__).resolve().parent.parent / "scripts" / "master-succeed"),
+        run_name="master_succeed_bare_cr_test",
+    )
+
+    exit_code = script["main"](
+        [
+            "spawn",
+            "--workspace-selector",
+            "folder:unit-a",
+            "--kickoff-file",
+            str(kickoff_path),
+            "--root",
+            str(tmp_path),
+            "--title",
+            "successor",
+            "--dry-run",
+            "--json",
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert exit_code == 0, captured.err
+    assert json.loads(captured.out)["status"] == "DRY_RUN"
+    assert kickoff_path.read_bytes() == kickoff_bytes
+
+
+def test_default_kickoff_path_requires_existing_root(tmp_path: Path) -> None:
+    missing_root = tmp_path / "missing-root"
+    with unittest.TestCase().assertRaisesRegex(
+        SuccessionError, "is not a directory; cannot persist kickoff"
+    ):
+        _default_kickoff_path(
+            str(missing_root),
+            "successor",
+            "start here docs/runbooks/succession-boot-card.md",
+        )
+
+
+def test_text_kickoff_uses_unique_path_after_prior_record(tmp_path: Path) -> None:
+    kickoff = "start here docs/runbooks/succession-boot-card.md"
+    prior_path = _default_kickoff_path(str(tmp_path), "successor", kickoff)
+    prior_path.parent.mkdir(parents=True)
+    prior_path.write_text(kickoff + "\nSpawned at an earlier time.\n", encoding="utf-8")
+
+    report = spawn_successor(
+        workspace_selector="folder:unit-a",
+        kickoff_text=kickoff,
+        root=str(tmp_path),
+        title="successor",
+        dry_run=True,
+    )
+
+    next_path = _next_kickoff_path(prior_path, kickoff)
+    assert next_path != prior_path
+    assert _startup_command_kickoff_path(report.startup_command) == str(next_path)
+    assert "Spawned at an earlier time." in prior_path.read_text(encoding="utf-8")
+
+
+def test_text_kickoff_storage_file_reports_succession_error(tmp_path: Path) -> None:
+    storage_root = tmp_path / ".orca" / "successor-kickoffs"
+    storage_root.parent.mkdir()
+    storage_root.write_text("storage path is a file", encoding="utf-8")
+
+    with unittest.TestCase().assertRaisesRegex(
+        SuccessionError, "successor-kickoffs"
+    ):
+        spawn_successor(
+            workspace_selector="folder:unit-a",
+            kickoff_text="start here docs/runbooks/succession-boot-card.md",
+            root=str(tmp_path),
+            title="successor",
+        )
+
+    assert storage_root.read_text(encoding="utf-8") == "storage path is a file"
 
 
 def test_founding_spawn_keeps_kickoff_byte_identical(tmp_path: Path) -> None:
@@ -1324,7 +1542,11 @@ def test_founding_spawn_keeps_kickoff_byte_identical(tmp_path: Path) -> None:
     initial_kickoff = "start here docs/runbooks/succession-boot-card.md\n"
     kickoff_path.write_text(initial_kickoff, encoding="utf-8")
     create_command = _spawn_create_command(
-        "folder:unit-a", initial_kickoff, "/repo/example", "successor"
+        "folder:unit-a",
+        initial_kickoff,
+        str(tmp_path),
+        "successor",
+        kickoff_path=kickoff_path,
     )
     runner = _recording_runner(
         {
@@ -1350,7 +1572,7 @@ def test_founding_spawn_keeps_kickoff_byte_identical(tmp_path: Path) -> None:
         report = spawn_successor(
             workspace_selector="folder:unit-a",
             kickoff_text=initial_kickoff,
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             orca_runner=runner,
             kickoff_path=kickoff_path,
@@ -1361,7 +1583,7 @@ def test_founding_spawn_keeps_kickoff_byte_identical(tmp_path: Path) -> None:
     assert kickoff_path.read_text(encoding="utf-8") == initial_kickoff
 
 
-def test_spawn_successor_refuses_kickoff_without_boot_card_path() -> None:
+def test_spawn_successor_refuses_kickoff_without_boot_card_path(tmp_path: Path) -> None:
     calls = []
     runner = _recording_runner({}, calls)
 
@@ -1371,7 +1593,7 @@ def test_spawn_successor_refuses_kickoff_without_boot_card_path() -> None:
         spawn_successor(
             workspace_selector="folder:unit-a",
             kickoff_text="start here, then ask the owner to close the predecessor",
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             orca_runner=runner,
         )
@@ -1380,14 +1602,14 @@ def test_spawn_successor_refuses_kickoff_without_boot_card_path() -> None:
     assert calls == []
 
 
-def test_spawn_successor_dry_run_refuses_kickoff_without_boot_card_path() -> None:
+def test_spawn_successor_dry_run_refuses_kickoff_without_boot_card_path(tmp_path: Path) -> None:
     with unittest.TestCase().assertRaisesRegex(
         SuccessionError, "docs/runbooks/succession-boot-card.md"
     ):
         spawn_successor(
             workspace_selector="folder:unit-a",
             kickoff_text="start here",
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             dry_run=True,
         )
@@ -1418,7 +1640,7 @@ def test_spawn_successor_resolves_recorded_seat_path_with_one_live_match(tmp_pat
         report = spawn_successor(
             workspace_selector=None,
             kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             orca_runner=_runner({_LIST_COMMAND: (0, fixture, "")}),
             dry_run=True,
@@ -1465,7 +1687,7 @@ def test_spawn_successor_uses_scoped_path_listing_for_legacy_folder_id(
         report = spawn_successor(
             workspace_selector=None,
             kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             orca_runner=_runner(
                 {
@@ -1507,7 +1729,7 @@ def test_spawn_successor_refuses_recorded_seat_path_without_live_match(tmp_path:
             spawn_successor(
                 workspace_selector=None,
                 kickoff_text="start here docs/runbooks/succession-boot-card.md",
-                root="/repo/example",
+                root=str(tmp_path),
                 title="successor",
                 orca_runner=_runner({_LIST_COMMAND: (0, fixture, "")}),
                 dry_run=True,
@@ -1550,7 +1772,7 @@ def test_spawn_successor_refuses_recorded_seat_path_with_multiple_live_matches(
             spawn_successor(
                 workspace_selector=None,
                 kickoff_text="start here docs/runbooks/succession-boot-card.md",
-                root="/repo/example",
+                root=str(tmp_path),
                 title="successor",
                 orca_runner=_runner({_LIST_COMMAND: (0, fixture, "")}),
                 dry_run=True,
@@ -1574,7 +1796,7 @@ def test_spawn_successor_explicit_selector_overrides_recorded_seat_path(tmp_path
         report = spawn_successor(
             workspace_selector="folder:explicit",
             kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             orca_runner=unexpected_runner,
             dry_run=True,
@@ -1596,15 +1818,15 @@ def test_spawn_successor_missing_record_keeps_selector_requirement(tmp_path: Pat
             spawn_successor(
                 workspace_selector=None,
                 kickoff_text="start here docs/runbooks/succession-boot-card.md",
-                root="/repo/example",
+                root=str(tmp_path),
                 title="successor",
                 dry_run=True,
             )
 
 
-def test_spawn_successor_bare_folder_selector_uses_id_for_list_only() -> None:
+def test_spawn_successor_bare_folder_selector_uses_id_for_list_only(tmp_path: Path) -> None:
     calls = []
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     bare_list_command = _scoped_list_command("folder:unit-a")
     id_list_command = _scoped_list_command("id:folder:unit-a")
     runner = _recording_runner(
@@ -1623,7 +1845,7 @@ def test_spawn_successor_bare_folder_selector_uses_id_for_list_only() -> None:
     report = spawn_successor(
         workspace_selector="folder:unit-a",
         kickoff_text="start here docs/runbooks/succession-boot-card.md",
-        root="/repo/example",
+        root=str(tmp_path),
         title="successor",
         orca_runner=runner,
     )
@@ -1636,9 +1858,9 @@ def test_spawn_successor_bare_folder_selector_uses_id_for_list_only() -> None:
     assert create_command in calls
 
 
-def test_spawn_successor_id_folder_selector_keeps_working() -> None:
+def test_spawn_successor_id_folder_selector_keeps_working(tmp_path: Path) -> None:
     calls = []
-    create_command = _spawn_create_command("id:folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+    create_command = _spawn_create_command("id:folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     id_list_command = _scoped_list_command("id:folder:unit-a")
     runner = _recording_runner(
         {
@@ -1655,7 +1877,7 @@ def test_spawn_successor_id_folder_selector_keeps_working() -> None:
     report = spawn_successor(
         workspace_selector="id:folder:unit-a",
         kickoff_text="start here docs/runbooks/succession-boot-card.md",
-        root="/repo/example",
+        root=str(tmp_path),
         title="successor",
         orca_runner=runner,
     )
@@ -1698,8 +1920,8 @@ def test_worktrees_match_path_resolution_failure_fails_closed() -> None:
     assert not _worktrees_match("repoid::", "path:")
 
 
-def test_spawn_successor_expected_placement_passes() -> None:
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+def test_spawn_successor_expected_placement_passes(tmp_path: Path) -> None:
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     runner = _runner(
         {
             _GLOBAL_SNAPSHOT_FIXTURE: (0, _orca_json_from_terminals(), ""),
@@ -1715,7 +1937,7 @@ def test_spawn_successor_expected_placement_passes() -> None:
         workspace_selector="folder:unit-a",
         expected_placement="id:folder:unit-a",
         kickoff_text="start here docs/runbooks/succession-boot-card.md",
-        root="/repo/example",
+        root=str(tmp_path),
         title="successor",
         orca_runner=runner,
     )
@@ -1725,9 +1947,9 @@ def test_spawn_successor_expected_placement_passes() -> None:
     assert report.verification["expected_placement"] == "id:folder:unit-a"
 
 
-def test_spawn_successor_expected_placement_mismatch_closes_terminal() -> None:
+def test_spawn_successor_expected_placement_mismatch_closes_terminal(tmp_path: Path) -> None:
     calls = []
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     close_command = ("orca", "terminal", "close", "--terminal", "term-new", "--json")
     runner = _recording_runner(
         {
@@ -1747,7 +1969,7 @@ def test_spawn_successor_expected_placement_mismatch_closes_terminal() -> None:
             workspace_selector="folder:unit-a",
             expected_placement="folder:other",
             kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             orca_runner=runner,
         )
@@ -1758,9 +1980,9 @@ def test_spawn_successor_expected_placement_mismatch_closes_terminal() -> None:
     assert close_command in calls
 
 
-def test_spawn_successor_mismatch_closes_terminal_and_fails_closed() -> None:
+def test_spawn_successor_mismatch_closes_terminal_and_fails_closed(tmp_path: Path) -> None:
     calls = []
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     close_command = ("orca", "terminal", "close", "--terminal", "term-new", "--json")
     scoped_list_command = (
         "orca",
@@ -1785,7 +2007,7 @@ def test_spawn_successor_mismatch_closes_terminal_and_fails_closed() -> None:
         spawn_successor(
             workspace_selector="folder:unit-a",
             kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             orca_runner=runner,
         )
@@ -1795,9 +2017,9 @@ def test_spawn_successor_mismatch_closes_terminal_and_fails_closed() -> None:
     assert close_command in calls
 
 
-def test_spawn_successor_mismatch_does_not_close_preexisting_cross_worktree_handle() -> None:
+def test_spawn_successor_mismatch_does_not_close_preexisting_cross_worktree_handle(tmp_path: Path) -> None:
     calls = []
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     close_command = ("orca", "terminal", "close", "--terminal", "term-recycled", "--json")
     scoped_list_command = (
         "orca",
@@ -1825,7 +2047,7 @@ def test_spawn_successor_mismatch_does_not_close_preexisting_cross_worktree_hand
         spawn_successor(
             workspace_selector="folder:unit-a",
             kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             orca_runner=runner,
         )
@@ -1835,15 +2057,18 @@ def test_spawn_successor_mismatch_does_not_close_preexisting_cross_worktree_hand
 
 def test_spawn_startup_command_covers_agent_variants_and_shell_quoting() -> None:
     root = "/repo/with space"
-    kickoff = "start; $(touch should-not-run)"
-
-    assert _spawn_startup_command(root, "grok-4.5", kickoff, "grok") == (
-        "cd '/repo/with space' && exec grok --model grok-4.5 --always-approve "
-        "--cwd '/repo/with space' 'start; $(touch should-not-run)'"
+    kickoff_path = '/repo/kickoff "file".md'
+    instruction = "Read and follow the kickoff at {0}.".format(
+        json.dumps(kickoff_path, ensure_ascii=False)
     )
-    assert _spawn_startup_command(root, "gpt-5.6-sol", kickoff, "codex") == (
+
+    assert _spawn_startup_command(root, "grok-4.5", kickoff_path, "grok") == (
+        "cd '/repo/with space' && exec grok --model grok-4.5 --always-approve "
+        "--cwd '/repo/with space' " + shlex.quote(instruction)
+    )
+    assert _spawn_startup_command(root, "gpt-5.6-sol", kickoff_path, "codex") == (
         "cd '/repo/with space' && exec codex --model gpt-5.6-sol "
-        "'start; $(touch should-not-run)'"
+        + shlex.quote(instruction)
     )
     # Flags below are measured from each CLI's own --help, never guessed.
     # cursor-agent is the executable; plain `cursor` is the updater, so both
@@ -1852,22 +2077,137 @@ def test_spawn_startup_command_covers_agent_variants_and_shell_quoting() -> None
     # workspace prompt; without them the session comes up prompt-blocked, which
     # is how Generation 1 stalled on a bare claude.
     for spelling in ("cursor", "cursor-agent"):
-        assert _spawn_startup_command(root, "gpt-5", kickoff, spelling) == (
+        assert _spawn_startup_command(root, "gpt-5", kickoff_path, spelling) == (
             "cd '/repo/with space' && exec cursor-agent --model gpt-5 --force --trust "
-            "'start; $(touch should-not-run)'"
+            + shlex.quote(instruction)
         )
-    assert _spawn_startup_command(root, "agy-model", kickoff, "agy") == (
+    assert _spawn_startup_command(root, "agy-model", kickoff_path, "agy") == (
         "cd '/repo/with space' && exec agy --model agy-model "
-        "--dangerously-skip-permissions 'start; $(touch should-not-run)'"
+        "--dangerously-skip-permissions " + shlex.quote(instruction)
     )
-    assert _spawn_startup_command(root, "custom-model", kickoff, "custom agent; touch") == (
+    assert _spawn_startup_command(root, "custom-model", kickoff_path, "custom agent; touch") == (
         "cd '/repo/with space' && exec 'custom agent; touch' --model custom-model "
-        "'start; $(touch should-not-run)'"
+        + shlex.quote(instruction)
     )
 
 
-def test_spawn_successor_close_failure_is_reported() -> None:
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+def test_spawn_startup_command_decodes_windows_style_kickoff_path() -> None:
+    kickoff_path = r"C:\workspace\kickoff.md"
+
+    command = _spawn_startup_command(
+        "C:\\repo",
+        "test-model",
+        kickoff_path,
+    )
+
+    assert _startup_command_kickoff_path(command) == kickoff_path
+
+
+@skip_windows_exec_surface
+def test_successor_kickoff_body_is_absent_from_agent_argv(tmp_path: Path) -> None:
+    """The old inline prompt is visible to pgrep; the file reference is not."""
+
+    unique_word = "kickoff-argv-{0}-{1}".format(os.getpid(), time.monotonic_ns())
+    kickoff = (
+        "Read the operating card and continue the measured handoff. "
+        + unique_word
+        + "\n"
+        + "docs/runbooks/succession-boot-card.md\n"
+    )
+    dummy_agent = tmp_path / "dummy-agent.py"
+    dummy_agent.write_text(
+        "#!/usr/bin/env python3\nimport time\ntime.sleep(60)\n",
+        encoding="utf-8",
+    )
+    dummy_agent.chmod(0o755)
+
+    def pgrep_matches() -> tuple[int, ...]:
+        pattern = "[{0}]{1}".format(unique_word[0], unique_word[1:])
+        result = subprocess.run(
+            ["pgrep", "-f", pattern],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        return tuple(
+            int(line)
+            for line in result.stdout.splitlines()
+            if line.strip().isdigit()
+        )
+
+    def dummy_agent_pids() -> tuple[int, ...]:
+        result = subprocess.run(
+            ["pgrep", "-f", re.escape(str(dummy_agent))],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        return tuple(
+            int(line)
+            for line in result.stdout.splitlines()
+            if line.strip().isdigit()
+        )
+
+    def wait_for_matches(expected: bool) -> tuple[int, ...]:
+        deadline = time.monotonic() + 3
+        matches = pgrep_matches()
+        while bool(matches) != expected and time.monotonic() < deadline:
+            time.sleep(0.05)
+            matches = pgrep_matches()
+        return matches
+
+    def wait_for_pid(pid: int) -> tuple[int, ...]:
+        deadline = time.monotonic() + 3
+        pids = dummy_agent_pids()
+        while pid not in pids and time.monotonic() < deadline:
+            time.sleep(0.05)
+            pids = dummy_agent_pids()
+        return pids
+
+    old_command = (
+        "cd {0} && exec {1} --model test-model {2}".format(
+            shlex.quote(str(tmp_path)),
+            shlex.quote(str(dummy_agent)),
+            shlex.quote(kickoff),
+        )
+    )
+    new_report = spawn_successor(
+        workspace_selector="folder:unit-a",
+        kickoff_text=kickoff,
+        root=str(tmp_path),
+        title="successor",
+        model="test-model",
+        agent=str(dummy_agent),
+        dry_run=True,
+    )
+    planned_kickoff = _next_kickoff_path(
+        _default_kickoff_path(str(tmp_path), "successor", kickoff), kickoff
+    )
+    assert str(planned_kickoff) in new_report.startup_command
+    assert not planned_kickoff.exists()
+
+    old_process = subprocess.Popen(["/bin/sh", "-lc", old_command])
+    try:
+        assert wait_for_matches(True), "pgrep -f did not find the old inline kickoff"
+    finally:
+        old_process.terminate()
+        old_process.wait(timeout=3)
+
+    new_process = subprocess.Popen(["/bin/sh", "-lc", new_report.startup_command])
+    try:
+        assert new_process.poll() is None, "new successor command exited before argv check"
+        assert new_process.pid in wait_for_pid(new_process.pid), (
+            "pgrep -f did not find the new successor dummy process"
+        )
+        matches = wait_for_matches(False)
+        assert not matches, "pgrep -f found the kickoff body in the new argv"
+    finally:
+        new_process.terminate()
+        new_process.wait(timeout=3)
+
+
+def test_spawn_successor_close_failure_is_reported(tmp_path: Path) -> None:
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     close_command = ("orca", "terminal", "close", "--terminal", "term-new", "--json")
     scoped_list_command = (
         "orca",
@@ -1891,7 +2231,7 @@ def test_spawn_successor_close_failure_is_reported() -> None:
         spawn_successor(
             workspace_selector="folder:unit-a",
             kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             orca_runner=runner,
         )
@@ -1899,9 +2239,9 @@ def test_spawn_successor_close_failure_is_reported() -> None:
     assert raised.exception.exit_code == 23
 
 
-def test_spawn_successor_parse_error_after_handle_closes_terminal() -> None:
+def test_spawn_successor_parse_error_after_handle_closes_terminal(tmp_path: Path) -> None:
     calls = []
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     close_command = ("orca", "terminal", "close", "--terminal", "term-new", "--json")
     runner = _recording_runner(
         {
@@ -1924,7 +2264,7 @@ def test_spawn_successor_parse_error_after_handle_closes_terminal() -> None:
         spawn_successor(
             workspace_selector="folder:unit-a",
             kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             orca_runner=runner,
         )
@@ -1933,8 +2273,8 @@ def test_spawn_successor_parse_error_after_handle_closes_terminal() -> None:
     assert close_command in calls
 
 
-def test_spawn_successor_parse_error_close_failure_is_reported() -> None:
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+def test_spawn_successor_parse_error_close_failure_is_reported(tmp_path: Path) -> None:
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     close_command = ("orca", "terminal", "close", "--terminal", "term-new", "--json")
     runner = _runner(
         {
@@ -1956,7 +2296,7 @@ def test_spawn_successor_parse_error_close_failure_is_reported() -> None:
         spawn_successor(
             workspace_selector="folder:unit-a",
             kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             orca_runner=runner,
         )
@@ -1964,9 +2304,9 @@ def test_spawn_successor_parse_error_close_failure_is_reported() -> None:
     assert raised.exception.exit_code == 23
 
 
-def test_spawn_successor_missing_worktree_after_handle_closes_terminal() -> None:
+def test_spawn_successor_missing_worktree_after_handle_closes_terminal(tmp_path: Path) -> None:
     calls = []
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     close_command = ("orca", "terminal", "close", "--terminal", "term-new", "--json")
     runner = _recording_runner(
         {
@@ -1993,7 +2333,7 @@ def test_spawn_successor_missing_worktree_after_handle_closes_terminal() -> None
         spawn_successor(
             workspace_selector="folder:unit-a",
             kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             orca_runner=runner,
         )
@@ -2002,8 +2342,8 @@ def test_spawn_successor_missing_worktree_after_handle_closes_terminal() -> None
     assert close_command in calls
 
 
-def test_spawn_successor_rejects_invalid_create_json() -> None:
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+def test_spawn_successor_rejects_invalid_create_json(tmp_path: Path) -> None:
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     runner = _runner(
         {
             _LIST_COMMAND: (0, _orca_json_from_terminals(), ""),
@@ -2015,7 +2355,7 @@ def test_spawn_successor_rejects_invalid_create_json() -> None:
         spawn_successor(
             workspace_selector="folder:unit-a",
             kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             orca_runner=runner,
         )
@@ -2031,8 +2371,8 @@ def test_spawn_successor_dry_run_only_builds_plan(tmp_path: Path) -> None:
 
     report = spawn_successor(
         workspace_selector="folder:unit-a",
-        kickoff_text="start here docs/runbooks/succession-boot-card.md",
-        root="/repo/example",
+        kickoff_text=initial_kickoff,
+        root=str(tmp_path),
         title="successor",
         orca_runner=lambda command: calls.append(tuple(command)) or (1, "", "unexpected call"),
         dry_run=True,
@@ -2045,16 +2385,75 @@ def test_spawn_successor_dry_run_only_builds_plan(tmp_path: Path) -> None:
     assert report.spawned_at is None
     assert "spawned_at" not in report.to_dict()
     assert kickoff_path.read_text(encoding="utf-8") == initial_kickoff
-    assert report.command == _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+    assert report.command == _spawn_create_command(
+        "folder:unit-a",
+        initial_kickoff,
+        str(tmp_path),
+        "successor",
+        kickoff_path=kickoff_path,
+    )
     assert "expected_placement" not in report.verification
     assert calls == []
 
 
+def test_spawn_successor_dry_run_text_kickoff_does_not_persist(tmp_path: Path) -> None:
+    kickoff = "start here docs/runbooks/succession-boot-card.md"
+    planned_path = _default_kickoff_path(str(tmp_path), "successor", kickoff)
+
+    report = spawn_successor(
+        workspace_selector="folder:unit-a",
+        kickoff_text=kickoff,
+        root=str(tmp_path),
+        title="successor",
+        dry_run=True,
+    )
+
+    assert report.status == "DRY_RUN"
+    assert _startup_command_kickoff_path(report.startup_command) == str(planned_path)
+    assert not planned_path.exists()
+    assert not planned_path.parent.exists()
+
+
+def test_successor_dry_runs_leave_checkout_kickoff_count_unchanged(
+    tmp_path: Path,
+) -> None:
+    kickoff_dir = _CHECKOUT_ROOT / ".orca" / "successor-kickoffs"
+    before = (
+        len(tuple(kickoff_dir.glob("successor-*.md")))
+        if kickoff_dir.is_dir()
+        else 0
+    )
+
+    for _ in range(2):
+        report = spawn_successor(
+            workspace_selector="folder:unit-a",
+            kickoff_text="start here docs/runbooks/succession-boot-card.md",
+            root=str(tmp_path),
+            title="successor",
+            dry_run=True,
+        )
+        assert report.status == "DRY_RUN"
+
+    after = (
+        len(tuple(kickoff_dir.glob("successor-*.md")))
+        if kickoff_dir.is_dir()
+        else 0
+    )
+    assert after == before
+
+
 def test_spawn_successor_reissued_handle_resolves_via_list(tmp_path: Path) -> None:
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
     kickoff_path = tmp_path / "kickoff.md"
     kickoff_path.write_text(
         "start here docs/runbooks/succession-boot-card.md\n", encoding="utf-8"
+    )
+    kickoff_text = kickoff_path.read_text(encoding="utf-8")
+    create_command = _spawn_create_command(
+        "folder:unit-a",
+        kickoff_text,
+        str(tmp_path),
+        "successor",
+        kickoff_path=kickoff_path,
     )
     runner = _runner(
         {
@@ -2096,8 +2495,8 @@ def test_spawn_successor_reissued_handle_resolves_via_list(tmp_path: Path) -> No
     ):
         report = spawn_successor(
             workspace_selector="folder:unit-a",
-            kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            kickoff_text=kickoff_text,
+            root=str(tmp_path),
             title="successor",
             orca_runner=runner,
             kickoff_path=kickoff_path,
@@ -2117,8 +2516,8 @@ def test_spawn_successor_reissued_handle_resolves_via_list(tmp_path: Path) -> No
     ) == 1
 
 
-def test_spawn_successor_reissued_expected_placement_passes() -> None:
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+def test_spawn_successor_reissued_expected_placement_passes(tmp_path: Path) -> None:
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     runner = _runner(
         {
             _GLOBAL_SNAPSHOT_FIXTURE: (
@@ -2145,7 +2544,7 @@ def test_spawn_successor_reissued_expected_placement_passes() -> None:
         workspace_selector="folder:unit-a",
         expected_placement="id:folder:unit-a",
         kickoff_text="start here docs/runbooks/succession-boot-card.md",
-        root="/repo/example",
+        root=str(tmp_path),
         title="successor",
         orca_runner=runner,
     )
@@ -2157,14 +2556,14 @@ def test_spawn_successor_reissued_expected_placement_passes() -> None:
     assert report.verification["expected_placement"] == "id:folder:unit-a"
 
 
-def test_spawn_successor_reissued_expected_placement_mismatch_closes_terminal() -> None:
+def test_spawn_successor_reissued_expected_placement_mismatch_closes_terminal(tmp_path: Path) -> None:
     calls = []
     with tempfile.TemporaryDirectory() as tmpdir:
         checkout = Path(tmpdir) / "checkout"
         checkout.mkdir()
         selector = "path:{0}".format(checkout)
         expected = "repoa::{0}".format(checkout)
-        create_command = _spawn_create_command(selector, "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+        create_command = _spawn_create_command(selector, "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
         scoped_list_command = _scoped_list_command(selector)
         close_command = ("orca", "terminal", "close", "--terminal", "term-reissued", "--json")
         runner = _recording_runner(
@@ -2198,7 +2597,7 @@ def test_spawn_successor_reissued_expected_placement_mismatch_closes_terminal() 
                 workspace_selector=selector,
                 expected_placement=expected,
                 kickoff_text="start here docs/runbooks/succession-boot-card.md",
-                root="/repo/example",
+                root=str(tmp_path),
                 title="successor",
                 orca_runner=runner,
             )
@@ -2208,8 +2607,8 @@ def test_spawn_successor_reissued_expected_placement_mismatch_closes_terminal() 
     assert close_command in calls
 
 
-def test_spawn_successor_live_handle_is_not_reissued() -> None:
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+def test_spawn_successor_live_handle_is_not_reissued(tmp_path: Path) -> None:
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     runner = _runner(
         {
             _GLOBAL_SNAPSHOT_FIXTURE: (0, _orca_json_from_terminals(), ""),
@@ -2224,7 +2623,7 @@ def test_spawn_successor_live_handle_is_not_reissued() -> None:
     report = spawn_successor(
         workspace_selector="folder:unit-a",
         kickoff_text="start here docs/runbooks/succession-boot-card.md",
-        root="/repo/example",
+        root=str(tmp_path),
         title="successor",
         orca_runner=runner,
     )
@@ -2236,9 +2635,9 @@ def test_spawn_successor_live_handle_is_not_reissued() -> None:
     assert report.verification["title_matched"] is True
 
 
-def test_spawn_successor_stale_handle_zero_candidates_fails_closed() -> None:
+def test_spawn_successor_stale_handle_zero_candidates_fails_closed(tmp_path: Path) -> None:
     calls = []
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     runner = _recording_runner(
         {
             _GLOBAL_SNAPSHOT_FIXTURE: (0, _orca_json_from_terminals(), ""),
@@ -2255,7 +2654,7 @@ def test_spawn_successor_stale_handle_zero_candidates_fails_closed() -> None:
         spawn_successor(
             workspace_selector="folder:unit-a",
             kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             orca_runner=runner,
         )
@@ -2264,9 +2663,9 @@ def test_spawn_successor_stale_handle_zero_candidates_fails_closed() -> None:
     assert not any(command[:3] == ("orca", "terminal", "close") for command in calls)
 
 
-def test_spawn_successor_stale_handle_ambiguous_candidates_fails_closed_without_close() -> None:
+def test_spawn_successor_stale_handle_ambiguous_candidates_fails_closed_without_close(tmp_path: Path) -> None:
     calls = []
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     runner = _recording_runner(
         {
             _GLOBAL_SNAPSHOT_FIXTURE: (0, _orca_json_from_terminals(), ""),
@@ -2290,7 +2689,7 @@ def test_spawn_successor_stale_handle_ambiguous_candidates_fails_closed_without_
         spawn_successor(
             workspace_selector="folder:unit-a",
             kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             orca_runner=runner,
         )
@@ -2299,8 +2698,8 @@ def test_spawn_successor_stale_handle_ambiguous_candidates_fails_closed_without_
     assert not any(command[:3] == ("orca", "terminal", "close") for command in calls)
 
 
-def test_spawn_successor_stale_handle_title_narrows_candidates() -> None:
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+def test_spawn_successor_stale_handle_title_narrows_candidates(tmp_path: Path) -> None:
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     runner = _runner(
         {
             _GLOBAL_SNAPSHOT_FIXTURE: (0, _orca_json_from_terminals(), ""),
@@ -2322,7 +2721,7 @@ def test_spawn_successor_stale_handle_title_narrows_candidates() -> None:
     report = spawn_successor(
         workspace_selector="folder:unit-a",
         kickoff_text="start here docs/runbooks/succession-boot-card.md",
-        root="/repo/example",
+        root=str(tmp_path),
         title="successor",
         orca_runner=runner,
     )
@@ -2331,8 +2730,8 @@ def test_spawn_successor_stale_handle_title_narrows_candidates() -> None:
     assert report.handle_reissued is True
 
 
-def test_spawn_successor_snapshot_handle_is_not_trusted_as_live() -> None:
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+def test_spawn_successor_snapshot_handle_is_not_trusted_as_live(tmp_path: Path) -> None:
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     preexisting = _list_terminal("term-recycled", "folder:unit-a", "user shell")
     runner = _runner(
         {
@@ -2349,7 +2748,7 @@ def test_spawn_successor_snapshot_handle_is_not_trusted_as_live() -> None:
         spawn_successor(
             workspace_selector="folder:unit-a",
             kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             orca_runner=runner,
         )
@@ -2357,8 +2756,8 @@ def test_spawn_successor_snapshot_handle_is_not_trusted_as_live() -> None:
     assert raised.exception.exit_code == 24
 
 
-def test_spawn_successor_single_candidate_without_title_match_fails_closed() -> None:
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+def test_spawn_successor_single_candidate_without_title_match_fails_closed(tmp_path: Path) -> None:
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     runner = _runner(
         {
             _GLOBAL_SNAPSHOT_FIXTURE: (0, _orca_json_from_terminals(), ""),
@@ -2374,7 +2773,7 @@ def test_spawn_successor_single_candidate_without_title_match_fails_closed() -> 
         spawn_successor(
             workspace_selector="folder:unit-a",
             kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             orca_runner=runner,
         )
@@ -2382,8 +2781,8 @@ def test_spawn_successor_single_candidate_without_title_match_fails_closed() -> 
     assert raised.exception.exit_code == 24
 
 
-def test_spawn_successor_new_terminal_in_other_worktree_is_not_adopted() -> None:
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+def test_spawn_successor_new_terminal_in_other_worktree_is_not_adopted(tmp_path: Path) -> None:
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     runner = _runner(
         {
             _GLOBAL_SNAPSHOT_FIXTURE: (0, _orca_json_from_terminals(), ""),
@@ -2399,7 +2798,7 @@ def test_spawn_successor_new_terminal_in_other_worktree_is_not_adopted() -> None
         spawn_successor(
             workspace_selector="folder:unit-a",
             kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             orca_runner=runner,
         )
@@ -2407,8 +2806,8 @@ def test_spawn_successor_new_terminal_in_other_worktree_is_not_adopted() -> None
     assert raised.exception.exit_code == 24
 
 
-def test_spawn_successor_title_containment_collision_fails_closed() -> None:
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "master-gen2")
+def test_spawn_successor_title_containment_collision_fails_closed(tmp_path: Path) -> None:
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "master-gen2")
     runner = _runner(
         {
             _GLOBAL_SNAPSHOT_FIXTURE: (0, _orca_json_from_terminals(), ""),
@@ -2431,7 +2830,7 @@ def test_spawn_successor_title_containment_collision_fails_closed() -> None:
         spawn_successor(
             workspace_selector="folder:unit-a",
             kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            root=str(tmp_path),
             title="master-gen2",
             orca_runner=runner,
         )
@@ -2443,8 +2842,8 @@ def test_spawn_successor_title_containment_collision_fails_closed() -> None:
     assert "0 of them carry pane title 'master-gen2' ([])" in str(raised.exception)
 
 
-def test_spawn_successor_lone_substring_title_is_not_adopted() -> None:
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "master-gen2")
+def test_spawn_successor_lone_substring_title_is_not_adopted(tmp_path: Path) -> None:
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "master-gen2")
     runner = _runner(
         {
             _GLOBAL_SNAPSHOT_FIXTURE: (0, _orca_json_from_terminals(), ""),
@@ -2460,7 +2859,7 @@ def test_spawn_successor_lone_substring_title_is_not_adopted() -> None:
         spawn_successor(
             workspace_selector="folder:unit-a",
             kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            root=str(tmp_path),
             title="master-gen2",
             orca_runner=runner,
         )
@@ -2468,10 +2867,10 @@ def test_spawn_successor_lone_substring_title_is_not_adopted() -> None:
     assert raised.exception.exit_code == 24
 
 
-def test_reissued_title_matching_empty_pane_title_has_no_narrowed_candidates() -> None:
+def test_reissued_title_matching_empty_pane_title_has_no_narrowed_candidates(tmp_path: Path) -> None:
     candidate = SessionInfo(
         handle="term-new",
-        worktree_path="/repo/example",
+        worktree_path=str(tmp_path),
         branch="",
         title="✳ successor",
         connected=True,
@@ -2486,8 +2885,8 @@ def test_reissued_title_matching_empty_pane_title_has_no_narrowed_candidates() -
     assert narrowed == ()
 
 
-def test_spawn_successor_disconnected_reported_handle_is_not_live() -> None:
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+def test_spawn_successor_disconnected_reported_handle_is_not_live(tmp_path: Path) -> None:
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     dead = dict(_list_terminal("term-new", "folder:unit-a", "successor"), connected=False)
     runner = _runner(
         {
@@ -2504,7 +2903,7 @@ def test_spawn_successor_disconnected_reported_handle_is_not_live() -> None:
         spawn_successor(
             workspace_selector="folder:unit-a",
             kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             orca_runner=runner,
         )
@@ -2512,8 +2911,8 @@ def test_spawn_successor_disconnected_reported_handle_is_not_live() -> None:
     assert raised.exception.exit_code == 24
 
 
-def test_spawn_successor_disconnected_candidate_is_not_adopted() -> None:
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+def test_spawn_successor_disconnected_candidate_is_not_adopted(tmp_path: Path) -> None:
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     dead = dict(_list_terminal("term-dead", "folder:unit-a", "✳ successor"), connected=False)
     runner = _runner(
         {
@@ -2530,7 +2929,7 @@ def test_spawn_successor_disconnected_candidate_is_not_adopted() -> None:
         spawn_successor(
             workspace_selector="folder:unit-a",
             kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             orca_runner=runner,
         )
@@ -2538,8 +2937,8 @@ def test_spawn_successor_disconnected_candidate_is_not_adopted() -> None:
     assert raised.exception.exit_code == 24
 
 
-def test_spawn_successor_live_reported_handle_beats_ambient_candidates() -> None:
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+def test_spawn_successor_live_reported_handle_beats_ambient_candidates(tmp_path: Path) -> None:
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     runner = _runner(
         {
             _GLOBAL_SNAPSHOT_FIXTURE: (0, _orca_json_from_terminals(), ""),
@@ -2561,7 +2960,7 @@ def test_spawn_successor_live_reported_handle_beats_ambient_candidates() -> None
     report = spawn_successor(
         workspace_selector="folder:unit-a",
         kickoff_text="start here docs/runbooks/succession-boot-card.md",
-        root="/repo/example",
+        root=str(tmp_path),
         title="successor",
         orca_runner=runner,
     )
@@ -2572,8 +2971,8 @@ def test_spawn_successor_live_reported_handle_beats_ambient_candidates() -> None
     assert report.verification["result"] == "MATCH"
 
 
-def test_spawn_successor_liveness_list_failure_close_failure_is_reported() -> None:
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+def test_spawn_successor_liveness_list_failure_close_failure_is_reported(tmp_path: Path) -> None:
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     close_command = ("orca", "terminal", "close", "--terminal", "term-new", "--json")
     runner = _runner(
         {
@@ -2596,7 +2995,7 @@ def test_spawn_successor_liveness_list_failure_close_failure_is_reported() -> No
         spawn_successor(
             workspace_selector="folder:unit-a",
             kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             orca_runner=runner,
         )
@@ -2623,9 +3022,9 @@ def test_find_sessions_skips_entries_without_handle() -> None:
     assert [session.handle for session in sessions] == ["term-ok"]
 
 
-def test_spawn_successor_precheck_list_failure_blocks_create() -> None:
+def test_spawn_successor_precheck_list_failure_blocks_create(tmp_path: Path) -> None:
     calls = []
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     runner = _recording_runner(
         {
             _LIST_COMMAND: (1, "", "orca offline"),
@@ -2638,7 +3037,7 @@ def test_spawn_successor_precheck_list_failure_blocks_create() -> None:
         spawn_successor(
             workspace_selector="folder:unit-a",
             kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             orca_runner=runner,
         )
@@ -2647,9 +3046,9 @@ def test_spawn_successor_precheck_list_failure_blocks_create() -> None:
     assert create_command not in calls
 
 
-def test_spawn_successor_liveness_list_failure_closes_terminal() -> None:
+def test_spawn_successor_liveness_list_failure_closes_terminal(tmp_path: Path) -> None:
     calls = []
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     close_command = ("orca", "terminal", "close", "--terminal", "term-new", "--json")
     runner = _recording_runner(
         {
@@ -2673,7 +3072,7 @@ def test_spawn_successor_liveness_list_failure_closes_terminal() -> None:
         spawn_successor(
             workspace_selector="folder:unit-a",
             kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             orca_runner=runner,
         )
@@ -2682,9 +3081,9 @@ def test_spawn_successor_liveness_list_failure_closes_terminal() -> None:
     assert close_command in calls
 
 
-def test_spawn_successor_cleanup_does_not_close_recycled_handle_without_title_ownership() -> None:
+def test_spawn_successor_cleanup_does_not_close_recycled_handle_without_title_ownership(tmp_path: Path) -> None:
     calls = []
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     close_command = ("orca", "terminal", "close", "--terminal", "term-recycled", "--json")
     runner = _recording_runner(
         {
@@ -2712,7 +3111,7 @@ def test_spawn_successor_cleanup_does_not_close_recycled_handle_without_title_ow
         spawn_successor(
             workspace_selector="folder:unit-a",
             kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             orca_runner=runner,
         )
@@ -2721,9 +3120,9 @@ def test_spawn_successor_cleanup_does_not_close_recycled_handle_without_title_ow
     assert close_command not in calls
 
 
-def test_spawn_successor_cleanup_closes_recycled_handle_with_confirmed_title_ownership() -> None:
+def test_spawn_successor_cleanup_closes_recycled_handle_with_confirmed_title_ownership(tmp_path: Path) -> None:
     calls = []
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     close_command = ("orca", "terminal", "close", "--terminal", "term-recycled", "--json")
     runner = _recording_runner(
         {
@@ -2752,7 +3151,7 @@ def test_spawn_successor_cleanup_closes_recycled_handle_with_confirmed_title_own
         spawn_successor(
             workspace_selector="folder:unit-a",
             kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             orca_runner=runner,
         )
@@ -2761,14 +3160,14 @@ def test_spawn_successor_cleanup_closes_recycled_handle_with_confirmed_title_own
     assert close_command in calls
 
 
-def test_spawn_successor_cleanup_does_not_close_disconnected_confirmed_handle() -> None:
+def test_spawn_successor_cleanup_does_not_close_disconnected_confirmed_handle(tmp_path: Path) -> None:
     calls = []
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     close_command = ("orca", "terminal", "close", "--terminal", "term-recycled", "--json")
     disconnected_confirmed = {
         "handle": "term-recycled",
         "worktreeId": "folder:unit-a",
-        "worktreePath": "/repo/example",
+        "worktreePath": str(tmp_path),
         "connected": False,
         "title": "✳ successor",
     }
@@ -2792,7 +3191,7 @@ def test_spawn_successor_cleanup_does_not_close_disconnected_confirmed_handle() 
         spawn_successor(
             workspace_selector="folder:unit-a",
             kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             orca_runner=runner,
         )
@@ -2801,9 +3200,9 @@ def test_spawn_successor_cleanup_does_not_close_disconnected_confirmed_handle() 
     assert close_command not in calls
 
 
-def test_spawn_successor_liveness_list_failure_does_not_close_preexisting_handle() -> None:
+def test_spawn_successor_liveness_list_failure_does_not_close_preexisting_handle(tmp_path: Path) -> None:
     calls = []
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
     close_command = ("orca", "terminal", "close", "--terminal", "term-recycled", "--json")
     preexisting = _list_terminal("term-recycled", "folder:unit-a", "user shell")
     runner = _recording_runner(
@@ -2825,7 +3224,7 @@ def test_spawn_successor_liveness_list_failure_does_not_close_preexisting_handle
         spawn_successor(
             workspace_selector="folder:unit-a",
             kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root="/repo/example",
+            root=str(tmp_path),
             title="successor",
             orca_runner=runner,
         )
@@ -2859,7 +3258,7 @@ def test_cli_check_duplicates_outputs_json() -> None:
 
 
 @skip_windows_exec_surface
-def test_cli_spawn_dry_run_outputs_json() -> None:
+def test_cli_spawn_dry_run_outputs_json(tmp_path: Path) -> None:
     result = subprocess.run(
         [
             str(Path(__file__).resolve().parent.parent / "scripts" / "master-succeed"),
@@ -2869,7 +3268,7 @@ def test_cli_spawn_dry_run_outputs_json() -> None:
             "--kickoff-text",
             "start here docs/runbooks/succession-boot-card.md",
             "--root",
-            "/repo/example",
+            str(tmp_path),
             "--title",
             "successor",
             "--dry-run",
@@ -2911,7 +3310,7 @@ def test_cli_spawn_dry_run_resolves_recorded_seat_path(tmp_path: Path) -> None:
             "--kickoff-text",
             "start here docs/runbooks/succession-boot-card.md",
             "--root",
-            "/repo/example",
+            str(tmp_path),
             "--title",
             "successor",
             "--dry-run",
@@ -2936,7 +3335,7 @@ def test_cli_spawn_dry_run_resolves_recorded_seat_path(tmp_path: Path) -> None:
 
 
 @skip_windows_exec_surface
-def test_cli_spawn_dry_run_outputs_expected_placement() -> None:
+def test_cli_spawn_dry_run_outputs_expected_placement(tmp_path: Path) -> None:
     result = subprocess.run(
         [
             str(Path(__file__).resolve().parent.parent / "scripts" / "master-succeed"),
@@ -2948,7 +3347,7 @@ def test_cli_spawn_dry_run_outputs_expected_placement() -> None:
             "--kickoff-text",
             "start here docs/runbooks/succession-boot-card.md",
             "--root",
-            "/repo/example",
+            str(tmp_path),
             "--title",
             "successor",
             "--dry-run",
@@ -2966,7 +3365,7 @@ def test_cli_spawn_dry_run_outputs_expected_placement() -> None:
 
 
 @skip_windows_exec_surface
-def test_cli_spawn_uses_agent_specific_default_model() -> None:
+def test_cli_spawn_uses_agent_specific_default_model(tmp_path: Path) -> None:
     result = subprocess.run(
         [
             str(Path(__file__).resolve().parent.parent / "scripts" / "master-succeed"),
@@ -2976,7 +3375,7 @@ def test_cli_spawn_uses_agent_specific_default_model() -> None:
             "--kickoff-text",
             "start here docs/runbooks/succession-boot-card.md",
             "--root",
-            "/repo/example",
+            str(tmp_path),
             "--agent",
             "codex",
             "--title",
@@ -2995,7 +3394,7 @@ def test_cli_spawn_uses_agent_specific_default_model() -> None:
 
 
 @skip_windows_exec_surface
-def test_cli_spawn_uses_claude_fable_5_2_default_model() -> None:
+def test_cli_spawn_uses_claude_fable_5_2_default_model(tmp_path: Path) -> None:
     result = subprocess.run(
         [
             str(Path(__file__).resolve().parent.parent / "scripts" / "master-succeed"),
@@ -3005,7 +3404,7 @@ def test_cli_spawn_uses_claude_fable_5_2_default_model() -> None:
             "--kickoff-text",
             "start here docs/runbooks/succession-boot-card.md",
             "--root",
-            "/repo/example",
+            str(tmp_path),
             "--agent",
             "claude",
             "--title",
@@ -3024,7 +3423,7 @@ def test_cli_spawn_uses_claude_fable_5_2_default_model() -> None:
 
 
 @skip_windows_exec_surface
-def test_cli_spawn_explicit_model_overrides_claude_default() -> None:
+def test_cli_spawn_explicit_model_overrides_claude_default(tmp_path: Path) -> None:
     result = subprocess.run(
         [
             str(Path(__file__).resolve().parent.parent / "scripts" / "master-succeed"),
@@ -3034,7 +3433,7 @@ def test_cli_spawn_explicit_model_overrides_claude_default() -> None:
             "--kickoff-text",
             "start here docs/runbooks/succession-boot-card.md",
             "--root",
-            "/repo/example",
+            str(tmp_path),
             "--agent",
             "claude",
             "--model",
@@ -3055,7 +3454,7 @@ def test_cli_spawn_explicit_model_overrides_claude_default() -> None:
 
 
 @skip_windows_exec_surface
-def test_cli_spawn_requires_model_for_unknown_agent() -> None:
+def test_cli_spawn_requires_model_for_unknown_agent(tmp_path: Path) -> None:
     result = subprocess.run(
         [
             str(Path(__file__).resolve().parent.parent / "scripts" / "master-succeed"),
@@ -3065,7 +3464,7 @@ def test_cli_spawn_requires_model_for_unknown_agent() -> None:
             "--kickoff-text",
             "start here docs/runbooks/succession-boot-card.md",
             "--root",
-            "/repo/example",
+            str(tmp_path),
             "--agent",
             "custom-agent",
             "--title",
@@ -3082,7 +3481,7 @@ def test_cli_spawn_requires_model_for_unknown_agent() -> None:
 
 
 @skip_windows_exec_surface
-def test_cli_spawn_refuses_kickoff_without_boot_card_path() -> None:
+def test_cli_spawn_refuses_kickoff_without_boot_card_path(tmp_path: Path) -> None:
     result = subprocess.run(
         [
             str(Path(__file__).resolve().parent.parent / "scripts" / "master-succeed"),
@@ -3092,7 +3491,7 @@ def test_cli_spawn_refuses_kickoff_without_boot_card_path() -> None:
             "--kickoff-text",
             "start here",
             "--root",
-            "/repo/example",
+            str(tmp_path),
             "--title",
             "successor",
             "--dry-run",
@@ -3291,7 +3690,7 @@ def _list_terminal(handle: str, worktree_id: str, title: str) -> dict:
     return {
         "handle": handle,
         "worktreeId": worktree_id,
-        "worktreePath": "/repo/example",
+        "worktreePath": str(Path.cwd()),
         "connected": True,
         "title": title,
     }
@@ -3329,7 +3728,19 @@ def test_default_orca_runner_uses_the_long_timeout_not_the_probe_default() -> No
     assert seen["timeout_seconds"] > 30
 
 
-def _spawn_create_command(selector: str, kickoff: str, root: str, title: str, model: str = "claude-fable-5-2"):
+def _spawn_create_command(
+    selector: str,
+    kickoff: str,
+    root: str,
+    title: str,
+    model: str = "claude-fable-5-2",
+    kickoff_path: str | Path | None = None,
+):
+    effective_kickoff_path = (
+        Path(kickoff_path).expanduser().resolve(strict=False)
+        if kickoff_path is not None
+        else _next_kickoff_path(_default_kickoff_path(root, title, kickoff), kickoff)
+    )
     return (
         "orca",
         "terminal",
@@ -3339,11 +3750,7 @@ def _spawn_create_command(selector: str, kickoff: str, root: str, title: str, mo
         "--title",
         title,
         "--command",
-        "cd {0} && exec claude --model {1} --dangerously-skip-permissions {2}".format(
-            shlex.quote(root),
-            shlex.quote(model),
-            shlex.quote(kickoff),
-        ),
+        _spawn_startup_command(root, model, effective_kickoff_path, "claude"),
         "--json",
     )
 

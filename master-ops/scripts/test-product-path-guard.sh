@@ -3154,6 +3154,10 @@ expect_blocked "worker mode: kill of a pgrep backtick substitution is refused" r
 expect_blocked "worker mode: quoted pgrep in a kill pipeline is refused" run_worker bash 'pg""rep foo | xargs kill'
 expect_blocked "worker mode: backslash-split pgrep in a kill pipeline is refused" run_worker bash 'pgre\p foo | xargs kill'
 expect_blocked "worker mode: split pidof and kill in a pipeline are refused" run_worker bash 'pid""of x | xargs ki""ll'
+# A backslash-newline pair is a line continuation: bash joins the two lines, so
+# the stripped text drops the pair before dropping quotes and backslashes.
+expect_blocked "worker mode: backslash-newline inside pkill is refused" run_worker bash $'pk\\\nill foo'
+expect_blocked "worker mode: backslash-newline inside pgrep and kill is refused" run_worker bash $'pgr\\\nep foo | xargs ki\\\nll'
 expect_allowed "worker mode: kill of a literal pid stays admitted" run_worker bash "kill 1234"
 expect_allowed "worker mode: kill -9 of a literal pid stays admitted" run_worker bash "kill -9 1234"
 expect_allowed "worker mode: kill -- of a literal pgid stays admitted" run_worker bash "kill -- -1234"

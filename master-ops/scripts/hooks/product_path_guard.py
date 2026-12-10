@@ -28,7 +28,7 @@ if WORKER_MODE:
 # way as the remote-shell tools below.
 PROCESS_KILL_REFUSED=("pkill", "killall", "killall5")
 PROCESS_KILL_REFUSED_MESSAGE=" is refused in worker mode: it kills by process name across every process the user owns, not only its own; kill a pid you started and recorded instead"
-KILL_BY_PGREP_MESSAGE="kill is refused in worker mode: its pid comes from a pgrep or pidof name match somewhere in the same command, not a pid you started and recorded; kill a pid you started and recorded instead"
+KILL_BY_PGREP_MESSAGE="kill is refused in worker mode: this command holds both pgrep or pidof and kill, and the guard cannot tell whether the pid came from the name match; run kill in its own command on a pid you started and recorded"
 # The pgrep/pidof-plus-kill rule (spec 2026-12-10 round 2): the simplest
 # check that cannot be routed around by a variable or a loop is a plain
 # text scan of the whole command for both words, not a parse of any one
@@ -36,7 +36,9 @@ KILL_BY_PGREP_MESSAGE="kill is refused in worker mode: its pid comes from a pgre
 # done`, `pids=$(pgrep -f x); kill $pids`, `pgrep -f x | while read p; do
 # kill $p; done`, a pipe into `xargs kill`, a substitution). `pgrep`/`pidof`
 # alone and `kill` of a literal pid or a variable, without either in the
-# same command, stay admitted.
+# same command, stay admitted. Both words are matched in the same quote- and
+# backslash-stripped text as the rule below, after each backslash-newline pair
+# is removed, as bash joins those lines.
 # The pkill/killall rule is the same kind of check (contract 2026-12-10,
 # card mgm-u0mf): quotes and backslashes are removed from the raw text, then
 # the three names are matched as words, so a name inside a heredoc, a -c
@@ -46,7 +48,7 @@ KILL_BY_PGREP_MESSAGE="kill is refused in worker mode: its pid comes from a pgre
 PROCESS_KILL_WORD_RE=re.compile(r"\b(" + "|".join(PROCESS_KILL_REFUSED) + r")\b", re.IGNORECASE)
 PGREP_OR_PIDOF_RE=re.compile(r"\b(pgrep|pidof)\b", re.IGNORECASE)
 BARE_KILL_RE=re.compile(r"\bkill\b", re.IGNORECASE)
-STRIPPED_COMMAND=re.sub(r"[\"'\\]", "", command)
+STRIPPED_COMMAND=re.sub(r"[\"'\\]", "", command.replace("\\\n", ""))
 if WORKER_MODE:
     refused_kill_word=PROCESS_KILL_WORD_RE.search(STRIPPED_COMMAND)
     if refused_kill_word:

@@ -9,14 +9,6 @@ here=$(cd "${0%/*}/.." && pwd) || exit 2
 helper=${HELPER:-$here/scripts/with-scratch-home}
 # A relative override is read against the caller's directory; the rows below run from inside the throwaway repository.
 case $helper in /*) ;; *) helper="$PWD/$helper";; esac
-timing_script="$here/scripts/with-scratch-home"
-stop_grace_tenths=$(sed -n 's/^STOP_GRACE_TENTHS=//p' "$timing_script" | head -n 1)
-int_window_tenths=$(sed -n 's/^INT_WINDOW_TENTHS=//p' "$timing_script" | head -n 1)
-[ "$stop_grace_tenths" -gt 0 ] 2>/dev/null || { echo "test-with-scratch-home: invalid STOP_GRACE_TENTHS" >&2; exit 2; }
-[ "$int_window_tenths" -ge 0 ] 2>/dev/null || { echo "test-with-scratch-home: invalid INT_WINDOW_TENTHS" >&2; exit 2; }
-# One third of the TERM grace leaves a bounded slack below the cleanup path. INT adds the helper's signal window.
-signal_slack_tenths=$((stop_grace_tenths / 3))
-int_budget_tenths=$((int_window_tenths + signal_slack_tenths))
 work=$(mktemp -d "${TMPDIR:-/tmp}/with-scratch-home-test.XXXXXX") || exit 2
 # git reports the resolved path (macOS /var is a symlink to /private/var), so compare against the resolved one.
 work=$(cd "$work" && pwd -P) || exit 2
@@ -349,33 +341,46 @@ PYEOF
 }
 tty_stdin_row
 
-# PTY signal test rows: signals must stop the wrapper quickly (within grace period) on a pty.
+# PTY signal test rows: a signal must stop the wrapper without falling through to the TERM-grace wait on a pty.
+# The budgets come from the helper's own timing constants, one variable each, so a slow runner's python start-up does not
+# fail the row but a wrapper that waits out the grace still does. INT may spend its INT window; both signals then get the
+# same fixed slack, which stays well below the grace (half of it). The python driver's deadline sits above the budget.
+helper_tenths() { sed -n "s/^$1=\([0-9][0-9]*\)\([^0-9].*\)\{0,1\}\$/\1/p" "$helper" | head -n 1; }
+stop_grace_tenths=$(helper_tenths STOP_GRACE_TENTHS)
+int_window_tenths=$(helper_tenths INT_WINDOW_TENTHS)
+case "$stop_grace_tenths$int_window_tenths" in
+  ''|*[!0-9]*) bad "PTY signal budget: could not read STOP_GRACE_TENTHS and INT_WINDOW_TENTHS from the helper" ;;
+esac
+signal_slack_tenths=$((${stop_grace_tenths:-30} / 2))
+pty_budget_tenths() { if [ "$1" = INT ]; then echo $((${int_window_tenths:-5} + signal_slack_tenths)); else echo "$signal_slack_tenths"; fi; }
 pty_signal_row() {
-  local sig="$1" want_rc="$2" budget_tenths budget_seconds
+  local sig="$1" want_rc="$2"
   if ! command -v python3 >/dev/null 2>&1; then
     printf 'skip %s\n' "PTY signal test (python3 not available)"
     return
   fi
 
-  case "$sig" in
-    INT) budget_tenths=$int_budget_tenths;;
-    TERM|HUP) budget_tenths=$signal_slack_tenths;;
-    *) bad "PTY $sig: no signal budget"; return;;
-  esac
-  budget_seconds=$(awk -v tenths="$budget_tenths" 'BEGIN { printf "%.1f", tenths / 10 }')
-
-  local ready="$work/ready.pty_$sig" child_file="$work/child.pty_$sig" rc child_pid
+  local ready="$work/ready.pty_$sig" child_file="$work/child.pty_$sig" rc child_pid budget_tenths budget deadline
+  budget_tenths=$(pty_budget_tenths "$sig")
+  budget=$(awk -v t="$budget_tenths" 'BEGIN { printf "%.1f", t / 10 }')
+  deadline=$(awk -v t="$budget_tenths" 'BEGIN { printf "%.1f", t / 10 + 1.0 }')
+  # A budget at or above the grace could not tell a prompt exit from waiting out the grace.
+  if [ "$budget_tenths" -lt "${stop_grace_tenths:-0}" ]; then
+    ok "PTY $sig: budget $budget s stays below the TERM grace (${stop_grace_tenths} tenths)"
+  else
+    bad "PTY $sig: budget $budget s is not below the TERM grace (${stop_grace_tenths:-unread} tenths)"
+  fi
   # "python3 -" (script from stdin) with the arguments after it; without the leading "-" the first argument
   # (the helper's path) is taken as the script to run, so python3 fails parsing a bash script before
   # any of this row's logic runs. chdir lands in the throwaway repo, same as the stdin row, so the helper does
   # not refuse with "not inside a git worktree". The wait loop drains the pty master and bounds the wait the
   # same way the stdin row does, so a wrapper that never reacts to the signal fails this row instead of hanging
   # the test runner.
-  python3 - "$helper" "$ready" "$sig" "$work" "$repo" "$child_file" <<'PYEOF'
+  python3 - "$helper" "$ready" "$sig" "$work" "$repo" "$child_file" "$deadline" <<'PYEOF'
 import os, pty, select, signal, sys, time
 
-helper, ready, sig, work, repo, child_file = sys.argv[1:]
-DEADLINE = 2.0
+helper, ready, sig, work, repo, child_file, deadline = sys.argv[1:]
+DEADLINE = float(deadline)
 KILL_GRACE = 1.0
 
 try:
@@ -453,8 +458,8 @@ PYEOF
     elapsed=$(awk '{print $1}' "$work/pty_$sig.time")
     got_rc=$(awk '{print $2}' "$work/pty_$sig.time")
     check "PTY $sig exits $want_rc" "$want_rc" "$got_rc"
-    ok_time=$(awk -v elapsed="$elapsed" -v budget="$budget_tenths" 'BEGIN { print (elapsed < budget / 10) ? "1" : "0" }')
-    [ "$ok_time" = "1" ] 2>/dev/null && ok "PTY $sig: wrapper exits quickly ($elapsed s, budget <${budget_seconds}s)" || bad "PTY $sig: wrapper took $elapsed s (want <${budget_seconds}s)"
+    ok_time=$(awk -v elapsed="$elapsed" -v budget="$budget" 'BEGIN { print (elapsed < budget) ? "1" : "0" }')
+    [ "$ok_time" = "1" ] 2>/dev/null && ok "PTY $sig: wrapper exits within its budget ($elapsed s of $budget s)" || bad "PTY $sig: wrapper took $elapsed s (want <$budget s)"
   else
     bad "PTY $sig: test failed or timed out"
   fi

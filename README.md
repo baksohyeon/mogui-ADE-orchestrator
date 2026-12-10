@@ -271,8 +271,6 @@ $ scripts/master-bootstrap --charter path/to/charter.md --json
 
 The core commands are in [Try the core without setup](#try-the-core-without-setup).
 
-`scripts/master-succeed` provides `handoff`, `verify-successor`, `check-duplicates`, `retire`, and `spawn`. `scripts/master-recover` runs recovery from a charter and handoff after abnormal termination. `scripts/master-bootstrap-live` is a session-start hook. `scripts/l1-digest tick` advances the read-only digest loop. `scripts/acceptance-loop` runs the acceptance casebook. Run any of them with `--help` for current flags.
-
 Tests are the agent's job. Ask the agent working on the harness to run them and report.
 
 ## Scope

@@ -2,6 +2,9 @@
 # Tests scripts/with-scratch-home. HELPER overrides the script under test, so a mutant can be run to see a row fail.
 # Rows run inside a throwaway git repository, so no scratch lands in the real worktree.
 set -u
+# The non-PTY rows must not depend on the caller's stdin: a terminal here would send the helper down its terminal branch.
+# The PTY rows get their own pty from pty.fork() in python, so they are unaffected.
+exec </dev/null
 here=$(cd "${0%/*}/.." && pwd) || exit 2
 helper=${HELPER:-$here/scripts/with-scratch-home}
 # A relative override is read against the caller's directory; the rows below run from inside the throwaway repository.
@@ -27,6 +30,12 @@ run sh -c 'exit 7'; check "exit status 7 passes through" 7 $?
 check "dir removed after success and failure" 0 "$(leftover)"
 
 out=$(run true 2>&1); check "prints nothing on success" "" "$out"
+
+# A command that exits at once raced bash's own setpgid for the child, which printed "child setpgid ...: Operation not
+# permitted" about once in a few hundred runs (measured 1/300 under </dev/null). One run rarely shows it, so repeat.
+noisy=0
+for _ in $(seq 300); do [ -z "$(run true 2>&1)" ] || noisy=$((noisy + 1)); done
+check "300 instant commands print nothing on stderr" 0 "$noisy"
 
 seen="$work/seen"
 run sh -c 'printf "%s\n%s\n" "$HOME" "$TMPDIR" > "$0"; touch "$HOME/marker"' "$seen"
@@ -361,7 +370,7 @@ except OSError:
 if pid == 0:
   try:
     os.chdir(repo)
-    os.execvp(helper, [helper, "sh", "-c", 'touch "$0"; sleep 10 & echo $! > "$1"; wait', ready, child_file])
+    os.execvp(helper, [helper, "sh", "-c", 'touch "$0"; (trap "" HUP; exec sleep 10) & echo $! > "$1"; wait', ready, child_file])
   except Exception:
     pass
   os._exit(1)
@@ -403,6 +412,15 @@ try:
     sys.exit(1)
   elapsed = time.time() - start
   exitcode = os.waitstatus_to_exitcode(reaped[1])
+  # Read before the master closes. The child ignores HUP: the helper is the session leader here, so its exit (and the
+  # master closing) would otherwise hang up the child and hide whether the helper left it running.
+  try:
+    os.kill(int(open(child_file).read()), 0)
+    child_alive = "1"
+  except (OSError, ValueError):
+    child_alive = "0"
+  with open(work + "/pty_" + sig + ".alive", "w") as f:
+    f.write(child_alive)
   with open(work + "/pty_" + sig + ".time", "w") as f:
     f.write(str(elapsed) + " " + str(exitcode))
 except Exception:
@@ -428,17 +446,16 @@ PYEOF
   check "scratch remains after PTY $sig test" 1 "$(leftover)"
   if [ -s "$child_file" ]; then
     child_pid=$(cat "$child_file")
-    if kill -0 "$child_pid" 2>/dev/null; then
-      kill -KILL "$child_pid" 2>/dev/null
-    fi
+    # What the helper did, sampled by the driver before the pty closed: on a terminal only the command pid is signalled,
+    # so the command's own child was still running when the helper exited and scratch stays in place (checked above).
+    check "PTY $sig leaves the command's child running when the helper exits" 1 "$(cat "$work/pty_$sig.alive" 2>/dev/null)"
+    kill -KILL "$child_pid" 2>/dev/null
     for _ in $(seq 100); do
       kill -0 "$child_pid" 2>/dev/null || break
       sleep 0.01
     done
     if kill -0 "$child_pid" 2>/dev/null; then
-      bad "PTY $sig descendant remains after recorded-pid teardown wait"
-    else
-      ok "PTY $sig descendant is gone before scratch teardown"
+      bad "PTY $sig child remains after this row's own KILL"
     fi
   else
     bad "PTY $sig descendant pid was not recorded"
@@ -447,6 +464,86 @@ PYEOF
 }
 pty_signal_row TERM 143
 pty_signal_row INT 130
+
+# Shared driver for the rows below: runs argv under a fresh pty, optionally types Ctrl-C once the command is ready, and
+# records the exit code and the pty output. usage: ptydrive.py <repo> <status> <output> <ready|-> <ctrlc|none> <argv...>
+driver="$work/ptydrive.py"
+cat > "$driver" <<'PYEOF'
+import os, pty, select, sys, time
+
+repo, status_file, output_file, ready, action = sys.argv[1:6]
+argv = sys.argv[6:]
+DEADLINE = 6.0
+
+pid, master = pty.fork()
+if pid == 0:
+  try:
+    os.chdir(repo)
+    os.execvp(argv[0], argv)
+  except Exception:
+    pass
+  os._exit(1)
+
+data = bytearray()
+if ready != "-":
+  for _ in range(500):
+    if os.path.exists(ready):
+      break
+    time.sleep(0.01)
+  time.sleep(0.15)
+  if action == "ctrlc":
+    os.write(master, b"\x03")
+reaped = None
+end = time.monotonic() + DEADLINE
+while reaped is None and time.monotonic() < end:
+  r, _, _ = select.select([master], [], [], 0.1)
+  if r:
+    try:
+      data.extend(os.read(master, 4096))
+    except OSError:
+      pass
+  status = os.waitpid(pid, os.WNOHANG)
+  if status != (0, 0):
+    reaped = status
+if reaped is None:
+  os.kill(pid, 9)
+  os.waitpid(pid, 0)
+open(output_file, "wb").write(bytes(data))
+open(status_file, "w").write("timeout" if reaped is None else str(os.waitstatus_to_exitcode(reaped[1])))
+PYEOF
+
+# Ctrl-C typed on the pty must reach the command: it is a reader that exits 42 on SIGINT and records that it saw one.
+pty_ctrlc_row() {
+  command -v python3 >/dev/null 2>&1 || { printf 'skip %s\n' "PTY Ctrl-C test (python3 not available)"; return; }
+  local ready="$work/ready.ctrlc" marker="$work/marker.ctrlc" status="$work/status.ctrlc" out="$work/out.ctrlc"
+  python3 "$driver" "$repo" "$status" "$out" "$ready" ctrlc "$helper" sh -c \
+    'trap "echo saw-int > \"\$1\"; exit 42" INT; touch "$0"; while :; do sleep 0.1; done' "$ready" "$marker"
+  check "PTY Ctrl-C reaches the command" saw-int "$(cat "$marker" 2>/dev/null)"
+  check "PTY Ctrl-C ends the helper with the command's own status" 42 "$(cat "$status")"
+  rm -rf -- "$repo/.review/scratch"
+}
+pty_ctrlc_row
+
+# A TERM that lands after the command already exited, with terminal stdin, keeps the command's status, signals nothing,
+# and removes scratch. The xtrace prompt of the "set +m" after the fork waits for the exit and then sends the TERM.
+pty_postexit_row() {
+  command -v python3 >/dev/null 2>&1 || { printf 'skip %s\n' "PTY post-exit test (python3 not available)"; return; }
+  local hook="$work/pty-postexit-hook" marker="$work/pty-postexit-marker" status="$work/status.ptypost" out="$work/out.ptypost" line
+  line=$(grep -n '^set +m$' "$helper" | tail -n 1 | cut -d: -f1)
+  [ -n "$line" ] || { bad "PTY post-exit row: no set +m line in the helper"; return; }
+  printf '%s\n' \
+    '[ "$1" = "'"$line"'" ] || exit 0' \
+    'for _ in $(seq 500); do [ -s "$POSTEXIT_MARKER" ] && break; sleep 0.01; done' \
+    'while kill -0 "$3" 2>/dev/null; do sleep 0.01; done' \
+    'kill -TERM "$2"' >"$hook"
+  python3 "$driver" "$repo" "$status" "$out" - none env POSTEXIT_HOOK="$hook" POSTEXIT_MARKER="$marker" \
+    PS4='$(sh "$POSTEXIT_HOOK" "$LINENO" "$$" "$child")' bash -x "$helper" sh -c 'echo done > "$0"; exit 7' "$marker"
+  check "PTY TERM after the command exited keeps exit 7" 7 "$(cat "$status")"
+  check "PTY TERM after the command exited removes scratch" 0 "$(leftover)"
+  case $(cat "$out") in *"may have live descendants"*) bad "PTY TERM after the command exited warns about descendants";; *) ok "PTY TERM after the command exited warns about nothing";; esac
+  rm -rf -- "$repo/.review/scratch"
+}
+pty_postexit_row
 
 # A direct TERM to the helper with terminal stdin must leave scratch in place while a command child remains alive.
 # Keep this row last so its intentionally retained scratch can be inspected without affecting later cleanup checks.

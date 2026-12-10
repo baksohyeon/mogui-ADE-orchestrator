@@ -688,13 +688,35 @@ def _default_kickoff_path(root: str, title: str, kickoff_text: str) -> Path:
     """Return a durable, collision-resistant path for text-only spawns."""
 
     root_path = Path(root).expanduser().resolve(strict=False)
-    storage_root = root_path if root_path.is_dir() else Path.cwd().resolve()
+    if not root_path.is_dir():
+        raise SuccessionError(
+            "root {0!r} is not a directory; cannot persist kickoff".format(root)
+        )
     digest = hashlib.sha256(
         "\0".join((str(root_path), title, kickoff_text)).encode("utf-8")
     ).hexdigest()[:16]
-    return storage_root / ".orca" / "successor-kickoffs" / (
+    return root_path / ".orca" / "successor-kickoffs" / (
         "successor-" + digest + ".md"
     )
+
+
+def _next_kickoff_path(base_path: Path, kickoff_text: str) -> Path:
+    """Choose the base path or a suffix that cannot overwrite a prior record."""
+
+    candidate = base_path
+    suffix = 0
+    while candidate.exists() or candidate.is_symlink():
+        if candidate.is_file():
+            try:
+                if candidate.read_text(encoding="utf-8") == kickoff_text:
+                    return candidate
+            except (OSError, UnicodeError):
+                pass
+        suffix += 1
+        candidate = base_path.with_name(
+            "{0}-{1}{2}".format(base_path.stem, suffix, base_path.suffix)
+        )
+    return candidate
 
 
 def _prepare_kickoff_path(
@@ -702,17 +724,51 @@ def _prepare_kickoff_path(
     title: str,
     kickoff_text: str,
     kickoff_path: Optional[Union[str, os.PathLike[str]]],
+    *,
+    persist: bool = True,
 ) -> Path:
     """Resolve a supplied kickoff or persist text where the successor can read it."""
 
     if kickoff_path is not None:
-        return Path(kickoff_path).expanduser().resolve(strict=False)
+        resolved_path = Path(kickoff_path).expanduser().resolve(strict=False)
+        if not resolved_path.is_file():
+            raise SuccessionError(
+                "kickoff path is not a readable regular file: {0}".format(
+                    resolved_path
+                )
+            )
+        try:
+            file_text = resolved_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            raise SuccessionError(
+                "could not read kickoff path {0}: {1}".format(resolved_path, exc)
+            ) from exc
+        if file_text != kickoff_text:
+            raise SuccessionError(
+                "kickoff path content does not match kickoff_text: {0}".format(
+                    resolved_path
+                )
+            )
+        _require_boot_card_reference(file_text)
+        return resolved_path
 
-    resolved_path = _default_kickoff_path(root, title, kickoff_text)
+    resolved_path = _next_kickoff_path(
+        _default_kickoff_path(root, title, kickoff_text), kickoff_text
+    )
+    if not persist:
+        return resolved_path
     try:
         resolved_path.parent.mkdir(parents=True, exist_ok=True)
-        resolved_path.write_text(kickoff_text, encoding="utf-8")
-    except OSError as exc:
+        if not resolved_path.exists() and not resolved_path.is_symlink():
+            with resolved_path.open("x", encoding="utf-8") as kickoff_file:
+                kickoff_file.write(kickoff_text)
+    except SuccessionError:
+        raise
+    except FileExistsError:
+        return _prepare_kickoff_path(
+            root, title, kickoff_text, None, persist=persist
+        )
+    except (OSError, UnicodeError) as exc:
         raise SuccessionError(
             "could not persist kickoff text at {0}: {1}".format(resolved_path, exc)
         ) from exc
@@ -767,7 +823,7 @@ def spawn_successor(
         else None
     )
     resolved_kickoff_path = _prepare_kickoff_path(
-        cwd, pane_title, kickoff, kickoff_path
+        cwd, pane_title, kickoff, kickoff_path, persist=not dry_run
     )
     startup_command = _spawn_startup_command(
         cwd, model_name, resolved_kickoff_path, agent_name

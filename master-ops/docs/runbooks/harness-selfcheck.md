@@ -41,23 +41,25 @@ so that the inventory remains an explicit wiring measurement.
 Confirms the tracker (`bd where`) resolves from the workspace root to the ops repository, and that `BEADS_DIR` (if set) points to the correct location. Reuses the logic from `scripts/hooks/tracker-check.sh`.
 
 ### Tracker Dolt remote (#438)
-After `Tracker:` resolves, a second check always runs `bd dolt remote list` (a `sync.remote` key in `.beads/config.yaml` registers no Dolt remote, so config alone is never a pass) and probes a git remote with a bounded `git ls-remote <remote> 'refs/dolt/*'` (a `git+` prefix is stripped first). It never pushes and never sets a remote. Blocking lines: `no Dolt remote configured` (fix: `bd dolt push --yes`; when the config names a URL the line says `config names <url>, bd lists no remote`), `Dolt remote unreachable`, `Dolt remote has no refs/dolt/data` (never pushed), and `Dolt remote could not check` when `bd` or `.beads` cannot be read. A remote that is not a git remote (DoltHub https, `file://`, `aws://`, `gs://`, or a bare path) cannot be probed with `git ls-remote`, so it prints `INFO: Tracker: Dolt remote could not check (non-git Dolt remote: <scheme>)` and blocks nothing. A passing line says the remote has `refs/dolt/data` and that it was not compared with the local head; whether the remote is behind the local head is not measured.
+Tracker Dolt remote handling and its remediation text are covered by
+[`test-harness-selfcheck-boot-integrity.sh`](../../scripts/test-harness-selfcheck-boot-integrity.sh).
 
 ### Seat lookup from Orca's live store (#336 item 4)
 For a `folder:` workspace id the seat check reads the folder workspace registry from Orca's live store: the `payload` of the `folderWorkspaces` row in `profile_state_documents` inside `profile-state.db` (SQLite, opened read-only through a `mode=ro` URI; the script never writes, copies or checkpoints it). Orca stopped writing `orca-data.json` on 2026-10-12, so that file is read only when the database is absent or unreadable. `ORCA_STATE_DB_PATH` overrides the database path (default: beside `ORCA_DATA_PATH`). When neither store can be read the line reads `Seat: could not check (<cause>)`. That line halts a boot by design, like the other halting outcomes (`undecided`, `MISSEATED`, `AMBIGUOUS`): a seat that cannot be measured is as risky as a wrong one. The `Seat:` lines that do not halt are the success line (`sole workspace for the recorded path`) and `Seat: INFO: NOTICE`, which is printed after it when the workspace id changed but the path still matches the recorded seat. An id that is not in the registry reads `undecided (could not resolve ...)`, and two live workspaces on the recorded path read `AMBIGUOUS` and name both.
 
 ### Twins: entry-file agreement
-`CLAUDE.md` and `AGENTS.md` are twins: a master hosted by Claude reads one, a master hosted by Codex reads the other, and they must carry the same card. The `Twins:` check, in `twins_probe()`, confirms three pairs stay byte-identical — the canonical pair under `workspace-card/`, the deployed `AGENTS.md` at the workspace root against its canonical copy, and this repository's own `CLAUDE.md`/`AGENTS.md` at its root. A diverged pair means a codex-hosted master boots with a different session card than a claude-hosted one, silently.
+Twin-file validation is covered by
+[`test-seat-check.sh`](../../scripts/test-seat-check.sh).
 
 ### Required infrastructure: ctx, code-review-graph (#317 stage 1)
 Four tools are required infra for this workspace. Orca and beads already have pass/fail checks in this script, left unchanged: the `Orca:` line near its top exits 1 when the binary is absent from `PATH`, and `Tracker:` is the check documented above. `ctx` and `code-review-graph` each get one `Infra:` line here. A required-infra gap is blocking because a boot card that stops on non-zero must not read an unmeasurable check as a pass. A measured ctx version behind the latest version recorded by `ctx` is informational; the read-only `ctx upgrade status --format json` probe never performs an upgrade.
 
 For each tool, the check stops at the first gap it finds (one reason per line):
 
-1. **Runs.** For `ctx`, the CLI is on `PATH` and a cheap, bounded (10s via `timeout`/`gtimeout`, or a plain-bash watchdog on a host with neither, such as stock macOS), network-free read command succeeds (`ctx status --format json`). For `code-review-graph` (#317), the probe reads the launcher `command` and the pinned package spec (`args[0]`) for the `code-review-graph` entry from the configured worker servers file (`templates/mcp-servers.json`, the file worker sessions launch from, read through the `MCP_SERVERS_CONFIG` environment variable) and runs `<command> <spec> --version` — never a bare `code-review-graph` binary, since no worker session calls one directly. A master session instead merges this same entry into its own `.mcp.json`; this probe checks only that it is registered under that name (gap 2 below), not that its command or pin matches.
-   A missing or unreadable servers file, or an entry with no `command`/`args`, is named by that reading, not folded into the launcher-absent case below.
-   A shim error or non-zero exit from the version command reports its first line verbatim, or a fixed fallback reason when that line is empty; a launcher absent from `PATH` reports `launcher '<command>' absent from PATH`.
-2. **Reachable from this host session.** Claude: a user-scope server (the top-level `mcpServers` in the file `CLAUDE_CONFIG_DIR` points an Orca profile's Claude CLI at) is always reachable. A project-scope server listed in `.mcp.json` additionally needs `enableAllProjectMcpServers` or `enabledMcpjsonServers` set in some settings file the session reads, and is rejected if **any** settings file (user `settings.json`, project `.claude/settings.json`, or project-local `.claude/settings.local.json`) lists it in `disabledMcpjsonServers` — a disabled entry wins regardless of which file sets it. Codex: an uncommented `[mcp_servers.<tool>]` table header in its `config.toml`. This never calls `claude mcp list`, which health-checks every server and is slow.
+1. **Runs.** Required-infrastructure probes and their bounded execution are covered by
+   [`test-harness-selfcheck-infra.sh`](../../scripts/test-harness-selfcheck-infra.sh).
+2. **Reachable from this host session.** Registration and disabled-server handling are covered by
+   [`test-harness-selfcheck-infra.sh`](../../scripts/test-harness-selfcheck-infra.sh).
 
    **#328 follow-up (owner direction):** which side's registration counts is judged for the host actually
    running this check, not either host.
@@ -69,8 +71,10 @@ For each tool, the check stops at the first gap it finds (one reason per line):
    An unconfigured host never reads as passing either, even when one side's registration is in fact
    reachable; the line instead names that the host is unmeasurable.
 3. **Fresh and covering.**
-   - `ctx`: every provider Orca's own agent-session index (`orca search --index-status --json`) reports sessions for among `claude` and `codex` must also appear in ctx's own indexed-providers list (`ctx status --format json`, `.daemon.jobs.*.progress.providers`). A missing provider is named, with the reason `ctx sources` prints for it when it prints one. An unreadable `ctx status` or `orca search --index-status` reports `undecided` rather than a vacuous pass.
-   - `code-review-graph`: the operations repository and every product repository in the instance runtime configuration (the `product_repositories` array, or legacy `product_repo` string) must be registered and have a graph no older than the configured stale-day threshold (default 7). Read directly from the machine-wide registry and each expected repo's `.code-review-graph/graph.db` mtime, not through the CLI, which needs a per-repo cwd and is the exact tool a `Runs:` gap means may not run at all. A missing expected registration is named under "missing registration"; a missing path for an expected repository is named under "missing path". Invalid foreign entries are reported as `INFO` and ignored for the workspace grade, so another workspace cannot create a boot warning for this installation. A graph whose `nodes.file_path` holds an `.orca/` path (an indexed worker worktree) is named under "graph indexes .orca/ worker worktrees"; a graph database that cannot be read prints `INFO: ... could not check .orca/ paths`.
+   - `ctx`: provider coverage and undecided handling are covered by
+     [`test-harness-selfcheck-infra.sh`](../../scripts/test-harness-selfcheck-infra.sh).
+   - `code-review-graph`: registration and freshness handling are covered by
+     [`test-harness-selfcheck-infra.sh`](../../scripts/test-harness-selfcheck-infra.sh).
 
 A passing line reads `Infra: <tool> OK ...`; a blocking gap reads `BLOCK: Infra: <tool> WARN <reason>`; a measured non-blocking condition reads `INFO:`.
 

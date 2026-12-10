@@ -13,8 +13,7 @@ A **memory item**: one fact or rule, one body file `memory/<name>.md` with front
 (`name`, `description`, `type: user|feedback|project|reference`, `tier: L0|L1|L2`, `status: active|superseded`,
 `superseded_by` and `superseded_on` when superseded, `updated: YYYY-MM-DD`, `source`: the owner quote with its date,
 or the incident or measurement the item came from). Superseding instead of deleting preserves the source record.
-**Derived views**: `memory/MEMORY.md` (index), the bd pointer `bd remember --key <name>` (L0 and L1 only), and the host
-copy (for Claude Code: the auto-memory directory, pointer files plus index).
+**Derived views**: see [tests/test_memory_curate_apply.py](../../../tests/test_memory_curate_apply.py) for the generated index, Beads pointer, and host-copy behavior.
 
 ### States of a memory item
 
@@ -123,4 +122,4 @@ The I4 check measures the text the bd SessionStart hook emits after bd applies i
 re-read the `prime.max-*` keys. Missing headings and an oversized `MEMORY.md` index remain blocking warnings. Output longer than 5,897 characters is
 an informational warning because the host will cut it; the message names the measured size and recommends a compact
 `.beads/PRIME.md` for workflow text.
-The curator exits 0 for clean or informational-only findings; exit 1 means a blocking WARN or an ordinary input refusal remains; exit 2 means the input could not be measured, a write failed, or `--apply-proposal` was used without `--answer` or `--answered-on`. Record INFO lines even when the exit code is 0.
+Exit handling is covered by [tests/test_memory_curate_check.py](../../../tests/test_memory_curate_check.py) and [tests/test_memory_curate_proposals.py](../../../tests/test_memory_curate_proposals.py). Record INFO lines even when the exit code is 0.

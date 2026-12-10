@@ -88,9 +88,7 @@ at the pushed sha because the push in step 6 may already have landed; resetting 
   the push may already have landed.
 - `2`: the check could not run at all, or could not safely recover from a failure: bad usage,
   the repository path given is not a git checkout, a commit argument does not resolve, a
-  `--gate` that is empty, whitespace-only, `true`, `:`, `true # comment`, `true #<TAB>c`,
-  `true;`, `: # x`, `exit 0`, blank lines before a no-op, or comment-only lines before a no-op or
-  by themselves, the pre-push `git fetch` (step 1) failed, an
+  the pre-push `git fetch` (step 1) failed, an
   internal step (reading `HEAD`, writing a log file) failed, resetting the checkout itself
   failed, or a reset was refused because the gate left the checkout dirty (an uncommitted edit,
   an unfinished cherry-pick) and a `reset --hard` would have destroyed that instead of

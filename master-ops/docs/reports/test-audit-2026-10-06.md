@@ -55,8 +55,6 @@ measured one.
 
 | case | pinned behavior | verdict | evidence |
 |---|---|---|---|
-| `--check-only` leaves the real ledger's line count unchanged | check-only dispatch passes `--no-record` to dispatch-gate | keep | `ok : --check-only leaves the real ledger's line count unchanged` |
-| failability: dropping `--no-record` | the unchanged-count assertion is not a tautology | keep | `ok : failability: dropping --no-record under --check-only would consume the fanout cap` |
 
 ### `contract_delivery_test` (2 cases)
 
@@ -122,7 +120,6 @@ measured one.
 
 | case | pinned behavior | verdict | evidence |
 |---|---|---|---|
-| a migration-menu pane never reaches `--inject` | the wiring, not just the classifier, blocks on a bad start screen | keep | `ok : a migration-menu codex pane never reaches orca orchestration dispatch --inject` |
 | a ready pane reaches `--inject` | the wiring does not over-block | keep | `ok : a ready codex pane reaches orca orchestration dispatch --inject` |
 | failability: disabling the gate conditional | the two assertions above are not tautologies | keep | `ok : failability: disabling the gate conditional injects on a migration-menu pane (status=0, injected=yes)` |
 

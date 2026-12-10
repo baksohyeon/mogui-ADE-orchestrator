@@ -17,19 +17,15 @@ The card flags are:
 --no-card <reason>      dispatch with no card, recording why
 ```
 
-When neither `--card` nor `--no-card` is supplied, pass `--parent <id>`. The
-wrapper reads `bd show <id> --json` before creating a card and refuses a missing,
-non-epic, or closed parent. It reads the contract SHA and worktree path into
-the new card's notes, creates the child with `bd create --parent <id>`, and
-claims the child with `bd update <id> --claim`. A claim failure retains the
-created id with `card_reason: claim failed`; card creation failures record the
-specific failure reason. `--check-only` validates an explicit parent and does
-not create or claim a card.
+When neither `--card` nor `--no-card` is supplied, pass `--parent <id>`; parent
+validation and check-only behavior are covered by
+[`test-dispatch-card.sh`](../../scripts/test-dispatch-card.sh).
 
 A follow-up dispatched with `--terminal <pane>` and no card flag or parent
 reuses the newest open card recorded for that pane. It records the
 orchestration Task ID in appended notes after task creation. A pane without a
-ledger card must use `--parent`, `--card <id>`, or `--no-card <reason>`.
+ledger card must choose one of the card flags; see
+[`test-dispatch-card.sh`](../../scripts/test-dispatch-card.sh).
 
 New worker panes launch with `BEADS_ACTOR=worker-<runtime>-<orchestration-task>`.
 Codex receives the same value through its measured
@@ -60,8 +56,8 @@ and cleanup still succeeds.
 
 ## Required infrastructure for workers (#317 stage 2)
 
-Every Claude and Codex worker gets the required-infra MCP server(s) pinned once in `templates/mcp-servers.json`
-(`code-review-graph`, currently). A Claude worker gets them through `--mcp-config <that file>`, placed before the per-task
+The required-infra MCP server configuration is covered by
+[`test-dispatch-runtime.sh`](../../scripts/test-dispatch-runtime.sh). A Claude worker gets them through `--mcp-config <that file>`, placed before the per-task
 `--settings` flag so it is not swallowed as that flag's argument; this reads straight from `MCP_SERVERS_CONFIG`
 (`DISPATCH_MCP_SERVERS_CONFIG` overrides it) rather than through the worktree's own `.mcp.json`, so a worker
 never hits the untrusted-project-config approval prompt that auto-discovery would raise. A Codex worker gets

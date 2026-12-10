@@ -89,11 +89,8 @@ items, and anything the standing rules route to the owner stay outside it.
    return to step 1 for the next item. A `blocked: needs-approval` row does
    not spend one of the run's rounds; `loop-check` excludes it from the
    round count (section 8, reason 1).
-6. **contracted → dispatched.** Before anything else, test for the owner's
-   stop file (the same path `loop-check` reads: `STOP` beside the progress
-   file, or the `--stop-file` path). If it exists, the row stays
-   `contracted`; dispatch nothing and go to section 5
-   (`stop reason=5: stop file present`). Otherwise run the existing dispatch
+6. **contracted → dispatched.** Apply the owner's stop-file gate with
+   [`scripts/loop-check`](../../scripts/loop-check). Otherwise run the existing dispatch
    path, unchanged: worktree, pane, recording gate check, task creation,
    `scripts/dispatch`, register. Wait on the dispatch with
    [worker-wait](worker-wait.md) or the manual
@@ -212,9 +209,9 @@ Verbatim from the spec's retry limits:
 | `continue round=<n> pick ready=unknown` | `--ready-count` was not passed; pick as above | section 3, step 3 |
 | `continue round=<n> item=<id> state=<state>` | a row is in flight; resume it | section 3, step 4 |
 | `stop reason=stopped: <stop-reason>` | the header already says `stopped` | section 5 |
-| `stop reason=1: round budget spent (<n>/<rounds>)` | the round budget is spent; `<n>` excludes `blocked: needs-approval` rows | section 5 |
-| `stop reason=2: wall-clock budget spent (<h.h>h/<hours>h)` | the wall-clock budget is spent | section 5 |
-| `stop reason=3: no eligible item` | `--ready-count 0` and nothing in flight | section 5 |
+| `stop reason=1: round budget spent (<n>/<rounds>)` | covered by [`test-loop-check.sh`](../../scripts/test-loop-check.sh) | section 5 |
+| `stop reason=2: wall-clock budget spent (<h.h>h/<hours>h)` | covered by [`test-loop-check.sh`](../../scripts/test-loop-check.sh) | section 5 |
+| `stop reason=3: no eligible item` | covered by [`test-loop-check.sh`](../../scripts/test-loop-check.sh) | section 5 |
 | `stop reason=4: two consecutive failures (<id>, <id>)` | the last two completed rows both failed | section 5 |
 | `stop reason=5: worker question on <id>` | a row is `blocked: worker-question` | section 5 |
 | `stop reason=5: escalation on <id>` | a row is `blocked: escalation` | section 5 |

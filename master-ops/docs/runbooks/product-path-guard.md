@@ -101,10 +101,8 @@ write from the guard, as it does on `main`.
 
 An interpreter command (`bash`, `sh`, `dash`, `ksh`, `zsh`, `python`,
 `python3`, `perl`, `ruby`, `node`) no longer denies merely because some
-argument's text contains a product root. A plain argument is a write shape,
-and still denies, only when a product path follows `-o`, `--output`, or a
-literal `>` inside that same argument token, or when it is inside a `-c` body
-that a known writer (`cp`, `mv`, `tee`) would write to. A plain argument with
+argument's text contains a product root. An argument with output flags or a writer body is a
+write shape; see [test-product-path-guard.sh](../../scripts/test-product-path-guard.sh). A plain argument with
 no such shape is a read: the interpreter is given a path to open, and opening
 is not writing. This also means a plain argument naming a product path is no
 longer counted as a touch on its own — the command still denies if it touches
@@ -156,7 +154,7 @@ when it touches the root).
 is the common way), only when it has no `-c` argument and its first
 non-flag argument is `-` or resolves outside every product root.
 
-`git branch` admits only the exact `--show-current` invocation; any other
+`git branch` read handling is covered by [test-product-path-guard.sh](../../scripts/test-product-path-guard.sh); any other
 `git branch` invocation (creating, deleting, renaming a branch) is still a
 write and is unaffected by this addition.
 

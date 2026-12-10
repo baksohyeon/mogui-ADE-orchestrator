@@ -29,11 +29,9 @@ and removals regardless of `--once`.
 
 Only one `worker-wait` may hold a given Run: a second one refuses with exit 2
 rather than corrupting the first's wait state (measured 2026-09-29: two
-waiters on one Run corrupted each other's signal file). `worker-wait` also
-exits 2, never 0, when `orca orchestration worker-list` itself fails or
-returns malformed JSON — a listing failure is not evidence the Run has
-settled, and reporting it as one would be the exact false-success bug the
-tool exists to avoid.
+waiters on one Run corrupted each other's signal file). `worker-wait` reports
+worker-list failures instead of treating them as a settled Run; see
+[`tests/test_worker_wait.py`](../../../tests/test_worker_wait.py).
 
 ## Why this exists
 
@@ -206,9 +204,8 @@ open question then fails with `dispatch_inactive` and the inbox gets `Worker los
 pane as above before treating the worker as dead; if the agent is alive, re-dispatch through `scripts/dispatch
 --terminal <live handle>` with a contract that carries the answer; never type the answer into the pane.
 
-Without `--reap`, `worker-wait` never closes a pane, never abandons a
-dispatch, and never sends to a pane. It reports; the coordinator decides —
-the same rule `worker-pane-sweep` states at its own line 19. With `--reap`,
+Without `--reap`, `worker-wait` is read-only; see
+[`tests/test_worker_wait.py`](../../../tests/test_worker_wait.py). With `--reap`,
 this no longer holds for `OPEN_PANE` rows: see below.
 
 ## `--reap`
@@ -234,9 +231,8 @@ when it is clean (untracked `__pycache__/` litter does not count as dirty,
 but a tracked change under a `__pycache__/` path still does) and its branch
 is contained in `origin/main`, including a squash-merged branch.
 
-A missing `scripts/worker-reap` (a template-applied tree with no sibling
-orchestrator checkout) reports `worker_reap_not_found` on the row rather than
-raising; `--reap` never aborts the accounting pass over one row's reap call.
+Reap refusal handling is covered by
+[`tests/test_worker_wait.py`](../../../tests/test_worker_wait.py).
 
 ## Usage
 

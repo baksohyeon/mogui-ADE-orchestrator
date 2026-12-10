@@ -28,10 +28,8 @@ regular expressions.
   already in the file is exempt: republishing an unchanged file is silent, but quoting a
   masked time with different surrounding text (a blockquote prefix, for example) is a
   different line and still warns, and so does copying the file to a new path.
-- **Edit**: only `new_string`, for a file under `memory/` or `docs/` (same root rule as
-  Write). `old_string` itself is never read, but text moved or quoted out of it is still
-  part of `new_string`, so an edit that moves or quotes an existing masked time still
-  warns.
+- **Edit**: only `new_string` under `memory/` or `docs/` is scanned; see
+  [test-time-mask-warn.sh](../../scripts/test-time-mask-warn.sh).
 
 A finding is a masked clock (`13:3x`, `13:Mx`, `13:xx`), an approximate form (`~13:30`,
 `about 13:30`, `13시쯤`), or the Korean masked-minute form (`17시 2x분`).

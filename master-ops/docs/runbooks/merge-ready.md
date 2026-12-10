@@ -24,17 +24,14 @@ scripts/merge-ready --repo <owner/name> --pr <n> [--contract <file>]
 `writes` globs asks the owner. Without this option, the command prints that the out-of-contract
 check was skipped.
 
-Existing installs must provide their instance-owned `config/merge-ready-stop-paths.txt` and
-`config/merge-ready-bots.txt` before running this command. Copy both template files into the
-install's `config/` directory:
+Existing installs need both instance-owned configuration files before running this command; copy
+the template files as shown below, with coverage in
+[`test-merge-ready.sh`](../../scripts/test-merge-ready.sh):
 
 ```bash
 cp <template>/config/merge-ready-stop-paths.txt <install>/config/merge-ready-stop-paths.txt
 cp <template>/config/merge-ready-bots.txt <install>/config/merge-ready-bots.txt
 ```
-
-When either file is missing, the command exits `2` and prints this copy instruction. Upgrade mode
-also seeds each missing file after confirmation and preserves an existing file as instance-owned.
 
 The worker token needs repository `Administration: read` permission to read legacy branch
 protection. If the protection endpoint is unavailable to that token, the command reads the branch
@@ -60,10 +57,9 @@ the brief ships.
 
 0. **The PR is open and not a draft.** `state` must be `OPEN` and `isDraft` must be false.
 
-1. **Required checks.** The command compares names reported by `gh pr checks --required` with the
-   full required set from all pages of `gh api repos/<owner/name>/rules/branches/<base>`. It also reads the
-   legacy `gh api repos/<owner/name>/branches/<base>/protection/required_status_checks` endpoint.
-   When that endpoint is unavailable, it reads `protection.required_status_checks` from
+1. **Required checks.** Required-check collection and legacy fallback are covered by
+   [`test-merge-ready.sh`](../../scripts/test-merge-ready.sh).
+   When the legacy endpoint is unavailable, it reads `protection.required_status_checks` from
    `gh api repos/<owner/name>/branches/<base>`; an unprotected branch contributes no legacy
    contexts. Failure to read both legacy sources is not ready. Every required context must be
    reported with bucket `pass`.
@@ -78,9 +74,8 @@ the brief ships.
    `APPROVED`, `CHANGES_REQUESTED`, `DISMISSED`, and `PENDING` are decision states; a plain
    `COMMENTED` review does not change the latest decision.
 
-1b. **The review-bot roster.** Every login in `config/merge-ready-bots.txt` must have a standalone
-   GraphQL review on the exact head, including a plain `COMMENTED` review, or a measured rate-limit
-   notice from that bot. A review is standalone when it has a non-empty review body or includes a
+1b. **The review-bot roster.** Roster coverage is covered by
+   [`test-merge-ready.sh`](../../scripts/test-merge-ready.sh). A review is standalone when it has a non-empty review body or includes a
    top-level review comment on the returned page; an empty review whose comments are all replies does
    not cover the bot. A top-level comment on the returned page covers the review even when nested
    comments have another page; when no top-level comment is returned and more pages remain, the
@@ -92,9 +87,8 @@ the brief ships.
 2. **Open review threads.** `reviewThreads(isResolved)` on the head must show zero unresolved
    threads.
 
-3. **Stop-list and contract paths.** Any changed path matching
-   `config/merge-ready-stop-paths.txt` asks the owner. Matching is case-insensitive, and entries work
-   with both the template prefix and the installed root layout. The list covers charter, workspace card,
+3. **Stop-list and contract paths.** Stop-list matching and contract-scope checks are covered by
+   [`test-merge-ready.sh`](../../scripts/test-merge-ready.sh). The list covers charter, workspace card,
    role state, boot comparison set, scanner and redaction configuration, CI workflow and CODEOWNERS
    definitions, succession and bootstrap code, guard hooks, gate code, tier policy, worker
    settings, and this command's own files. A stop-paths file with no real entries fails closed.
@@ -104,9 +98,9 @@ the brief ships.
 ## Collected responses
 
 The command validates the shape of every response before using it. It reads the complete paginated
-pull-request file list, checks the measured head before and after that read, and uses
-`gh pr checks --required` for the reported check verdict. It reads required-check rules, legacy
-required contexts, GraphQL reviews and threads, PR comments, and the latest qualifying PR timeline
+pull-request file list, checks the measured head before and after that read, and uses the required-check
+and legacy-context checks covered by [`test-merge-ready.sh`](../../scripts/test-merge-ready.sh). It also
+reads GraphQL reviews and threads, PR comments, and the latest qualifying PR timeline
 push event when a rate-limit exemption needs a timestamp. After the other responses are collected,
 the final head check reads `headRefOid` and `baseRefName` again and compares them with the initial
 `head_sha` and `baseRefName`; a mismatch makes the result not ready so the command can be run again.
@@ -153,8 +147,7 @@ Every result is one summary line prefixed `merge-ready: merge ·`, `merge-ready:
 
 ## Honest limits
 
-An empty `gh pr checks --required` response can represent either an unconfigured required-check
-list or checks that have not started. The command treats both as not ready rather than guessing.
+Empty required-check responses are handled by [`test-merge-ready.sh`](../../scripts/test-merge-ready.sh).
 
 The command can verify the bot login and the exact rate-limit marker and required line declared in
 `config/merge-ready-bots.txt`, but it cannot determine whether the bot's notice was truthful. The

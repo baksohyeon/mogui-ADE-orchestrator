@@ -55,6 +55,14 @@ def test_example_file_is_valid_json_with_documented_floor_fields() -> None:
         assert repo["role"] in {"product", "ops"}
 
 
+def test_template_ships_example_only() -> None:
+    assert EXAMPLE.is_file()
+    assert not (ROOT / "config" / "workspace-descriptor.json").exists()
+    assert "workspace-descriptor.json" not in {
+        path.name for path in (ROOT / "config").glob("workspace-descriptor.json")
+    }
+
+
 def test_missing_file_is_honest_unconfigured(tmp_path: Path) -> None:
     missing = tmp_path / "absent.json"
     loaded = load_workspace_descriptor(repo_root=tmp_path, environ={})

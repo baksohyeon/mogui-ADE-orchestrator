@@ -208,11 +208,10 @@ The reap record is appended to the ledger (fields alphabetical per `sort_keys=Tr
 {"actions_taken":"terminal_closed:term_123;worktree_left:/path/to/worktree:Worktree has uncommitted changes","dispatch_id":"dispatch_xyz","event":"reap","measurements":{"agent_process":"","terminal_present":true,"terminal_reused_by":"","worktree_clean":false,"worktree_merged":false},"task_id":"task_abc123","terminal_id":"term_123","timestamp":1722787200.0,"ts":1722787200.0,"worktree_path":"/path/to/worktree"}
 ```
 
-Also emitted through `mogui_log.emit()` into `~/.mogui/event-log.jsonl` as a
-`reaped` event carrying `dispatch_id`, `task_id`, and `actions_taken` — but
-only for a real reap, never a `--dry-run` (which produces no event) — see
-`master-ops/docs/runbooks/dispatch-timeline.md` for reading these back joined
-with the ledger and the live dispatch state.
+`mogui_log.emit()` writes a `reaped` event only for a real reap, never a
+`--dry-run`; `tests/test_worker_reap_cli.py::test_dry_run_does_not_emit_reaped_event`
+checks this. See `master-ops/docs/runbooks/dispatch-timeline.md` for joining
+the event with the ledger and live dispatch state.
 
 ### Detect Unreaped Settled Leases
 

@@ -187,10 +187,10 @@ gh api "repos/${repo}/releases" \
   -F generate_release_notes=true
 ```
 
-If the tag push is rejected because the tag already exists, run only these two
-commands: `git fetch origin main --tags` and
-`version="$(./scripts/next-version)"`. Then stop the cut for review; do not
-rerun the tag commands or reuse the old number.
+If the tag push is rejected because the tag already exists, run `git fetch origin main --tags`, then recompute
+the version with `./scripts/next-version`, and stop the cut for review. Do not
+rerun the tag commands or reuse the old number. The order is checked by
+`tests/test_release_runbook.py::test_tag_retry_recomputes_version_before_review`.
 
 ### Resume after the tag is pushed
 
@@ -231,12 +231,10 @@ gh release create "v${version}" --title "v${version}" --notes-file "${notes_path
 A missing `## v${version}` or `## [${version}] - ` section makes its awk line
 exit non-zero, and the `&&` stops the step before any Release exists.
 
-The `git show` lines read the release sections from the pushed tag, where
-`scripts/changelog-release` folds each cut's notes, and write them to
-`${notes_path}` for `--notes-file`. `--verify-tag` refuses the command when the
-tag is not already on the remote, so a mistyped or unpushed tag cannot become a
-Release cut from the default branch. `--generate-notes` appends the pull
-request list, grouped by `.github/release.yml`, under the handwritten notes.
+The release command reads notes from the pushed tag, passes them with
+`--notes-file`, and uses `--verify-tag` so an unpushed tag cannot become a
+release. `tests/test_release_runbook.py::test_release_create_keeps_notes_and_tag_guards`
+checks those flags.
 
 The four tags without a Release (`v0.5.249`, `v0.5.254`, `v0.5.258`,
 `v0.5.265`) are back-filled once, oldest first, by the owner, with the

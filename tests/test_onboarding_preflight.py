@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -552,6 +553,76 @@ def test_no_worker_runtime_at_all_fails(tmp_path: Path) -> None:
     result = _run(env, tmp_path)
     assert "worker-runtime" in _labels(result.stdout, "FAIL"), result.stdout
     assert "cannot delegate" in result.stdout
+
+
+@skip_windows_exec_surface
+def test_missing_git_reports_documented_failure(tmp_path: Path) -> None:
+    env = _host(tmp_path, sanitized_path=True)
+    (tmp_path / "bin" / "git").unlink()
+    system_tools = tmp_path / "system-tools"
+    system_tools.mkdir()
+    for name in (
+        "bash",
+        "cat",
+        "cut",
+        "dirname",
+        "find",
+        "grep",
+        "head",
+        "mktemp",
+        "realpath",
+        "rm",
+        "sed",
+        "sort",
+        "tr",
+    ):
+        source = shutil.which(name)
+        assert source is not None
+        (system_tools / name).symlink_to(source)
+    (system_tools / "python3").symlink_to(sys.executable)
+    env["PATH"] = f"{tmp_path / 'bin'}:{system_tools}"
+    result = _run(env, tmp_path)
+    assert result.returncode == 1, result.stdout
+    assert "git" in _labels(result.stdout, "FAIL"), result.stdout
+    assert "git is required; this repository is managed through pull requests" in result.stdout
+
+
+@skip_windows_exec_surface
+def test_missing_gh_reports_documented_failure(tmp_path: Path) -> None:
+    env = _host(tmp_path, sanitized_path=True)
+    (tmp_path / "bin" / "gh").unlink()
+    result = _run(env, tmp_path)
+    assert result.returncode == 1, result.stdout
+    assert "gh" in _labels(result.stdout, "FAIL"), result.stdout
+    assert "gh is required; this repository is managed through pull requests" in result.stdout
+
+
+@skip_windows_exec_surface
+def test_unauthenticated_gh_warns_without_blocking(tmp_path: Path) -> None:
+    env = _host(tmp_path, sanitized_path=True)
+    _write_stub(
+        tmp_path / "bin" / "gh",
+        "#!/usr/bin/env bash\n"
+        "if [[ \"$1\" == \"auth\" && \"$2\" == \"status\" ]]; then\n"
+        "  printf '%s\\n' 'You are not logged in to any GitHub hosts.'\n"
+        "  exit 1\n"
+        "fi\n"
+        "exit 0\n",
+    )
+    result = _run(env, tmp_path)
+    assert result.returncode == 0, result.stdout
+    assert "gh" not in _labels(result.stdout, "FAIL"), result.stdout
+    assert "gh-auth" in _labels(result.stdout, "WARN"), result.stdout
+
+
+@skip_windows_exec_surface
+def test_missing_bd_reports_documented_failure(tmp_path: Path) -> None:
+    env = _host(tmp_path, sanitized_path=True)
+    (tmp_path / "bin" / "bd").unlink()
+    result = _run(env, tmp_path)
+    assert result.returncode == 1, result.stdout
+    assert "bd" in _labels(result.stdout, "FAIL"), result.stdout
+    assert "binary missing; install Beads before onboarding" in result.stdout
 
 
 @skip_windows_exec_surface

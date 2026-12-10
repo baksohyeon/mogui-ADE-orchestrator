@@ -261,7 +261,7 @@ Two principles shape the layout:
 
 To use the system, follow [Getting Started](docs/public/getting-started.md). This section is for changing the harness itself.
 
-Prerequisites: Python 3.11 or newer for the test suite. The Python test job runs on `ubuntu-latest`, `macos-latest`, and `windows-latest` with Python 3.13.17. Branch rules require all three `tests` contexts, including `tests (windows-latest)`; the Windows matrix leg is measurement-only and `continue-on-error` allows a Windows failure without failing the job. Keep the root `.python-version` in sync with `.github/workflows/gates.yml` by hand because CI does not read it. The runtime is stdlib-only. A tool that needs a newer interpreter locates one at runtime. The [Reference](docs/public/reference.md) table states each tool's behavior in its own row. Contributors can select Python through `uv`, `pyenv`, or the system developer tools.
+Prerequisites: Python 3.11 or newer for the test suite. CI runs `ubuntu-latest`, `macos-latest`, and `windows-latest` with Python 3.13.17 and requires all three `tests` contexts; the Windows leg is measurement-only. The [Reference](docs/public/reference.md) table states each tool's behavior in its own row. `tests/test_text_audit_u2b.py::test_readme_ci_prerequisites_match_workflow` checks this summary.
 
 All CLI entry points live in `scripts/` and are self-contained:
 

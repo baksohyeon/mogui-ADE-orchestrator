@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -89,6 +90,14 @@ def test_contract_conventions_include_sweep_2b_clauses():
     assert "Clause 13 (`Chat-to-docs rule`)" in conventions
     assert "Clause 11 (`Chat-to-docs rule`)" not in conventions
     assert "Explanations written in chat to resolve owner confusion are documentation candidates" in records
+
+
+def test_skill_composition_lists_shipped_skills():
+    composition = _read("guides/skill-composition.md")
+    line = next(line for line in composition.splitlines() if line.startswith("The template ships"))
+    listed = sorted(re.findall(r"`skills/([^`]+)`", line))
+    shipped = sorted(path.name for path in (REPO_ROOT / "master-ops" / "skills").iterdir() if path.is_dir())
+    assert listed == shipped
 
 
 def test_template_dispatch_quotes_model_and_checks_top_before_gate():

@@ -7,6 +7,7 @@ import runpy
 import shlex
 import subprocess
 import tempfile
+import time
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -26,6 +27,7 @@ from master_runtime.core.succession import (
     SuccessionError,
     _default_orca_runner,
     _default_process_probe,
+    _default_kickoff_path,
     _default_tty_probe,
     _measured_spawn_time,
     _reissued_terminal_candidates,
@@ -1089,11 +1091,17 @@ def test_retire_pane_surviving_close_is_refused() -> None:
 
 def test_spawn_successor_creates_and_verifies_worktree(tmp_path: Path) -> None:
     calls = []
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
     predecessor = _list_terminal("term-predecessor", "folder:unit-a", "predecessor")
     kickoff_path = tmp_path / "kickoff.md"
     kickoff_path.write_text(
         "start here docs/runbooks/succession-boot-card.md\n", encoding="utf-8"
+    )
+    create_command = _spawn_create_command(
+        "folder:unit-a",
+        "start here docs/runbooks/succession-boot-card.md",
+        "/repo/example",
+        "successor",
+        kickoff_path=kickoff_path,
     )
     runner = _recording_runner(
         {
@@ -1153,6 +1161,7 @@ def _spawn_append_error_report(kickoff_path: Path):
         "start here docs/runbooks/succession-boot-card.md",
         "/repo/example",
         "successor",
+        kickoff_path=kickoff_path,
     )
     runner = _recording_runner(
         {
@@ -1205,7 +1214,11 @@ def _assert_cli_spawn_kickoff_append_error(kickoff_path, capsys) -> None:
         else "start here docs/runbooks/succession-boot-card.md"
     )
     create_command = _spawn_create_command(
-        "folder:unit-a", kickoff_text, "/repo/example", "successor"
+        "folder:unit-a",
+        kickoff_text,
+        "/repo/example",
+        "successor",
+        kickoff_path=kickoff_path,
     )
     runner = _recording_runner(
         {
@@ -1324,7 +1337,11 @@ def test_founding_spawn_keeps_kickoff_byte_identical(tmp_path: Path) -> None:
     initial_kickoff = "start here docs/runbooks/succession-boot-card.md\n"
     kickoff_path.write_text(initial_kickoff, encoding="utf-8")
     create_command = _spawn_create_command(
-        "folder:unit-a", initial_kickoff, "/repo/example", "successor"
+        "folder:unit-a",
+        initial_kickoff,
+        "/repo/example",
+        "successor",
+        kickoff_path=kickoff_path,
     )
     runner = _recording_runner(
         {
@@ -1835,15 +1852,16 @@ def test_spawn_successor_mismatch_does_not_close_preexisting_cross_worktree_hand
 
 def test_spawn_startup_command_covers_agent_variants_and_shell_quoting() -> None:
     root = "/repo/with space"
-    kickoff = "start; $(touch should-not-run)"
+    kickoff_path = "/repo/kickoff file.md"
+    instruction = "Read and follow the kickoff at /repo/kickoff file.md."
 
-    assert _spawn_startup_command(root, "grok-4.5", kickoff, "grok") == (
+    assert _spawn_startup_command(root, "grok-4.5", kickoff_path, "grok") == (
         "cd '/repo/with space' && exec grok --model grok-4.5 --always-approve "
-        "--cwd '/repo/with space' 'start; $(touch should-not-run)'"
+        "--cwd '/repo/with space' " + shlex.quote(instruction)
     )
-    assert _spawn_startup_command(root, "gpt-5.6-sol", kickoff, "codex") == (
+    assert _spawn_startup_command(root, "gpt-5.6-sol", kickoff_path, "codex") == (
         "cd '/repo/with space' && exec codex --model gpt-5.6-sol "
-        "'start; $(touch should-not-run)'"
+        + shlex.quote(instruction)
     )
     # Flags below are measured from each CLI's own --help, never guessed.
     # cursor-agent is the executable; plain `cursor` is the updater, so both
@@ -1852,18 +1870,92 @@ def test_spawn_startup_command_covers_agent_variants_and_shell_quoting() -> None
     # workspace prompt; without them the session comes up prompt-blocked, which
     # is how Generation 1 stalled on a bare claude.
     for spelling in ("cursor", "cursor-agent"):
-        assert _spawn_startup_command(root, "gpt-5", kickoff, spelling) == (
+        assert _spawn_startup_command(root, "gpt-5", kickoff_path, spelling) == (
             "cd '/repo/with space' && exec cursor-agent --model gpt-5 --force --trust "
-            "'start; $(touch should-not-run)'"
+            + shlex.quote(instruction)
         )
-    assert _spawn_startup_command(root, "agy-model", kickoff, "agy") == (
+    assert _spawn_startup_command(root, "agy-model", kickoff_path, "agy") == (
         "cd '/repo/with space' && exec agy --model agy-model "
-        "--dangerously-skip-permissions 'start; $(touch should-not-run)'"
+        "--dangerously-skip-permissions " + shlex.quote(instruction)
     )
-    assert _spawn_startup_command(root, "custom-model", kickoff, "custom agent; touch") == (
+    assert _spawn_startup_command(root, "custom-model", kickoff_path, "custom agent; touch") == (
         "cd '/repo/with space' && exec 'custom agent; touch' --model custom-model "
-        "'start; $(touch should-not-run)'"
+        + shlex.quote(instruction)
     )
+
+
+@skip_windows_exec_surface
+def test_successor_kickoff_body_is_absent_from_agent_argv(tmp_path: Path) -> None:
+    """The old inline prompt is visible to pgrep; the file reference is not."""
+
+    unique_word = "kickoff-argv-{0}-{1}".format(os.getpid(), time.monotonic_ns())
+    kickoff = (
+        "Read the operating card and continue the measured handoff. "
+        + unique_word
+        + "\n"
+        + "docs/runbooks/succession-boot-card.md\n"
+    )
+    dummy_agent = tmp_path / "dummy-agent.py"
+    dummy_agent.write_text(
+        "#!/usr/bin/env python3\nimport time\ntime.sleep(60)\n",
+        encoding="utf-8",
+    )
+    dummy_agent.chmod(0o755)
+
+    def pgrep_matches() -> tuple[int, ...]:
+        pattern = "[{0}]{1}".format(unique_word[0], unique_word[1:])
+        result = subprocess.run(
+            ["pgrep", "-f", pattern],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        return tuple(
+            int(line)
+            for line in result.stdout.splitlines()
+            if line.strip().isdigit()
+        )
+
+    def wait_for_matches(expected: bool) -> tuple[int, ...]:
+        deadline = time.monotonic() + 3
+        matches = pgrep_matches()
+        while bool(matches) != expected and time.monotonic() < deadline:
+            time.sleep(0.05)
+            matches = pgrep_matches()
+        return matches
+
+    old_command = (
+        "cd {0} && exec {1} --model test-model {2}".format(
+            shlex.quote(str(tmp_path)),
+            shlex.quote(str(dummy_agent)),
+            shlex.quote(kickoff),
+        )
+    )
+    new_report = spawn_successor(
+        workspace_selector="folder:unit-a",
+        kickoff_text=kickoff,
+        root=str(tmp_path),
+        title="successor",
+        model="test-model",
+        agent=str(dummy_agent),
+        dry_run=True,
+    )
+    persisted_kickoff = _default_kickoff_path(str(tmp_path), "successor", kickoff)
+    assert persisted_kickoff.read_text(encoding="utf-8") == kickoff
+
+    old_process = subprocess.Popen(["/bin/sh", "-lc", old_command])
+    try:
+        assert wait_for_matches(True), "pgrep -f did not find the old inline kickoff"
+    finally:
+        old_process.terminate()
+        old_process.wait(timeout=3)
+
+    new_process = subprocess.Popen(["/bin/sh", "-lc", new_report.startup_command])
+    try:
+        assert not wait_for_matches(False), "pgrep -f found the kickoff body in the new argv"
+    finally:
+        new_process.terminate()
+        new_process.wait(timeout=3)
 
 
 def test_spawn_successor_close_failure_is_reported() -> None:
@@ -2045,16 +2137,28 @@ def test_spawn_successor_dry_run_only_builds_plan(tmp_path: Path) -> None:
     assert report.spawned_at is None
     assert "spawned_at" not in report.to_dict()
     assert kickoff_path.read_text(encoding="utf-8") == initial_kickoff
-    assert report.command == _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
+    assert report.command == _spawn_create_command(
+        "folder:unit-a",
+        "start here docs/runbooks/succession-boot-card.md",
+        "/repo/example",
+        "successor",
+        kickoff_path=kickoff_path,
+    )
     assert "expected_placement" not in report.verification
     assert calls == []
 
 
 def test_spawn_successor_reissued_handle_resolves_via_list(tmp_path: Path) -> None:
-    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", "/repo/example", "successor")
     kickoff_path = tmp_path / "kickoff.md"
     kickoff_path.write_text(
         "start here docs/runbooks/succession-boot-card.md\n", encoding="utf-8"
+    )
+    create_command = _spawn_create_command(
+        "folder:unit-a",
+        "start here docs/runbooks/succession-boot-card.md",
+        "/repo/example",
+        "successor",
+        kickoff_path=kickoff_path,
     )
     runner = _runner(
         {
@@ -3329,7 +3433,15 @@ def test_default_orca_runner_uses_the_long_timeout_not_the_probe_default() -> No
     assert seen["timeout_seconds"] > 30
 
 
-def _spawn_create_command(selector: str, kickoff: str, root: str, title: str, model: str = "claude-fable-5-2"):
+def _spawn_create_command(
+    selector: str,
+    kickoff: str,
+    root: str,
+    title: str,
+    model: str = "claude-fable-5-2",
+    kickoff_path: str | Path | None = None,
+):
+    effective_kickoff_path = kickoff_path or _default_kickoff_path(root, title, kickoff)
     return (
         "orca",
         "terminal",
@@ -3339,11 +3451,7 @@ def _spawn_create_command(selector: str, kickoff: str, root: str, title: str, mo
         "--title",
         title,
         "--command",
-        "cd {0} && exec claude --model {1} --dangerously-skip-permissions {2}".format(
-            shlex.quote(root),
-            shlex.quote(model),
-            shlex.quote(kickoff),
-        ),
+        _spawn_startup_command(root, model, effective_kickoff_path, "claude"),
         "--json",
     )
 

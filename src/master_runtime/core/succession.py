@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -683,6 +684,41 @@ def _measured_spawn_time() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+def _default_kickoff_path(root: str, title: str, kickoff_text: str) -> Path:
+    """Return a durable, collision-resistant path for text-only spawns."""
+
+    root_path = Path(root).expanduser().resolve(strict=False)
+    storage_root = root_path if root_path.is_dir() else Path.cwd().resolve()
+    digest = hashlib.sha256(
+        "\0".join((str(root_path), title, kickoff_text)).encode("utf-8")
+    ).hexdigest()[:16]
+    return storage_root / ".orca" / "successor-kickoffs" / (
+        "successor-" + digest + ".md"
+    )
+
+
+def _prepare_kickoff_path(
+    root: str,
+    title: str,
+    kickoff_text: str,
+    kickoff_path: Optional[Union[str, os.PathLike[str]]],
+) -> Path:
+    """Resolve a supplied kickoff or persist text where the successor can read it."""
+
+    if kickoff_path is not None:
+        return Path(kickoff_path).expanduser().resolve(strict=False)
+
+    resolved_path = _default_kickoff_path(root, title, kickoff_text)
+    try:
+        resolved_path.parent.mkdir(parents=True, exist_ok=True)
+        resolved_path.write_text(kickoff_text, encoding="utf-8")
+    except OSError as exc:
+        raise SuccessionError(
+            "could not persist kickoff text at {0}: {1}".format(resolved_path, exc)
+        ) from exc
+    return resolved_path
+
+
 def _append_spawned_at(
     kickoff_path: Optional[Union[str, os.PathLike[str]]],
     kickoff_text: str,
@@ -730,7 +766,12 @@ def spawn_successor(
         if expected_placement is not None
         else None
     )
-    startup_command = _spawn_startup_command(cwd, model_name, kickoff, agent_name)
+    resolved_kickoff_path = _prepare_kickoff_path(
+        cwd, pane_title, kickoff, kickoff_path
+    )
+    startup_command = _spawn_startup_command(
+        cwd, model_name, resolved_kickoff_path, agent_name
+    )
     create_command = (
         "orca",
         "terminal",
@@ -888,7 +929,7 @@ def spawn_successor(
         kickoff_append_error = (
             None
             if founding_spawn
-            else _append_spawned_at(kickoff_path, kickoff, spawned_at)
+            else _append_spawned_at(resolved_kickoff_path, kickoff, spawned_at)
         )
         return SpawnReport(
             "CREATED",
@@ -956,7 +997,7 @@ def spawn_successor(
     kickoff_append_error = (
         None
         if founding_spawn
-        else _append_spawned_at(kickoff_path, kickoff, spawned_at)
+        else _append_spawned_at(resolved_kickoff_path, kickoff, spawned_at)
     )
     return SpawnReport(
         "CREATED",
@@ -1283,7 +1324,7 @@ def _with_selector_hint(message: str) -> str:
 def _spawn_startup_command(
     root: str,
     model: str,
-    kickoff_text: str,
+    kickoff_path: Union[str, os.PathLike[str]],
     agent: str = "claude",
 ) -> str:
     """Build the agent TUI command for a founding/successor terminal."""
@@ -1291,7 +1332,10 @@ def _spawn_startup_command(
     agent_key = agent.strip().lower()
     quoted_root = shlex.quote(root)
     quoted_model = shlex.quote(model)
-    quoted_kickoff = shlex.quote(kickoff_text)
+    kickoff_file = str(Path(kickoff_path).expanduser().resolve(strict=False))
+    quoted_kickoff = shlex.quote(
+        "Read and follow the kickoff at {0}.".format(kickoff_file)
+    )
     if agent_key in ("claude", "claude-code"):
         return "cd {0} && exec claude --model {1} --dangerously-skip-permissions {2}".format(
             quoted_root,
@@ -1325,7 +1369,8 @@ def _spawn_startup_command(
             quoted_model,
             quoted_kickoff,
         )
-    # Unknown agent: treat the name as the executable and pass model + prompt.
+    # Unknown agent: treat the name as the executable and pass model + kickoff
+    # path instruction.
     # No approval flag is attached, so such a session can come up prompt-blocked
     # and stall on its first tool call. Add a branch above once the host's flag
     # has been measured from its own --help; do not guess one.

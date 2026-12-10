@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Extract the messages one owner typed in one workspace, in N time slices.
+
+Reads Claude Code transcripts only (<config>/projects/<slug>/*.jsonl, where the
+slug is the workspace path with every non-alphanumeric character replaced by
+"-"). Codex and other hosts are not read: their row formats change between
+versions and a reader here would drift unnoticed. Reads exactly one slug
+directory per config root; never a sibling or a prefix match.
+
+Each kept message is written as an [OWNER] line preceded by the last 400
+characters of the agent text before it. Output: slice-1.txt .. slice-N.txt in
+--out, and one JSON summary line on stdout (counts per drop class).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+CONTEXT_CHARS = 400
+# Prefixes of hook-injected or harness-injected text that arrives as a plain user row.
+INJECTED_PREFIXES = (
+    "<command-", "<local-command", "<bash-", "<system-reminder", "<task-notification",
+    "Base directory for this skill", "This session is being continued",
+    "[Request interrupted", "Caveat: The messages below",
+)
+# Text that marks a pasted dispatch kickoff or handover, wherever it appears.
+KICKOFF_MARKERS = ("You are working inside Orca", "=== TASK ===", "orchestration check --terminal")
+PASTE_RE = re.compile(r"<pasted_content\b[^>]*>.*?</pasted_content\b[^>]*>", re.S)
+INJECTED_ORCH_RE = re.compile(r"^You have \d+ orchestration message")
+
+
+def slug_for(workspace: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "-", os.path.abspath(workspace))
+
+
+def config_roots(extra: list[str]) -> list[Path]:
+    roots = [Path(p) for p in extra]
+    if os.environ.get("CLAUDE_CONFIG_DIR"):
+        roots.append(Path(os.environ["CLAUDE_CONFIG_DIR"]))
+    roots.append(Path.home() / ".claude")
+    seen, out = set(), []
+    for root in roots:
+        real = root.resolve()
+        if real not in seen:
+            seen.add(real)
+            out.append(root)
+    return out
+
+
+def text_of(content) -> str:
+    """Typed text of a user row; "" when the row carries none (tool results, images only)."""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+        return ""
+    return "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+
+
+def classify(row: dict) -> tuple[str, str]:
+    """Return ("keep", text) or (drop_class, "")."""
+    content = (row.get("message") or {}).get("content")
+    if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+        return "tool_result", ""
+    if row.get("isMeta"):
+        return "meta", ""
+    if row.get("isSidechain"):
+        return "sidechain", ""
+    kind = (row.get("origin") or {}).get("kind")
+    if kind not in (None, "human"):
+        return "origin_" + str(kind), ""
+    text = text_of(content).strip()
+    if any(m in text for m in KICKOFF_MARKERS):
+        return "pasted_kickoff", ""
+    text = PASTE_RE.sub("", text).strip()
+    if not text:
+        return "empty", ""
+    if INJECTED_ORCH_RE.match(text) or text.startswith(INJECTED_PREFIXES):
+        return "system_notification", ""
+    return "keep", text
+
+
+def assistant_text(row: dict) -> str:
+    content = (row.get("message") or {}).get("content")
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    return " ".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+
+
+def squash(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def read_file(path: Path, drops: dict) -> list[dict]:
+    kept, last_agent = [], ""
+    with path.open(encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                drops["bad_json"] = drops.get("bad_json", 0) + 1
+                continue
+            if row.get("type") == "assistant" and not row.get("isSidechain"):
+                text = assistant_text(row)
+                if text.strip():
+                    last_agent = squash(text)[-CONTEXT_CHARS:]
+                continue
+            if row.get("type") != "user":
+                continue
+            verdict, text = classify(row)
+            if verdict != "keep":
+                drops[verdict] = drops.get(verdict, 0) + 1
+                continue
+            kept.append({"ts": row.get("timestamp", ""), "session": path.stem[:8], "agent": last_agent, "owner": text})
+            last_agent = ""
+    return kept
+
+
+def split_slices(items: list[dict], n: int) -> list[list[dict]]:
+    size, extra = divmod(len(items), n)
+    out, start = [], 0
+    for i in range(n):
+        end = start + size + (1 if i < extra else 0)
+        out.append(items[start:end])
+        start = end
+    return out
+
+
+def render(items: list[dict]) -> str:
+    blocks = []
+    for it in items:
+        blocks.append(f"### {it['ts'][:16]}Z session {it['session']}\n[agent before]: {it['agent']}\n[OWNER]: {it['owner']}\n")
+    return "\n".join(blocks)
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--workspace", required=True, help="workspace root whose transcripts to read")
+    ap.add_argument("--out", required=True, help="directory for slice-N.txt (created)")
+    ap.add_argument("--slices", type=int, default=3)
+    ap.add_argument("--config-dir", action="append", default=[], help="extra Claude config root (repeatable)")
+    args = ap.parse_args(argv)
+    if args.slices < 1:
+        print("owner-messages-extract: --slices must be >= 1", file=sys.stderr)
+        return 1
+    slug = slug_for(args.workspace)
+    dirs = [r / "projects" / slug for r in config_roots(args.config_dir)]
+    dirs = [d for d in dirs if d.is_dir()]
+    if not dirs:
+        print(f"owner-messages-extract: no transcript directory for slug {slug}", file=sys.stderr)
+        return 2
+    drops: dict = {}
+    kept, files = [], 0
+    for d in dirs:
+        for path in sorted(d.glob("*.jsonl")):
+            files += 1
+            kept.extend(read_file(path, drops))
+    # Resumed or forked sessions copy earlier history into a new file: one message, one row.
+    unique = {(it["ts"], it["owner"]): it for it in reversed(kept)}
+    drops["duplicate"] = len(kept) - len(unique)
+    kept = sorted(unique.values(), key=lambda it: it["ts"])
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    slices = split_slices(kept, args.slices)
+    for i, items in enumerate(slices, 1):
+        (out / f"slice-{i}.txt").write_text(render(items), encoding="utf-8")
+    summary = {
+        "slug": slug, "files": files, "kept": len(kept), "dropped": dict(sorted(drops.items())),
+        "slices": [len(s) for s in slices],
+        "first": kept[0]["ts"] if kept else None, "last": kept[-1]["ts"] if kept else None,
+        "unsupported_hosts": ["codex", "other non-Claude-Code hosts"],
+    }
+    print(json.dumps(summary, ensure_ascii=False))
+    return 0 if kept else 3
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -30,6 +30,7 @@
     "docs/research/investigations/2026-12-04-orca-launch-env-probe/conclusions/2026-12-04-orca-launch-env-probe.md",
     "docs/research/literature/index.csv",
     "docs/runbooks/README.md",
+    "docs/runbooks/bash-poll-warn.md",
     "docs/runbooks/bd-gap-warn.md",
     "docs/runbooks/boot-comparison-set.md",
     "docs/runbooks/contract-conventions.md",

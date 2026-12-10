@@ -7,7 +7,7 @@ TOOL="$ROOT/scripts/owner-messages-extract"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/owner-extract.XXXXXX")
 trap 'rm -rf -- "${TMP:?}"' EXIT
 
-MISE_DATA_DIR="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"; export MISE_DATA_DIR  # scratch HOME must not reinstall tools
+MISE_DATA_DIR="${MISE_DATA_DIR:-${XDG_DATA_HOME:-${HOME:-/nonexistent}/.local/share}/mise}"; export MISE_DATA_DIR  # scratch HOME must not reinstall tools
 export HOME="$TMP/home"; mkdir -p "$HOME"   # keep a real ~/.claude out of the run
 unset CLAUDE_CONFIG_DIR
 CFG="$TMP/cfg"
@@ -134,6 +134,25 @@ for want in '"meta": 1' '"duplicate": 0' '"kept": 1'; do
 done
 grep -qE '"config_roots": \["[^"]*/cfg"\]' <<<"$MISC" || fail "summary does not name the config root read: $MISC"
 grep -qF 'KEEP typed beside' "$TMP/misc-out/slice-1.txt" || fail "typed words beside a pasted kickoff were dropped"
+
+# Item 6: rows without a cwd cannot be checked; they are kept and counted in the summary.
+grep -qF '"no_cwd": 5' <<<"$SUMMARY" || fail "summary does not count kept rows without cwd: $SUMMARY"
+grep -qF '"no_cwd": 0' <<<"$COLLIDE" || fail "rows with a cwd were counted as no_cwd: $COLLIDE"
+
+# Item 7: --out is owner-only (0700) and slices are 0600, including ones left by an earlier run.
+mode() { stat -f %Lp "$1" 2>/dev/null || stat -c %a "$1"; }
+PRIV="$TMP/private/out"
+"$TOOL" --workspace "$WS" --config-dir "$CFG" --out "$PRIV" >/dev/null || fail "private run exit $?"
+[ "$(mode "$PRIV")" = 700 ] || fail "--out mode is $(mode "$PRIV"), want 700"
+for f in "$PRIV"/slice-*.txt; do [ "$(mode "$f")" = 600 ] || fail "$f mode is $(mode "$f"), want 600"; done
+chmod 755 "$PRIV"; "$TOOL" --workspace "$WS" --config-dir "$CFG" --out "$PRIV" >/dev/null || fail "tighten run exit $?"
+[ "$(mode "$PRIV")" = 700 ] || fail "existing --out was not tightened: $(mode "$PRIV")"
+
+# Item 8: a workspace whose path holds an underscore resolves to the all-dash directory name
+# Claude Code writes (every non-alphanumeric character becomes a dash).
+UNDER_DIR="$PROJECTS/-fixture-under-score"; mkdir -p "$UNDER_DIR"
+printf '%s\n' "{\"type\":\"user\",\"timestamp\":\"2026-12-07T00:01:00Z\",\"cwd\":\"/fixture/under_score\",$HUMAN,\"message\":{\"content\":\"KEEP underscore\"}}" > "$UNDER_DIR/s.jsonl"
+"$TOOL" --workspace /fixture/under_score --config-dir "$CFG" --out "$TMP/under-out" >/dev/null || fail "underscore workspace exit $?"
 
 # Exit codes: unknown workspace is 2, zero slices is 1.
 set +e

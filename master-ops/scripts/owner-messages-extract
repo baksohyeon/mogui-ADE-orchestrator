@@ -3,20 +3,23 @@
 
 Reads Claude Code transcripts only (<config>/projects/<slug>/*.jsonl, where the
 slug is the workspace path with every non-alphanumeric character replaced by
-"-"). Codex and other hosts are not read: their row formats change between
+"-"; measured against every directory under the local Claude projects roots). Codex and other hosts are not read: their row formats change between
 versions and a reader here would drift unnoticed. Reads exactly one slug
 directory per config root; never a sibling or a prefix match.
 
 A slug is lossy (/a/b-c and /a/b.c share one), so each row's own "cwd" is also
 checked: a row is kept only when its cwd is the workspace or a path under it
 (sessions may cd inside the workspace). Rows from elsewhere are counted as
-other_workspace; rows with no cwd cannot be checked and are kept.
+other_workspace; rows with no cwd cannot be checked, so they are kept and their
+count is reported as no_cwd in the summary.
 
 Each kept message is written as an [OWNER] line preceded by the last 400
 characters of the agent text before it. Output: slice-1.txt .. slice-N.txt in
 --out, and one JSON summary line on stdout (counts per drop class, config roots
 read). The extractor owns slice-*.txt in --out: it removes the old ones before
 writing, so a run with fewer slices never leaves an earlier run's files behind.
+The slices hold private words: --out is created with mode 0700 and each slice
+with 0600 (an existing --out or slice is tightened).
 """
 from __future__ import annotations
 
@@ -29,6 +32,8 @@ from pathlib import Path
 
 PROG = "owner-messages-extract"
 CONTEXT_CHARS = 400
+PRIVATE_DIR_MODE = 0o700
+PRIVATE_FILE_MODE = 0o600
 # Prefixes of hook-injected or harness-injected text that arrives as a plain user row.
 INJECTED_PREFIXES = (
     "<command-", "<local-command", "<bash-", "<system-reminder", "<task-notification",
@@ -50,6 +55,14 @@ def die(code: int, msg: str) -> int:
 
 def slug_for(workspace: str) -> str:
     return re.sub(r"[^A-Za-z0-9]", "-", os.path.abspath(workspace))
+
+
+def write_private(path: Path, text: str) -> None:
+    """Write text to a file only the owner can read, tightening one that already exists."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PRIVATE_FILE_MODE)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        os.fchmod(fh.fileno(), PRIVATE_FILE_MODE)
+        fh.write(text)
 
 
 def config_roots(extra: list[str]) -> list[Path]:
@@ -169,7 +182,8 @@ def read_file(path: Path, workspace: str) -> tuple[list[dict], dict]:
             if verdict != "keep":
                 drop(verdict, key)
                 continue
-            kept.append({"ts": row.get("timestamp") or "", "session": path.stem[:8], "agent": last_agent, "owner": text})
+            kept.append({"ts": row.get("timestamp") or "", "session": path.stem[:8], "agent": last_agent, "owner": text,
+                         "no_cwd": not row.get("cwd")})
             last_agent = ""
     return kept, dropped
 
@@ -222,15 +236,17 @@ def main(argv: list[str]) -> int:
     kept = sorted(unique.values(), key=lambda it: it["ts"])
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+    out.chmod(PRIVATE_DIR_MODE)
     for stale in out.glob("slice-*.txt"):
         stale.unlink()
     slices = split_slices(kept, args.slices)
     for i, items in enumerate(slices, 1):
-        (out / f"slice-{i}.txt").write_text(render(items), encoding="utf-8")
+        write_private(out / f"slice-{i}.txt", render(items))
     summary = {
         "slug": slug, "config_roots": [str(d.parent.parent) for d in dirs], "files": files,
         "kept": len(kept), "dropped": dict(sorted(drops.items())),
         "slices": [len(s) for s in slices],
+        "no_cwd": sum(1 for it in kept if it["no_cwd"]),
         "first": kept[0]["ts"] if kept else None, "last": kept[-1]["ts"] if kept else None,
         "unsupported_hosts": ["codex", "other non-Claude-Code hosts"],
     }

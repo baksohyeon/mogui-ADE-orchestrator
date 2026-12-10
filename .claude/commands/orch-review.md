@@ -34,8 +34,6 @@ git diff --name-only HEAD          # changedFiles
 git diff HEAD                      # diff text
 ```
 
-If the diff is empty, stop: "Nothing to review."
-
 **PR Mode:**
 
 First derive a **safe PR target** from `$ARGUMENTS` — never pass the raw
@@ -68,8 +66,9 @@ language-specific reviewer.
 
 ## Phase 2 — INVOKE
 
-Call the Workflow tool. The workflow validates its own input and fails closed on
-a missing or empty diff, so always pass a non-empty `diff`.
+If the diff is empty, stop: "Nothing to review." Otherwise call the Workflow tool with a non-empty `diff`.
+
+If the Workflow tool errors, report the failure; do not fall back to a hand-rolled review or imply the diff was approved.
 
 ```jsonc
 Workflow({
@@ -110,11 +109,7 @@ not commit anything):
 - If `incomplete` is true, state which dimensions in `failedDimensions` did not
   run and that the verdict is therefore not a clean approval.
 
-## Fail-Closed Contract
-
-This command must never present a clean APPROVE when the review could not fully
-run. If the Workflow tool itself errors, report the failure — do not fall back to
-a hand-rolled review and do not imply the diff was approved.
+The command must never present a clean APPROVE when the review could not fully run.
 
 ---
 

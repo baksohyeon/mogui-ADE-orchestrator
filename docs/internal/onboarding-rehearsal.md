@@ -1,10 +1,5 @@
 # Onboarding rehearsal and postconditions
 
-`master-ops/scripts/onboarding-rehearsal` is the read-only acceptance check for a
-founded workspace. It measures the artifacts that the onboarding steps promise,
-prints a postcondition table, and keeps a separate gap list for facts that are
-not observable from the supplied files or host.
-
 Run it from any directory after substituting the actual workspace and ops paths.
 The installed ops repository contains the script; invoke it with the platform's
 Python command:

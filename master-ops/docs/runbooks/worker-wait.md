@@ -110,7 +110,7 @@ delivery, for the coordinator to act and then re-run `worker-wait`.
   `codex_start_screen_problem` reads this modal, `scripts/dispatch` first
   runs `codex_hooks_vet_homes`. A vet failure reports at once (exit 3, pane
   left open, claim released) without running the script. On a vet pass it
-  runs `scripts/codex-hooks-review-answer <pane>` only to confirm the modal
+  uses [`scripts/codex-hooks-review-answer`](../../scripts/codex-hooks-review-answer) to confirm the modal
   and read its hook count, then reports the same way; it never sends a
   keystroke. An Orca that could not confirm the modal and a different
   blocked prompt each print their own distinct message. For a structured approval that should be refused, use `orca

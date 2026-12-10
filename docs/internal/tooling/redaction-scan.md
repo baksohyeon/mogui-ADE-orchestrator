@@ -109,9 +109,9 @@ export REDACTION_EXTRA_PATTERNS=../.redaction-extra.txt
 
 Each line is `id|description|regex`. Blank lines and `#` comments are ignored. Only the first two pipes separate fields, so a regex may contain a pipe.
 
-Both `redaction-scan.sh` and `redaction-inventory` use the same lookup order. Set `REDACTION_WORKSPACE_ROOT` when the main checkout and linked worktree layout cannot identify the workspace root. Inventory output includes `org-rules-source`, `profile`, and `export-only-skipped` so its coverage statement stays aligned with the scanner.
-
 The file is translated into a gitleaks config that extends the committed one, so this format is unchanged and no checkout converts anything. A line that is malformed, or whose regex does not compile, is skipped with a warning that counts it rather than dropped in silence.
+
+Set `REDACTION_WORKSPACE_ROOT` when the main checkout and linked worktree layout cannot identify the workspace root.
 
 Use `REDACTION_PROFILE=internal` in the operations repository's own pre-push hook and steward gates when workspace-local rules should be excluded from those private scans. The public template and export checks use `REDACTION_PROFILE=export`, which is also the default; credentials and generic rules behave the same in both profiles.
 

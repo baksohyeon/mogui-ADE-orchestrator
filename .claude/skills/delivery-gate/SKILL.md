@@ -8,8 +8,6 @@ metadata:
 
 # Delivery Gate — Mechanical Quality Gate for Claude Code
 
-A **Stop hook** that checks three things before Claude can finish a session, using only **deterministic checks** — file modification timestamps, disk usage, and regex patterns on the transcript text. No AI inference.
-
 This is distinct from reasoning gates (like `self-audit`): delivery-gate checks machine-verifiable facts; self-audit checks output quality across four reasoning dimensions. Together they form defense in depth:
 - **delivery-gate**: "Was the learning library touched today? Is disk space safe?"
 - **self-audit**: "Is the file content correct, complete, and honest?"
@@ -21,18 +19,16 @@ This is the same pattern as CI pipeline gates — automated, deterministic check
 | Check | Mechanism | On Hit |
 |-------|-----------|--------|
 | Rationalization patterns | Regex on transcript tail | **Warning only** (never blocks) |
-| Stale learning libraries | mtime on 5 configurable paths | Warning if some stale; **Block** if >=3 stale OR growth-log stale + complex task |
+| Stale learning libraries | mtime on 5 configurable paths | Warning if some stale; **Block** during a complex task if >=3 stale or growth-log is stale |
 | Disk space < 50GB | `shutil.disk_usage` | Reminder |
 | Disk space < 30GB | `shutil.disk_usage` | Warning |
 | Disk space < 15GB | `shutil.disk_usage` | **Block** (exit 2) |
 
-Rationalization detection warns about patterns like "skip tests for now" and "pre-existing bug" — surface signals that thinking may have been cut short. It never blocks on its own, because regex heuristics can false-positive. The blocking conditions are: disk critical, `>=3 learning libs stale`, OR `growth-log` specifically stale (all require complex task >=3 edits).
+Complex tasks have at least 3 edits; stale-library blocking requires a complex task, while the critical disk-space block applies regardless of task complexity.
 
 ## Why
 
 Claude Code's built-in checks cover code quality (build → type → lint → test). But there's a different failure mode: the agent produces working code while the **session hygiene was neglected** — learning not captured, rationalized shortcuts, disk running out silently.
-
-Over many sessions of "ship and forget," the human hasn't grown. This hook enforces the habit: complex task → must touch learning libraries.
 
 ## Install
 
@@ -109,7 +105,7 @@ stderr: "Blocked: disk space at 12GB (threshold: 15GB)."
 
 ## Limitations
 
-The hook enforces the **habit** of touching learning libraries, not the **quality** of what was recorded. It blocks complex sessions when `growth-log` is stale (even if another library changed), and it also blocks when 3 or more libraries are stale. This is by design: mechanical gates check machine-verifiable facts. For content quality verification, pair with `self-audit`.
+The hook enforces the **habit** of touching learning libraries, not the **quality** of what was recorded. It blocks complex sessions when `growth-log` is stale (even if another library changed), and it also blocks complex sessions when 3 or more libraries are stale. Critical disk space blocks every session. This is by design: mechanical gates check machine-verifiable facts. For content quality verification, pair with `self-audit`.
 
 ## Compatibility
 

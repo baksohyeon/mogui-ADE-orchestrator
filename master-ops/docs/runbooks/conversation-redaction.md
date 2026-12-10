@@ -9,7 +9,7 @@ summary: checks public conversation surfaces for private identifiers
 
 **Authoring guard** - `scripts/pr-body-check` now includes redaction scans after narrative-section checks. Detects absolute home paths (macOS and Linux home-directory forms) in PR bodies and exits 1 if violations are found.
 
-**Detection scan** - `scripts/conversation-redaction-scan` scans GitHub PR bodies, PR comments, repository-participant review summary bodies, review-thread comments, and issue bodies for the same patterns. Outputs findings as `surface|number|author|locator|pattern_class` (never printing the matched value itself) and exits 1 when violations exist.
+**Detection scan** - use [`scripts/conversation-redaction-scan`](../../scripts/conversation-redaction-scan) for conversation-surface checks.
 
 ## Why this matters (incident 2026-08-04, second occurrence)
 

@@ -68,8 +68,6 @@ The master starts from durable context, not only from chat history.
 
 L0 is the stable operating frame: the charter, role rules, and standing coordination rules. L1 is active working context: current tracks, handoff state, digest observations, and recent operational evidence. `scripts/master-bootstrap` loads a bounded L0/L1 block and parses Role State from a handoff when one is present.
 
-`scripts/master-bootstrap-live` is the session-start entry point. It loads Role State, collects active-track lines through the issue tracker command when available, audits memory summaries, and emits a small bootstrap block. On compaction, it suppresses role and track details first so the continuing session must recall them before comparing against durable state.
-
 Example:
 
 ```bash

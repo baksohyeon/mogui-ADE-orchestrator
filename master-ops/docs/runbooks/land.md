@@ -33,8 +33,6 @@ key, or an empty list fails closed with an onboarding message that tells the ope
 a non-empty array of exact command strings. A listed command still passes through the no-op refusal
 check below.
 
-`land` rejects exact `true`, exact `:`, `true # comment`, `true #<TAB>c`, `true;`, `: # x`, `exit 0`, blank lines before a no-op, and comment-only lines before a no-op or by themselves before fetching or changing the checkout. Each refused no-op reports `land: refusing no-op gate: <form>` and exits 2.
-
 `land` honors `MOGUI_PYTHON` for its interpreter preflight and exits 2 when that interpreter is missing, not executable, or does not produce the exact `allowed` probe result.
 
 The checkout must not be edited while `land` runs, by anything other than the gate itself: `land`

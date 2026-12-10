@@ -1,7 +1,3 @@
 # Refuse worker process-name kills
 
-Worker mode refuses `pkill`, `killall` and `killall5` outright, and refuses
-`kill` when the same command also uses `pgrep` or `pidof`. Literal pids and
-negative process groups remain admitted. The guard covers wrappers, shell
-launchers, substitutions, variables and xargs forms, with regression rows in
-`scripts/test-product-path-guard.sh`.
+The worker-mode kill-by-name guard in `scripts/hooks/product_path_guard.py` now refuses `pkill`, `killall` and `killall5` by a raw-text word match (quotes and backslashes removed first, case-insensitive, heredoc and `-c` bodies included) instead of locating command positions, which closes `coproc pkill x`, `case` arms, `if ...; then sudo pkill foo; fi`, `bash -c 'true; pkill foo'` and `X=pkill; echo $($X foo)`. About 86 lines of position-scan code are deleted. Trade-off: a command that only prints one of the words (`echo if pkill`) is refused too, documented in `docs/runbooks/product-path-guard.md`. `kill <pid>` and `kill -- -<pgid>` stay admitted (card mgm-u0mf).

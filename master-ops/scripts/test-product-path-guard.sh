@@ -3123,8 +3123,9 @@ expect_allowed "worker mode: cat sftp.txt stays admitted" run_worker bash "cat s
 expect_allowed "master mode: grouped sftp verdict is unchanged" run_bash "{ sftp 192.0.2.1; }" "$ops"
 expect_allowed "master mode: sftp verdict is unchanged" run_bash "sftp 192.0.2.1" "$ops"
 # pkill, killall, and kill fed by a pgrep name match are refused outright in
-# worker mode; master mode does not move, and kill of a literal pid or recorded
-# variable stays admitted.
+# worker mode (contract 2026-12-10, card mgm-u0mf part B: a worker's own
+# `pkill -f` matched the master session's argv and killed it); master mode
+# does not move, and kill of a literal pid or recorded variable stays admitted.
 expect_blocked "worker mode: pkill -f is refused" run_worker bash "pkill -f foo"
 expect_blocked "worker mode: pkill without -f is refused" run_worker bash "pkill foo"
 expect_blocked "worker mode: killall is refused" run_worker bash "killall foo"
@@ -3154,12 +3155,36 @@ expect_allowed "worker mode: kill -9 of a literal pid stays admitted" run_worker
 expect_allowed "worker mode: kill -- of a literal pgid stays admitted" run_worker bash "kill -- -1234"
 expect_allowed "worker mode: kill of a recorded pid variable stays admitted" run_worker bash 'PID=1234; kill $PID'
 expect_allowed "worker mode: pgrep on its own stays admitted" run_worker bash "pgrep foo"
-expect_allowed "worker mode: ls, echo and cat naming pkill/killall stay admitted" run_worker bash "ls pkill; echo killall; cat pkill.txt"
+# Raw-text rule (contract 2026-12-10, card mgm-u0mf): worker mode refuses the
+# words pkill, killall and killall5 anywhere in the command text, quotes and
+# backslashes removed first, so no command position has to be located.
+expect_blocked "worker mode: coproc pkill is refused" run_worker bash "coproc pkill x"
+expect_blocked "worker mode: pkill in a case arm is refused" run_worker bash 'case a in a) pkill x;; esac'
+expect_blocked "worker mode: sudo pkill after then is refused" run_worker bash "if true; then sudo pkill foo; fi"
+expect_blocked "worker mode: bash -o pipefail -c pkill is refused" run_worker bash "bash -o pipefail -c 'pkill foo'"
+expect_blocked "worker mode: bash --noprofile -c pkill is refused" run_worker bash "bash --noprofile -c 'pkill foo'"
+expect_blocked "worker mode: pkill after a statement inside -c is refused" run_worker bash "bash -c 'true; pkill foo'"
+expect_blocked "worker mode: pkill held in a variable then run through a substitution is refused" run_worker bash 'X=pkill; echo $($X foo)'
+expect_blocked "worker mode: split-quoted pkill is refused" run_worker bash '"pk"ill foo'
+expect_blocked "worker mode: backslash inside pkill is refused" run_worker bash 'pk\ill foo'
+expect_blocked "worker mode: pkill inside a heredoc body is refused" run_worker bash $'cat <<EOF\npkill foo\nEOF'
+expect_blocked "worker mode: killall5 inside a -c body is refused" run_worker bash "bash -c 'killall5'"
+# Accepted false positives: the rule reads raw text, so a worker that only
+# prints or lists one of the words is refused too (documented in the runbook).
+expect_blocked "worker mode: accepted false positive, echo if pkill" run_worker bash "echo if pkill"
+expect_blocked "worker mode: accepted false positive, echo ';' pkill" run_worker bash "echo ';' pkill"
+expect_blocked "worker mode: accepted false positive, xargs echo killall" run_worker bash "echo x | xargs echo killall"
+expect_blocked "worker mode: accepted false positive, ls pkill; echo killall; cat pkill.txt" run_worker bash "ls pkill; echo killall; cat pkill.txt"
+expect_allowed "worker mode: kill 12345 stays admitted" run_worker bash "kill 12345"
+expect_allowed "worker mode: kill -- -4242 stays admitted" run_worker bash "kill -- -4242"
+expect_allowed "worker mode: a longer word containing pkill is not the word" run_worker bash "echo my_pkill_notes"
 expect_allowed "master mode: pkill verdict is unchanged" run_bash "pkill foo" "$ops"
 expect_allowed "master mode: kill of a pgrep command substitution is unchanged" run_bash 'kill $(pgrep foo)' "$ops"
-# Round 2 covers eval, a shell launcher's combined -c flag cluster, an xargs
-# placeholder that splits into bare { and } tokens, a pgrep/pidof pid reaching
-# kill through a loop or variable, and killall5.
+# Round 2 (PR #209 review): eval, a shell launcher's combined -c flag cluster,
+# an xargs placeholder that splits into bare { and } tokens, a pgrep/pidof
+# pid reaching kill through a loop or a variable, and killall5 were all
+# admitted on 273bb914; each is refused now, and the pgrep/pidof-plus-kill
+# rule is a plain text match, so it reaches every shape a pid can travel.
 expect_blocked "worker mode: eval of a pkill string is refused" run_worker bash 'eval "pkill -f x"'
 expect_blocked "worker mode: sh -lc with a combined flag cluster is refused" run_worker bash 'sh -lc "pkill -f x"'
 expect_blocked "worker mode: zsh -c is refused" run_worker bash 'zsh -c "pkill -f x"'

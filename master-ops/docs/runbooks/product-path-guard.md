@@ -214,17 +214,9 @@ mode refuses `sftp`, including `sftp -b` and commands piped to it, and
 letter case, and wherever the word stands in command position: after `{`, `(`,
 `!`, `if`, `then`, `else`, `elif`, `do`, `while` or `until`, and inside a
 function body. The message names the tool; sftp batch files are not parsed.
-Worker mode also refuses `pkill`, `killall` and `killall5` outright, the same
-way as `sftp` and `ssh-copy-id`: compared case-insensitively, at any command
-position, behind `sudo`, `env`, `command`, `exec`, `xargs`, `eval`, a
-`sh -c`/`bash -c`/`zsh -c` body including combined short-flag clusters such as
-`-lc`, and inside a `$( )` or backtick substitution at any nesting depth. An
-`xargs` placeholder such as `-I{}` is read before the command it hands off to.
-`kill` itself stays admitted for a literal pid or pid held in a variable,
-including `kill -- -<pgid>`. It is refused only when the same command also
-uses `pgrep` or `pidof`, so a pid that reaches `kill` through a loop, variable,
-pipe into `xargs kill` or substitution is refused as well. `pgrep` and `pidof`
-alone remain admitted. Master-mode verdicts do not move.
+Worker mode also refuses `pkill`, `killall` and `killall5` by a raw-text word match (card mgm-u0mf part B, RCA 2026-12-10: a worker's own `pkill -f` matched and killed the master session's argv). Before matching, the guard removes quotes and backslashes from the whole command text, heredoc and `-c` bodies included, then looks for any of the three names as a case-insensitive word. No command position is located, so `coproc pkill x`, a `case` arm, `if true; then sudo pkill foo; fi`, `bash -o pipefail -c 'pkill foo'`, `bash --noprofile -c 'pkill foo'`, `bash -c 'true; pkill foo'`, `X=pkill; echo $($X foo)`, `"pk"ill` and `pk\ill` are all refused by the same rule. The guard exists to stop a worker's accidental kill-by-name, not to defeat an adversary. Accepted false positives: a command that only prints or lists one of the words is refused too (`echo if pkill`, `echo ';' pkill`, `echo x | xargs echo killall`, `cat pkill.txt`); a worker rarely needs to print them, and the message says which word matched. Master-mode verdicts do not change.
+
+The `pgrep`/`pidof` plus `kill` rule below scans raw text in the same way.
 Interpreter-wrapped forms such as
 `bash -c 'ssh host true'`, and wrappers that run a command without parsing it
 (`setsid`, `caffeinate`, `watch`, `parallel`, `find -exec`, `env -S`, a name

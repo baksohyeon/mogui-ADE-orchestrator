@@ -171,6 +171,24 @@ latesignal_row() {
 }
 latesignal_row
 
+# A test-only xtrace hook sends TERM after the command has exited and before the helper waits for its status.
+# The marker and child pid make the window explicit: the child finished before the signal reaches set +m.
+postexit_row() {
+  local hook="$work/postexit-hook" marker="$work/postexit-marker" rc line
+  line=$(grep -n '^set +m$' "$helper" | tail -n 1 | cut -d: -f1)
+  [ -n "$line" ] || { bad "post-exit row: no set +m line in the helper"; return; }
+  printf '%s\n' \
+    '[ "$1" = "'"$line"'" ] || exit 0' \
+    'while [ ! -s "$POSTEXIT_MARKER" ]; do sleep 0.01; done' \
+    'while kill -0 "$3" 2>/dev/null; do sleep 0.01; done' \
+    'kill -TERM "$2"' >"$hook"
+  (cd "$repo" && env POSTEXIT_HOOK="$hook" POSTEXIT_MARKER="$marker" PS4='$(sh "$POSTEXIT_HOOK" "$LINENO" "$$" "$child")' bash -x "$helper" sh -c 'echo done > "$0"; exit 7' "$marker" 2>/dev/null); rc=$?
+  check "TERM after child exit before status assignment keeps exit 7" 7 "$rc"
+  check "post-exit row observed child completion" 1 "$(test -s "$marker" && echo 1 || echo 0)"
+  check "dir removed after TERM after child exit" 0 "$(leftover)"
+}
+postexit_row
+
 # A group that survives KILL: the wait is bounded, one warning names the group, and scratch is left in place.
 # KILL is made a no-op for the helper through an exported function, which stands in for a process stuck in the kernel.
 survivor_row() {
@@ -195,6 +213,32 @@ survivor_row() {
   rm -rf -- "$repo/.review/scratch"
 }
 survivor_row
+
+# The KILL hook delays the real group termination, so the post-KILL wait must observe the group disappear before cleanup.
+postkill_wait_row() {
+  local ready="$work/ready.postkill" pidfile="$work/pid.postkill" err="$work/postkill.err" pid rc
+  set -m
+  (cd "$repo" && kill() {
+    case "$*" in
+      *-KILL*) (sleep 0.5; builtin kill -KILL -- "$3") & return 0;;
+      *) builtin kill "$@";;
+    esac
+  } && export -f kill && exec "$helper" sh -c 'trap "" TERM; echo $$ > "$1"; touch "$0"; while :; do sleep 1; done' "$ready" "$pidfile" 2>"$err") &
+  pid=$!
+  set +m
+  for _ in $(seq 100); do [ -e "$ready" ] && break; sleep 0.1; done
+  [ -e "$ready" ] || bad "post-KILL wait row: command never started"
+  kill -TERM "$pid"; wait "$pid"; rc=$?
+  check "TERM exits 143 after delayed KILL" 143 "$rc"
+  check "post-KILL wait removes scratch after delayed group death" 0 "$(leftover)"
+  if [ -s "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
+    bad "post-KILL wait leaves the command running"
+    kill -KILL "$(cat "$pidfile")" 2>/dev/null
+  else
+    ok "post-KILL wait reaps the delayed group"
+  fi
+}
+postkill_wait_row
 
 # TTY stdin test: a command reading stdin under a pseudo-terminal must not hang.
 # Use python3 pty when available, skip otherwise (the test requirement is documented).

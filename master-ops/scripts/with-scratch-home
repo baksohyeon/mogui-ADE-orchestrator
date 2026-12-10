@@ -19,9 +19,10 @@
 set -u
 [ "$#" -ge 1 ] || { echo "usage: with-scratch-home <command> [args...]" >&2; exit 2; }
 top=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "with-scratch-home: not inside a git worktree" >&2; exit 2; }
-base="$top/.review/scratch"
+review="$top/.review"
+base="$review/scratch"
 # Checked before mkdir so a refused link is left untouched.
-for part in "$top/.review" "$base"; do
+for part in "$review" "$base"; do
   [ ! -L "$part" ] || { echo "with-scratch-home: $part is a symlink; scratch must stay inside the worktree" >&2; exit 2; }
 done
 mkdir -p "$base" || exit 2
@@ -43,15 +44,16 @@ pid_alive() { kill -0 "$1" 2>/dev/null; }
 # under a running descendant. On a terminal only the command itself is stopped, not processes it started. A signal that
 # lands between the fork and "child=$!" still finds the pid in $!, which the fork itself sets before any trap can run;
 # "$!" is read with nounset off, so a signal before any background job does not abort the trap. A signal that lands after
-# "wait" returned keeps the command's status: "rc" once recorded, "$?" on entry before that.
+# "wait" returned but before "rc=$?" records the status, it waits on the already-exited child to retain its status.
 stop() {
-  local st=$? pid=$child waited=0 code=$1
+  local pid=$child waited=0 code=$1
   trap '' INT TERM
   if [ -z "$pid" ]; then set +u; pid=$!; set -u; fi
   if [ -n "$rc" ]; then
     code=$rc
-  elif [ -n "$child" ] && ! kill -0 "$child" 2>/dev/null; then
-    code=$st
+  elif [ -n "$child" ] && ! pid_alive "$child"; then
+    wait "$child" 2>/dev/null
+    code=$?
   fi
   if [ -z "$finished" ] && [ -n "$pid" ]; then
     if [ -n "$job_control" ]; then

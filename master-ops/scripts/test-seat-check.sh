@@ -71,6 +71,22 @@ json.dump({"folderWorkspaces": ws}, open(out, "w"))
 EOF
 }
 
+write_profile_state_db() {
+  "$PY" - "$TMP/profile-state.db" "$@" <<'EOF'
+import json, sqlite3, sys
+out, rows = sys.argv[1], sys.argv[2:]
+payload = []
+for row in rows:
+    wid, path, archived = row.split("|")
+    payload.append({"id": wid, "folderPath": path, "isArchived": archived == "1"})
+con = sqlite3.connect(out)
+con.execute("create table profile_state_documents (domain text, payload text)")
+con.execute("insert into profile_state_documents values (?, ?)", ("folderWorkspaces", json.dumps(payload)))
+con.commit()
+con.close()
+EOF
+}
+
 pass=0
 fail=0
 
@@ -363,6 +379,12 @@ check() {
 write_role_state "$SEAT_PATH" "$SEAT_WS"
 write_orca_data "${SEAT_WS#folder:}|$SEAT_PATH|0"
 check "sole workspace on the recorded path passes" "sole workspace" "$SEAT_WS"
+
+# The live SQLite registry wins over a conflicting legacy JSON fallback.
+write_orca_data "${SEAT_WS#folder:}|/tmp/mogui-wrong-seat|0"
+write_profile_state_db "${SEAT_WS#folder:}|$SEAT_PATH|0"
+check "profile-state.db folderWorkspaces payload resolves the seat" "sole workspace" "$SEAT_WS"
+rm -f "$TMP/profile-state.db"
 
 # 2. Seated in the recorded workspace, but a clone of the path exists.
 #    Nothing has gone wrong yet; the next succession is what lands in the clone,

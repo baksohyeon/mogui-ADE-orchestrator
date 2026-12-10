@@ -3,7 +3,7 @@
 - Origin: `affaan-m/ECC`, path `commands/learn-eval.md`, `https://raw.githubusercontent.com/affaan-m/ECC/b38be6a7f6350964d59328b52f0624e1d1d552d1/commands/learn-eval.md`
 - Commit: `b38be6a7f6350964d59328b52f0624e1d1d552d1`
 - Fetched: 2026-11-11
-- sha256 (first 12): `130ca6269052`
+- sha256: `130ca626905237a4f6c75314c304f26a49f291794fc4a5e8e8747d7850db9082`
 - License: MIT. See `LICENSE` in this folder, a byte-for-byte copy of the upstream `LICENSE` at the same commit.
 
 ## Why this one
@@ -14,7 +14,7 @@ skill file.
 
 ## Vendor-neutral reading
 
-`SKILL.md` is unedited. Read Claude-only phrases this way:
+The vendored `SKILL.md` matches the recorded SHA-256; `scripts/test-source-skill-hashes.sh` verifies it. Read Claude-only phrases this way:
 
 | Phrase in `SKILL.md` | Vendor-neutral reading |
 |---|---|

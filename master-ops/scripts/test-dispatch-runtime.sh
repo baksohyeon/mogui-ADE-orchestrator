@@ -17,6 +17,11 @@ for pattern in \
   'agy) echo "${worker_actor_prefix}agy --model $model_arg --dangerously-skip-permissions"'; do
   grep -Fq "$pattern" "$dispatch" || { echo "FAIL: missing dispatch pattern: $pattern" >&2; exit 1; }
 done
+if grep -Eq 'orca[[:space:]]+terminal[[:space:]]+send|terminal[[:space:]]+send' "$dispatch"; then
+  echo "FAIL: dispatch scripts a terminal send for a modal option" >&2
+  exit 1
+fi
+echo "dispatch modal handling sends no terminal keystroke"
 
 probe_args_expansion_guard_test() {
   local target="$1" probe_expansion='"${MODEL_PROBE_ARGS[@]+"${MODEL_PROBE_ARGS[@]}"}"'

@@ -445,6 +445,31 @@ exit 1'
 )
 negative_term_limits_are_a_usage_error_test || exit 1
 
+# --- Case: zero-valued result limits are usage errors, never an empty scan. -
+zero_result_limits_are_a_usage_error_test() (
+  set +e
+  local work out status flag
+  work="$WORK_ROOT/zero-limits"
+  mkdir -p "$work/bin"
+  cat >"$work/bin/gh" <<'BIN'
+#!/bin/bash
+echo "stub: gh should never be invoked for a usage error" >&2
+exit 1
+BIN
+  chmod +x "$work/bin/gh"
+  for flag in --limit --max-words --max-code-terms; do
+    out=$(PATH="$work/bin:$PATH" python3 "$SCRIPT" --repo "$REPO" --title "alphaword" "$flag" 0 2>&1)
+    status=$?
+    [ "$status" -eq 2 ] || { echo "FAIL: $flag 0 should exit 2, got $status" >&2; printf '%s\n' "$out" >&2; return 1; }
+    case "$out" in
+      *"$flag must be"*) ;;
+      *) echo "FAIL: $flag 0 should name the invalid flag: $out" >&2; return 1 ;;
+    esac
+  done
+  echo "ok   : zero --limit, --max-words, and --max-code-terms values are usage errors"
+)
+zero_result_limits_are_a_usage_error_test || exit 1
+
 # --- Case: a backtick term shaped like a GitHub search qualifier -----------
 # --- (label:wontfix) is never sent to gh as a query term, but still        --
 # --- scores normally against the fetched candidate's own text.            --

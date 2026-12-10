@@ -3,7 +3,7 @@
 - Origin: `affaan-m/ECC`, path `skills/skill-host-compat/SKILL.md`, `https://raw.githubusercontent.com/affaan-m/ECC/b38be6a7f6350964d59328b52f0624e1d1d552d1/skills/skill-host-compat/SKILL.md`
 - Commit: `b38be6a7f6350964d59328b52f0624e1d1d552d1`
 - Fetched: 2026-11-11
-- sha256 (first 12): `246242187c2d`
+- sha256: `246242187c2da04369c23d782ba0970bcb9b9fb74acb421161649e4c572d4b54`
 - License: MIT. See `LICENSE` in this folder, a byte-for-byte copy of the upstream `LICENSE` at the same commit.
 
 The companion command file `commands/skill-host-compat.md` is not vendored:
@@ -19,7 +19,7 @@ description, metadata, license, allowed-tools`.
 
 ## Vendor-neutral reading
 
-`SKILL.md` is unedited. Read Claude-only phrases this way:
+The vendored `SKILL.md` matches the recorded SHA-256; `scripts/test-source-skill-hashes.sh` verifies it. Read Claude-only phrases this way:
 
 | Phrase in `SKILL.md` | Vendor-neutral reading |
 |---|---|

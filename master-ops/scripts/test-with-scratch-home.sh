@@ -174,15 +174,19 @@ latesignal_row
 # A test-only xtrace hook sends TERM after the command has exited and before the helper waits for its status.
 # The marker and child pid make the window explicit: the child finished before the signal reaches set +m.
 postexit_row() {
-  local hook="$work/postexit-hook" marker="$work/postexit-marker" rc line
+  local hook="$work/postexit-hook" marker="$work/postexit-marker" hook_error="$work/postexit-hook.err" rc line
   line=$(grep -n '^set +m$' "$helper" | tail -n 1 | cut -d: -f1)
   [ -n "$line" ] || { bad "post-exit row: no set +m line in the helper"; return; }
   printf '%s\n' \
     '[ "$1" = "'"$line"'" ] || exit 0' \
-    'while [ ! -s "$POSTEXIT_MARKER" ]; do sleep 0.01; done' \
+    'for _ in $(seq 500); do [ -s "$POSTEXIT_MARKER" ] && break; sleep 0.01; done' \
+    '[ -s "$POSTEXIT_MARKER" ] || { echo "post-exit hook: marker was not observed within the bound" > "$POSTEXIT_ERROR"; exit 1; }' \
     'while kill -0 "$3" 2>/dev/null; do sleep 0.01; done' \
     'kill -TERM "$2"' >"$hook"
-  (cd "$repo" && env POSTEXIT_HOOK="$hook" POSTEXIT_MARKER="$marker" PS4='$(sh "$POSTEXIT_HOOK" "$LINENO" "$$" "$child")' bash -x "$helper" sh -c 'echo done > "$0"; exit 7' "$marker" 2>/dev/null); rc=$?
+  (cd "$repo" && env POSTEXIT_HOOK="$hook" POSTEXIT_MARKER="$marker" POSTEXIT_ERROR="$hook_error" PS4='$(sh "$POSTEXIT_HOOK" "$LINENO" "$$" "$child")' bash -x "$helper" sh -c 'echo done > "$0"; exit 7' "$marker" 2>/dev/null); rc=$?
+  if [ -s "$hook_error" ]; then
+    bad "$(cat "$hook_error")"
+  fi
   check "TERM after child exit before status assignment keeps exit 7" 7 "$rc"
   check "post-exit row observed child completion" 1 "$(test -s "$marker" && echo 1 || echo 0)"
   check "dir removed after TERM after child exit" 0 "$(leftover)"
@@ -336,17 +340,17 @@ pty_signal_row() {
     return
   fi
 
-  local ready="$work/ready.pty_$sig" rc
+  local ready="$work/ready.pty_$sig" child_file="$work/child.pty_$sig" rc child_pid
   # "python3 -" (script from stdin) with the arguments after it; without the leading "-" the first argument
   # (the helper's path) is taken as the script to run, so python3 fails parsing a bash script before
   # any of this row's logic runs. chdir lands in the throwaway repo, same as the stdin row, so the helper does
   # not refuse with "not inside a git worktree". The wait loop drains the pty master and bounds the wait the
   # same way the stdin row does, so a wrapper that never reacts to the signal fails this row instead of hanging
   # the test runner.
-  python3 - "$helper" "$ready" "$sig" "$work" "$repo" <<'PYEOF'
+  python3 - "$helper" "$ready" "$sig" "$work" "$repo" "$child_file" <<'PYEOF'
 import os, pty, select, signal, sys, time
 
-helper, ready, sig, work, repo = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+helper, ready, sig, work, repo, child_file = sys.argv[1:]
 DEADLINE = 2.0
 KILL_GRACE = 1.0
 
@@ -357,7 +361,7 @@ except OSError:
 if pid == 0:
   try:
     os.chdir(repo)
-    os.execvp(helper, [helper, "sh", "-c", 'touch "$0"; sleep 10', ready])
+    os.execvp(helper, [helper, "sh", "-c", 'touch "$0"; sleep 10 & echo $! > "$1"; wait', ready, child_file])
   except Exception:
     pass
   os._exit(1)
@@ -382,7 +386,7 @@ def drain_until(deadline):
 
 try:
   for _ in range(100):
-    if os.path.exists(ready):
+    if os.path.exists(ready) and os.path.exists(child_file):
       break
     time.sleep(0.01)
   time.sleep(0.15)
@@ -422,6 +426,23 @@ PYEOF
     bad "PTY $sig: test failed or timed out"
   fi
   check "scratch remains after PTY $sig test" 1 "$(leftover)"
+  if [ -s "$child_file" ]; then
+    child_pid=$(cat "$child_file")
+    if kill -0 "$child_pid" 2>/dev/null; then
+      kill -KILL "$child_pid" 2>/dev/null
+    fi
+    for _ in $(seq 100); do
+      kill -0 "$child_pid" 2>/dev/null || break
+      sleep 0.01
+    done
+    if kill -0 "$child_pid" 2>/dev/null; then
+      bad "PTY $sig descendant remains after recorded-pid teardown wait"
+    else
+      ok "PTY $sig descendant is gone before scratch teardown"
+    fi
+  else
+    bad "PTY $sig descendant pid was not recorded"
+  fi
   rm -rf -- "$repo/.review/scratch"
 }
 pty_signal_row TERM 143

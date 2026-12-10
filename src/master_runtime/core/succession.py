@@ -1332,7 +1332,7 @@ def _spawn_startup_command(
     agent_key = agent.strip().lower()
     quoted_root = shlex.quote(root)
     quoted_model = shlex.quote(model)
-    kickoff_file = str(Path(kickoff_path).expanduser().resolve(strict=False))
+    kickoff_file = os.fspath(kickoff_path)
     quoted_kickoff = shlex.quote(
         "Read and follow the kickoff at {0}.".format(kickoff_file)
     )

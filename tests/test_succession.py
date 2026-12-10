@@ -3441,7 +3441,11 @@ def _spawn_create_command(
     model: str = "claude-fable-5-2",
     kickoff_path: str | Path | None = None,
 ):
-    effective_kickoff_path = kickoff_path or _default_kickoff_path(root, title, kickoff)
+    effective_kickoff_path = (
+        Path(kickoff_path).expanduser().resolve(strict=False)
+        if kickoff_path is not None
+        else _default_kickoff_path(root, title, kickoff)
+    )
     return (
         "orca",
         "terminal",

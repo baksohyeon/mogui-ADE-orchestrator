@@ -467,8 +467,22 @@ finally:
 run_spawn_window_case "$(make_drain_copy spawn-window)"
 must_fail run_spawn_window_case "$(make_drain_copy mutant-spawn-window 's/^    if _spawning:$/    if False:/')"
 
-# `ps` is resolved once from PATH with shutil.which.
-! grep -Fq '/bin/ps' "$DRAIN" || { echo "FAIL: /bin/ps literal in inbox-drain" >&2; exit 1; }
+# `ps` is resolved from PATH first, then from the standard paths, so a PATH without /bin still finds it.
+run_ps_no_path_case() { # $1: a copy of inbox-drain
+  local empty_path=$WORK/empty-path-dir
+  mkdir -p "$empty_path"
+  PATH=$empty_path "$PYTHON_BIN" -I -c '
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("drain_ps_bare", sys.argv[1])
+module = importlib.util.module_from_spec(importlib.util.spec_from_loader("drain_ps_bare", loader))
+loader.exec_module(module)
+assert module.PS_BIN is not None, "ps not found with a PATH that lacks it"
+assert module._ps_table(), "ps table empty"
+' "$1"
+}
+PYTHON_BIN=$(command -v python3)
+run_ps_no_path_case "$DRAIN"
+must_fail run_ps_no_path_case "$(make_drain_copy mutant-ps-standard 's/^    for candidate in STANDARD_PS_PATHS:$/    for candidate in ():/')"
 python3 -I -c '
 import importlib.machinery, importlib.util, shutil, sys
 loader = importlib.machinery.SourceFileLoader("drain_ps", sys.argv[1])

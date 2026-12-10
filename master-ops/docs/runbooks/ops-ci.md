@@ -12,12 +12,22 @@ Run commands in this runbook from the operations repository.
 Use `scripts/with-scratch-home <command>` (for example
 `scripts/with-scratch-home bash scripts/test-<name>.sh`). It creates `HOME` under
 the worktree's `.review/scratch/`, places `TMPDIR` below it, preserves
-`MISE_DATA_DIR`, removes the scratch directory after success or failure, and
-exits with the command's status. It refuses a symlinked `.review` or
-`.review/scratch` with exit 2 before creating directories behind the link.
-The command runs in its own process group; INT and TERM stop and reap the
-whole group before scratch cleanup, then the helper exits 130 or 143.
+`MISE_DATA_DIR`, selects `MOGUI_RUNTIME_ROOT`, removes the scratch directory after
+success or failure, and exits with the command's status. It refuses a symlinked
+`.review` or `.review/scratch` with exit 2 before creating directories behind the link.
+The command runs in its own process group; INT and TERM send TERM to the whole
+group, wait up to three seconds, then send KILL if needed and wait until the
+group is gone before reaping the command and removing scratch. The helper
+then exits 130 or 143. A signal between the fork and recording the command's
+pid also stops that group.
+Processes that leave the command's group through `setsid` or their own job
+control are outside this cleanup and can survive after scratch is removed.
 The helper handles cleanup.
+
+The helper selects `MOGUI_RUNTIME_ROOT` before replacing `HOME`: the caller's
+value, or the installed runtime root when the value is empty or unset.
+The installed default is filled from `{{RUNTIME_ROOT}}` during template
+rendering. If the selected directory does not exist, the variable is unset.
 
 ## Preserve installed interpreters
 
@@ -38,8 +48,10 @@ if [ -z "${MISE_DATA_DIR:-}" ] && [ -n "${HOME:-}" ] && [ -d "${HOME:-}/.local/s
 fi
 ```
 
-A command run through `env -i` needs `MISE_DATA_DIR="$MISE_DATA_DIR"` passed
-explicitly because `env -i` clears inherited variables.
+`env -i` clears inherited `MISE_DATA_DIR` and `MOGUI_RUNTIME_ROOT`.
+When these values are configured and needed by the command, pass them
+explicitly as `MISE_DATA_DIR="$MISE_DATA_DIR"` and
+`MOGUI_RUNTIME_ROOT="$MOGUI_RUNTIME_ROOT"`.
 
 ## Verify a test
 

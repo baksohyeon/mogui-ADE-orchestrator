@@ -43,6 +43,18 @@ check "MISE_DATA_DIR stays unset when the caller has no mise dir" unset "$(cat "
 (cd "$repo" && MISE_DATA_DIR=/carried/in "$helper" sh -c 'echo "$MISE_DATA_DIR" > "$0"' "$seen")
 check "MISE_DATA_DIR from the caller wins" /carried/in "$(cat "$seen")"
 
+# MOGUI_RUNTIME_ROOT: the caller's value wins; the rendered fallback is the installed runtime root.
+installed_runtime_root="{{RUNTIME_ROOT}}"
+(cd "$repo" && MOGUI_RUNTIME_ROOT="$work" "$helper" sh -c 'echo "$MOGUI_RUNTIME_ROOT" > "$0"' "$seen")
+check "MOGUI_RUNTIME_ROOT from the caller wins" "$work" "$(cat "$seen")"
+(cd "$repo" && env -u MOGUI_RUNTIME_ROOT HOME="$fake_home" "$helper" sh -c 'echo "${MOGUI_RUNTIME_ROOT-unset}" > "$0"' "$seen")
+case "$installed_runtime_root" in
+  *'{{'*) check "an unrendered runtime placeholder stays unset" unset "$(cat "$seen")";;
+  *) check "MOGUI_RUNTIME_ROOT defaults to the installed runtime root" "$installed_runtime_root" "$(cat "$seen")";;
+esac
+(cd "$repo" && MOGUI_RUNTIME_ROOT="$work/missing-runtime" "$helper" sh -c 'echo "${MOGUI_RUNTIME_ROOT-unset}" > "$0"' "$seen")
+check "MOGUI_RUNTIME_ROOT stays unset when the selected directory is absent" unset "$(cat "$seen")"
+
 printf 'piped' | run sh -c 'cat > "$0"' "$seen"
 check "stdin reaches the command" piped "$(cat "$seen")"
 
@@ -65,6 +77,19 @@ symlink_row() {
 symlink_row review .review
 symlink_row scratch .review/scratch
 
+# TERM during setup reaches the handler before any background pid exists.
+prefork_row() {
+  local hook="$work/prefork-hook" started="$work/started.prefork" err="$work/prefork.err" rc line
+  line=$(grep -n '^mkdir "\$scratch/tmp"' "$helper" | cut -d: -f1)
+  [ -n "$line" ] || { bad "pre-fork row: no scratch setup line found"; return; }
+  printf '%s\n' '[ "$1" = "'"$line"'" ] && kill -TERM "$2"' >"$hook"
+  (cd "$repo" && env PREFORK_HOOK="$hook" PS4='$(sh "$PREFORK_HOOK" "$LINENO" "$$")' bash -x "$helper" sh -c 'touch "$0"' "$started" 2>"$err"); rc=$?
+  check "TERM before the fork exits 143" 143 "$rc"
+  check "dir removed after TERM before the fork" 0 "$(leftover)"
+  if [ -e "$started" ]; then bad "TERM before the fork started the command"; else ok "TERM before the fork leaves the command unstarted"; fi
+}
+prefork_row
+
 # Signal rows: the helper is signalled while its command sleeps, and the command's own child must not survive.
 # set -m keeps the background job from starting with INT ignored, as a shell does for an async command without job control.
 # signal_row <signal> <want exit>
@@ -83,6 +108,41 @@ signal_row() {
 }
 signal_row TERM 143
 signal_row INT 130
+
+# A descendant that ignores TERM must be gone (KILL after the grace period) by the time the helper exits and scratch goes.
+descendant_row() {
+  local ready="$work/ready.desc" kid="$work/kid.desc" pid rc
+  set -m
+  (cd "$repo" && exec "$helper" sh -c 'sh -c "trap \"\" TERM; exec sleep 30" & echo $! > "$1"; touch "$0"; wait' "$ready" "$kid") &
+  pid=$!
+  set +m
+  for _ in $(seq 100); do [ -e "$ready" ] && break; sleep 0.1; done
+  [ -e "$ready" ] || bad "descendant row: command never started"
+  kill -TERM "$pid"; wait "$pid"; rc=$?
+  check "TERM exits 143 with a TERM-ignoring descendant" 143 "$rc"
+  check "dir removed after TERM with a TERM-ignoring descendant" 0 "$(leftover)"
+  if kill -0 "$(cat "$kid")" 2>/dev/null; then bad "a TERM-ignoring descendant outlives the helper"; kill -KILL "$(cat "$kid")" 2>/dev/null; else ok "a TERM-ignoring descendant is gone when the helper exits"; fi
+}
+descendant_row
+
+# TERM that lands after the fork and before the pid is recorded still stops the command. The xtrace prompt of the line
+# that starts the command sends the TERM, so the signal is pending exactly across that window.
+prepid_row() {
+  local kid="$work/kid.prepid" hook="$work/prepid-hook" rc line
+  line=$(grep -n '^child=\$!$' "$helper" | cut -d: -f1)
+  [ -n "$line" ] || { bad "pre-pid row: no line in the helper starts the command"; return; }
+  printf '%s\n' \
+    '[ "$1" = "'"$line"'" ] || exit 0' \
+    'for _ in $(seq 100); do [ -s "$3" ] && break; sleep 0.05; done' \
+    'kill -TERM "$2"' >"$hook"
+  (cd "$repo" && env PREPID_HOOK="$hook" PREPID_KID="$kid" PS4='$(sh "$PREPID_HOOK" "$LINENO" "$$" "$PREPID_KID")' bash -x "$helper" sh -c 'echo $$ > "$0"; exec sleep 30' "$kid" 2>/dev/null); rc=$?
+  check "TERM between fork and pid record exits 143" 143 "$rc"
+  check "dir removed after TERM between fork and pid record" 0 "$(leftover)"
+  sleep 1
+  [ -s "$kid" ] || { bad "pre-pid row: command never recorded its pid"; return; }
+  if kill -0 "$(cat "$kid")" 2>/dev/null; then bad "TERM between fork and pid record leaves the command running"; kill -KILL "$(cat "$kid")" 2>/dev/null; else ok "TERM between fork and pid record stops the command"; fi
+}
+prepid_row
 
 [ "$fail" = 0 ] && echo "with-scratch-home tests passed"
 exit "$fail"

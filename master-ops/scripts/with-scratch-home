@@ -9,13 +9,20 @@
 # The command runs in its own process group; INT and TERM stop that group and reap the command. Processes that leave the
 # group through setsid or their own job control can survive cleanup.
 # A symlinked .review or .review/scratch is refused, since it would put HOME outside the worktree.
+# A signal that lands after the command has already finished keeps the command's own status.
+# If a member of the group survives KILL for the whole post-KILL wait, one warning on stderr names the group and the
+# scratch directory is left in place rather than removed under a live process.
+# When stdin is a terminal, job control is disabled and signals target the command pid; scratch stays in place after a
+# signal in case descendants remain. Only stdin is checked, so a command that opens /dev/tty with redirected stdin
+# still runs with job control.
 # Prints nothing of its own on success; exits with the command's status (128+n when a signal ended it).
 set -u
 [ "$#" -ge 1 ] || { echo "usage: with-scratch-home <command> [args...]" >&2; exit 2; }
 top=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "with-scratch-home: not inside a git worktree" >&2; exit 2; }
-base="$top/.review/scratch"
+review="$top/.review"
+base="$review/scratch"
 # Checked before mkdir so a refused link is left untouched.
-for part in "$top/.review" "$base"; do
+for part in "$review" "$base"; do
   [ ! -L "$part" ] || { echo "with-scratch-home: $part is a symlink; scratch must stay inside the worktree" >&2; exit 2; }
 done
 mkdir -p "$base" || exit 2
@@ -23,34 +30,73 @@ scratch=$(mktemp -d "$base/home.XXXXXX") || exit 2
 
 child=""
 finished=""
-# After TERM the group has this many tenths of a second to exit before it gets KILL.
+rc=""
+keep=""
+job_control=""
+# After TERM the group has this many tenths of a second to exit before it gets KILL; after KILL, this many more to be gone.
 STOP_GRACE_TENTHS=30
-cleanup() { rm -rf -- "${scratch:?}"; }
+STOP_KILL_TENTHS=30
+cleanup() { [ -z "$keep" ] || return 0; rm -rf -- "${scratch:?}"; }
 group_alive() { kill -0 -- "-$1" 2>/dev/null; }
-# A signal stops the child's whole process group, waits until no member is left (KILL after the grace period), reaps the
-# child, then exits, which runs the EXIT trap. Descendants that leave this group are outside that cleanup. A signal that
-# lands between the fork and "child=$!" still finds the pid in $!, which the fork itself sets before any trap can run.
+pid_alive() { kill -0 "$1" 2>/dev/null; }
+# A signal stops the child or its process group (if job control is on), waits until it is gone (KILL after the grace
+# period and a bounded wait after KILL), reaps it, then exits, which runs the EXIT trap, so scratch is never removed
+# under a running descendant. On a terminal only the command itself is stopped, not processes it started. A signal that
+# lands between the fork and "child=$!" still finds the pid in $!, which the fork itself sets before any trap can run;
+# "$!" is read with nounset off, so a signal before any background job does not abort the trap. A signal that lands after
+# "wait" returned but before "rc=$?" records the status, it waits on the already-exited child to retain its status.
 stop() {
+  local pid=$child waited=0 code=$1
   trap '' INT TERM
-  local pid=$child waited=0
-  # Before the first background job, read the unset $! with nounset off and restore it immediately.
   if [ -z "$pid" ]; then set +u; pid=$!; set -u; fi
-  if [ -z "$finished" ] && [ -n "$pid" ]; then
-    kill -TERM -- "-$pid" 2>/dev/null
-    while group_alive "$pid" && [ "$waited" -lt "$STOP_GRACE_TENTHS" ]; do sleep 0.1; waited=$((waited + 1)); done
-    if group_alive "$pid"; then
-      kill -KILL -- "-$pid" 2>/dev/null
-      while group_alive "$pid"; do sleep 0.1; done
-    fi
-    wait "$pid" 2>/dev/null
+  if [ -n "$rc" ]; then
+    code=$rc
+  elif [ -n "$child" ] && ! pid_alive "$child"; then
+    wait "$child" 2>/dev/null
+    code=$?
   fi
-  exit "$1"
+  if [ -z "$finished" ] && [ -n "$pid" ]; then
+    if [ -n "$job_control" ]; then
+      # Job control is on; signal the whole process group.
+      kill -TERM -- "-$pid" 2>/dev/null
+      while group_alive "$pid" && [ "$waited" -lt "$STOP_GRACE_TENTHS" ]; do sleep 0.1; waited=$((waited + 1)); done
+      if group_alive "$pid"; then
+        kill -KILL -- "-$pid" 2>/dev/null
+        waited=0
+        while group_alive "$pid" && [ "$waited" -lt "$STOP_KILL_TENTHS" ]; do sleep 0.1; waited=$((waited + 1)); done
+        if group_alive "$pid"; then
+          keep=1
+          echo "with-scratch-home: process group $pid survived KILL; leaving $scratch in place" >&2
+        fi
+      fi
+    else
+      # Job control is off; signal the command pid directly.
+      kill -TERM "$pid" 2>/dev/null
+      while pid_alive "$pid" && [ "$waited" -lt "$STOP_GRACE_TENTHS" ]; do sleep 0.1; waited=$((waited + 1)); done
+      if pid_alive "$pid"; then
+        kill -KILL "$pid" 2>/dev/null
+        waited=0
+        while pid_alive "$pid" && [ "$waited" -lt "$STOP_KILL_TENTHS" ]; do sleep 0.1; waited=$((waited + 1)); done
+        if pid_alive "$pid"; then
+          keep=1
+          echo "with-scratch-home: process $pid survived KILL; leaving $scratch in place" >&2
+        fi
+      fi
+      if [ -z "$keep" ]; then
+        keep=1
+        echo "with-scratch-home: terminal command may have live descendants; leaving $scratch in place" >&2
+      fi
+    fi
+    [ -n "$keep" ] || wait "$pid" 2>/dev/null
+  fi
+  exit "$code"
 }
 trap cleanup EXIT
 trap 'stop 130' INT
 trap 'stop 143' TERM
 
-mkdir "$scratch/tmp" || exit 2
+scratch_tmp="$scratch/tmp"
+mkdir "$scratch_tmp" || exit 2
 
 if [ -z "${MISE_DATA_DIR:-}" ] && [ -n "${HOME:-}" ] && [ -d "${HOME:-}/.local/share/mise" ]; then
   MISE_DATA_DIR="$HOME/.local/share/mise"
@@ -60,10 +106,12 @@ fi
 MOGUI_RUNTIME_ROOT=${MOGUI_RUNTIME_ROOT:-"{{RUNTIME_ROOT}}"}
 if [ -d "$MOGUI_RUNTIME_ROOT" ]; then export MOGUI_RUNTIME_ROOT; else unset MOGUI_RUNTIME_ROOT; fi
 
-export HOME="$scratch" TMPDIR="$scratch/tmp"
-# Backgrounded and waited on so a signal reaches the trap at once; <&0 keeps the caller's stdin. set -m gives the job its
-# own process group (the group id is the job's pid), which is what stop signals.
+export HOME="$scratch" TMPDIR="$scratch_tmp"
+# Backgrounded and waited on so a signal reaches the trap at once; <&0 keeps the caller's stdin.
 set -m
+job_control=1
+# When stdin is a terminal, the backgrounded command would receive SIGTTIN on read; skip job control in that case.
+if [ -t 0 ]; then set +m; job_control=""; fi
 "$@" <&0 &
 child=$!
 set +m

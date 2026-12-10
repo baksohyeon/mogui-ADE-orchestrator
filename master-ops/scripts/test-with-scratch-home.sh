@@ -80,7 +80,7 @@ symlink_row scratch .review/scratch
 # TERM during setup reaches the handler before any background pid exists.
 prefork_row() {
   local hook="$work/prefork-hook" started="$work/started.prefork" err="$work/prefork.err" rc line
-  line=$(grep -n '^mkdir "\$scratch/tmp"' "$helper" | cut -d: -f1)
+  line=$(grep -n -E '^mkdir "\$scratch(_tmp|/tmp)"' "$helper" | cut -d: -f1)
   [ -n "$line" ] || { bad "pre-fork row: no scratch setup line found"; return; }
   printf '%s\n' '[ "$1" = "'"$line"'" ] && kill -TERM "$2"' >"$hook"
   (cd "$repo" && env PREFORK_HOOK="$hook" PS4='$(sh "$PREFORK_HOOK" "$LINENO" "$$")' bash -x "$helper" sh -c 'touch "$0"' "$started" 2>"$err"); rc=$?
@@ -143,6 +143,424 @@ prepid_row() {
   if kill -0 "$(cat "$kid")" 2>/dev/null; then bad "TERM between fork and pid record leaves the command running"; kill -KILL "$(cat "$kid")" 2>/dev/null; else ok "TERM between fork and pid record stops the command"; fi
 }
 prepid_row
+
+# A signal before any background job exists must not abort the trap under set -u ($! unset). The xtrace prompt of the
+# "set -m" line sends the TERM, which is before the command is forked.
+nojob_row() {
+  local hook="$work/nojob-hook" rc line
+  line=$(grep -n '^set -m$' "$helper" | cut -d: -f1)
+  [ -n "$line" ] || { bad "no-job row: no set -m line in the helper"; return; }
+  printf '%s\n' '[ "$1" = "'"$line"'" ] && kill -TERM "$2"' >"$hook"
+  (cd "$repo" && env NOJOB_HOOK="$hook" PS4='$(sh "$NOJOB_HOOK" "$LINENO" "$$")' bash -x "$helper" true 2>"$work/nojob.err"); rc=$?
+  check "TERM before any background job exits 143" 143 "$rc"
+  check "dir removed after TERM before any background job" 0 "$(leftover)"
+  case $(cat "$work/nojob.err") in *"unbound variable"*) bad "TERM before any background job: $(tail -3 "$work/nojob.err")";; *) ok "TERM before any background job reports no unbound variable";; esac
+}
+nojob_row
+
+# A signal that lands after "wait" returned, before the status is recorded, keeps the command's real status.
+# The xtrace prompt of the "rc=$?" line sends the TERM, so it is pending exactly across that window.
+latesignal_row() {
+  local hook="$work/late-hook" rc line
+  line=$(grep -n '^rc=\$?$' "$helper" | cut -d: -f1)
+  [ -n "$line" ] || { bad "late-signal row: no line in the helper records the status"; return; }
+  printf '%s\n' '[ "$1" = "'"$line"'" ] && kill -TERM "$2"' >"$hook"
+  (cd "$repo" && env LATE_HOOK="$hook" PS4='$(sh "$LATE_HOOK" "$LINENO" "$$")' bash -x "$helper" sh -c 'exit 7' 2>/dev/null); rc=$?
+  check "TERM after wait returns keeps the command's status" 7 "$rc"
+  check "dir removed after TERM after wait returns" 0 "$(leftover)"
+}
+latesignal_row
+
+# A test-only xtrace hook sends TERM after the command has exited and before the helper waits for its status.
+# The marker and child pid make the window explicit: the child finished before the signal reaches set +m.
+postexit_row() {
+  local hook="$work/postexit-hook" marker="$work/postexit-marker" hook_error="$work/postexit-hook.err" rc line
+  line=$(grep -n '^set +m$' "$helper" | tail -n 1 | cut -d: -f1)
+  [ -n "$line" ] || { bad "post-exit row: no set +m line in the helper"; return; }
+  printf '%s\n' \
+    '[ "$1" = "'"$line"'" ] || exit 0' \
+    'for _ in $(seq 500); do [ -s "$POSTEXIT_MARKER" ] && break; sleep 0.01; done' \
+    '[ -s "$POSTEXIT_MARKER" ] || { echo "post-exit hook: marker was not observed within the bound" > "$POSTEXIT_ERROR"; exit 1; }' \
+    'while kill -0 "$3" 2>/dev/null; do sleep 0.01; done' \
+    'kill -TERM "$2"' >"$hook"
+  (cd "$repo" && env POSTEXIT_HOOK="$hook" POSTEXIT_MARKER="$marker" POSTEXIT_ERROR="$hook_error" PS4='$(sh "$POSTEXIT_HOOK" "$LINENO" "$$" "$child")' bash -x "$helper" sh -c 'echo done > "$0"; exit 7' "$marker" 2>/dev/null); rc=$?
+  if [ -s "$hook_error" ]; then
+    bad "$(cat "$hook_error")"
+  fi
+  check "TERM after child exit before status assignment keeps exit 7" 7 "$rc"
+  check "post-exit row observed child completion" 1 "$(test -s "$marker" && echo 1 || echo 0)"
+  check "dir removed after TERM after child exit" 0 "$(leftover)"
+}
+postexit_row
+
+# A group that survives KILL: the wait is bounded, one warning names the group, and scratch is left in place.
+# KILL is made a no-op for the helper through an exported function, which stands in for a process stuck in the kernel.
+survivor_row() {
+  local ready="$work/ready.surv" pidfile="$work/pid.surv" err="$work/surv.err" pid rc gid
+  set -m
+  (cd "$repo" && kill() { case "$*" in *-KILL*) return 0;; esac; builtin kill "$@"; } && export -f kill &&
+    exec "$helper" sh -c 'trap "" TERM; echo $$ > "$1"; touch "$0"; while :; do sleep 1; done' "$ready" "$pidfile" 2>"$err") &
+  pid=$!
+  set +m
+  for _ in $(seq 100); do [ -e "$ready" ] && break; sleep 0.1; done
+  [ -e "$ready" ] || bad "survivor row: command never started"
+  gid=$(cat "$pidfile")
+  kill -TERM "$pid"
+  for _ in $(seq 150); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+  if kill -0 "$pid" 2>/dev/null; then bad "helper still waiting after the post-KILL cap"; kill -KILL "$pid" 2>/dev/null; fi
+  wait "$pid"; rc=$?
+  check "TERM exits 143 when the group survives KILL" 143 "$rc"
+  check "scratch left in place when the group survives KILL" 1 "$(leftover)"
+  case $(cat "$err") in *"process group $gid survived KILL"*) ok "warning names the surviving group";; *) bad "warning names the surviving group: $(cat "$err")";; esac
+  [ "$(grep -c . "$err")" = 1 ] && ok "exactly one warning line" || bad "exactly one warning line: $(cat "$err")"
+  kill -KILL -- "-$gid" 2>/dev/null
+  rm -rf -- "$repo/.review/scratch"
+}
+survivor_row
+
+# The KILL hook delays the real group termination, so the post-KILL wait must observe the group disappear before cleanup.
+postkill_wait_row() {
+  local ready="$work/ready.postkill" pidfile="$work/pid.postkill" err="$work/postkill.err" pid rc
+  set -m
+  (cd "$repo" && kill() {
+    case "$*" in
+      *-KILL*) (sleep 0.5; builtin kill -KILL -- "$3") & return 0;;
+      *) builtin kill "$@";;
+    esac
+  } && export -f kill && exec "$helper" sh -c 'trap "" TERM; echo $$ > "$1"; touch "$0"; while :; do sleep 1; done' "$ready" "$pidfile" 2>"$err") &
+  pid=$!
+  set +m
+  for _ in $(seq 100); do [ -e "$ready" ] && break; sleep 0.1; done
+  [ -e "$ready" ] || bad "post-KILL wait row: command never started"
+  kill -TERM "$pid"; wait "$pid"; rc=$?
+  check "TERM exits 143 after delayed KILL" 143 "$rc"
+  check "post-KILL wait removes scratch after delayed group death" 0 "$(leftover)"
+  if [ -s "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
+    bad "post-KILL wait leaves the command running"
+    kill -KILL "$(cat "$pidfile")" 2>/dev/null
+  else
+    ok "post-KILL wait reaps the delayed group"
+  fi
+}
+postkill_wait_row
+
+# TTY stdin test: a command reading stdin under a pseudo-terminal must not hang.
+# Use python3 pty when available, skip otherwise (the test requirement is documented).
+tty_stdin_row() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    printf 'skip %s\n' "TTY stdin test (python3 not available)"
+    return
+  fi
+
+  local seen="$work/tty_stdin_seen"
+
+  # Run the command under a pty; it reads a line from stdin.
+  # pty.fork() makes the child a session leader with the slave as its controlling terminal (fd 0/1/2), which
+  # pty.openpty()+fork()+setsid() alone does not: dup2 onto fd 0 only leaves no controlling terminal, and the
+  # read() then hangs instead of failing cleanly.
+  # The pty line discipline echoes whatever is written to the master back toward the master's own read side; a
+  # reader that never drains that echo leaves the child's exit unnoticed by a plain waitpid for several seconds
+  # on this host (measured), so the loop below drains the master instead of blocking on wait. The deadline bounds
+  # a real hang (the pre-fix helper's read() that never returns) so it is reported as a failure instead of
+  # hanging this test or the test runner.
+  python3 - "$helper" "$seen" "$repo" <<'PYEOF'
+import os, pty, select, signal, sys, time
+
+helper, seen, repo = sys.argv[1], sys.argv[2], sys.argv[3]
+DEADLINE = 2.0
+KILL_GRACE = 1.0
+
+try:
+  pid, master = pty.fork()
+except OSError:
+  sys.exit(1)
+if pid == 0:
+  try:
+    os.chdir(repo)
+    os.execvp(helper, [helper, "sh", "-c", 'read line; echo read:$line > "$0"', seen])
+  except Exception:
+    pass
+  os._exit(1)
+
+
+def drain_until(deadline):
+  reaped = None
+  while time.monotonic() < deadline:
+    remaining = deadline - time.monotonic()
+    r, _, _ = select.select([master], [], [], max(0.0, min(0.1, remaining)))
+    if r:
+      try:
+        os.read(master, 4096)
+      except OSError:
+        pass
+    status = os.waitpid(pid, os.WNOHANG)
+    if status != (0, 0):
+      reaped = status
+      break
+  return reaped
+
+
+time.sleep(0.05)
+try:
+  os.write(master, b"hello\n")
+except OSError:
+  pass
+
+reaped = drain_until(time.monotonic() + DEADLINE)
+if reaped is None:
+  try:
+    os.kill(pid, signal.SIGKILL)
+  except OSError:
+    pass
+  reaped = drain_until(time.monotonic() + KILL_GRACE)
+
+try:
+  os.close(master)
+except OSError:
+  pass
+
+sys.exit(0 if reaped is not None and reaped[1] == 0 else 1)
+PYEOF
+
+  local rc=$?
+  if [ "$rc" -eq 0 ] && [ -s "$seen" ] && grep -q "read:" "$seen" 2>/dev/null; then
+    ok "TTY stdin: command reads from pseudo-terminal"
+  else
+    bad "TTY stdin: command did not read from pseudo-terminal (exit $rc)"
+  fi
+  check "dir removed after TTY stdin test" 0 "$(leftover)"
+}
+tty_stdin_row
+
+# PTY signal test rows: signals must stop the wrapper quickly (within grace period) on a pty.
+pty_signal_row() {
+  local sig="$1" want_rc="$2"
+  if ! command -v python3 >/dev/null 2>&1; then
+    printf 'skip %s\n' "PTY signal test (python3 not available)"
+    return
+  fi
+
+  local ready="$work/ready.pty_$sig" child_file="$work/child.pty_$sig" rc child_pid
+  # "python3 -" (script from stdin) with the arguments after it; without the leading "-" the first argument
+  # (the helper's path) is taken as the script to run, so python3 fails parsing a bash script before
+  # any of this row's logic runs. chdir lands in the throwaway repo, same as the stdin row, so the helper does
+  # not refuse with "not inside a git worktree". The wait loop drains the pty master and bounds the wait the
+  # same way the stdin row does, so a wrapper that never reacts to the signal fails this row instead of hanging
+  # the test runner.
+  python3 - "$helper" "$ready" "$sig" "$work" "$repo" "$child_file" <<'PYEOF'
+import os, pty, select, signal, sys, time
+
+helper, ready, sig, work, repo, child_file = sys.argv[1:]
+DEADLINE = 2.0
+KILL_GRACE = 1.0
+
+try:
+  pid, master = pty.fork()
+except OSError:
+  sys.exit(1)
+if pid == 0:
+  try:
+    os.chdir(repo)
+    os.execvp(helper, [helper, "sh", "-c", 'touch "$0"; sleep 10 & echo $! > "$1"; wait', ready, child_file])
+  except Exception:
+    pass
+  os._exit(1)
+
+
+def drain_until(deadline):
+  reaped = None
+  while time.monotonic() < deadline:
+    remaining = deadline - time.monotonic()
+    r, _, _ = select.select([master], [], [], max(0.0, min(0.1, remaining)))
+    if r:
+      try:
+        os.read(master, 4096)
+      except OSError:
+        pass
+    status = os.waitpid(pid, os.WNOHANG)
+    if status != (0, 0):
+      reaped = status
+      break
+  return reaped
+
+
+try:
+  for _ in range(100):
+    if os.path.exists(ready) and os.path.exists(child_file):
+      break
+    time.sleep(0.01)
+  time.sleep(0.15)
+  os.kill(pid, getattr(signal, "SIG" + sig))
+  start = time.time()
+  reaped = drain_until(time.monotonic() + DEADLINE)
+  if reaped is None:
+    try:
+      os.kill(pid, signal.SIGKILL)
+    except OSError:
+      pass
+    reaped = drain_until(time.monotonic() + KILL_GRACE)
+  if reaped is None:
+    sys.exit(1)
+  elapsed = time.time() - start
+  exitcode = os.waitstatus_to_exitcode(reaped[1])
+  with open(work + "/pty_" + sig + ".time", "w") as f:
+    f.write(str(elapsed) + " " + str(exitcode))
+except Exception:
+  sys.exit(1)
+finally:
+  try:
+    os.close(master)
+  except OSError:
+    pass
+PYEOF
+
+  rc=$?
+  if [ "$rc" -eq 0 ] && [ -f "$work/pty_$sig.time" ]; then
+    local elapsed got_rc ok_time
+    elapsed=$(awk '{print $1}' "$work/pty_$sig.time")
+    got_rc=$(awk '{print $2}' "$work/pty_$sig.time")
+    check "PTY $sig exits $want_rc" "$want_rc" "$got_rc"
+    ok_time=$(awk -v elapsed="$elapsed" 'BEGIN { print (elapsed < 1.0) ? "1" : "0" }')
+    [ "$ok_time" = "1" ] 2>/dev/null && ok "PTY $sig: wrapper exits quickly ($elapsed s)" || bad "PTY $sig: wrapper took $elapsed s (want <1.0s)"
+  else
+    bad "PTY $sig: test failed or timed out"
+  fi
+  check "scratch remains after PTY $sig test" 1 "$(leftover)"
+  if [ -s "$child_file" ]; then
+    child_pid=$(cat "$child_file")
+    if kill -0 "$child_pid" 2>/dev/null; then
+      kill -KILL "$child_pid" 2>/dev/null
+    fi
+    for _ in $(seq 100); do
+      kill -0 "$child_pid" 2>/dev/null || break
+      sleep 0.01
+    done
+    if kill -0 "$child_pid" 2>/dev/null; then
+      bad "PTY $sig descendant remains after recorded-pid teardown wait"
+    else
+      ok "PTY $sig descendant is gone before scratch teardown"
+    fi
+  else
+    bad "PTY $sig descendant pid was not recorded"
+  fi
+  rm -rf -- "$repo/.review/scratch"
+}
+pty_signal_row TERM 143
+pty_signal_row INT 130
+
+# A direct TERM to the helper with terminal stdin must leave scratch in place while a command child remains alive.
+# Keep this row last so its intentionally retained scratch can be inspected without affecting later cleanup checks.
+pty_descendant_row() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    printf 'skip %s\n' "PTY descendant cleanup test (python3 not available)"
+    return
+  fi
+
+  local home_file="$work/pty_descendant_home" child_file="$work/pty_descendant_child"
+  local output_file="$work/pty_descendant_output" status_file="$work/pty_descendant_status"
+  python3 - "$helper" "$home_file" "$child_file" "$output_file" "$status_file" "$repo" <<'PYEOF'
+import os, pty, select, signal, sys, time
+
+helper, home_file, child_file, output_file, status_file, repo = sys.argv[1:]
+DEADLINE = 8.0
+KILL_GRACE = 1.0
+
+try:
+  pid, master = pty.fork()
+except OSError:
+  sys.exit(1)
+if pid == 0:
+  try:
+    os.chdir(repo)
+    command = "trap \"\" TERM; printf \"%s\\n\" \"$HOME\" > \"$0\"; sh -c 'trap \"\" TERM HUP; exec sleep 30' & echo $! > \"$1\"; wait"
+    os.execvp(helper, [helper, "sh", "-c", command, home_file, child_file])
+  except Exception:
+    pass
+  os._exit(1)
+
+
+data = bytearray()
+
+
+def drain_until(deadline):
+  reaped = None
+  while time.monotonic() < deadline:
+    remaining = deadline - time.monotonic()
+    readable, _, _ = select.select([master], [], [], max(0.0, min(0.1, remaining)))
+    if readable:
+      try:
+        data.extend(os.read(master, 4096))
+      except OSError:
+        pass
+    status = os.waitpid(pid, os.WNOHANG)
+    if status != (0, 0):
+      reaped = status
+      break
+  return reaped
+
+
+try:
+  for _ in range(100):
+    if os.path.exists(home_file) and os.path.exists(child_file):
+      break
+    time.sleep(0.01)
+  os.kill(pid, signal.SIGTERM)
+  reaped = drain_until(time.monotonic() + DEADLINE)
+  if reaped is None:
+    try:
+      os.kill(pid, signal.SIGKILL)
+    except OSError:
+      pass
+    reaped = drain_until(time.monotonic() + KILL_GRACE)
+  with open(output_file, "wb") as output:
+    output.write(data)
+  if reaped is not None:
+    with open(status_file, "w") as status:
+      status.write(str(os.waitstatus_to_exitcode(reaped[1])))
+except Exception:
+  sys.exit(1)
+finally:
+  try:
+    os.close(master)
+  except OSError:
+    pass
+PYEOF
+
+  local rc=$? got_rc child_pid scratch_dir
+  if [ "$rc" -eq 0 ] && [ -s "$status_file" ]; then
+    got_rc=$(cat "$status_file")
+    check "PTY descendant TERM exits 143" 143 "$got_rc"
+  else
+    bad "PTY descendant TERM test failed or timed out"
+  fi
+  if [ -s "$home_file" ]; then
+    scratch_dir=$(cat "$home_file")
+    case "$scratch_dir" in
+      "$repo"/.review/scratch/home.*) ok "PTY descendant scratch path is inside the worktree";;
+      *) bad "PTY descendant scratch path is inside the worktree: $scratch_dir";;
+    esac
+  else
+    bad "PTY descendant row: command never recorded HOME"
+  fi
+  if [ -s "$child_file" ]; then
+    child_pid=$(cat "$child_file")
+    if kill -0 "$child_pid" 2>/dev/null; then
+      ok "PTY descendant remains alive after helper TERM"
+      kill -KILL "$child_pid" 2>/dev/null
+    else
+      bad "PTY descendant did not remain alive after helper TERM"
+    fi
+  else
+    bad "PTY descendant row: command never recorded its child pid"
+  fi
+  if [ -n "${scratch_dir:-}" ] && grep -Fq "leaving $scratch_dir in place" "$output_file" 2>/dev/null; then
+    ok "PTY descendant warning names retained scratch"
+  else
+    bad "PTY descendant warning names retained scratch: $(cat "$output_file" 2>/dev/null)"
+  fi
+  check "scratch remains after PTY descendant TERM" 1 "$(leftover)"
+}
+pty_descendant_row
 
 [ "$fail" = 0 ] && echo "with-scratch-home tests passed"
 exit "$fail"

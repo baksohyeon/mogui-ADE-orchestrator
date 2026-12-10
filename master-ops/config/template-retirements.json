@@ -1,6 +1,0 @@
-[
-  { "path": "scripts/orca-wait", "since": "2026-12-10",
-    "why": "consuming --unread drain exited 0 and printed nothing for the current envelope (measured on real Orca 1.4.302); callers moved to scripts/inbox-monitor and scripts/inbox-drain (card mgm-5anc)" },
-  { "path": "docs/runbooks/orca-wait.md", "since": "2026-12-10",
-    "why": "runbook for the wrapper above; deleted with it" }
-]

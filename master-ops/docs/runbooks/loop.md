@@ -97,8 +97,9 @@ items, and anything the standing rules route to the owner stay outside it.
    (`stop reason=5: stop file present`). Otherwise run the existing dispatch
    path, unchanged: worktree, pane, recording gate check, task creation,
    `scripts/dispatch`, register. Wait on the dispatch with
-   [worker-wait](worker-wait.md) or a bare
-   `orca orchestration check --peek --wait` sequence.
+   [worker-wait](worker-wait.md). For a message-only wake path, arm
+   `scripts/inbox-monitor` for peek visibility and run `scripts/inbox-drain`
+   to consume the batch before re-arming the monitor.
 7. **dispatched → verifying**, on `worker_done`. Run the existing clone
    verification: scope, gates, hygiene, redaction, PR body, in the shape
    [dispatch-smoke](dispatch-smoke.md)'s localization table uses to name

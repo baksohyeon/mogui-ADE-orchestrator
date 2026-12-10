@@ -46,13 +46,14 @@ KILL_BY_PGREP_MESSAGE="kill is refused in worker mode: its pid comes from a pgre
 PROCESS_KILL_WORD_RE=re.compile(r"\b(" + "|".join(PROCESS_KILL_REFUSED) + r")\b", re.IGNORECASE)
 PGREP_OR_PIDOF_RE=re.compile(r"\b(pgrep|pidof)\b", re.IGNORECASE)
 BARE_KILL_RE=re.compile(r"\bkill\b", re.IGNORECASE)
+STRIPPED_COMMAND=re.sub(r"[\"'\\]", "", command)
 if WORKER_MODE:
-    refused_kill_word=PROCESS_KILL_WORD_RE.search(re.sub(r"[\"'\\]", "", command))
+    refused_kill_word=PROCESS_KILL_WORD_RE.search(STRIPPED_COMMAND)
     if refused_kill_word:
         refused_kill_name=refused_kill_word.group(1).lower()
         print("DENY\t" + refused_kill_name + "\t" + refused_kill_name + PROCESS_KILL_REFUSED_MESSAGE)
         raise SystemExit
-if WORKER_MODE and PGREP_OR_PIDOF_RE.search(command) and BARE_KILL_RE.search(command):
+if WORKER_MODE and PGREP_OR_PIDOF_RE.search(STRIPPED_COMMAND) and BARE_KILL_RE.search(STRIPPED_COMMAND):
     print("DENY\tkill\t" + KILL_BY_PGREP_MESSAGE)
     raise SystemExit
 def mentions_root(text):

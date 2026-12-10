@@ -3150,6 +3150,10 @@ expect_blocked "worker mode: pgrep piped into xargs kill is refused" run_worker 
 expect_blocked "worker mode: pgrep -f piped into xargs -0 kill -9 is refused" run_worker bash "pgrep -f foo | xargs -0 kill -9"
 expect_blocked "worker mode: kill of a pgrep command substitution is refused" run_worker bash 'kill $(pgrep foo)'
 expect_blocked "worker mode: kill of a pgrep backtick substitution is refused" run_worker bash 'kill `pgrep foo`'
+# Quotes and backslashes are removed before both raw-text rules match.
+expect_blocked "worker mode: quoted pgrep in a kill pipeline is refused" run_worker bash 'pg""rep foo | xargs kill'
+expect_blocked "worker mode: backslash-split pgrep in a kill pipeline is refused" run_worker bash 'pgre\p foo | xargs kill'
+expect_blocked "worker mode: split pidof and kill in a pipeline are refused" run_worker bash 'pid""of x | xargs ki""ll'
 expect_allowed "worker mode: kill of a literal pid stays admitted" run_worker bash "kill 1234"
 expect_allowed "worker mode: kill -9 of a literal pid stays admitted" run_worker bash "kill -9 1234"
 expect_allowed "worker mode: kill -- of a literal pgid stays admitted" run_worker bash "kill -- -1234"
@@ -3180,11 +3184,11 @@ expect_allowed "worker mode: kill -- -4242 stays admitted" run_worker bash "kill
 expect_allowed "worker mode: a longer word containing pkill is not the word" run_worker bash "echo my_pkill_notes"
 expect_allowed "master mode: pkill verdict is unchanged" run_bash "pkill foo" "$ops"
 expect_allowed "master mode: kill of a pgrep command substitution is unchanged" run_bash 'kill $(pgrep foo)' "$ops"
-# Round 2 (PR #209 review): eval, a shell launcher's combined -c flag cluster,
-# an xargs placeholder that splits into bare { and } tokens, a pgrep/pidof
-# pid reaching kill through a loop or a variable, and killall5 were all
-# admitted on 273bb914; each is refused now, and the pgrep/pidof-plus-kill
-# rule is a plain text match, so it reaches every shape a pid can travel.
+# These rows cover eval, a shell launcher's combined -c flag cluster, an xargs
+# placeholder that splits into bare { and } tokens, a pgrep/pidof pid reaching
+# kill through a loop or a variable, and killall5. The incident showed that a
+# worker process-name command or a name-based pid lookup can reach the master
+# session, so raw-text matching covers every shell shape in this set.
 expect_blocked "worker mode: eval of a pkill string is refused" run_worker bash 'eval "pkill -f x"'
 expect_blocked "worker mode: sh -lc with a combined flag cluster is refused" run_worker bash 'sh -lc "pkill -f x"'
 expect_blocked "worker mode: zsh -c is refused" run_worker bash 'zsh -c "pkill -f x"'

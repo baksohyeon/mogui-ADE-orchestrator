@@ -147,14 +147,33 @@ def one_line(value: object) -> str:
     return re.sub(r"[\r\n]", " ", str(value))
 
 
-def one_wait(run: str, seen_path: Path, types: str = TYPES) -> int:
+def _report_malformed(msg: dict, reason: str, malformed_seen: set[str]) -> None:
+    fingerprint = json.dumps(msg, sort_keys=True)
+    if fingerprint in malformed_seen:
+        return
+    malformed_seen.add(fingerprint)
+    print(f"inbox-monitor: {reason}", flush=True)
+
+
+def one_wait(
+    run: str,
+    seen_path: Path,
+    types: str = TYPES,
+    malformed_seen: set[str] | None = None,
+) -> int:
     """One bounded wait; returns 1 when the read failed, 0 otherwise."""
+    if malformed_seen is None:
+        malformed_seen = set()
     try:
         seen_path.parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         print(f"inbox-monitor: could not create seen-file directory: {exc}", flush=True)
         return 1
-    seen = set(seen_path.read_text().splitlines()) if seen_path.exists() else set()
+    try:
+        seen = set(seen_path.read_text(encoding="utf-8").splitlines()) if seen_path.exists() else set()
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"inbox-monitor: could not read seen file: {exc}", flush=True)
+        return 1
     bound_s = WAIT_MS // 1000 + WAIT_MARGIN_S
     try:
         proc = subprocess.run(
@@ -176,14 +195,17 @@ def one_wait(run: str, seen_path: Path, types: str = TYPES) -> int:
     new = 0
     for msg in messages:
         if "id" not in msg:
-            print("inbox-monitor: message missing id", flush=True)
+            _report_malformed(msg, "message missing id", malformed_seen)
             continue
         mid = msg["id"]
         if not isinstance(mid, str):
-            print("inbox-monitor: message id is not a string", flush=True)
+            _report_malformed(msg, "message id is not a string", malformed_seen)
             continue
-        if not mid or any(char.isspace() for char in mid):
-            print("inbox-monitor: message id contains whitespace", flush=True)
+        if not mid:
+            _report_malformed(msg, "message id is empty", malformed_seen)
+            continue
+        if any(char.isspace() for char in mid):
+            _report_malformed(msg, "message id contains whitespace", malformed_seen)
             continue
         if mid in seen:
             continue
@@ -210,8 +232,9 @@ def main(argv: list[str]) -> int:
     args = ap.parse_args(argv)
     seen = Path(args.seen_file or Path(tempfile.gettempdir()) / f"inbox-monitor-{args.run}.seen")
     failures = 0
+    malformed_seen: set[str] = set()
     while True:
-        failures = failures + 1 if one_wait(args.run, seen, args.types) else 0
+        failures = failures + 1 if one_wait(args.run, seen, args.types, malformed_seen) else 0
         if args.once:
             return 0
         if failures >= 3:

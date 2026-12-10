@@ -271,9 +271,14 @@ if [ -f "$POLL" ]; then
   ! printf '%s' "$out" | grep -q 'scripts/inbox-' && ok "poll-warn PR path omits inbox helpers" || fail "poll-warn PR path named inbox helper"
   [ "$(printf '%s\n' "$out" | grep -c '\[bash-poll-warn\]')" -eq 1 ] && ok "poll-warn PR path emits one message" || fail "poll-warn PR path emitted multiple messages"
   assert_verdict warn "poll-warn PR path"
-  out=$(printf '{"tool_input":{"command":"sleep 5; gh pr status 522"}}' | MOGUI_HOOK_FIRE_LOG="$LOG" bash "$POLL" 2>&1)
-  printf '%s' "$out" | grep -q '\[bash-poll-warn\] PR poll detected' && ok "poll-warn chained PR path prints warning" || fail "poll-warn chained PR path missing warning"
-  assert_verdict warn "poll-warn chained PR path"
+  out=$(printf '{"tool_input":{"command":"sleep 5 && gh pr view 522"}}' | MOGUI_HOOK_FIRE_LOG="$LOG" bash "$POLL" 2>&1)
+  printf '%s' "$out" | grep -q '\[bash-poll-warn\] PR poll detected' && ok "poll-warn chained PR view path prints warning" || fail "poll-warn chained PR view path missing warning"
+  assert_verdict warn "poll-warn chained PR view path"
+  for command in 'sleep 5 && gh pr merge 1' 'sleep 3 && gh pr create'; do
+    out=$(printf '{"tool_input":{"command":"%s"}}' "$command" | MOGUI_HOOK_FIRE_LOG="$LOG" bash "$POLL" 2>&1)
+    [ -z "$out" ] && ok "poll-warn skips chained mutating PR path: $command" || fail "poll-warn warned on chained mutating PR path: $out"
+    assert_verdict pass "poll-warn chained mutating PR path: $command"
+  done
   out=$(printf '{"tool_input":{"command":"while true; do sleep 5; curl -fsS https://example.invalid/status; done"}}' | MOGUI_HOOK_FIRE_LOG="$LOG" bash "$POLL" 2>&1)
   printf '%s' "$out" | grep -q '\[bash-poll-warn\] HTTP poll detected' && ok "poll-warn HTTP path prints warning" || fail "poll-warn HTTP path missing warning"
   printf '%s' "$out" | grep -q 'bounded wait' && ok "poll-warn HTTP path names bounded wait" || fail "poll-warn HTTP path missing bounded wait"

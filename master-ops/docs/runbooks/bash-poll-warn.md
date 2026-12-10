@@ -34,8 +34,13 @@ settings file may live at `.claude/settings.json` in the project or at
     "PreToolUse": [
       {
         "matcher": "Bash",
-        "command": "$CLAUDE_PROJECT_DIR/scripts/hooks/bash-poll-warn.sh",
-        "description": "Warn when bash commands contain hand-rolled poll loops"
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"{{OPS_REPO}}/scripts/hooks/bash-poll-warn.sh\"",
+            "statusMessage": "Checking for hand-rolled poll loops"
+          }
+        ]
       }
     ]
   }

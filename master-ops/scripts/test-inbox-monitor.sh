@@ -94,7 +94,7 @@ case "$mode" in
   slow)       printf '%s\n' '{"ok":true,"result":{"messages":[]}}'; exec >&- 2>&-; sleep 1 ;;
   keepalive)  printf '%s\n' '{"_keepalive":true,"elapsedMs":15002}' '{"ok":true,"result":{"messages":[{"id":"msg_keepalive","type":"worker_done","from":"term_keepalive","subject":"Keepalive"}]}}' '{"_keepalive":true}' >&2 ;;
   stderr_error) printf '%s\n' '{"ok":true,"result":{"messages":[{"id":"msg_stderr","type":"worker_done","from":"term_stderr","subject":"Stderr"}]}}'; printf '%s\n' 'transient stderr status' >&2 ;;
-  malformed) printf '%s\n' '{"ok":true,"result":{"messages":[{"id":42,"type":"worker_done","from":"term_bad","subject":"Bad id"},{"type":"worker_done","from":"term_missing","subject":"Missing id"},{"id":" bad ","type":"worker_done","from":"term_space","subject":"Space id"},{"id":"msg_after","type":"worker_done","from":"term_after","subject":"After"}]}}' ;;
+  malformed) printf '%s\n' '{"ok":true,"result":{"messages":[{"id":42,"type":"worker_done","from":"term_bad","subject":"Bad id"},{"type":"worker_done","from":"term_missing","subject":"Missing id"},{"id":"","type":"worker_done","from":"term_empty","subject":"Empty id"},{"id":" bad ","type":"worker_done","from":"term_space","subject":"Space id"},{"id":"msg_after","type":"worker_done","from":"term_after","subject":"After"}]}}' ;;
   newline)    printf '%s\n' '{"ok":true,"result":{"messages":[{"id":"msg_nl","type":"worker_done","from":"term_nl","subject":"first\r\nsecond\nthird"}]}}' ;;
   *)          echo "unexpected mode '$mode' on call $n" >&2; exit 1 ;;
 esac
@@ -235,11 +235,21 @@ row row_non_json_stderr_is_a_failed_read row_stderr_error
 row_malformed() {
   run_seq malformed '--once' malformed
   [ "$(cat "$WORK/malformed/rc")" = 0 ] \
-    && [ "$(grep -c '^inbox-monitor:' "$WORK/malformed/out")" -eq 3 ] \
+    && [ "$(grep -c '^inbox-monitor:' "$WORK/malformed/out")" -eq 4 ] \
+    && grep -Fq 'inbox-monitor: message id is empty' "$WORK/malformed/out" \
     && grep -Fq 'inbox: msg_after worker_done term_after After' "$WORK/malformed/out" \
     && ! grep -q Traceback "$WORK/malformed/out" || { show malformed; return 1; }
 }
 row row_malformed_messages_report_and_continue row_malformed
+
+row_malformed_once() {
+  run_seq malformed_once '' malformed malformed ok_empty ok_empty ok_empty ok_empty ok_empty ok_empty ok_empty
+  [ "$(cat "$WORK/malformed_once/rc")" = 99 ] \
+    && [ "$(grep -c '^inbox-monitor:' "$WORK/malformed_once/out")" -eq 4 ] \
+    && grep -Fq 'inbox: msg_after worker_done term_after After' "$WORK/malformed_once/out" \
+    && ! grep -q Traceback "$WORK/malformed_once/out" || { show malformed_once; return 1; }
+}
+row row_malformed_messages_warn_once_per_run row_malformed_once
 
 # 6. The driver's fake clock is its own: subprocess.run keeps the real time.sleep while it waits on a slow orca,
 # so those waits are not counted as monitor pauses and cannot end the run with exit 99.
@@ -274,6 +284,8 @@ original_print = builtins.print
 
 
 def interrupted_print(*args, **kwargs):
+    if kwargs.get("flush") is not True:
+        raise SystemExit("wake line must be printed with flush=True")
     raise RuntimeError("wake print interrupted")
 
 
@@ -294,7 +306,7 @@ printed = []
 
 
 def capture_print(*args, **kwargs):
-    printed.append(" ".join(str(arg) for arg in args))
+    printed.append((" ".join(str(arg) for arg in args), kwargs))
 
 
 builtins.print = capture_print
@@ -303,7 +315,10 @@ try:
 finally:
     builtins.print = original_print
 
-if result != 0 or "inbox: msg_seen worker_done term_seen Wake" not in printed:
+if result != 0 or not any(
+    line == "inbox: msg_seen worker_done term_seen Wake" and options.get("flush") is True
+    for line, options in printed
+):
     original_print("the next run did not print the wake line")
     raise SystemExit(1)
 if seen.read_text().split() != ["msg_seen"]:
@@ -315,6 +330,53 @@ row_seen_after_print() {
 }
 row row_seen_file_follows_wake_line row_seen_after_print
 
+row_flush_mutant() {
+  local mutant="$WORK/monitor_no_flush"
+  cp "$monitor" "$mutant"
+  sed -i.bak 's/print(\*line, flush=True)/print(*line)/' "$mutant"
+  if "$PYTHON" "$WORK/seen_after_print.py" "$mutant" "$WORK/seen_after_print_mutant" >"$WORK/flush_mutant.out" 2>&1; then
+    sed 's/^/     | /' "$WORK/flush_mutant.out"
+    return 1
+  fi
+}
+row row_seen_file_test_catches_missing_flush row_flush_mutant
+
+cat >"$WORK/seen_read_error.py" <<'PY'
+import builtins
+import sys
+import types
+from pathlib import Path
+from load_monitor import load_monitor
+
+monitor_path, root = sys.argv[1:]
+mod = load_monitor(monitor_path)
+original_print = builtins.print
+
+for kind in ("directory", "invalid-utf8"):
+    seen = Path(root) / kind
+    if kind == "directory":
+        seen.mkdir(parents=True)
+    else:
+        seen.write_bytes(b"\xff\xfe\n")
+    calls = []
+    mod.subprocess.run = lambda *args, **kwargs: calls.append(args) or types.SimpleNamespace(
+        returncode=0, stdout='{"ok":true,"result":{"messages":[]}}', stderr=""
+    )
+    lines = []
+    builtins.print = lambda *args, **kwargs: lines.append(" ".join(str(arg) for arg in args))
+    try:
+        result = mod.one_wait("seen-read", seen)
+    finally:
+        builtins.print = original_print
+    if result != 1 or len(lines) != 1 or not lines[0].startswith("inbox-monitor: could not read seen file:") or calls:
+        original_print(f"{kind} read did not fail once: result={result}, lines={lines}, calls={calls}")
+        raise SystemExit(1)
+PY
+row_seen_read_error() {
+  "$PYTHON" "$WORK/seen_read_error.py" "$monitor" "$WORK/seen_read_error"
+}
+row row_seen_file_read_errors_fail_once row_seen_read_error
+
 cat >"$WORK/tempdir.py" <<'PY'
 import sys
 from pathlib import Path
@@ -325,7 +387,7 @@ mod = load_monitor(monitor_path)
 captured = []
 
 
-def fake_wait(run, seen_path, types):
+def fake_wait(run, seen_path, types, malformed_seen):
     captured.append(seen_path)
     return 0
 
@@ -368,7 +430,7 @@ row row_seen_file_creates_missing_directory row_seen_missing_dir
 
 row_test_tooling() {
   [ "$(grep -n 'python3' "$0" | grep -v 'command -v python3' | grep -v 'grep -E' | wc -l | tr -d ' ')" -eq 0 ] \
-    && [ "$(grep -c '^from load_monitor import load_monitor$' "$0")" -eq 4 ] || return 1
+    && [ "$(grep -c '^from load_monitor import load_monitor$' "$0")" -eq 5 ] || return 1
 }
 row row_test_uses_one_python_variable_and_loader row_test_tooling
 

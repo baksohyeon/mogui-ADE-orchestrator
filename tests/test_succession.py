@@ -1411,6 +1411,40 @@ def test_supplied_kickoff_crlf_bytes_are_accepted(tmp_path: Path) -> None:
     assert kickoff_path.read_bytes() == kickoff_text.encode("utf-8")
 
 
+def test_supplied_kickoff_crlf_file_matches_lf_text(tmp_path: Path) -> None:
+    kickoff_text = "start here docs/runbooks/succession-boot-card.md\n"
+    kickoff_path = tmp_path / "kickoff.md"
+    kickoff_path.write_bytes(kickoff_text.replace("\n", "\r\n").encode("utf-8"))
+
+    report = spawn_successor(
+        workspace_selector="folder:unit-a",
+        kickoff_text=kickoff_text,
+        root=str(tmp_path),
+        title="successor",
+        dry_run=True,
+        kickoff_path=kickoff_path,
+    )
+
+    assert report.status == "DRY_RUN"
+
+
+def test_supplied_kickoff_lf_file_matches_crlf_text(tmp_path: Path) -> None:
+    kickoff_text = "start here docs/runbooks/succession-boot-card.md\r\n"
+    kickoff_path = tmp_path / "kickoff.md"
+    kickoff_path.write_bytes(kickoff_text.replace("\r\n", "\n").encode("utf-8"))
+
+    report = spawn_successor(
+        workspace_selector="folder:unit-a",
+        kickoff_text=kickoff_text,
+        root=str(tmp_path),
+        title="successor",
+        dry_run=True,
+        kickoff_path=kickoff_path,
+    )
+
+    assert report.status == "DRY_RUN"
+
+
 def test_default_kickoff_path_requires_existing_root(tmp_path: Path) -> None:
     missing_root = tmp_path / "missing-root"
     with unittest.TestCase().assertRaisesRegex(

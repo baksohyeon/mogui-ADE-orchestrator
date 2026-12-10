@@ -700,6 +700,10 @@ def _default_kickoff_path(root: str, title: str, kickoff_text: str) -> Path:
     )
 
 
+def _normalize_kickoff_line_endings(text: str) -> str:
+    return text.replace("\r\n", "\n")
+
+
 def _next_kickoff_path(base_path: Path, kickoff_text: str) -> Path:
     """Choose the base path or a suffix that cannot overwrite a prior record."""
 
@@ -712,7 +716,10 @@ def _next_kickoff_path(base_path: Path, kickoff_text: str) -> Path:
             )
         if candidate.is_file():
             try:
-                if candidate.read_bytes() == kickoff_text.encode("utf-8"):
+                candidate_text = candidate.read_bytes().decode("utf-8")
+                if _normalize_kickoff_line_endings(
+                    candidate_text
+                ) == _normalize_kickoff_line_endings(kickoff_text):
                     return candidate
             except (OSError, UnicodeError):
                 pass
@@ -747,18 +754,20 @@ def _prepare_kickoff_path(
                 )
             )
         try:
-            file_bytes = resolved_path.read_bytes()
+            file_text = resolved_path.read_bytes().decode("utf-8")
         except (OSError, UnicodeError) as exc:
             raise SuccessionError(
                 "could not read kickoff path {0}: {1}".format(resolved_path, exc)
             ) from exc
-        if file_bytes != kickoff_text.encode("utf-8"):
+        if _normalize_kickoff_line_endings(
+            file_text
+        ) != _normalize_kickoff_line_endings(kickoff_text):
             raise SuccessionError(
                 "kickoff path content does not match kickoff_text: {0}".format(
                     resolved_path
                 )
             )
-        _require_boot_card_reference(file_bytes.decode("utf-8"))
+        _require_boot_card_reference(file_text)
         return resolved_path
 
     resolved_path = _next_kickoff_path(

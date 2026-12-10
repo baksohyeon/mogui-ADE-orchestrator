@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""Inbox watcher for a harness Monitor: one line per new orchestration message.
+
+Wraps `orca orchestration check --run <Run> --peek --wait --types ... --json`
+and handles the two things an inline recipe got wrong (card mgm-9kzp,
+measured 2026-11-30 on Orca 1.4.282):
+
+1. `--wait --json` writes one `{"_keepalive":true,...}` line per heartbeat
+   before the result, so the output is JSON lines, not one JSON object.
+2. `--peek` never consumes, so a re-armed wait returns the same unhandled
+   messages again; each message id is printed once (seen-file).
+
+Never consumes or acks: the master reads its own mail with a consuming check.
+
+Usage: scripts/inbox-monitor --run <run_id> [--seen-file PATH] [--types T,...] [--once]
+Exit: 0 on --once after one wait, 2 on a usage or orca error that repeats.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+TYPES = "escalation,worker_done,question"
+WAIT_MS = 1_790_000
+WAIT_MARGIN_S = 60
+PAUSE_S = 30
+PROMPT_SUBJECT = "Worker is waiting on a prompt"
+PANE_READ_TIMEOUT_S = 10
+PROMPT_MARKER = re.compile(
+    r"do you want|"
+    r"1\.\s*yes\b|"
+    r"2\.\s*yes,\s*and\b|"
+    r"\[y/n\]|\(y/n\)|"
+    r"press enter to (?:continue|confirm)|"
+    r"hooks need review|"
+    r"trust (?:this \((?:folder|workspace)\)|all and continue)",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def parse_lines(text: str) -> tuple[list[dict], list[str]]:
+    """Return (messages, errors) from JSON-lines output, skipping keepalives.
+
+    Fails closed: a read is good only when it holds an `ok: true` envelope whose
+    `result.messages` is a list. Anything else is named in `errors`.
+    """
+    messages: list[dict] = []
+    errors: list[str] = []
+    saw_envelope = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            doc = json.loads(line)
+        except json.JSONDecodeError:
+            errors.append(f"not json: {line[:160]}")
+            continue
+        if not isinstance(doc, dict):
+            errors.append(f"unexpected json: {line[:160]}")
+            continue
+        if doc.get("_keepalive"):
+            continue
+        if doc.get("ok") is False:
+            errors.append(f"orca error: {json.dumps(doc)[:200]}")
+            continue
+        result = doc.get("result")
+        batch = result.get("messages") if isinstance(result, dict) else None
+        if doc.get("ok") is not True or not isinstance(batch, list):
+            errors.append(f"unexpected envelope: {line[:160]}")
+            continue
+        saw_envelope = True
+        for entry in batch:
+            if isinstance(entry, dict):
+                messages.append(entry)
+            else:
+                errors.append(f"unexpected message entry: {str(entry)[:160]}")
+    if not saw_envelope and not errors:
+        errors.append("no result envelope in orca output")
+    return messages, errors
+
+
+PANE_BOTTOM_LINES = 15
+
+
+def pane_state(msg: dict) -> str:
+    """Read a sender pane once and classify its current tail; never raises."""
+    try:
+        return _pane_state(msg)
+    except Exception:  # the monitor is the master's wake signal; a bad read must not end it
+        return "unknown"
+
+
+def _pane_state(msg: dict) -> str:
+    handle = msg.get("from")
+    if not isinstance(handle, str) or not handle:
+        return "unknown"
+    try:
+        proc = subprocess.run(
+            ["orca", "terminal", "read", "--terminal", handle, "--json"],
+            capture_output=True, text=True, errors="replace", timeout=PANE_READ_TIMEOUT_S,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown"
+    if proc.returncode != 0:
+        return "unknown"
+    try:
+        doc = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return "unknown"
+    if not isinstance(doc, dict):
+        return "unknown"
+    if doc.get("ok") is False:
+        return "unknown"
+    result = doc.get("result")
+    if not isinstance(result, dict):
+        return "unknown"
+    terminal = result.get("terminal", {})
+    if not isinstance(terminal, dict):
+        return "unknown"
+    tail = terminal.get("tail")
+    if isinstance(tail, list):
+        lines = [str(line) for line in tail]
+    elif isinstance(tail, str):
+        lines = tail.splitlines()
+    else:
+        return "unknown"
+    # Classify the bottom of the screen only: an answered prompt in scrollback is not a live one.
+    screen = "\n".join([line for line in lines if line.strip()][-PANE_BOTTOM_LINES:])
+    if PROMPT_MARKER.search(screen):
+        return "prompt"
+    lower = screen.lower()
+    if "working (" in lower or "esc to interrupt" in lower:
+        return "working"
+    return "unknown"
+
+
+def one_line(value: object) -> str:
+    """A field as one output line: CR and LF become spaces."""
+    return re.sub(r"[\r\n]", " ", str(value))
+
+
+def _report_malformed(msg: dict, reason: str, malformed_seen: set[str]) -> None:
+    fingerprint = json.dumps(msg, sort_keys=True)
+    if fingerprint in malformed_seen:
+        return
+    malformed_seen.add(fingerprint)
+    print(f"inbox-monitor: {reason}", flush=True)
+
+
+def one_wait(
+    run: str,
+    seen_path: Path,
+    types: str = TYPES,
+    malformed_seen: set[str] | None = None,
+) -> int:
+    """One bounded wait; returns 1 when the read failed, 0 otherwise."""
+    if malformed_seen is None:
+        malformed_seen = set()
+    try:
+        seen_path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(f"inbox-monitor: could not create seen-file directory: {exc}", flush=True)
+        return 1
+    try:
+        seen = set(seen_path.read_text(encoding="utf-8").splitlines()) if seen_path.exists() else set()
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"inbox-monitor: could not read seen file: {exc}", flush=True)
+        return 1
+    bound_s = WAIT_MS // 1000 + WAIT_MARGIN_S
+    try:
+        proc = subprocess.run(
+            ["orca", "orchestration", "check", "--run", run, "--peek", "--wait",
+             "--types", types, "--timeout-ms", str(WAIT_MS), "--json"],
+            capture_output=True, text=True, errors="replace", timeout=bound_s,
+        )
+    except subprocess.TimeoutExpired:
+        print(f"inbox-monitor: orca wait timed out after {bound_s}s", flush=True)
+        return 1
+    except OSError as exc:
+        print(f"inbox-monitor: orca unavailable: {exc}", flush=True)
+        return 1
+    messages, errors = parse_lines(proc.stdout + "\n" + proc.stderr)
+    if proc.returncode != 0:
+        errors.append(f"orca exited {proc.returncode}")
+    for err in errors:
+        print(f"inbox-monitor: {err}", flush=True)
+    new = 0
+    for msg in messages:
+        if "id" not in msg:
+            _report_malformed(msg, "message missing id", malformed_seen)
+            continue
+        mid = msg["id"]
+        if not isinstance(mid, str):
+            _report_malformed(msg, "message id is not a string", malformed_seen)
+            continue
+        if not mid:
+            _report_malformed(msg, "message id is empty", malformed_seen)
+            continue
+        if any(char.isspace() for char in mid):
+            _report_malformed(msg, "message id contains whitespace", malformed_seen)
+            continue
+        if mid in seen:
+            continue
+        seen.add(mid)
+        new += 1
+        line = ["inbox:", one_line(mid), one_line(msg.get("type")),
+                one_line(msg.get("from"))[:24], one_line(msg.get("subject", ""))[:150]]
+        if (msg.get("type") == "escalation" and
+                msg.get("subject") == PROMPT_SUBJECT):
+            line.append(f"pane={pane_state(msg)}")
+        print(*line, flush=True)
+        with seen_path.open("a") as fh:
+            fh.write(mid + "\n")
+    return 1 if errors else 0
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--run", required=True)
+    ap.add_argument("--seen-file", default=None)
+    ap.add_argument("--once", action="store_true")
+    ap.add_argument("--types", default=TYPES,
+                    help="wake types, comma-separated (default: %(default)s)")
+    args = ap.parse_args(argv)
+    seen = Path(args.seen_file or Path(tempfile.gettempdir()) / f"inbox-monitor-{args.run}.seen")
+    failures = 0
+    malformed_seen: set[str] = set()
+    while True:
+        failures = failures + 1 if one_wait(args.run, seen, args.types, malformed_seen) else 0
+        if args.once:
+            return 0
+        if failures >= 3:
+            print("inbox-monitor: three failed waits in a row, stopping", flush=True)
+            return 2
+        time.sleep(PAUSE_S)
+
+
+def _self_test() -> None:
+    sample = '{"_keepalive":true,"elapsedMs":15002}\n{"_keepalive":true}\n' \
+             '{"ok":true,"result":{"messages":[{"id":"msg_1","type":"worker_done"}]}}\n'
+    msgs, errs = parse_lines(sample)
+    assert [m["id"] for m in msgs] == ["msg_1"] and not errs
+    msgs, errs = parse_lines('{"ok":false,"error":"run_not_found"}')
+    assert not msgs and errs and errs[0].startswith("orca error")
+    for bad in ("", "hello", "[1]", '{"ok":true}', '{"ok":true,"result":{"messages":"x"}}'):
+        assert parse_lines(bad)[1], bad
+    assert one_line("a\r\nb") == "a  b"
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--self-test"]:
+        _self_test()
+        print("self-test ok")
+        sys.exit(0)
+    sys.exit(main(sys.argv[1:]))

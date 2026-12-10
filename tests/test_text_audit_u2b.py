@@ -156,7 +156,8 @@ def test_preflight_dependency_text_names_checks_the_script_emits() -> None:
     )
     for phrase in (
         "Orca",
-        "its skills",
+        "orchestration Run bound to this terminal",
+        "Orca skills",
         "Beads",
         "Python",
         "agent CLI",

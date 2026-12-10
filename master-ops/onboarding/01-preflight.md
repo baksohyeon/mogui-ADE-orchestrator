@@ -4,7 +4,7 @@ Load rule: read this file only when Step 0 begins. Router: [`../ONBOARDING.md`](
 
 **Position and action:** Step 0 starts after orientation, with no workspace state changed: run `bash scripts/onboarding-preflight.sh` from `{{RUNTIME_ROOT}}` and fix every FAIL before continuing.
 
-**Why/caution:** Orca, an orchestration Run bound to this terminal, the Orca skills, Beads, Python, the named agent CLI, at least one worker runtime to dispatch to, Git, the GitHub CLI (`gh`), and the organization rules file are all required; do not offer a non-Orca fallback. Never suggest skipping the preflight itself: that discards every other check with it.
+**Why/caution:** Orca, its skills, Beads, Python, the selected agent CLI, a worker runtime, Git, the GitHub CLI (`gh`), and the organization rules file are required; fix every FAIL before continuing (`tests/test_text_audit_u2b.py::test_preflight_dependency_text_names_checks_the_script_emits`).
 
 ## Owner script (kind ELI5, adapt to the owner's language)
 
@@ -59,7 +59,7 @@ Schema (gate-consumed fields): `version` must be `2`; `tiers` maps tier name to 
 - at least one of the worker runtimes this master dispatches to resolves on `PATH`; the others are reported as warnings, since routing every lane through one executor is a normal setup
 - `gitleaks` was measured: present passes, absent warns without blocking, because publishing needs it (the redaction gate exits 2 without its engine) while running a master does not. Treat the warning as a real install item on any host that will publish
 - `ctx` was measured: present with a reachable index passes, absent or unreachable warns without blocking, because the records practice cannot query cross-provider history without it while a master still runs. Ignore the warning only on a host that does no history work
-- Git is present, and `gh` state was reported: a missing binary blocks, while unauthenticated or a missing `workflow` scope warns, because local-only work needs no forge credentials
+- Git is present, and `gh` state was reported: a missing binary blocks, while unauthenticated or a missing `workflow` scope warns (`tests/test_onboarding_preflight.py::test_missing_gh_reports_documented_failure`, `tests/test_onboarding_preflight.py::test_unauthenticated_gh_warns_without_blocking`)
 - every waiver in the summary was intended, and `PREFLIGHT_WAIVE` entries that matched no check are corrected rather than left, since a misspelled waiver leaves the check enforced
 - the organization rules file loads at least one rule and no rule is malformed; the preflight reports counts only and never the file's contents
 

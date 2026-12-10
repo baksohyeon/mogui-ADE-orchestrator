@@ -46,7 +46,7 @@ The routing table below is adapted from `workspace-card/CLAUDE.md` (identical in
 
 ## What Is Not Shipped
 
-The template ships only its own ops skill(s): measured in this checkout as `skills/blame-agent`.
+The template ships its ops skills: `skills/agent-security-hardening`, `skills/anti-slop`, `skills/blame-agent`, `skills/growth-log`, `skills/learn-eval`, `skills/loop-design-check`, `skills/postmortem`, and `skills/skill-host-compat`; `tests/test_master_ops_canon.py::test_skill_composition_lists_shipped_skills` checks the list.
 The process stack (`superpowers:*`) and restraint layer (`ponytail`) are host-level installs added by the operator, sourced from host skill stores like `~/.claude/skills` and plugin caches like `~/.claude/plugins/cache/claude-plugins-official/superpowers/<build>/skills/`.
 An installation without these host-level layers still runs the template mechanics (hooks, gates, dispatch), but it loses this composition behavior.
 

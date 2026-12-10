@@ -18,7 +18,7 @@ Recommended worker lanes:
 
 ## Workspace descriptor prohibitions (product main and force-push)
 
-Which repositories belong to this workspace, and which actions are hard-blocked on each, live in the instance workspace descriptor written at onboarding (`{{RUNTIME_ROOT}}/config/workspace-descriptor.json`; template ships only `config/workspace-descriptor.example.json`). Do not keep a parallel hardcoded product-path list in this charter.
+The instance workspace descriptor owns repository paths and hard-blocked actions; the template ships only `config/workspace-descriptor.example.json` (`tests/test_workspace_descriptor.py::test_template_ships_example_only`).
 
 Before a direct commit to a repository default branch, a force-push, or any other action named under a repository's `prohibited` list, measure the descriptor:
 

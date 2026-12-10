@@ -1347,17 +1347,20 @@ def test_spawn_missing_kickoff_directory_is_rejected_before_create(tmp_path: Pat
     assert calls == []
 
 
-def test_spawn_dangling_kickoff_symlink_is_rejected_before_create(tmp_path: Path) -> None:
+def test_spawn_kickoff_symlink_is_rejected_before_create(tmp_path: Path) -> None:
+    kickoff_text = "start here docs/runbooks/succession-boot-card.md"
     kickoff_path = tmp_path / "kickoff-link.md"
-    kickoff_path.symlink_to(tmp_path / "missing-target.md")
+    target_path = tmp_path / "outside.md"
+    target_path.write_text(kickoff_text, encoding="utf-8")
+    kickoff_path.symlink_to(target_path)
     calls = []
     with unittest.TestCase().assertRaisesRegex(
-        SuccessionError, "not a readable regular file"
+        SuccessionError, "kickoff path is a symlink"
     ):
         spawn_successor(
             workspace_selector="folder:unit-a",
-            kickoff_text="start here docs/runbooks/succession-boot-card.md",
-            root=str(Path.cwd()),
+            kickoff_text=kickoff_text,
+            root=str(tmp_path),
             title="successor",
             orca_runner=lambda command: calls.append(tuple(command))
             or (1, "", "unexpected call"),
@@ -1365,7 +1368,47 @@ def test_spawn_dangling_kickoff_symlink_is_rejected_before_create(tmp_path: Path
         )
     assert calls == []
     assert kickoff_path.is_symlink()
-    assert not (tmp_path / "missing-target.md").exists()
+    assert target_path.read_text(encoding="utf-8") == kickoff_text
+
+
+def test_text_kickoff_symlink_candidate_is_rejected(tmp_path: Path) -> None:
+    kickoff_text = "start here docs/runbooks/succession-boot-card.md"
+    candidate = _default_kickoff_path(str(tmp_path), "successor", kickoff_text)
+    candidate.parent.mkdir(parents=True)
+    target_path = tmp_path / "outside.md"
+    target_path.write_text(kickoff_text, encoding="utf-8")
+    candidate.symlink_to(target_path)
+
+    with unittest.TestCase().assertRaisesRegex(
+        SuccessionError, "kickoff path is a symlink"
+    ):
+        spawn_successor(
+            workspace_selector="folder:unit-a",
+            kickoff_text=kickoff_text,
+            root=str(tmp_path),
+            title="successor",
+            dry_run=True,
+        )
+
+    assert target_path.read_text(encoding="utf-8") == kickoff_text
+
+
+def test_supplied_kickoff_crlf_bytes_are_accepted(tmp_path: Path) -> None:
+    kickoff_text = "start here docs/runbooks/succession-boot-card.md\r\n"
+    kickoff_path = tmp_path / "kickoff.md"
+    kickoff_path.write_bytes(kickoff_text.encode("utf-8"))
+
+    report = spawn_successor(
+        workspace_selector="folder:unit-a",
+        kickoff_text=kickoff_text,
+        root=str(tmp_path),
+        title="successor",
+        dry_run=True,
+        kickoff_path=kickoff_path,
+    )
+
+    assert report.status == "DRY_RUN"
+    assert kickoff_path.read_bytes() == kickoff_text.encode("utf-8")
 
 
 def test_default_kickoff_path_requires_existing_root(tmp_path: Path) -> None:
@@ -1938,8 +1981,10 @@ def test_spawn_successor_mismatch_does_not_close_preexisting_cross_worktree_hand
 
 def test_spawn_startup_command_covers_agent_variants_and_shell_quoting() -> None:
     root = "/repo/with space"
-    kickoff_path = "/repo/kickoff file.md"
-    instruction = 'Read and follow the kickoff at "/repo/kickoff file.md".'
+    kickoff_path = '/repo/kickoff "file".md'
+    instruction = "Read and follow the kickoff at {0}.".format(
+        json.dumps(kickoff_path, ensure_ascii=False)
+    )
 
     assert _spawn_startup_command(root, "grok-4.5", kickoff_path, "grok") == (
         "cd '/repo/with space' && exec grok --model grok-4.5 --always-approve "

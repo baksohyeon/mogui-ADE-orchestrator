@@ -706,9 +706,13 @@ def _next_kickoff_path(base_path: Path, kickoff_text: str) -> Path:
     candidate = base_path
     suffix = 0
     while candidate.exists() or candidate.is_symlink():
+        if candidate.is_symlink():
+            raise SuccessionError(
+                "kickoff path is a symlink: {0}".format(candidate)
+            )
         if candidate.is_file():
             try:
-                if candidate.read_text(encoding="utf-8") == kickoff_text:
+                if candidate.read_bytes() == kickoff_text.encode("utf-8"):
                     return candidate
             except (OSError, UnicodeError):
                 pass
@@ -730,7 +734,12 @@ def _prepare_kickoff_path(
     """Resolve a supplied kickoff or persist text where the successor can read it."""
 
     if kickoff_path is not None:
-        resolved_path = Path(kickoff_path).expanduser().resolve(strict=False)
+        supplied_path = Path(kickoff_path).expanduser()
+        if supplied_path.is_symlink():
+            raise SuccessionError(
+                "kickoff path is a symlink: {0}".format(supplied_path)
+            )
+        resolved_path = supplied_path.resolve(strict=False)
         if not resolved_path.is_file():
             raise SuccessionError(
                 "kickoff path is not a readable regular file: {0}".format(
@@ -738,18 +747,18 @@ def _prepare_kickoff_path(
                 )
             )
         try:
-            file_text = resolved_path.read_text(encoding="utf-8")
+            file_bytes = resolved_path.read_bytes()
         except (OSError, UnicodeError) as exc:
             raise SuccessionError(
                 "could not read kickoff path {0}: {1}".format(resolved_path, exc)
             ) from exc
-        if file_text != kickoff_text:
+        if file_bytes != kickoff_text.encode("utf-8"):
             raise SuccessionError(
                 "kickoff path content does not match kickoff_text: {0}".format(
                     resolved_path
                 )
             )
-        _require_boot_card_reference(file_text)
+        _require_boot_card_reference(file_bytes.decode("utf-8"))
         return resolved_path
 
     resolved_path = _next_kickoff_path(
@@ -759,9 +768,13 @@ def _prepare_kickoff_path(
         return resolved_path
     try:
         resolved_path.parent.mkdir(parents=True, exist_ok=True)
+        if resolved_path.is_symlink():
+            raise SuccessionError(
+                "kickoff path is a symlink: {0}".format(resolved_path)
+            )
         if not resolved_path.exists() and not resolved_path.is_symlink():
-            with resolved_path.open("x", encoding="utf-8") as kickoff_file:
-                kickoff_file.write(kickoff_text)
+            with resolved_path.open("xb") as kickoff_file:
+                kickoff_file.write(kickoff_text.encode("utf-8"))
     except SuccessionError:
         raise
     except FileExistsError as exc:
@@ -787,7 +800,10 @@ def _append_spawned_at(
     if kickoff_path is None:
         return None
     try:
-        resolved_path = Path(kickoff_path).expanduser().resolve(strict=False)
+        supplied_path = Path(kickoff_path).expanduser()
+        if supplied_path.is_symlink():
+            return "kickoff path is a symlink: " + str(supplied_path)
+        resolved_path = supplied_path.resolve(strict=False)
         if not resolved_path.is_file():
             return "kickoff path is not a regular file: " + str(resolved_path)
         separator = "" if kickoff_text.endswith(("\n", "\r")) else "\n"
@@ -1394,7 +1410,9 @@ def _spawn_startup_command(
     quoted_model = shlex.quote(model)
     kickoff_file = os.fspath(kickoff_path)
     quoted_kickoff = shlex.quote(
-        'Read and follow the kickoff at "{0}".'.format(kickoff_file)
+        "Read and follow the kickoff at {0}.".format(
+            json.dumps(kickoff_file, ensure_ascii=False)
+        )
     )
     if agent_key in ("claude", "claude-code"):
         return "cd {0} && exec claude --model {1} --dangerously-skip-permissions {2}".format(

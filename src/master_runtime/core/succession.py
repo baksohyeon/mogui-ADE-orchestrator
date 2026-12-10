@@ -764,10 +764,14 @@ def _prepare_kickoff_path(
                 kickoff_file.write(kickoff_text)
     except SuccessionError:
         raise
-    except FileExistsError:
-        return _prepare_kickoff_path(
-            root, title, kickoff_text, None, persist=persist
-        )
+    except FileExistsError as exc:
+        if not resolved_path.parent.is_dir():
+            raise SuccessionError(
+                "could not persist kickoff text at {0}: {1}".format(
+                    resolved_path, exc
+                )
+            ) from exc
+        return _prepare_kickoff_path(root, title, kickoff_text, None, persist=persist)
     except (OSError, UnicodeError) as exc:
         raise SuccessionError(
             "could not persist kickoff text at {0}: {1}".format(resolved_path, exc)
@@ -1390,7 +1394,7 @@ def _spawn_startup_command(
     quoted_model = shlex.quote(model)
     kickoff_file = os.fspath(kickoff_path)
     quoted_kickoff = shlex.quote(
-        "Read and follow the kickoff at {0}.".format(kickoff_file)
+        'Read and follow the kickoff at "{0}".'.format(kickoff_file)
     )
     if agent_key in ("claude", "claude-code"):
         return "cd {0} && exec claude --model {1} --dangerously-skip-permissions {2}".format(

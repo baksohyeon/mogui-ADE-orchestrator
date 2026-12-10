@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Sequence, Tuple
 from unittest.mock import patch
 
+import pytest
+
 from master_runtime.core.acceptance.process import DEFAULT_PROCESS_TIMEOUT_SECONDS, ProcessResult
 from master_runtime.core.bootstrap import RoleState
 from master_runtime.core.recovery import RecoveryReport, RecoveryStep
@@ -44,6 +46,14 @@ from master_runtime.core.succession import (
     spawn_successor,
     verify_successor,
 )
+
+
+_CHECKOUT_ROOT = Path.cwd()
+
+
+@pytest.fixture(autouse=True)
+def _use_tmp_path_as_successor_root(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "cwd", classmethod(lambda cls: tmp_path))
 
 
 ORCA_LIST_JSON = json.dumps(
@@ -1390,6 +1400,24 @@ def test_text_kickoff_uses_unique_path_after_prior_record(tmp_path: Path) -> Non
     assert "Spawned at an earlier time." in prior_path.read_text(encoding="utf-8")
 
 
+def test_text_kickoff_storage_file_reports_succession_error(tmp_path: Path) -> None:
+    storage_root = tmp_path / ".orca" / "successor-kickoffs"
+    storage_root.parent.mkdir()
+    storage_root.write_text("storage path is a file", encoding="utf-8")
+
+    with unittest.TestCase().assertRaisesRegex(
+        SuccessionError, "successor-kickoffs"
+    ):
+        spawn_successor(
+            workspace_selector="folder:unit-a",
+            kickoff_text="start here docs/runbooks/succession-boot-card.md",
+            root=str(tmp_path),
+            title="successor",
+        )
+
+    assert storage_root.read_text(encoding="utf-8") == "storage path is a file"
+
+
 def test_founding_spawn_keeps_kickoff_byte_identical(tmp_path: Path) -> None:
     kickoff_path = tmp_path / "kickoff.md"
     initial_kickoff = "start here docs/runbooks/succession-boot-card.md\n"
@@ -1911,7 +1939,7 @@ def test_spawn_successor_mismatch_does_not_close_preexisting_cross_worktree_hand
 def test_spawn_startup_command_covers_agent_variants_and_shell_quoting() -> None:
     root = "/repo/with space"
     kickoff_path = "/repo/kickoff file.md"
-    instruction = "Read and follow the kickoff at /repo/kickoff file.md."
+    instruction = 'Read and follow the kickoff at "/repo/kickoff file.md".'
 
     assert _spawn_startup_command(root, "grok-4.5", kickoff_path, "grok") == (
         "cd '/repo/with space' && exec grok --model grok-4.5 --always-approve "
@@ -2251,6 +2279,34 @@ def test_spawn_successor_dry_run_text_kickoff_does_not_persist(tmp_path: Path) -
     assert str(planned_path) in report.startup_command
     assert not planned_path.exists()
     assert not planned_path.parent.exists()
+
+
+def test_successor_dry_runs_leave_checkout_kickoff_count_unchanged(
+    tmp_path: Path,
+) -> None:
+    kickoff_dir = _CHECKOUT_ROOT / ".orca" / "successor-kickoffs"
+    before = (
+        len(tuple(kickoff_dir.glob("successor-*.md")))
+        if kickoff_dir.is_dir()
+        else 0
+    )
+
+    for _ in range(2):
+        report = spawn_successor(
+            workspace_selector="folder:unit-a",
+            kickoff_text="start here docs/runbooks/succession-boot-card.md",
+            root=str(tmp_path),
+            title="successor",
+            dry_run=True,
+        )
+        assert report.status == "DRY_RUN"
+
+    after = (
+        len(tuple(kickoff_dir.glob("successor-*.md")))
+        if kickoff_dir.is_dir()
+        else 0
+    )
+    assert after == before
 
 
 def test_spawn_successor_reissued_handle_resolves_via_list(tmp_path: Path) -> None:

@@ -12,6 +12,9 @@
 # A signal that lands after the command has already finished keeps the command's own status.
 # If a member of the group survives KILL for the whole post-KILL wait, one warning on stderr names the group and the
 # scratch directory is left in place rather than removed under a live process.
+# When stdin is a terminal, job control is disabled and signals target the command pid; scratch stays in place after a
+# signal in case descendants remain. Only stdin is checked, so a command that opens /dev/tty with redirected stdin
+# still runs with job control.
 # Prints nothing of its own on success; exits with the command's status (128+n when a signal ended it).
 set -u
 [ "$#" -ge 1 ] || { echo "usage: with-scratch-home <command> [args...]" >&2; exit 2; }
@@ -76,6 +79,10 @@ stop() {
           keep=1
           echo "with-scratch-home: process $pid survived KILL; leaving $scratch in place" >&2
         fi
+      fi
+      if [ -z "$keep" ]; then
+        keep=1
+        echo "with-scratch-home: terminal command may have live descendants; leaving $scratch in place" >&2
       fi
     fi
     [ -n "$keep" ] || wait "$pid" 2>/dev/null

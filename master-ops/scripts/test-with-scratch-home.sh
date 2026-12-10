@@ -151,7 +151,7 @@ nojob_row() {
   line=$(grep -n '^set -m$' "$helper" | cut -d: -f1)
   [ -n "$line" ] || { bad "no-job row: no set -m line in the helper"; return; }
   printf '%s\n' '[ "$1" = "'"$line"'" ] && kill -TERM "$2"' >"$hook"
-  (cd "$repo" && env PS4='$(sh '"$hook"' $LINENO $$)' bash -x "$helper" true 2>"$work/nojob.err"); rc=$?
+  (cd "$repo" && env NOJOB_HOOK="$hook" PS4='$(sh "$NOJOB_HOOK" "$LINENO" "$$")' bash -x "$helper" true 2>"$work/nojob.err"); rc=$?
   check "TERM before any background job exits 143" 143 "$rc"
   check "dir removed after TERM before any background job" 0 "$(leftover)"
   case $(cat "$work/nojob.err") in *"unbound variable"*) bad "TERM before any background job: $(tail -3 "$work/nojob.err")";; *) ok "TERM before any background job reports no unbound variable";; esac
@@ -165,7 +165,7 @@ latesignal_row() {
   line=$(grep -n '^rc=\$?$' "$helper" | cut -d: -f1)
   [ -n "$line" ] || { bad "late-signal row: no line in the helper records the status"; return; }
   printf '%s\n' '[ "$1" = "'"$line"'" ] && kill -TERM "$2"' >"$hook"
-  (cd "$repo" && env PS4='$(sh '"$hook"' $LINENO $$)' bash -x "$helper" sh -c 'exit 7' 2>/dev/null); rc=$?
+  (cd "$repo" && env LATE_HOOK="$hook" PS4='$(sh "$LATE_HOOK" "$LINENO" "$$")' bash -x "$helper" sh -c 'exit 7' 2>/dev/null); rc=$?
   check "TERM after wait returns keeps the command's status" 7 "$rc"
   check "dir removed after TERM after wait returns" 0 "$(leftover)"
 }
@@ -229,7 +229,7 @@ except OSError:
 if pid == 0:
   try:
     os.chdir(repo)
-    os.execvp(helper, [helper, "sh", "-c", "read line; echo read:$line > " + seen])
+    os.execvp(helper, [helper, "sh", "-c", 'read line; echo read:$line > "$0"', seen])
   except Exception:
     pass
   os._exit(1)
@@ -313,7 +313,7 @@ except OSError:
 if pid == 0:
   try:
     os.chdir(repo)
-    os.execvp(helper, [helper, "sh", "-c", "touch " + ready + "; sleep 10"])
+    os.execvp(helper, [helper, "sh", "-c", 'touch "$0"; sleep 10', ready])
   except Exception:
     pass
   os._exit(1)
@@ -372,15 +372,130 @@ PYEOF
     elapsed=$(awk '{print $1}' "$work/pty_$sig.time")
     got_rc=$(awk '{print $2}' "$work/pty_$sig.time")
     check "PTY $sig exits $want_rc" "$want_rc" "$got_rc"
-    ok_time=$(echo "$elapsed < 1.0" | bc -l 2>/dev/null || echo "0")
+    ok_time=$(awk -v elapsed="$elapsed" 'BEGIN { print (elapsed < 1.0) ? "1" : "0" }')
     [ "$ok_time" = "1" ] 2>/dev/null && ok "PTY $sig: wrapper exits quickly ($elapsed s)" || bad "PTY $sig: wrapper took $elapsed s (want <1.0s)"
   else
     bad "PTY $sig: test failed or timed out"
   fi
-  check "dir removed after PTY $sig test" 0 "$(leftover)"
+  check "scratch remains after PTY $sig test" 1 "$(leftover)"
+  rm -rf -- "$repo/.review/scratch"
 }
 pty_signal_row TERM 143
 pty_signal_row INT 130
+
+# A direct TERM to the helper with terminal stdin must leave scratch in place while a command child remains alive.
+# Keep this row last so its intentionally retained scratch can be inspected without affecting later cleanup checks.
+pty_descendant_row() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    printf 'skip %s\n' "PTY descendant cleanup test (python3 not available)"
+    return
+  fi
+
+  local home_file="$work/pty_descendant_home" child_file="$work/pty_descendant_child"
+  local output_file="$work/pty_descendant_output" status_file="$work/pty_descendant_status"
+  python3 - "$helper" "$home_file" "$child_file" "$output_file" "$status_file" "$repo" <<'PYEOF'
+import os, pty, select, signal, sys, time
+
+helper, home_file, child_file, output_file, status_file, repo = sys.argv[1:]
+DEADLINE = 8.0
+KILL_GRACE = 1.0
+
+try:
+  pid, master = pty.fork()
+except OSError:
+  sys.exit(1)
+if pid == 0:
+  try:
+    os.chdir(repo)
+    command = "trap \"\" TERM; printf \"%s\\n\" \"$HOME\" > \"$0\"; sh -c 'trap \"\" TERM HUP; exec sleep 30' & echo $! > \"$1\"; wait"
+    os.execvp(helper, [helper, "sh", "-c", command, home_file, child_file])
+  except Exception:
+    pass
+  os._exit(1)
+
+
+data = bytearray()
+
+
+def drain_until(deadline):
+  reaped = None
+  while time.monotonic() < deadline:
+    remaining = deadline - time.monotonic()
+    readable, _, _ = select.select([master], [], [], max(0.0, min(0.1, remaining)))
+    if readable:
+      try:
+        data.extend(os.read(master, 4096))
+      except OSError:
+        pass
+    status = os.waitpid(pid, os.WNOHANG)
+    if status != (0, 0):
+      reaped = status
+      break
+  return reaped
+
+
+try:
+  for _ in range(100):
+    if os.path.exists(home_file) and os.path.exists(child_file):
+      break
+    time.sleep(0.01)
+  os.kill(pid, signal.SIGTERM)
+  reaped = drain_until(time.monotonic() + DEADLINE)
+  if reaped is None:
+    try:
+      os.kill(pid, signal.SIGKILL)
+    except OSError:
+      pass
+    reaped = drain_until(time.monotonic() + KILL_GRACE)
+  with open(output_file, "wb") as output:
+    output.write(data)
+  if reaped is not None:
+    with open(status_file, "w") as status:
+      status.write(str(os.waitstatus_to_exitcode(reaped[1])))
+except Exception:
+  sys.exit(1)
+finally:
+  try:
+    os.close(master)
+  except OSError:
+    pass
+PYEOF
+
+  local rc=$? got_rc child_pid scratch_dir
+  if [ "$rc" -eq 0 ] && [ -s "$status_file" ]; then
+    got_rc=$(cat "$status_file")
+    check "PTY descendant TERM exits 143" 143 "$got_rc"
+  else
+    bad "PTY descendant TERM test failed or timed out"
+  fi
+  if [ -s "$home_file" ]; then
+    scratch_dir=$(cat "$home_file")
+    case "$scratch_dir" in
+      "$repo"/.review/scratch/home.*) ok "PTY descendant scratch path is inside the worktree";;
+      *) bad "PTY descendant scratch path is inside the worktree: $scratch_dir";;
+    esac
+  else
+    bad "PTY descendant row: command never recorded HOME"
+  fi
+  if [ -s "$child_file" ]; then
+    child_pid=$(cat "$child_file")
+    if kill -0 "$child_pid" 2>/dev/null; then
+      ok "PTY descendant remains alive after helper TERM"
+      kill -KILL "$child_pid" 2>/dev/null
+    else
+      bad "PTY descendant did not remain alive after helper TERM"
+    fi
+  else
+    bad "PTY descendant row: command never recorded its child pid"
+  fi
+  if [ -n "${scratch_dir:-}" ] && grep -Fq "leaving $scratch_dir in place" "$output_file" 2>/dev/null; then
+    ok "PTY descendant warning names retained scratch"
+  else
+    bad "PTY descendant warning names retained scratch: $(cat "$output_file" 2>/dev/null)"
+  fi
+  check "scratch remains after PTY descendant TERM" 1 "$(leftover)"
+}
+pty_descendant_row
 
 [ "$fail" = 0 ] && echo "with-scratch-home tests passed"
 exit "$fail"

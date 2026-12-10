@@ -262,7 +262,7 @@ pid; a lock whose pid is no longer alive is taken over rather than honored.
 
 ## Related docs
 
-- `docs/runbooks/orca-wait.md` — the same `check --wait`/deliveryId ack-chain
+- `scripts/inbox-monitor` and `scripts/inbox-drain` — the same `check --wait`
   protocol, for a coordinator's own inbox rather than a Run's dispatches.
 - `scripts/worker-pane-sweep` — the pane classifier this loop calls once per
   pass.

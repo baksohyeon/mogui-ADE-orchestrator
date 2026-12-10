@@ -15,7 +15,7 @@ Recommended hook spec:
 - UserPromptSubmit: inject the current role-state line and lock from [role state](../runbooks/role-state.md), plus the pointer `Rules: charter §3.` and the product-repo dispatch reminder. The execution rule is read at session start from the workspace card and §3. See §9 for the incident that motivated this coupling.
 - UserPromptSubmit: warn when unacknowledged orchestration inbox messages exist, using `scripts/hooks/orch-inbox-warn.sh`.
 - UserPromptSubmit: warn when today's registered dispatches lack tracker cards, using `scripts/hooks/bd-gap-warn.sh`.
-- PreToolUse(Bash): warn when a hand-rolled poll loop appears; event waits use `scripts/orca-wait`. See `docs/runbooks/orca-wait.md`.
+- PreToolUse(Bash): warn when a hand-rolled poll loop appears; event waits use `scripts/inbox-monitor` for peek monitoring and `scripts/inbox-drain` for consuming reads. See `docs/runbooks/worker-wait.md`.
 - PreToolUse: warn when supervised dispatch is bypassed
 - PostToolUse: collect non-sensitive audit markers when locally approved
 - SessionStart: warn when the issue tracker is not reachable from `{{WORKSPACE_ROOT}}`, or when an environment variable points its database outside the workspace

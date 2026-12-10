@@ -61,7 +61,7 @@ fi
 
 if [[ $POLL_DETECTED -eq 1 ]]; then
   VERDICT="warn"
-  echo "[bash-poll-warn] hand-rolled poll loop detected - event waits use scripts/orca-wait (charter section 4)"
+  echo "[bash-poll-warn] hand-rolled poll loop detected - event waits use scripts/inbox-monitor (charter section 4)"
 fi
 
 exit 0

@@ -41,5 +41,9 @@ session records; those values are not template drift.
 | installed workspace | the repositories and runtime state selected during onboarding |
 
 `template-apply` installs the template layer while preserving instance-owned paths.
+`template-check` measures drift by reporting missing required template paths, invalid
+retirements, and template comparison results. Exit 1 means checked drift or a version
+behind the template. Exit 2 means the check could not decide because its inputs are
+missing or malformed; classify that result as unresolved and require a follow-up check.
 Template maintainers may develop changes in a private operations repository first, then
 promote the template-shipped machinery after separating installation-owned values.

@@ -66,8 +66,6 @@ language-specific reviewer.
 
 ## Phase 2 — INVOKE
 
-Call the Workflow tool.
-
 If the diff is empty, stop: "Nothing to review." Otherwise call the Workflow tool with a non-empty `diff`.
 
 If the Workflow tool errors, report the failure; do not fall back to a hand-rolled review or imply the diff was approved.
@@ -110,6 +108,8 @@ not commit anything):
 - List `advisory` findings briefly (MEDIUM/LOW and verifier-refuted items).
 - If `incomplete` is true, state which dimensions in `failedDimensions` did not
   run and that the verdict is therefore not a clean approval.
+
+The command must never present a clean APPROVE when the review could not fully run.
 
 ---
 

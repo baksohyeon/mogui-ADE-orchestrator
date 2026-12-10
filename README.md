@@ -271,6 +271,8 @@ $ scripts/master-bootstrap --charter path/to/charter.md --json
 
 The core commands are in [Try the core without setup](#try-the-core-without-setup).
 
+Core scripts include [`master-succeed`](scripts/master-succeed), [`master-recover`](scripts/master-recover), [`l1-digest`](scripts/l1-digest), and [`acceptance-loop`](scripts/acceptance-loop).
+
 Tests are the agent's job. Ask the agent working on the harness to run them and report.
 
 ## Scope

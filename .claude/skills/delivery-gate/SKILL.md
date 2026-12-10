@@ -24,6 +24,8 @@ This is the same pattern as CI pipeline gates — automated, deterministic check
 | Disk space < 30GB | `shutil.disk_usage` | Warning |
 | Disk space < 15GB | `shutil.disk_usage` | **Block** (exit 2) |
 
+Complex tasks have at least 3 edits; stale-library blocking requires a complex task, while the critical disk-space block applies regardless of task complexity.
+
 ## Why
 
 Claude Code's built-in checks cover code quality (build → type → lint → test). But there's a different failure mode: the agent produces working code while the **session hygiene was neglected** — learning not captured, rationalized shortcuts, disk running out silently.

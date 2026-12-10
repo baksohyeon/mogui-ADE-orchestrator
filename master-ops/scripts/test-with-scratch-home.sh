@@ -9,6 +9,14 @@ here=$(cd "${0%/*}/.." && pwd) || exit 2
 helper=${HELPER:-$here/scripts/with-scratch-home}
 # A relative override is read against the caller's directory; the rows below run from inside the throwaway repository.
 case $helper in /*) ;; *) helper="$PWD/$helper";; esac
+timing_script="$here/scripts/with-scratch-home"
+stop_grace_tenths=$(sed -n 's/^STOP_GRACE_TENTHS=//p' "$timing_script" | head -n 1)
+int_window_tenths=$(sed -n 's/^INT_WINDOW_TENTHS=//p' "$timing_script" | head -n 1)
+[ "$stop_grace_tenths" -gt 0 ] 2>/dev/null || { echo "test-with-scratch-home: invalid STOP_GRACE_TENTHS" >&2; exit 2; }
+[ "$int_window_tenths" -ge 0 ] 2>/dev/null || { echo "test-with-scratch-home: invalid INT_WINDOW_TENTHS" >&2; exit 2; }
+# One third of the TERM grace leaves a bounded slack below the cleanup path. INT adds the helper's signal window.
+signal_slack_tenths=$((stop_grace_tenths / 3))
+int_budget_tenths=$((int_window_tenths + signal_slack_tenths))
 work=$(mktemp -d "${TMPDIR:-/tmp}/with-scratch-home-test.XXXXXX") || exit 2
 # git reports the resolved path (macOS /var is a symlink to /private/var), so compare against the resolved one.
 work=$(cd "$work" && pwd -P) || exit 2
@@ -343,11 +351,18 @@ tty_stdin_row
 
 # PTY signal test rows: signals must stop the wrapper quickly (within grace period) on a pty.
 pty_signal_row() {
-  local sig="$1" want_rc="$2"
+  local sig="$1" want_rc="$2" budget_tenths budget_seconds
   if ! command -v python3 >/dev/null 2>&1; then
     printf 'skip %s\n' "PTY signal test (python3 not available)"
     return
   fi
+
+  case "$sig" in
+    INT) budget_tenths=$int_budget_tenths;;
+    TERM|HUP) budget_tenths=$signal_slack_tenths;;
+    *) bad "PTY $sig: no signal budget"; return;;
+  esac
+  budget_seconds=$(awk -v tenths="$budget_tenths" 'BEGIN { printf "%.1f", tenths / 10 }')
 
   local ready="$work/ready.pty_$sig" child_file="$work/child.pty_$sig" rc child_pid
   # "python3 -" (script from stdin) with the arguments after it; without the leading "-" the first argument
@@ -438,8 +453,8 @@ PYEOF
     elapsed=$(awk '{print $1}' "$work/pty_$sig.time")
     got_rc=$(awk '{print $2}' "$work/pty_$sig.time")
     check "PTY $sig exits $want_rc" "$want_rc" "$got_rc"
-    ok_time=$(awk -v elapsed="$elapsed" 'BEGIN { print (elapsed < 1.0) ? "1" : "0" }')
-    [ "$ok_time" = "1" ] 2>/dev/null && ok "PTY $sig: wrapper exits quickly ($elapsed s)" || bad "PTY $sig: wrapper took $elapsed s (want <1.0s)"
+    ok_time=$(awk -v elapsed="$elapsed" -v budget="$budget_tenths" 'BEGIN { print (elapsed < budget / 10) ? "1" : "0" }')
+    [ "$ok_time" = "1" ] 2>/dev/null && ok "PTY $sig: wrapper exits quickly ($elapsed s, budget <${budget_seconds}s)" || bad "PTY $sig: wrapper took $elapsed s (want <${budget_seconds}s)"
   else
     bad "PTY $sig: test failed or timed out"
   fi

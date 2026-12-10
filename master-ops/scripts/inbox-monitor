@@ -82,7 +82,10 @@ def parse_lines(text: str) -> tuple[list[dict], list[str]]:
                 messages.append(entry)
             else:
                 errors.append(f"unexpected message entry: {str(entry)[:160]}")
-    if not saw_envelope and not errors:
+    if saw_envelope:
+        # A wait that delivered its result is not a failed read for an extra stray line.
+        errors = [e for e in errors if not e.startswith("not json: ")]
+    elif not errors:
         errors.append("no result envelope in orca output")
     return messages, errors
 
@@ -147,32 +150,17 @@ def one_line(value: object) -> str:
     return re.sub(r"[\r\n]", " ", str(value))
 
 
-def _report_malformed(msg: dict, reason: str, malformed_seen: set[str]) -> None:
-    fingerprint = json.dumps(msg, sort_keys=True)
-    if fingerprint in malformed_seen:
-        return
-    malformed_seen.add(fingerprint)
-    print(f"inbox-monitor: {reason}", flush=True)
+def one_wait(run: str, seen_path: Path, types: str = TYPES, warned: set[str] | None = None) -> int:
+    """One bounded wait; returns 1 when the read failed, 0 otherwise.
 
-
-def one_wait(
-    run: str,
-    seen_path: Path,
-    types: str = TYPES,
-    malformed_seen: set[str] | None = None,
-) -> int:
-    """One bounded wait; returns 1 when the read failed, 0 otherwise."""
-    if malformed_seen is None:
-        malformed_seen = set()
+    `warned` holds fingerprints of malformed messages already reported in this
+    monitor run, so `--peek` returning one again does not repeat its warning.
+    """
+    warned = set() if warned is None else warned
     try:
-        seen_path.parent.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        print(f"inbox-monitor: could not create seen-file directory: {exc}", flush=True)
-        return 1
-    try:
-        seen = set(seen_path.read_text(encoding="utf-8").splitlines()) if seen_path.exists() else set()
+        seen = {ln for ln in seen_path.read_text().splitlines() if ln} if seen_path.exists() else set()
     except (OSError, UnicodeDecodeError) as exc:
-        print(f"inbox-monitor: could not read seen file: {exc}", flush=True)
+        print(f"inbox-monitor: cannot read seen file {seen_path}: {exc}", flush=True)
         return 1
     bound_s = WAIT_MS // 1000 + WAIT_MARGIN_S
     try:
@@ -194,18 +182,14 @@ def one_wait(
         print(f"inbox-monitor: {err}", flush=True)
     new = 0
     for msg in messages:
-        if "id" not in msg:
-            _report_malformed(msg, "message missing id", malformed_seen)
-            continue
-        mid = msg["id"]
-        if not isinstance(mid, str):
-            _report_malformed(msg, "message id is not a string", malformed_seen)
-            continue
-        if not mid:
-            _report_malformed(msg, "message id is empty", malformed_seen)
-            continue
-        if any(char.isspace() for char in mid):
-            _report_malformed(msg, "message id contains whitespace", malformed_seen)
+        mid = msg.get("id")
+        if not isinstance(mid, str) or not mid or re.search(r"\s", mid):
+            fingerprint = json.dumps(msg, sort_keys=True, default=str)
+            if fingerprint not in warned:
+                warned.add(fingerprint)
+                what = "an empty id" if mid == "" else f"an unusable id: {one_line(repr(mid))[:60]}"
+                print(f"inbox-monitor: skipped a message with {what}"
+                      f" (type={one_line(msg.get('type'))[:24]})", flush=True)
             continue
         if mid in seen:
             continue
@@ -217,8 +201,13 @@ def one_wait(
                 msg.get("subject") == PROMPT_SUBJECT):
             line.append(f"pane={pane_state(msg)}")
         print(*line, flush=True)
-        with seen_path.open("a") as fh:
-            fh.write(mid + "\n")
+        # Recorded only after the wake line is out: a failed write must not swallow the wake.
+        try:
+            with seen_path.open("a") as fh:
+                fh.write(mid + "\n")
+        except OSError as exc:
+            errors.append(f"cannot record seen id in {seen_path}: {exc}")
+            print(f"inbox-monitor: {errors[-1]}", flush=True)
     return 1 if errors else 0
 
 
@@ -231,10 +220,15 @@ def main(argv: list[str]) -> int:
                     help="wake types, comma-separated (default: %(default)s)")
     args = ap.parse_args(argv)
     seen = Path(args.seen_file or Path(tempfile.gettempdir()) / f"inbox-monitor-{args.run}.seen")
+    try:
+        seen.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(f"inbox-monitor: cannot create seen directory for {seen}: {exc}", flush=True)
+        return 2
     failures = 0
-    malformed_seen: set[str] = set()
+    warned: set[str] = set()  # in memory only: a restart may warn again
     while True:
-        failures = failures + 1 if one_wait(args.run, seen, args.types, malformed_seen) else 0
+        failures = failures + 1 if one_wait(args.run, seen, args.types, warned) else 0
         if args.once:
             return 0
         if failures >= 3:

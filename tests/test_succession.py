@@ -1445,6 +1445,14 @@ def test_supplied_kickoff_lf_file_matches_crlf_text(tmp_path: Path) -> None:
     assert report.status == "DRY_RUN"
 
 
+def _startup_command_kickoff_path(startup_command: str) -> str:
+    instruction = shlex.split(startup_command)[-1]
+    prefix = "Read and follow the kickoff at "
+    assert instruction.startswith(prefix)
+    assert instruction.endswith(".")
+    return json.loads(instruction[len(prefix) : -1])
+
+
 def test_default_kickoff_path_requires_existing_root(tmp_path: Path) -> None:
     missing_root = tmp_path / "missing-root"
     with unittest.TestCase().assertRaisesRegex(
@@ -1473,7 +1481,7 @@ def test_text_kickoff_uses_unique_path_after_prior_record(tmp_path: Path) -> Non
 
     next_path = _next_kickoff_path(prior_path, kickoff)
     assert next_path != prior_path
-    assert str(next_path) in report.startup_command
+    assert _startup_command_kickoff_path(report.startup_command) == str(next_path)
     assert "Spawned at an earlier time." in prior_path.read_text(encoding="utf-8")
 
 
@@ -2049,6 +2057,18 @@ def test_spawn_startup_command_covers_agent_variants_and_shell_quoting() -> None
     )
 
 
+def test_spawn_startup_command_decodes_windows_style_kickoff_path() -> None:
+    kickoff_path = r"C:\workspace\kickoff.md"
+
+    command = _spawn_startup_command(
+        "C:\\repo",
+        "test-model",
+        kickoff_path,
+    )
+
+    assert _startup_command_kickoff_path(command) == kickoff_path
+
+
 @skip_windows_exec_surface
 def test_successor_kickoff_body_is_absent_from_agent_argv(tmp_path: Path) -> None:
     """The old inline prompt is visible to pgrep; the file reference is not."""
@@ -2355,7 +2375,7 @@ def test_spawn_successor_dry_run_text_kickoff_does_not_persist(tmp_path: Path) -
     )
 
     assert report.status == "DRY_RUN"
-    assert str(planned_path) in report.startup_command
+    assert _startup_command_kickoff_path(report.startup_command) == str(planned_path)
     assert not planned_path.exists()
     assert not planned_path.parent.exists()
 

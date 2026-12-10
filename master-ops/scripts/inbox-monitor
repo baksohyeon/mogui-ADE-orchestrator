@@ -28,6 +28,7 @@ from pathlib import Path
 
 TYPES = "escalation,worker_done,question"
 WAIT_MS = 1_790_000
+WAIT_MARGIN_S = 60
 PAUSE_S = 30
 PROMPT_SUBJECT = "Worker is waiting on a prompt"
 PANE_READ_TIMEOUT_S = 10
@@ -44,24 +45,44 @@ PROMPT_MARKER = re.compile(
 
 
 def parse_lines(text: str) -> tuple[list[dict], list[str]]:
-    """Return (messages, errors) from JSON-lines output, skipping keepalives."""
+    """Return (messages, errors) from JSON-lines output, skipping keepalives.
+
+    Fails closed: a read is good only when it holds an `ok: true` envelope whose
+    `result.messages` is a list. Anything else is named in `errors`.
+    """
     messages: list[dict] = []
     errors: list[str] = []
+    saw_envelope = False
     for raw in text.splitlines():
         line = raw.strip()
-        if not line.startswith("{"):
+        if not line:
             continue
         try:
             doc = json.loads(line)
         except json.JSONDecodeError:
-            errors.append(f"unparsed line: {line[:160]}")
+            errors.append(f"not json: {line[:160]}")
+            continue
+        if not isinstance(doc, dict):
+            errors.append(f"unexpected json: {line[:160]}")
             continue
         if doc.get("_keepalive"):
             continue
         if doc.get("ok") is False:
             errors.append(f"orca error: {json.dumps(doc)[:200]}")
             continue
-        messages.extend(doc.get("result", {}).get("messages", []))
+        result = doc.get("result")
+        batch = result.get("messages") if isinstance(result, dict) else None
+        if doc.get("ok") is not True or not isinstance(batch, list):
+            errors.append(f"unexpected envelope: {line[:160]}")
+            continue
+        saw_envelope = True
+        for entry in batch:
+            if isinstance(entry, dict):
+                messages.append(entry)
+            else:
+                errors.append(f"unexpected message entry: {str(entry)[:160]}")
+    if not saw_envelope and not errors:
+        errors.append("no result envelope in orca output")
     return messages, errors
 
 
@@ -120,14 +141,30 @@ def _pane_state(msg: dict) -> str:
     return "unknown"
 
 
+def one_line(value: object) -> str:
+    """A field as one output line: CR and LF become spaces."""
+    return re.sub(r"[\r\n]", " ", str(value))
+
+
 def one_wait(run: str, seen_path: Path, types: str = TYPES) -> int:
+    """One bounded wait; returns 1 when the read failed, 0 otherwise."""
     seen = set(seen_path.read_text().split()) if seen_path.exists() else set()
-    proc = subprocess.run(
-        ["orca", "orchestration", "check", "--run", run, "--peek", "--wait",
-         "--types", types, "--timeout-ms", str(WAIT_MS), "--json"],
-        capture_output=True, text=True,
-    )
+    bound_s = WAIT_MS // 1000 + WAIT_MARGIN_S
+    try:
+        proc = subprocess.run(
+            ["orca", "orchestration", "check", "--run", run, "--peek", "--wait",
+             "--types", types, "--timeout-ms", str(WAIT_MS), "--json"],
+            capture_output=True, text=True, errors="replace", timeout=bound_s,
+        )
+    except subprocess.TimeoutExpired:
+        print(f"inbox-monitor: orca wait timed out after {bound_s}s", flush=True)
+        return 1
+    except OSError as exc:
+        print(f"inbox-monitor: orca unavailable: {exc}", flush=True)
+        return 1
     messages, errors = parse_lines(proc.stdout + "\n" + proc.stderr)
+    if proc.returncode != 0:
+        errors.append(f"orca exited {proc.returncode}")
     for err in errors:
         print(f"inbox-monitor: {err}", flush=True)
     new = 0
@@ -139,13 +176,13 @@ def one_wait(run: str, seen_path: Path, types: str = TYPES) -> int:
         with seen_path.open("a") as fh:
             fh.write(mid + "\n")
         new += 1
-        line = ["inbox:", mid, msg.get("type"), str(msg.get("from"))[:24],
-                str(msg.get("subject", ""))[:150]]
+        line = ["inbox:", one_line(mid), one_line(msg.get("type")),
+                one_line(msg.get("from"))[:24], one_line(msg.get("subject", ""))[:150]]
         if (msg.get("type") == "escalation" and
                 msg.get("subject") == PROMPT_SUBJECT):
             line.append(f"pane={pane_state(msg)}")
         print(*line, flush=True)
-    return 1 if errors and not messages else 0
+    return 1 if errors else 0
 
 
 def main(argv: list[str]) -> int:
@@ -175,8 +212,9 @@ def _self_test() -> None:
     assert [m["id"] for m in msgs] == ["msg_1"] and not errs
     msgs, errs = parse_lines('{"ok":false,"error":"run_not_found"}')
     assert not msgs and errs and errs[0].startswith("orca error")
-    msgs, errs = parse_lines("")
-    assert not msgs and not errs
+    for bad in ("", "hello", "[1]", '{"ok":true}', '{"ok":true,"result":{"messages":"x"}}'):
+        assert parse_lines(bad)[1], bad
+    assert one_line("a\r\nb") == "a  b"
 
 
 if __name__ == "__main__":

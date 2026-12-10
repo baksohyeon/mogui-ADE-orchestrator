@@ -61,4 +61,145 @@ grep -Fqx 'inbox: msg_other worker_done term_other Worker finished' "$WORK/out"
 
 [ "$(grep -c '^inbox:' "$WORK/out")" -eq 6 ]
 [ "$(grep -c '^terminal read --terminal' "$WORK/calls")" -eq 5 ]
+
+# --- seen-file dedup and the argv the monitor sends ---
+grep -Fqx 'orchestration check --run run_test --peek --wait --types escalation,worker_done,question --timeout-ms 1790000 --json' "$WORK/calls"
+cp "$seen" "$WORK/seen.before"
+ORCA_CALLS="$WORK/calls2" PATH="$WORK:$PATH" python3 "$monitor" \
+  --run run_test --seen-file "$seen" --once >"$WORK/out2"
+[ ! -s "$WORK/out2" ]
+cmp -s "$seen" "$WORK/seen.before"
+
+# --- hardening rows: a stub that answers per call from a mode list ---
+cat >"$WORK/orca_seq" <<'ORCA'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$ORCA_CALLS"
+n=$(wc -l <"$ORCA_CALLS" | tr -d ' ')
+mode=$(sed -n "${n}p" "$ORCA_MODES")
+msg='{"id":"msg_'$n'","type":"worker_done","from":"term_seq","subject":"s"}'
+case "$mode" in
+  ok_empty)   printf '%s\n' '{"ok":true,"result":{"messages":[]}}' ;;
+  rc1_msg)    printf '%s\n' '{"ok":true,"result":{"messages":['"$msg"']}}'; exit 1 ;;
+  garbage)    printf '%s\n' 'not json at all' ;;
+  empty)      : ;;
+  okfalse)    printf '%s\n' '{"ok":false,"error":"run_not_found"}' ;;
+  list)       printf '%s\n' '[1,2]' ;;
+  nullresult) printf '%s\n' '{"ok":true,"result":null}' ;;
+  noresult)   printf '%s\n' '{"ok":true}' ;;
+  nook)       printf '%s\n' '{"result":{"messages":[]}}' ;;
+  badmessages) printf '%s\n' '{"ok":true,"result":{"messages":"oops"}}' ;;
+  badentry)   printf '%s\n' '{"ok":true,"result":{"messages":[7]}}' ;;
+  hang)       exec sleep 5 ;;
+  newline)    printf '%s\n' '{"ok":true,"result":{"messages":[{"id":"msg_nl","type":"worker_done","from":"term_nl","subject":"first\r\nsecond\nthird"}]}}' ;;
+  *)          echo "unexpected mode '$mode' on call $n" >&2; exit 1 ;;
+esac
+ORCA
+chmod +x "$WORK/orca_seq"
+
+# Loads the monitor as a module so the 30 s pause and the wait bound can shrink,
+# and ends a loop that never stops on its own with exit 99.
+cat >"$WORK/drive.py" <<'PY'
+import importlib.machinery, importlib.util, os, sys
+
+loader = importlib.machinery.SourceFileLoader("inbox_monitor", sys.argv[1])
+spec = importlib.util.spec_from_loader("inbox_monitor", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+mod.PAUSE_S = 0
+mod.WAIT_MS = 500
+mod.WAIT_MARGIN_S = 1
+limit = int(os.environ.get("DRIVE_LIMIT", "10"))
+pauses = []
+
+
+def stop_after_limit(_seconds):
+    pauses.append(1)
+    if len(pauses) >= limit:
+        raise SystemExit(99)
+
+
+mod.time.sleep = stop_after_limit
+sys.exit(mod.main(sys.argv[2:]))
+PY
+
+PYTHON=$(command -v python3)
+DRIVE_LIMIT=8
+
+rep() { local i; for ((i = 0; i < $2; i++)); do printf '%s\n' "$1"; done; }
+
+# run_seq NAME 'EXTRA ARGS' MODE...  ->  $WORK/NAME/{out,calls,rc,secs}
+run_seq() {
+  local name=$1 extra=$2 d; shift 2
+  d="$WORK/$name"; mkdir -p "$d/bin"
+  cp "$WORK/orca_seq" "$d/bin/orca"
+  printf '%s\n' "$@" >"$d/modes"; : >"$d/calls"
+  local rc=0 start=$SECONDS
+  # shellcheck disable=SC2086
+  ORCA_CALLS="$d/calls" ORCA_MODES="$d/modes" DRIVE_LIMIT=$DRIVE_LIMIT PATH="$d/bin:$PATH" \
+    "$PYTHON" "$WORK/drive.py" "$monitor" --run run_seq --seen-file "$d/seen" $extra \
+    >"$d/out" 2>&1 || rc=$?
+  echo "$rc" >"$d/rc"; echo $((SECONDS - start)) >"$d/secs"
+}
+
+FAILED=0
+row() { # row NAME FUNCTION: print ok/FAIL, and the evidence on FAIL
+  local name=$1; shift
+  if "$@"; then echo "ok   $name"; else
+    echo "FAIL $name"; FAILED=1
+  fi
+}
+show() { echo "     [$1] rc=$(cat "$WORK/$1/rc") secs=$(cat "$WORK/$1/secs" 2>/dev/null)"; sed 's/^/     | /' "$WORK/$1/out" | head -8; }
+
+# 1. Every malformed or off-contract response is a failed read: three in a row stop the monitor with exit 2.
+row_failopen() {
+  local shape ok=0
+  for shape in garbage empty list nullresult noresult nook badmessages badentry okfalse; do
+    run_seq "failopen_$shape" '' $(rep "$shape" 10)
+    if [ "$(cat "$WORK/failopen_$shape/rc")" != 2 ] || grep -q Traceback "$WORK/failopen_$shape/out"; then
+      echo "     shape $shape: want rc=2 and no traceback"; show "failopen_$shape"; ok=1
+    fi
+  done
+  return $ok
+}
+row row_failopen_shapes row_failopen
+
+# 2. A nonzero orca exit is a failed read even when messages parsed; those messages are still delivered.
+row_exit_status() {
+  run_seq exit_status '' $(rep rc1_msg 10)
+  [ "$(cat "$WORK/exit_status/rc")" = 2 ] && grep -Fq 'inbox: msg_1 worker_done term_seq s' "$WORK/exit_status/out" \
+    && grep -Eq '^inbox-monitor: orca exited 1' "$WORK/exit_status/out" || { show exit_status; return 1; }
+}
+row row_nonzero_exit_counts row_exit_status
+
+# 3. The wait is bounded, and a missing orca is a failed read, not a traceback.
+row_bounded() {
+  run_seq bounded '--once' hang
+  [ "$(cat "$WORK/bounded/secs")" -lt 4 ] && grep -Eq '^inbox-monitor: orca wait timed out' "$WORK/bounded/out" \
+    && ! grep -q Traceback "$WORK/bounded/out" || { show bounded; return 1; }
+}
+row row_wait_is_bounded row_bounded
+row_missing_orca() {
+  local d="$WORK/missing"; mkdir -p "$d/empty"; local rc=0
+  PATH="$d/empty" DRIVE_LIMIT=$DRIVE_LIMIT "$PYTHON" "$WORK/drive.py" "$monitor" --run run_seq --seen-file "$d/seen" >"$d/out" 2>&1 || rc=$?
+  echo "$rc" >"$d/rc"
+  [ "$rc" = 2 ] && ! grep -q Traceback "$d/out" && grep -Eq '^inbox-monitor: orca unavailable' "$d/out" || { show missing; return 1; }
+}
+row row_missing_orca_exits_2 row_missing_orca
+
+# 4. CR and LF in a subject cannot split one delivery into several lines.
+row_newline() {
+  run_seq newline '--once' newline
+  [ "$(wc -l <"$WORK/newline/out" | tr -d ' ')" = 1 ] \
+    && grep -Fqx 'inbox: msg_nl worker_done term_nl first  second third' "$WORK/newline/out" || { show newline; return 1; }
+}
+row row_subject_newlines_become_spaces row_newline
+
+# 5. The monitor never ends on a single bad read: bad reads separated by a good one never reach three in a row.
+row_survives() {
+  run_seq survives '' okfalse okfalse ok_empty okfalse okfalse ok_empty okfalse okfalse ok_empty okfalse
+  [ "$(cat "$WORK/survives/rc")" = 99 ] || { show survives; return 1; }
+}
+row row_survives_isolated_bad_reads row_survives
+
+[ "$FAILED" = 0 ] || { echo "inbox-monitor hardening rows failed"; exit 1; }
 echo "inbox-monitor regression tests passed"

@@ -49,7 +49,8 @@ chmod +x "$WORK/orca"
 
 seen="$WORK/seen"
 monitor="${INBOX_MONITOR:-$ROOT/scripts/inbox-monitor}"
-ORCA_CALLS="$WORK/calls" PATH="$WORK:$PATH" python3 "$monitor" \
+PYTHON=$(command -v python3)
+ORCA_CALLS="$WORK/calls" PATH="$WORK:$PATH" "$PYTHON" "$monitor" \
   --run run_test --seen-file "$seen" --once >"$WORK/out"
 
 grep -Fq 'inbox: msg_working escalation term_working Worker is waiting on a prompt pane=working' "$WORK/out"
@@ -65,7 +66,7 @@ grep -Fqx 'inbox: msg_other worker_done term_other Worker finished' "$WORK/out"
 # --- seen-file dedup and the argv the monitor sends ---
 grep -Fqx 'orchestration check --run run_test --peek --wait --types escalation,worker_done,question --timeout-ms 1790000 --json' "$WORK/calls"
 cp "$seen" "$WORK/seen.before"
-ORCA_CALLS="$WORK/calls2" PATH="$WORK:$PATH" python3 "$monitor" \
+ORCA_CALLS="$WORK/calls2" PATH="$WORK:$PATH" "$PYTHON" "$monitor" \
   --run run_test --seen-file "$seen" --once >"$WORK/out2"
 [ ! -s "$WORK/out2" ]
 cmp -s "$seen" "$WORK/seen.before"
@@ -91,6 +92,9 @@ case "$mode" in
   badentry)   printf '%s\n' '{"ok":true,"result":{"messages":[7]}}' ;;
   hang)       exec sleep 5 ;;
   slow)       printf '%s\n' '{"ok":true,"result":{"messages":[]}}'; exec >&- 2>&-; sleep 1 ;;
+  keepalive)  printf '%s\n' '{"_keepalive":true,"elapsedMs":15002}' '{"ok":true,"result":{"messages":[{"id":"msg_keepalive","type":"worker_done","from":"term_keepalive","subject":"Keepalive"}]}}' '{"_keepalive":true}' >&2 ;;
+  stderr_error) printf '%s\n' '{"ok":true,"result":{"messages":[{"id":"msg_stderr","type":"worker_done","from":"term_stderr","subject":"Stderr"}]}}'; printf '%s\n' 'transient stderr status' >&2 ;;
+  malformed) printf '%s\n' '{"ok":true,"result":{"messages":[{"id":42,"type":"worker_done","from":"term_bad","subject":"Bad id"},{"type":"worker_done","from":"term_missing","subject":"Missing id"},{"id":" bad ","type":"worker_done","from":"term_space","subject":"Space id"},{"id":"msg_after","type":"worker_done","from":"term_after","subject":"After"}]}}' ;;
   newline)    printf '%s\n' '{"ok":true,"result":{"messages":[{"id":"msg_nl","type":"worker_done","from":"term_nl","subject":"first\r\nsecond\nthird"}]}}' ;;
   *)          echo "unexpected mode '$mode' on call $n" >&2; exit 1 ;;
 esac
@@ -99,13 +103,23 @@ chmod +x "$WORK/orca_seq"
 
 # Loads the monitor as a module so the 30 s pause and the wait bound can shrink,
 # and ends a loop that never stops on its own with exit 99.
-cat >"$WORK/drive.py" <<'PY'
-import importlib.machinery, importlib.util, os, sys, time, types
+cat >"$WORK/load_monitor.py" <<'PY'
+import importlib.machinery
+import importlib.util
 
-loader = importlib.machinery.SourceFileLoader("inbox_monitor", sys.argv[1])
-spec = importlib.util.spec_from_loader("inbox_monitor", loader)
-mod = importlib.util.module_from_spec(spec)
-loader.exec_module(mod)
+
+def load_monitor(path):
+    loader = importlib.machinery.SourceFileLoader("inbox_monitor", path)
+    spec = importlib.util.spec_from_loader("inbox_monitor", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+PY
+cat >"$WORK/drive.py" <<'PY'
+import os, sys, time, types
+from load_monitor import load_monitor
+
+mod = load_monitor(sys.argv[1])
 mod.PAUSE_S = 0
 mod.WAIT_MS = 500
 mod.WAIT_MARGIN_S = 1
@@ -124,7 +138,6 @@ mod.time = types.SimpleNamespace(sleep=stop_after_limit, monotonic=time.monotoni
 sys.exit(mod.main(sys.argv[2:]))
 PY
 
-PYTHON=$(command -v python3)
 DRIVE_LIMIT=8
 
 rep() { local i; for ((i = 0; i < $2; i++)); do printf '%s\n' "$1"; done; }
@@ -203,6 +216,31 @@ row_survives() {
 }
 row row_survives_isolated_bad_reads row_survives
 
+row_keepalive() {
+  run_seq keepalive '--once' keepalive
+  [ "$(cat "$WORK/keepalive/rc")" = 0 ] \
+    && grep -Fqx 'inbox: msg_keepalive worker_done term_keepalive Keepalive' "$WORK/keepalive/out" \
+    && ! grep -q '^inbox-monitor:' "$WORK/keepalive/out" || { show keepalive; return 1; }
+}
+row row_keepalive_lines_on_stderr_are_skipped row_keepalive
+
+row_stderr_error() {
+  run_seq stderr_error '--once' stderr_error
+  [ "$(cat "$WORK/stderr_error/rc")" = 0 ] \
+    && grep -Fq 'inbox: msg_stderr worker_done term_stderr Stderr' "$WORK/stderr_error/out" \
+    && grep -Fq 'inbox-monitor: not json: transient stderr status' "$WORK/stderr_error/out" || { show stderr_error; return 1; }
+}
+row row_non_json_stderr_is_a_failed_read row_stderr_error
+
+row_malformed() {
+  run_seq malformed '--once' malformed
+  [ "$(cat "$WORK/malformed/rc")" = 0 ] \
+    && [ "$(grep -c '^inbox-monitor:' "$WORK/malformed/out")" -eq 3 ] \
+    && grep -Fq 'inbox: msg_after worker_done term_after After' "$WORK/malformed/out" \
+    && ! grep -q Traceback "$WORK/malformed/out" || { show malformed; return 1; }
+}
+row row_malformed_messages_report_and_continue row_malformed
+
 # 6. The driver's fake clock is its own: subprocess.run keeps the real time.sleep while it waits on a slow orca,
 # so those waits are not counted as monitor pauses and cannot end the run with exit 99.
 row_own_clock() {
@@ -214,18 +252,14 @@ row row_driver_clock_not_shared_with_subprocess row_own_clock
 # 7. An interrupted wake print leaves the id unrecorded so the next run can print it.
 cat >"$WORK/seen_after_print.py" <<'PY'
 import builtins
-import importlib.machinery
-import importlib.util
 import json
 import sys
 import types
 from pathlib import Path
+from load_monitor import load_monitor
 
 monitor_path, seen_path = sys.argv[1:]
-loader = importlib.machinery.SourceFileLoader("inbox_monitor", monitor_path)
-spec = importlib.util.spec_from_loader("inbox_monitor", loader)
-mod = importlib.util.module_from_spec(spec)
-loader.exec_module(mod)
+mod = load_monitor(monitor_path)
 payload = json.dumps({
     "ok": True,
     "result": {"messages": [{
@@ -277,9 +311,66 @@ if seen.read_text().split() != ["msg_seen"]:
     raise SystemExit(1)
 PY
 row_seen_after_print() {
-  python3 "$WORK/seen_after_print.py" "$monitor" "$WORK/seen_after_print"
+  "$PYTHON" "$WORK/seen_after_print.py" "$monitor" "$WORK/seen_after_print"
 }
 row row_seen_file_follows_wake_line row_seen_after_print
+
+cat >"$WORK/tempdir.py" <<'PY'
+import sys
+from pathlib import Path
+from load_monitor import load_monitor
+
+monitor_path, tempdir = sys.argv[1:]
+mod = load_monitor(monitor_path)
+captured = []
+
+
+def fake_wait(run, seen_path, types):
+    captured.append(seen_path)
+    return 0
+
+
+mod.one_wait = fake_wait
+mod.tempfile.gettempdir = lambda: tempdir
+result = mod.main(["--run", "tempdir", "--once"])
+expected = Path(tempdir) / "inbox-monitor-tempdir.seen"
+if result != 0 or captured != [expected]:
+    print(f"expected tempdir path {expected}, got {captured}")
+    raise SystemExit(1)
+PY
+row_tempdir() {
+  "$PYTHON" "$WORK/tempdir.py" "$monitor" "$WORK/tempdir"
+}
+row row_default_seen_file_uses_tempdir row_tempdir
+
+cat >"$WORK/missing_seen_dir.py" <<'PY'
+import sys
+import types
+from pathlib import Path
+from load_monitor import load_monitor
+
+monitor_path, seen_path = sys.argv[1:]
+mod = load_monitor(monitor_path)
+payload = '{"ok":true,"result":{"messages":[{"id":"msg_dir","type":"worker_done","from":"term_dir","subject":"Directory"}]}}'
+mod.subprocess.run = lambda *args, **kwargs: types.SimpleNamespace(
+    returncode=0, stdout=payload, stderr=""
+)
+seen = Path(seen_path)
+result = mod.one_wait("missing-dir", seen)
+if result != 0 or seen.read_text().splitlines() != ["msg_dir"]:
+    print(f"seen file was not created in its missing directory: {seen}")
+    raise SystemExit(1)
+PY
+row_seen_missing_dir() {
+  "$PYTHON" "$WORK/missing_seen_dir.py" "$monitor" "$WORK/missing/parent/seen"
+}
+row row_seen_file_creates_missing_directory row_seen_missing_dir
+
+row_test_tooling() {
+  [ "$(grep -n 'python3' "$0" | grep -v 'command -v python3' | grep -v 'grep -E' | wc -l | tr -d ' ')" -eq 0 ] \
+    && [ "$(grep -c '^from load_monitor import load_monitor$' "$0")" -eq 4 ] || return 1
+}
+row row_test_uses_one_python_variable_and_loader row_test_tooling
 
 [ "$FAILED" = 0 ] || { echo "inbox-monitor hardening rows failed"; exit 1; }
 echo "inbox-monitor regression tests passed"

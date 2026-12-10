@@ -44,6 +44,7 @@ INBOX_POLL=0
 GIT_POLL=0
 PR_POLL=0
 HTTP_POLL=0
+STATE_CHECK_PATTERN='(orca[[:space:]]+orchestration[[:space:]]+check|git[[:space:]]+rev-parse|gh[[:space:]]+pr|curl)'
 
 # Pattern 1: while true with sleep
 if [[ "$CMD" =~ while[[:space:]]+true ]] && [[ "$CMD" =~ sleep ]]; then
@@ -52,13 +53,13 @@ fi
 
 # Pattern 2a: sleep chained with state check via &&, ;, or pipe
 if [[ "$CMD" =~ sleep[[:space:]]+[0-9] ]] && \
-   [[ "$CMD" =~ (&&|;|[|])[[:space:]]*(orca[[:space:]]+orchestration[[:space:]]+check|git[[:space:]]+rev-parse|gh[[:space:]]+pr[[:space:]]+view|curl) ]]; then
+   [[ "$CMD" =~ (&&|;|[|])[[:space:]]*$STATE_CHECK_PATTERN ]]; then
   POLL_DETECTED=1
 fi
 
 # Pattern 2b: while loop with sleep and curl/check
 if [[ "$CMD" =~ while ]]; then
-  if [[ "$CMD" =~ sleep ]] && [[ "$CMD" =~ (curl|orca[[:space:]]+orchestration[[:space:]]+check|git[[:space:]]+rev-parse|gh[[:space:]]+pr) ]]; then
+  if [[ "$CMD" =~ sleep ]] && [[ "$CMD" =~ $STATE_CHECK_PATTERN ]]; then
     POLL_DETECTED=1
   fi
 fi

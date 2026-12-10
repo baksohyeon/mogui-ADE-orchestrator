@@ -23,6 +23,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -148,7 +149,12 @@ def one_line(value: object) -> str:
 
 def one_wait(run: str, seen_path: Path, types: str = TYPES) -> int:
     """One bounded wait; returns 1 when the read failed, 0 otherwise."""
-    seen = set(seen_path.read_text().split()) if seen_path.exists() else set()
+    try:
+        seen_path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(f"inbox-monitor: could not create seen-file directory: {exc}", flush=True)
+        return 1
+    seen = set(seen_path.read_text().splitlines()) if seen_path.exists() else set()
     bound_s = WAIT_MS // 1000 + WAIT_MARGIN_S
     try:
         proc = subprocess.run(
@@ -169,8 +175,17 @@ def one_wait(run: str, seen_path: Path, types: str = TYPES) -> int:
         print(f"inbox-monitor: {err}", flush=True)
     new = 0
     for msg in messages:
-        mid = msg.get("id", "")
-        if not mid or mid in seen:
+        if "id" not in msg:
+            print("inbox-monitor: message missing id", flush=True)
+            continue
+        mid = msg["id"]
+        if not isinstance(mid, str):
+            print("inbox-monitor: message id is not a string", flush=True)
+            continue
+        if not mid or any(char.isspace() for char in mid):
+            print("inbox-monitor: message id contains whitespace", flush=True)
+            continue
+        if mid in seen:
             continue
         seen.add(mid)
         new += 1
@@ -193,7 +208,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--types", default=TYPES,
                     help="wake types, comma-separated (default: %(default)s)")
     args = ap.parse_args(argv)
-    seen = Path(args.seen_file or f"/tmp/inbox-monitor-{args.run}.seen")
+    seen = Path(args.seen_file or Path(tempfile.gettempdir()) / f"inbox-monitor-{args.run}.seen")
     failures = 0
     while True:
         failures = failures + 1 if one_wait(args.run, seen, args.types) else 0

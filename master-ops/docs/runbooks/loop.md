@@ -97,15 +97,18 @@ items, and anything the standing rules route to the owner stay outside it.
    (`stop reason=5: stop file present`). Otherwise run the existing dispatch
    path, unchanged: worktree, pane, recording gate check, task creation,
    `scripts/dispatch`, register. Wait on the dispatch with
-   [worker-wait](worker-wait.md). For a message-only wake path, arm
-   `scripts/inbox-monitor` for peek visibility and run `scripts/inbox-drain`
-   to consume the batch before re-arming the monitor. The drain saves the raw
-   response in its `--dir` before parsing or recording ledger events. When the
-   drain exits 2, the accepted batch was consumed and a ledger event failed;
-   use its printed `raw:` path to replay each contained `worker_done` event
-   with `scripts/dispatch --ledger-event worker_done --dispatch-id <dispatch-id>`,
-   then re-arm the monitor. For exits 1, 3, or 124, keep the raw file as
-   evidence, fix the read failure, and re-run the drain before re-arming.
+   [worker-wait](worker-wait.md). For a message-only wake path, start
+   `scripts/inbox-monitor` for peek visibility; it keeps waiting by default and
+   returns after one wait with `--once`. Run `scripts/inbox-drain` after a wake
+   to consume the batch. The drain saves the raw response in its `--dir`
+   before parsing or recording ledger events. Exit 2 means the accepted batch
+   was consumed and at least one ledger event failed; use the printed `raw:`
+   path to replay only its `worker_done` events with a `dispatchId`, then keep
+   the monitor running or restart it if it exited. A `worker_done` without a
+   `dispatchId` has no ledger event to replay. Exit 1 can mean the raw response
+   could not be saved, so use a raw file only when the drain printed `raw:`;
+   for exits 1, 3, or 124, preserve any raw evidence, fix the read failure,
+   and re-run the drain before restarting the monitor.
 7. **dispatched → verifying**, on `worker_done`. Run the existing clone
    verification: scope, gates, hygiene, redaction, PR body, in the shape
    [dispatch-smoke](dispatch-smoke.md)'s localization table uses to name

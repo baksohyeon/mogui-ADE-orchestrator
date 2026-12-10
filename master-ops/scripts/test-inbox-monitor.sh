@@ -100,6 +100,7 @@ case "$mode" in
               printf '%s\n' '{"ok":true,"result":{"messages":['"$msg"']}}' ;;
   result_on_stderr) printf '%s\n' '{"ok":true,"result":{"messages":['"$msg"']}}' >&2 ;;
   malformed)  printf '%s\n' '{"ok":true,"result":{"messages":[{"id":7,"type":"worker_done"},{"type":"worker_done","from":"term_noid"},{"id":"msg a b","type":"worker_done"},{"id":"msg_good","type":"worker_done","from":"term_good","subject":"ok"}]}}' ;;
+  nonascii)   printf '%s\n' '{"ok":true,"result":{"messages":[{"id":"msg_é","type":"worker_done","from":"term_u8","subject":"s"}]}}' ;;
   emptyid)    printf '%s\n' '{"ok":true,"result":{"messages":[{"id":"","type":"worker_done","from":"term_empty"}]}}' ;;
   newline)    printf '%s\n' '{"ok":true,"result":{"messages":[{"id":"msg_nl","type":"worker_done","from":"term_nl","subject":"first\r\nsecond\nthird"}]}}' ;;
   *)          echo "unexpected mode '$mode' on call $n" >&2; exit 1 ;;
@@ -330,6 +331,21 @@ row_default_seen() {
   [ -f "$d/tmp/inbox-monitor-run_default_seen.seen" ] && [ ! -e "$leaked" ] || { rm -f "$leaked"; show default_seen; return 1; }
 }
 row row_default_seen_path_uses_tempdir row_default_seen
+
+# 13. The seen file is UTF-8 whatever the locale: under LC_ALL=C with Python's UTF-8 mode off (3.7+ turns it on for
+# the C locale on its own, which would hide the bug), a non-ASCII id is recorded, and the second run reads it back
+# and treats it as seen (no wake line, exit 0). PYTHONIOENCODING stays UTF-8 so stdout is not what this row tests.
+row_utf8_seen() {
+  local d="$WORK/utf8_seen" rc1 rc2
+  ( export LC_ALL=C PYTHONCOERCECLOCALE=0 PYTHONUTF8=0 PYTHONIOENCODING=utf-8
+    run_seq utf8_seen '--once' nonascii
+    run_seq utf8_seen2 "--once --seen-file $d/seen" nonascii )
+  rc1=$(cat "$d/rc"); rc2=$(cat "$WORK/utf8_seen2/rc")
+  [ -s "$d/seen" ] && [ "$rc1" = 0 ] && [ "$rc2" = 0 ] \
+    && ! grep -q 'inbox:' "$WORK/utf8_seen2/out" && ! grep -q Traceback "$d/out" "$WORK/utf8_seen2/out" \
+    || { echo "     rc1=$rc1 rc2=$rc2"; show utf8_seen; show utf8_seen2; return 1; }
+}
+row row_seen_file_is_utf8_under_the_c_locale row_utf8_seen
 
 [ "$FAILED" = 0 ] || { echo "inbox-monitor hardening rows failed"; exit 1; }
 echo "inbox-monitor regression tests passed"

@@ -158,7 +158,7 @@ def one_wait(run: str, seen_path: Path, types: str = TYPES, warned: set[str] | N
     """
     warned = set() if warned is None else warned
     try:
-        seen = {ln for ln in seen_path.read_text().splitlines() if ln} if seen_path.exists() else set()
+        seen = {ln for ln in seen_path.read_text(encoding="utf-8").splitlines() if ln} if seen_path.exists() else set()
     except (OSError, UnicodeDecodeError) as exc:
         print(f"inbox-monitor: cannot read seen file {seen_path}: {exc}", flush=True)
         return 1
@@ -203,7 +203,7 @@ def one_wait(run: str, seen_path: Path, types: str = TYPES, warned: set[str] | N
         print(*line, flush=True)
         # Recorded only after the wake line is out: a failed write must not swallow the wake.
         try:
-            with seen_path.open("a") as fh:
+            with seen_path.open("a", encoding="utf-8") as fh:
                 fh.write(mid + "\n")
         except OSError as exc:
             errors.append(f"cannot record seen id in {seen_path}: {exc}")

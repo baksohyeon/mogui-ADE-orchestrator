@@ -13,10 +13,14 @@ PATHSPEC='docs/travelog/gen-*.md'
 
 # check_range REPO BASE: exit 0 when no gen log lost a line or a file between BASE and HEAD.
 check_range() {
-  local repo="$1" base="$2" removed deleted
+  local repo="$1" base="$2" numstat removed deleted
   git -C "$repo" rev-parse --verify "$base" >/dev/null 2>&1 || { echo "FAIL: base revision does not resolve: $base"; return 2; }
-  removed=$(git -C "$repo" diff --numstat "$base...HEAD" -- "$PATHSPEC" | awk '$2 ~ /^[0-9]+$/ && $2 > 0 { n += $2 } END { print n + 0 }')
-  deleted=$(git -C "$repo" diff --name-only --diff-filter=D "$base...HEAD" -- "$PATHSPEC")
+  # Fail closed: a diff that cannot be computed (shallow clone, unrelated base) is an error, not a pass.
+  numstat=$(git -C "$repo" diff --numstat "$base...HEAD" -- "$PATHSPEC") \
+    || { echo "FAIL: cannot compute $base...HEAD (shallow clone or unrelated base?)"; return 2; }
+  deleted=$(git -C "$repo" diff --name-only --diff-filter=D "$base...HEAD" -- "$PATHSPEC") \
+    || { echo "FAIL: cannot compute $base...HEAD (shallow clone or unrelated base?)"; return 2; }
+  removed=$(awk '$2 ~ /^[0-9]+$/ && $2 > 0 { n += $2 } END { print n + 0 }' <<<"$numstat")
   if [ "$removed" -gt 0 ] || [ -n "$deleted" ]; then
     echo "FAIL: a travelog generation log deletes existing content"
     return 1
@@ -29,7 +33,7 @@ fixture_commit() {
 }
 
 self_test() {
-  local repo base_sha rc failures=0
+  local repo base_sha orphan rc failures=0
   repo="$(mktemp -d)"
   trap 'rm -rf "$repo"' RETURN
   git -C "$repo" init -q -b main
@@ -38,8 +42,8 @@ self_test() {
   git -C "$repo" add -A && fixture_commit "$repo" base
   base_sha=$(git -C "$repo" rev-parse HEAD)
 
-  expect() { # expect WANT_EXIT LABEL
-    check_range "$repo" "$base_sha" >/dev/null; rc=$?
+  expect() { # expect WANT_EXIT LABEL [BASE]
+    check_range "$repo" "${3:-$base_sha}" >/dev/null 2>&1; rc=$?
     if [ "$rc" -eq "$1" ]; then echo "ok   : $2"; else echo "FAIL: $2 (exit $rc, wanted $1)"; failures=$((failures + 1)); fi
     git -C "$repo" reset -q --hard "$base_sha"
   }
@@ -58,6 +62,10 @@ self_test() {
 
   git -C "$repo" rm -q docs/travelog/gen-1.md && fixture_commit "$repo" drop-file
   expect 1 "a deleted generation log fails"
+
+  # No merge base with HEAD: the diff cannot be computed, which must be an error, not a pass.
+  orphan=$(git -C "$repo" -c user.name=t -c user.email=t@example.invalid commit-tree -m orphan "$(git -C "$repo" hash-object -t tree -w /dev/null)")
+  expect 2 "an unrelated base fails closed" "$orphan"
 
   [ "$failures" -eq 0 ]
 }

@@ -44,7 +44,7 @@ The routing table below is adapted from `workspace-card/CLAUDE.md` (identical in
 > - Session observability (journey notes, field notes, postmortems) -> skills under `skills/` when present; postmortem records and generation logs go to the genres in `docs/observability/`.
 > - Shipping product changes -> repo gate conventions, PR flow, squash merge only after zero unresolved review threads.
 
-## What Is Not Shipped
+## What Is and Is Not Shipped
 
 The template ships its ops skills: `skills/agent-security-hardening`, `skills/anti-slop`, `skills/blame-agent`, `skills/growth-log`, `skills/learn-eval`, `skills/loop-design-check`, `skills/postmortem`, and `skills/skill-host-compat`; `tests/test_master_ops_canon.py::test_skill_composition_lists_shipped_skills` checks the list.
 The process stack (`superpowers:*`) and restraint layer (`ponytail`) are host-level installs added by the operator, sourced from host skill stores like `~/.claude/skills` and plugin caches like `~/.claude/plugins/cache/claude-plugins-official/superpowers/<build>/skills/`.

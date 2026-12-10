@@ -37,7 +37,7 @@ duplicate.
 | `1` | Repository validation fails. | `gh repo view <repo> --json name` times out, fails, returns nothing, returns invalid JSON, or returns JSON that is not an object with a nonempty string `name`. |
 | `1` | An issue search fails. | `gh search issues` times out, fails, returns nothing, returns invalid JSON, or returns JSON that is not a list. |
 | `1` | One or more returned issues are skipped as malformed. | A search JSON list contains an issue whose `number` is not a positive integer; the skipped count is written to stderr. |
-| `2` | Argument parsing or a value validation fails. | A required flag is missing, a choice or integer is invalid, or `--limit`, `--query-delay`, `--max-words`, or `--max-code-terms` fails its range check; `scripts/test-issue-similar.sh` covers these failures; no external response is required. |
+| `2` | Argument parsing or a value validation fails. | A required flag is missing, a choice or integer is invalid, or `--limit`, `--query-delay`, `--max-words`, or `--max-code-terms` fails its range check; `scripts/test-issue-similar.sh` covers the range-check failures; no external response is required. |
 | `3` | At least one ranked candidate reaches the duplicate threshold. | The valid response shapes above produce a highest remaining score of 3 or more, and the candidates are printed as a table or JSON. |
 
 ## (a) Before filing an issue

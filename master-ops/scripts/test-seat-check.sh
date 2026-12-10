@@ -384,7 +384,7 @@ check "sole workspace on the recorded path passes" "sole workspace" "$SEAT_WS"
 # The live SQLite registry wins over a conflicting legacy JSON fallback.
 write_orca_data "${SEAT_WS#folder:}|/tmp/mogui-wrong-seat|0"
 write_profile_state_db "${SEAT_WS#folder:}|$SEAT_PATH|0"
-check "profile-state.db folderWorkspaces payload resolves the seat" "sole workspace" "$SEAT_WS"
+ORCA_STATE_DB_PATH="$PROFILE_DB" check "profile-state.db folderWorkspaces payload resolves the seat" "sole workspace" "$SEAT_WS"
 rm -f "$PROFILE_DB"
 
 # 2. Seated in the recorded workspace, but a clone of the path exists.

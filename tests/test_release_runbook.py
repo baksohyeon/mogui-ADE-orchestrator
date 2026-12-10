@@ -170,7 +170,7 @@ def test_tag_retry_recomputes_version_before_review() -> None:
         "### Resume after the tag is pushed", 1
     )[0]
     assert section.index("git fetch origin main --tags") < section.index(
-        "./scripts/next-version"
+        'version="$(./scripts/next-version)"'
     )
     assert "stop the cut for review" in section
     assert "reuse the old number" in section

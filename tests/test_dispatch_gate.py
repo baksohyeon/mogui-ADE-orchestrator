@@ -122,7 +122,8 @@ def test_ledger_append_preserves_existing_bytes(tmp_path: Path) -> None:
         )
     )
 
-    assert ledger.read_bytes().splitlines(keepends=True)[0] == first_line
+    assert ledger.read_bytes().startswith(first_line)
+    assert len(_ledger_entries(tmp_path)) == 2
 
 
 def test_check_without_model_records_denial_in_ledger(tmp_path: Path) -> None:

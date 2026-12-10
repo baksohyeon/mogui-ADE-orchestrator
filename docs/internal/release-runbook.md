@@ -183,7 +183,7 @@ gh api "repos/${repo}/releases" \
 ```
 
 If the tag push is rejected because the tag already exists, run `git fetch origin main --tags`, then recompute
-the version with `./scripts/next-version`, and stop the cut for review. Do not
+the version with `version="$(./scripts/next-version)"`, and stop the cut for review. Do not
 rerun the tag commands or reuse the old number. The order is checked by
 `tests/test_release_runbook.py::test_tag_retry_recomputes_version_before_review`.
 

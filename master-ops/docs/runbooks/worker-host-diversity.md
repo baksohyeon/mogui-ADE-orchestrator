@@ -21,8 +21,8 @@ Codex workers use `--approve-for-me` with `sandbox_workspace_write.network_acces
 Use `--same-host-reason "<text>"` when the same-host choice is deliberate. That
 prints a quieter acknowledgement instead of the warning and records the reason.
 
-The audit trail is append-only in `~/.mogui/dispatch-ledger.jsonl`; the gate test
-keeps earlier ledger bytes unchanged when appending (`tests/test_dispatch_gate.py::test_ledger_append_preserves_existing_bytes`). Count
+The audit trail is stored in `~/.mogui/dispatch-ledger.jsonl`; ordinary appends
+keep earlier ledger bytes unchanged (`tests/test_dispatch_gate.py::test_ledger_append_preserves_existing_bytes`). Count
 collisions with:
 
 ```bash

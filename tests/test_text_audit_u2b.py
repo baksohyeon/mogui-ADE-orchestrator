@@ -67,7 +67,9 @@ def test_agent_command_prompts_do_not_put_raw_arguments_in_fences() -> None:
 
 def _local_import_names() -> set[str]:
     names: set[str] = set()
-    for root in (ROOT / "src", ROOT / "scripts"):
+    # master-ops/scripts holds first-party modules (mogui_log, template_common) that
+    # root scripts import through a runtime sys.path insert.
+    for root in (ROOT / "src", ROOT / "scripts", ROOT / "master-ops" / "scripts"):
         for path in root.rglob("*.py"):
             relative = path.relative_to(root)
             names.add(relative.parts[0].split(".", 1)[0])
@@ -77,12 +79,24 @@ def _local_import_names() -> set[str]:
     return names
 
 
+def _python_sources(root: Path) -> list[Path]:
+    """`*.py` files plus extensionless entrypoints whose shebang names python."""
+    found = set(root.rglob("*.py"))
+    for path in root.rglob("*"):
+        if path.is_file() and not path.suffix:
+            with path.open("rb") as handle:
+                first = handle.readline(200)
+            if first.startswith(b"#!") and b"python" in first:
+                found.add(path)
+    return sorted(found)
+
+
 def test_runtime_imports_are_stdlib_only() -> None:
     stdlib = set(getattr(sys, "stdlib_module_names", ()))
     local = _local_import_names()
     violations: list[str] = []
     for root in (ROOT / "src", ROOT / "scripts"):
-        for path in sorted(root.rglob("*.py")):
+        for path in _python_sources(root):
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
                 imported: list[str] = []
@@ -125,6 +139,7 @@ def test_documented_github_policy_matches_labeler_workflow() -> None:
     match = re.search(r"```json\n(?P<body>\{.*?\n\})\n```", docs, re.DOTALL)
     assert match is not None
     policy = json.loads(match.group("body"))
+    assert policy["enforcement"] == "active"
     assert policy["conditions"]["workflow_path"]["include"] == [
         ".github/workflows/labeler.yml"
     ]

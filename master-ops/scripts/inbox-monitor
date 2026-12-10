@@ -173,8 +173,6 @@ def one_wait(run: str, seen_path: Path, types: str = TYPES) -> int:
         if not mid or mid in seen:
             continue
         seen.add(mid)
-        with seen_path.open("a") as fh:
-            fh.write(mid + "\n")
         new += 1
         line = ["inbox:", one_line(mid), one_line(msg.get("type")),
                 one_line(msg.get("from"))[:24], one_line(msg.get("subject", ""))[:150]]
@@ -182,6 +180,8 @@ def one_wait(run: str, seen_path: Path, types: str = TYPES) -> int:
                 msg.get("subject") == PROMPT_SUBJECT):
             line.append(f"pane={pane_state(msg)}")
         print(*line, flush=True)
+        with seen_path.open("a") as fh:
+            fh.write(mid + "\n")
     return 1 if errors else 0
 
 

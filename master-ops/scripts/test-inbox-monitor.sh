@@ -211,5 +211,75 @@ row_own_clock() {
 }
 row row_driver_clock_not_shared_with_subprocess row_own_clock
 
+# 7. An interrupted wake print leaves the id unrecorded so the next run can print it.
+cat >"$WORK/seen_after_print.py" <<'PY'
+import builtins
+import importlib.machinery
+import importlib.util
+import json
+import sys
+import types
+from pathlib import Path
+
+monitor_path, seen_path = sys.argv[1:]
+loader = importlib.machinery.SourceFileLoader("inbox_monitor", monitor_path)
+spec = importlib.util.spec_from_loader("inbox_monitor", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+payload = json.dumps({
+    "ok": True,
+    "result": {"messages": [{
+        "id": "msg_seen", "type": "worker_done", "from": "term_seen", "subject": "Wake"
+    }]},
+})
+mod.subprocess.run = lambda *args, **kwargs: types.SimpleNamespace(
+    returncode=0, stdout=payload, stderr=""
+)
+seen = Path(seen_path)
+original_print = builtins.print
+
+
+def interrupted_print(*args, **kwargs):
+    raise RuntimeError("wake print interrupted")
+
+
+builtins.print = interrupted_print
+try:
+    mod.one_wait("run_seen", seen)
+except RuntimeError as error:
+    if str(error) != "wake print interrupted":
+        raise
+finally:
+    builtins.print = original_print
+
+if seen.exists() and seen.read_text().strip():
+    original_print("interrupted wake print recorded the id before printing")
+    raise SystemExit(1)
+
+printed = []
+
+
+def capture_print(*args, **kwargs):
+    printed.append(" ".join(str(arg) for arg in args))
+
+
+builtins.print = capture_print
+try:
+    result = mod.one_wait("run_seen", seen)
+finally:
+    builtins.print = original_print
+
+if result != 0 or "inbox: msg_seen worker_done term_seen Wake" not in printed:
+    original_print("the next run did not print the wake line")
+    raise SystemExit(1)
+if seen.read_text().split() != ["msg_seen"]:
+    original_print("the next run did not record the id")
+    raise SystemExit(1)
+PY
+row_seen_after_print() {
+  python3 "$WORK/seen_after_print.py" "$monitor" "$WORK/seen_after_print"
+}
+row row_seen_file_follows_wake_line row_seen_after_print
+
 [ "$FAILED" = 0 ] || { echo "inbox-monitor hardening rows failed"; exit 1; }
 echo "inbox-monitor regression tests passed"

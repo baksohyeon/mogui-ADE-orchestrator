@@ -20,7 +20,7 @@ Use the repository onboarding guide as the source of truth:
 
 Placement targets the workspace-level seat: the folder workspace of the workspace root (selector form `id:folder:<uuid>`) in a multi-repository workspace, or the primary worktree when the workspace is one repository. Repository worktrees inside a multi-repository workspace are worker seats. [orca-concepts.md](./orca-concepts.md) explains the object model and which selector forms are verified.
 
-Onboarding records the stable seat path as `master_seat_path` in the instance runtime config. A succession spawn with no `--workspace-selector` lists live Orca terminals, finds the current workspace id that owns that path, and uses that id for placement. Zero matches and multiple matches refuse with the path and an action for the operator; an explicit `--workspace-selector` remains available for a deliberate recovery placement.
+Spawn placement from the recorded seat path is covered by `tests/test_succession.py::test_spawn_successor_resolves_recorded_seat_path_with_one_live_match`, `::test_spawn_successor_refuses_recorded_seat_path_without_live_match`, and `::test_spawn_successor_refuses_recorded_seat_path_with_multiple_live_matches`.
 
 The actual spawn entry point is `scripts/master-succeed spawn`. A dry run is the safe way to inspect the host command before creating a terminal:
 
@@ -189,7 +189,7 @@ scripts/master-succeed retire \
   --execute
 ```
 
-Each disappearance is reported separately under `disappearances`. `pane` is `measured` or `still_present` only. `process` and `tty` may also be `skipped:<why>` when the caller did not supply a usable target, or `probe_failed` when the probe could not classify the target. Full `CLOSED` requires all three `measured` and none `still_present` or `probe_failed`. When process or tty was skipped, status is `CLOSED_PARTIAL` so a skip cannot read as a full pass; `probe_failed` refuses the retire. A survivor is a refusal. Without `--execute` the command dry-runs.
+Retirement disappearance reporting and dry-run behavior are covered by `tests/test_succession.py::test_retire_target_pid_supplied_and_still_present_is_refused`, `::test_retire_target_tty_supplied_and_still_present_is_refused`, `::test_retire_target_pid_omitted_with_null_terminal_pid_is_skipped_not_pass`, and `::test_retire_predecessor_dry_run_does_not_close`.
 
 Sweep the predecessor's scratchpad before CLOSED. It dies with the session and is often the only place uncommitted work had to live. Copy the tree somewhere durable that is not a git repository, then diff each file against the trunk branch and record the verdict — including when salvage value is zero.
 

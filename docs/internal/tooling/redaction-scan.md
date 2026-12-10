@@ -24,9 +24,7 @@ REDACTION_ALLOW_LARGE=1 scripts/redaction-scan.sh --range "$remote_sha..$local_s
 scripts/redaction-scan.sh --commit-messages "$remote_sha..$local_sha"
 ```
 
-`REDACTION_ALLOW_LARGE=1` only bypasses the size gate for `--range`; full-tree
-and `--staged` scans ignore it. The `--allow-large` flag requires `--range` and
-exits 2 in other modes.
+The size override boundary is enforced by `tests/test_redaction_scan_range_preflight.py::test_environment_allow_large_is_ignored_outside_range` and `::test_invalid_environment_allow_large_is_ignored_full_tree`.
 
 - **Fail-closed:** any match that is not exempted → exit 1.
 - **Engine:** gitleaks does the matching. The script scopes the scan to tracked content, scans commit messages, translates the organization rules, and reports what it covered.
@@ -49,9 +47,11 @@ redaction-scan: OK: 0 findings (mode=tracked, files=144, commit-messages=not-sca
 `org-rules-source` names whether the file came from the environment, the workspace root, or the legacy home path. `profile=export` is the safe default and loads every valid rule. `profile=internal` skips rules whose id starts with `workspace_` and reports them as `export-only-skipped=N`.
 `pre-existing=N` and `stale-fingerprints=N` are explained below.
 
-### `--range` blocks by default and warns only on base-content evidence
+### Range blocking and base-content warnings
 
-A full-tree or staged scan flags every match on the file, full stop. `--range` uses `gitleaks git --log-opts="A..B --diff-merges=first-parent --text --no-textconv"` with the same generated config as the tip scan to build part of its blocking set. The text and no-textconv options make history scanning inspect raw stored content, including paths marked `-diff`. Every finding in that history report blocks, including a finding added and deleted inside the range or introduced while resolving a merge. This is also why the range scan can catch a leak that the tip tree no longer contains.
+Range blocking and base-content warnings are covered by `tests/test_redaction_scan_range_gitleaks_git.py::test_range_mode_keeps_a_pre_existing_finding_as_a_warning_in_an_edited_file` and `::test_range_mode_blocks_the_same_key_moved_to_a_different_path`.
+
+The measured range invocation is covered by `tests/test_redaction_scan_range_gitleaks_git.py::test_range_mode_matches_the_gitleaks_git_measured_table`.
 
 ```console
 $ scripts/redaction-scan.sh --range origin/main..HEAD
@@ -61,7 +61,7 @@ redaction-scan: WARNING — 1 pre-existing finding(s) found in the range base bl
 redaction-scan: OK: 0 findings (mode=range, files=3, ..., pre-existing=1, ...)
 ```
 
-The warning set is a tip-scan finding whose `RuleID` and `Secret` are also reported when the same path's base blob is scanned with the same generated gitleaks config. For `A..B`, the base is `A`; for `A...B`, it is the merge base. The scanner reads that blob with `git show <base>:<path>` without filters or text conversion, materializes it in a temporary tree, and scans it once per path. A path absent at the base or a finding that the base scan does not reproduce remains blocking. A path with a filter attribute follows the same evidence rule, with no attribute-specific downgrade. An uncommitted finding in a changed path follows this evidence rule and blocks when the base scan does not reproduce the same `RuleID` and `Secret`. A deleted path marked `-diff` exits 2 with a named undecidable reason when git mode cannot report it. Commit-message scanning remains separate and unchanged, and commit-message findings always block. Full-file and staged modes do not use the range report. A malformed range report or an unresolvable base exits 2 with a named reason.
+The base-blob warning boundary is covered by `tests/test_redaction_scan_range_gitleaks_git.py::test_range_mode_keeps_a_pre_existing_finding_as_a_warning_in_an_edited_file`, `::test_range_mode_blocks_the_same_key_moved_to_a_different_path`, and `::test_range_mode_blocks_when_base_finding_is_only_on_an_allowlisted_line`.
 
 The range must resolve before either gitleaks scan starts. A missing commit or an otherwise unresolvable range exits 2 with a named reason; it never becomes an empty, passing scan. CI checks out complete history before invoking range mode for a pull request.
 
@@ -71,7 +71,7 @@ Every `--range` run reports the number of touched regular files, the number clas
 
 The limit is controlled by `REDACTION_MAX_RANGE_BYTES`, which accepts a non-negative integer. For example, `REDACTION_MAX_RANGE_BYTES=536870912` sets a 512 MiB limit. The preflight reads every commit's raw changes, counts each blob once, and uses the blob size from Git's object database. Gitlink entries use mode `160000` and are skipped; a gitlink-to-file change counts the regular-file blob that the scan reads. Binary files contribute their stored size even though Git reports their line counts as `-`.
 
-Exit 3 blocks the push or CI step. A person reviews the range and chooses `--allow-large` or `REDACTION_ALLOW_LARGE=1` when the larger scan is intentional; the continuation bypasses only the size check and keeps the priority wrapper active.
+Oversized ranges and the intentional continuation are covered by `tests/test_redaction_scan_range_preflight.py::test_oversized_range_stops_before_starting_the_engine` and `::test_allow_large_runs_with_background_priority_wrapper`.
 
 The gitleaks engine runs at background priority for the scan process. macOS uses `taskpolicy -b`; Linux uses `nice -n 19` and `ionice -c3` when available. If the platform wrapper is unavailable, the scanner reports the fallback on stderr and runs normally. Set `REDACTION_DISABLE_PRIORITY=1` when a caller explicitly needs normal priority; the scanner reports that choice on stderr. Only gitleaks subprocesses are wrapped.
 
@@ -123,13 +123,13 @@ push, make that gap fail instead:
 bash scripts/redaction-scan.sh --require-extra    # or REDACTION_REQUIRE_EXTRA=1
 ```
 
-Exit codes: `0` clean, `1` findings, `2` cannot decide — `gitleaks` missing, required organization rules missing, retired allowlist entries present, or a usage error. Exit `3` comes from an oversized `--range` before the engine starts; a person can review it and pass `--allow-large` or set `REDACTION_ALLOW_LARGE=1` to continue.
+Exit behavior is covered by `tests/test_redaction_scan_engine_validation.py::test_lookbehind_rule_fails_closed_and_names_the_rule`, `tests/test_redaction_scan_range_preflight.py::test_oversized_range_stops_before_starting_the_engine`, and `::test_small_range_keeps_zero_file_scan_clean`.
 
 ## What this scan does not cover
 
 The scan reads repository content. It does not read pull request titles or bodies, review comments, release notes, or issue text, because none of that is in the repository. Those are also where internal names arrive most easily, since they are prose rather than code. Grep outgoing text before posting it.
 
-`scripts/redaction-inventory` answers the inverse question, which tokens no rule covers, and has no gitleaks equivalent. It uses the same rules lookup and profile filter as the scanner; under `internal`, `workspace_` rules are counted as `export-only-skipped` and excluded from coverage.
+The inverse inventory and profile filtering are covered by `tests/test_redaction_inventory.py::test_uncovered_candidate_is_reported_with_exit_one` and `::test_internal_profile_excludes_workspace_rules_and_counts_them`.
 
 ### What it flags
 

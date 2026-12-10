@@ -56,7 +56,7 @@ If the user lingers with Orca questions before retirement, answer them here unde
 
 ## Installer retirement
 
-After the card is printed and the checks above pass, send the newborn master the warm resume note and kill switch from Step 8. The note must say that this installer has completed Step 10, the operating card was printed, the master terminal is the living session, and a resumed installer should do no further work. If the master is proven absent later, do not rerun Founding; route recovery through `docs/runbooks/succession-boot-card.md`. Before closing, the master re-lists live terminals and requires the installer handle plus any available pty/session identity to match the installer and not the master's own handle. The master then closes the installer terminal with `ORCA terminal close --terminal <installer handle> --json` and independently verifies that the installer process, Orca terminal, and tty have disappeared; if the command fails, the handle is unavailable, identity is ambiguous or mismatched, or any target remains, report the failure plainly to the owner and leave the installer idle rather than guessing another terminal.
+Installer retirement ownership and identity checks are covered by `tests/test_onboarding_structure.py::test_final_onboarding_retirement_is_master_closed_not_owner_closed`.
 
 ## Verify
 

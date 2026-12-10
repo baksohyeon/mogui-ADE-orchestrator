@@ -14,7 +14,7 @@ Where we are: the ops repository skeleton exists, and the earlier steps recorded
 
 1. Fill `{{RUNTIME_ROOT}}` from the current repository root and `{{TEMPLATE_VERSION}}` from its single-line `master-ops/TEMPLATE-VERSION`; do not ask for either. Pass `{{OPS_REPO}}/docs/MASTER-OPERATIONS.md` as `master-bootstrap-live --charter-pointer "Operations SSOT: {{OPS_REPO}}/docs/MASTER-OPERATIONS.md"`. Include every file under the ops repository that still carries `{{...}}`, including both files in `workspace-card/`. Add no placeholders.
 
-2. **Placeholder rule:** every `{{...}}` token in the ops repository must receive a confirmed or measured value in this step. The workspace session card is ordinary filled content — do not leave tokens in `workspace-card/`, do not special-case the assertion to ignore it, and **do not record a deferral** for any remaining token. An undecided value stops this step; ask, then fill. Never delete a placeholder to silence a check.
+2. **Placeholder rule:** `tests/test_placeholder_fill_sentinels.py::test_fill_leaves_no_placeholder_tokens` enforces a value for every remaining token before this step passes.
 
 3. Deploy the filled session card to the workspace root under both host-recognized names (overwrite both root copies; the ops repository files remain canonical). This is a Run action that happens after fill and before Verify — Verify's session-card `cmp` expects both root files to already exist:
 
@@ -45,7 +45,7 @@ match
 ```
 
 - The first check: **no** `{{...}}` remains anywhere under `{{OPS_REPO}}` (including `workspace-card/`). No deferral list.
-- The first `cmp` is the **ops repository agent instruction pair** only (root `CLAUDE.md` vs `AGENTS.md` inside `{{OPS_REPO}}`).
+- The ops-repository instruction pair check is covered by `tests/test_onboarding_structure.py::test_entry_files_stay_byte_identical`.
 - The second `cmp` sequence first checks the **canonical workspace-card pair**, then checks both deployed root copies against their matching canonical files. Never cross-compare those two pairs.
 
 Also verify each product checkout's `.claude/settings.local.json` lists both root card files under `claudeMdExcludes` and is git-ignored, and that no source workspace's private names were copied accidentally.

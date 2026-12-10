@@ -10,8 +10,7 @@ $ python3 ~/workspace-ops/scripts/onboarding-rehearsal \
     --ops-repo ~/workspace-ops
 ```
 
-Add `--live` only when the Orca CLI is available. This measures the recorded
-seat with `orca terminal list`; it does not spawn, close, or repair a terminal:
+Use `--live` only when the Orca CLI is available; `tests/test_onboarding_rehearsal.py::test_live_check_is_gap_when_orca_is_unavailable` enforces this boundary.
 
 ```console
 $ python3 ~/workspace-ops/scripts/onboarding-rehearsal \

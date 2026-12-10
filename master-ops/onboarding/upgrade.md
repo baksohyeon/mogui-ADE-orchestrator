@@ -59,7 +59,7 @@ to merge the `code-review-graph` entry, confirm `enabledMcpjsonServers` names it
 absolute path when it is not itself a `{{REPO_LIST}}` member) that is not already a path in
 `~/.code-review-graph/registry.json`, the same registry file `harness-selfcheck.md` reads directly.
 
-3. **Dry-run apply (always first)**: print the exact file list and the reason for each path. No write yet. Pass the same eight measured `--placeholder` values as step 5; a dry run that omits them prints the missing-placeholder report and exits 2 by design, since a planned file still carries each unsupplied token.
+3. **Dry-run apply (always first):** `tests/test_template_check_apply.py::test_template_apply_clean_write_after_confirm` covers the no-write plan and confirmed write path.
 
 The dry-run plan also shows the two merge-ready seed files when the install does not have them. Their plan reason says they are created only when absent; an existing file is reported as instance-owned and remains untouched.
 
@@ -201,10 +201,10 @@ retired: 1
 retirements_status: ok
 ```
 
-If the retirements file is unreadable or malformed, `template-apply --write`
-refuses the write and names `config/template-retirements.json`.
+If the retirements file is unreadable or malformed, refusal is covered by
+`tests/test_template_check_apply.py::test_template_apply_refuses_write_for_malformed_retirements_file`.
 
-5. **Write pass (only after confirmation)**: re-run with `--write` and type the confirmation phrase the tool demands. Placeholder substitution uses only the documented set from the router (`{{WORKSPACE_NAME}}`, `{{WORKSPACE_ROOT}}`, `{{OPS_REPO}}`, `{{MONITOR_NS}}`, `{{MODEL_ID}}`, `{{REPO_LIST}}`, `{{RUNTIME_ROOT}}`, `{{TEMPLATE_VERSION}}`). Add none. Prefer values already measured from the existing install. For example, repeat `--placeholder KEY=VALUE` for each measured value: `"{{RUNTIME_ROOT}}/master-ops/scripts/template-apply" --ops "{{OPS_REPO}}" --template "{{RUNTIME_ROOT}}/master-ops" --write --placeholder WORKSPACE_NAME="{{WORKSPACE_NAME}}" --placeholder WORKSPACE_ROOT="{{WORKSPACE_ROOT}}" --placeholder OPS_REPO="{{OPS_REPO}}" --placeholder MONITOR_NS="{{MONITOR_NS}}" --placeholder MODEL_ID="{{MODEL_ID}}" --placeholder REPO_LIST="{{REPO_LIST}}" --placeholder RUNTIME_ROOT="{{RUNTIME_ROOT}}" --placeholder TEMPLATE_VERSION="{{TEMPLATE_VERSION}}"`. The tool refuses the write, before the confirmation prompt, if any of these eight tokens remains in the substituted text of a planned, non-skipped file, including when a supplied value reintroduces it.
+5. **Write pass (only after confirmation):** confirmation and placeholder validation are covered by `tests/test_template_check_apply.py::test_template_apply_clean_write_after_confirm`, `::test_template_apply_declined_confirmation_writes_nothing`, and `::test_template_apply_missing_placeholder_blocks_dry_run_and_write`.
 
 6. **Refusals by name**: the apply step must refuse, and report as such, for:
    - `docs/lineage/`
@@ -219,9 +219,9 @@ refuses the write and names `config/template-retirements.json`.
    - `scripts/harness-selfcheck.sh`
    - `workspace-card/LOCAL.md`
    - `.beads/`
-   - `config/` paths other than `config/merge-ready-stop-paths.txt` and `config/merge-ready-bots.txt`
+   - Only `config/merge-ready-stop-paths.txt` and `config/merge-ready-bots.txt` are allowed under `config/`; `tests/test_template_check_apply.py::test_template_apply_refuses_instance_owned_and_unknown` covers this refusal.
    - `contracts/`
-   - `docs/blame/` (this one from the manifest only, not the built-in list)
+   - `docs/blame/` is refused from the manifest; `tests/test_generate_manifest.py::test_manifest_writes_instance_owned_and_leaves_blame_records_out` covers this boundary.
    - anything the manifest does not claim
 
    Per-file outcomes are one of: planned, written, skipped-as-instance-owned, skipped-as-retired, refused-not-in-manifest, error-invalid-path, error-missing-template-file. Dry-run prints `planned` for each template-layer path that would write; any `error-*` outcome fails the plan (nonzero exit) before confirmation. The `skipped-as-instance-owned` list comes from the template manifest's `instance_owned` key, the built-in list in `scripts/template_common.py`, or the existing merge-ready seed files; a manifest written before that key existed falls back to the built-in list, and the reason identifies the source. A registered retirement is `skipped-as-retired` in both dry-run and write results.

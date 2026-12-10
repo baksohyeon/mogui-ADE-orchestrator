@@ -29,7 +29,7 @@ When editing, verify each link by resolving it from the workspace root (with the
 
 ## Local extension
 
-An installation that needs sections of its own in the card (duties the owner gives this master, a reply language and tone) writes them to `<ops-repo>/workspace-card/LOCAL.md` from the workspace root, not into this pair. The card tells the master to read that file after the card when it exists; its additions never override a rule on the card. Without the file, the card reads exactly as before. Facts that already have a home stay there: the seat path and workspace id belong to role state (see [What is not here](#what-is-not-here)), and `LOCAL.md` points at them like the card does.
+Installation-specific additions belong in `<ops-repo>/workspace-card/LOCAL.md`; `tests/test_template_apply_card_extension.py::test_card_pair_names_the_extension_path_and_it_is_instance_owned` covers this boundary.
 
 The pointer reaches the master only through the deployed card. After an upgrade rewrites this pair, redeploy both files to the workspace root (Upgrade step 8 does this with the owner's confirmation); until then the root copy has no pointer and `LOCAL.md` is not read.
 
@@ -40,7 +40,7 @@ The file is instance-owned. It lives next to the card, inside the ops repository
 | Addition | Home | Use it for |
 | --- | --- | --- |
 | Card | `<ops-repo>/workspace-card/CLAUDE.md` and `<ops-repo>/workspace-card/AGENTS.md` | Rules every master and dispatched worker receives. |
-| `LOCAL.md` | `<ops-repo>/workspace-card/LOCAL.md` | Installation-specific additions that do not override the card. |
+| `LOCAL.md` | `<ops-repo>/workspace-card/LOCAL.md` | Covered by `tests/test_template_apply_card_extension.py::test_card_pair_says_the_extension_overrides_no_rule_on_the_card`. |
 | Role state | `<ops-repo>/docs/runbooks/role-state.md` | Current seat path, workspace ID, and role facts. |
 | `MASTER-OPERATIONS.md` | `<ops-repo>/docs/MASTER-OPERATIONS.md` | Durable operating procedures and architecture. |
 | Memory | `<ops-repo>/memory/` | Cross-session facts and decisions curated into tracker and host copies. |

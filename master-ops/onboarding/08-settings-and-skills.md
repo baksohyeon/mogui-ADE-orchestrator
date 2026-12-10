@@ -26,7 +26,7 @@ Wire every shipped hook and skill this template documents, without offering an o
 - PreToolUse: `{{OPS_REPO}}/scripts/hooks/bash-poll-warn.sh` runs before a polling command
 - PreToolUse: `{{OPS_REPO}}/scripts/hooks/bash-bare-cd-warn.sh` reports bare `cd` commands
 - PreToolUse: `{{OPS_REPO}}/scripts/hooks/bash-output-trim-warn.sh` reports unbounded large-output commands
-- PreToolUse(Bash|Write|Edit): `{{OPS_REPO}}/scripts/hooks/time-mask-warn.sh` warns on a minute-fuzzed time in newly written bd writes, orca message bodies, or memory/docs files (never blocks)
+- PreToolUse(Bash|Write|Edit): the time-mask hook behavior is covered by `{{OPS_REPO}}/scripts/test-time-mask-warn.sh` (warn and never-block cases)
 - UserPromptSubmit: `{{OPS_REPO}}/scripts/hooks/worker-block-warn.sh` reports panes waiting for coordinator action
 - PostToolUse: `{{OPS_REPO}}/scripts/hooks/bash-output-size-warn.sh` runs when tool output exceeds the inline budget
 - PreToolUse(Edit|Write|NotebookEdit) and PreToolUse(Bash): fail closed for
@@ -207,15 +207,7 @@ what a single `repo_root` call resolves.
 
 ### Tracker data leaves the machine
 
-A tracker with no Dolt remote lives only on this disk. After `bd init`, run `bd dolt push --yes` once: it adopts git
-`origin` as the Dolt remote, records it in `.beads/config.yaml` (`sync.remote`) and pushes `refs/dolt/data`. To use
-another remote, register it with `bd dolt remote add <name> <url>` (measured on a scratch tracker: writing
-`sync.remote` into `config.yaml` by hand left `bd dolt remote list` at `No remotes configured.`, so the key alone does
-not register a remote). The operations repository must be private, because the tracker data goes there. The
-self-check runs `bd dolt remote list` and probes the first remote it lists (the one `bd dolt push --yes` registers)
-with `git ls-remote`; it blocks when no remote is registered, when it is unreachable, or when it holds no
-`refs/dolt/data`, and it reports a non-git Dolt remote (DoltHub, `file://`, `aws://`, `gs://`) as informational
-because `git ls-remote` cannot read it.
+A Dolt remote is required for tracker persistence; `master-ops/scripts/test-harness-selfcheck-boot-integrity.sh` covers the no-remote refusal and the `bd dolt push --yes` recovery path. The operations repository must be private because tracker data goes there.
 
 ### Antigravity folder trust and contract command approvals
 
@@ -259,7 +251,7 @@ When the owner asks to turn something off, explain the piece in one sentence, st
 | Bash poll hook (PreToolUse) | Runs before a polling command so bounded foreground checks remain visible | Remove the PreToolUse hook entry for `{{OPS_REPO}}/scripts/hooks/bash-poll-warn.sh`; restore it to re-enable |
 | Bash bare-cd hook (PreToolUse) | Reports bare `cd` commands whose shell state can persist between calls | Remove the PreToolUse hook entry for `{{OPS_REPO}}/scripts/hooks/bash-bare-cd-warn.sh`; restore it to re-enable |
 | Bash output-trim hook (PreToolUse) | Reports large-output commands without a bounded filter | Remove the PreToolUse hook entry for `{{OPS_REPO}}/scripts/hooks/bash-output-trim-warn.sh`; restore it to re-enable |
-| Time-mask warn hook (PreToolUse) | Warns and logs a minute-fuzzed time in newly written bd writes, orca message bodies, or memory/docs files; never blocks | Remove the PreToolUse hook entry for `{{OPS_REPO}}/scripts/hooks/time-mask-warn.sh`; restore it to re-enable |
+| Time-mask warn hook (PreToolUse) | Covered by `{{OPS_REPO}}/scripts/test-time-mask-warn.sh` (warn and never-block cases) | Remove the PreToolUse hook entry for `{{OPS_REPO}}/scripts/hooks/time-mask-warn.sh`; restore it to re-enable |
 | Worker-block hook (UserPromptSubmit) | Reports panes waiting for coordinator action | Remove the UserPromptSubmit hook entry for `{{OPS_REPO}}/scripts/hooks/worker-block-warn.sh`; restore it to re-enable |
 | Bash output-size hook (PostToolUse) | Runs when a tool result exceeds the inline output budget | Remove the PostToolUse hook entry for `{{OPS_REPO}}/scripts/hooks/bash-output-size-warn.sh`; restore it to re-enable |
 | Bash output cap | Limits successful Bash or PowerShell output shown inline for the master | Remove `bashOutputMaxChars` from the master's workspace `.claude/settings.json` and start a fresh session; use `.claude/settings.local.json` for a temporary project-local value |
@@ -276,7 +268,7 @@ Never re-introduce per-item opt-out questions into this onboarding step. Disable
 
 `transcript_globs` is keyed by **runtime name** (agent CLI name such as `claude` or `codex`), not by machine or host nickname. The required product repository list is the array `product_repositories` (or the one-entry string `product_repo`) in `{{OPS_REPO}}/config/instance-runtime.json`. For each runtime name the master or a worker probe will use — at minimum the current `master_host_runtime`, plus any other runtime the owner names for master sessions or that the preflight measured on `PATH` and expects to probe — ensure `transcript_globs.<runtime>` in `{{OPS_REPO}}/config/instance-runtime.json` is either measured on this machine or explicitly supplied. Prefer measurement: locate that runtime's session JSONL tree when the host exposes one; do not paste another workspace's encoded path. Keep `master_host_runtime` equal to the preflight agent CLI, and update the matching glob key if the owner explicitly changes it. Verify that the configured keys are the runtime names the probe will look up (including `master_host_runtime` itself).
 
-When `--transcript` is omitted, consumers such as `{{RUNTIME_ROOT}}/scripts/model-identity-probe` resolve transcript location with environment override (`MOGUI_TRANSCRIPT_GLOB`) → this config file → unconfigured (exit 2 with an honest message). An explicit `--transcript` still wins over both. They must never fall back to a baked default glob.
+Transcript fallback and explicit-argument precedence are covered by `tests/test_model_identity_probe.py::test_model_identity_probe_ok_for_recent_default_limit` and `tests/test_instance_runtime_config.py::test_probe_uses_transcript_glob_env_without_master_host`.
 
 ### Verify (Step 7)
 

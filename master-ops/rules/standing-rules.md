@@ -6,8 +6,7 @@ reads the named blocks and appends their text to the dispatched spec, so a
 worker receives the rule as part of its own task text instead of needing a
 human to paste it in by hand. A seat may add further blocks in the overlay
 `config/standing-rules.overlay.md`, which this file ships none of. This file
-refreshes on every template re-stamp; the overlay, in the instance-owned
-`config/` directory, never does.
+refreshes on every template re-stamp.
 
 `mail-before-done`, `required-infra`, and `merge-ready-before-done` are the
 three exceptions to "named under `standing_rules`": `scripts/dispatch`
@@ -125,7 +124,7 @@ checks codex for bd's binary presence on the master's own host, which is
 measurable the same way regardless of runtime, but cannot measure the
 sandbox's own lock-file gap. `code-review-graph` is unaffected on every
 runtime measured so far. A contract that wants a skill's rules enforced in
-a runtime whose session does not load skills by name should pass that
-skill file's own path in the brief instead (`~/`-relative or
-workspace-relative, never `/Users/<user>/`, so redaction does not fail the
-contract closed).
+a runtime whose session does not load skills by name should pass that skill
+file's own path in the brief using a `~/`-relative or workspace-relative path;
+`tests/test_redaction_gate_coverage.py::test_the_gate_flags_every_positive_fixture`
+covers refusal of absolute home paths.

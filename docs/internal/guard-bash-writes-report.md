@@ -11,7 +11,6 @@ Measured gap before this patch: `dd if=/dev/null of=<product_root>/file.txt` ret
 - Updated `scripts/hooks/product-path-guard.sh` to document Bash parsing as best effort and to list key blind spots.
 - Classified explicit write-capable commands (`cp`, `mv`, `rm`, `rmdir`, `mkdir`, `install`, `ln`, `touch`, `truncate`, `tee`, `dd`) as write-capable for guarded-target checks.
 - Added parsing for `dd` output targets via `of=...`.
-- Expanded git mutation handling to include mutating subcommands while still permitting allowlisted read-only forms such as `git worktree list` in strict mode.
 - Added regression coverage in `scripts/test-product-path-guard.sh` for `dd of=...`, `git reset --hard`, and strict allowlisted `git worktree list`.
 
 ## Covered write shapes (best effort)

@@ -28,11 +28,7 @@ Arguments:
   nothing.
 - `--limit`: number of recent assistant turns to inspect. Default: `10`.
 
-Transcript resolution when `--transcript` is omitted (never a baked default):
-
-1. Environment `MOGUI_TRANSCRIPT_GLOB` (newest match of the glob).
-2. Instance config `transcript_globs.<runtime>` from the config path above.
-3. Honest unconfigured: exit 2 with `MODEL-PROBE DRIFT: unconfigured - ...`.
+Transcript resolution is enforced by `tests/test_instance_runtime_config.py::test_probe_resolves_transcript_from_config`, `::test_probe_uses_transcript_glob_env_without_master_host`, and `::test_probe_reports_unconfigured_without_transcript_or_config`.
 
 Exit behavior:
 

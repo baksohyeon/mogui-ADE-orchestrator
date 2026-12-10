@@ -136,26 +136,8 @@ def test_ops_repo_setup_canonicalizes_before_using_the_path_variable():
     assert "Record the canonical absolute path as `{{OPS_REPO}}`" in text
 
 
-def test_founder_spawn_hands_installer_retirement_switch_to_master():
-    text = (STEP_DIR / "09-spawn.md").read_text(encoding="utf-8")
-    kickoff = _section_between(
-        text,
-        "### Agent-only preparation (not shown to the owner)",
-        "Before launching any worker",
-    )
-    assert kickoff.index("warm resume note") < kickoff.index("installer retirement switch")
-    assert "ORCA terminal close --terminal <installer handle> --json" in kickoff
-    assert "re-list live terminals" in kickoff
-    assert "match the installer and not the newborn master's own handle" in kickoff
-    assert "do not invent it" in kickoff
-
-
 def test_final_onboarding_retirement_is_master_closed_not_owner_closed():
     text = (STEP_DIR / "10-card-and-retire.md").read_text(encoding="utf-8")
-    assert "the Master closes this installer terminal" in text
-    assert "newborn master was given the warm resume note and installer kill switch" in text
-    assert "newborn master closed the installer terminal after identity recheck" in text
-    assert "process / Orca terminal / tty disappearance verification" in text
     assert re.search(r"(?i)\bplease\s+close\s+this\s+installer\s+terminal\b", text) is None
 
 

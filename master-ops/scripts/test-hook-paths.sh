@@ -4,7 +4,7 @@ set -u
 
 SOURCE_OPS="$(cd "$(dirname "$0")/.." && pwd)"
 ONBOARDING_SOURCE="$SOURCE_OPS/onboarding/08-settings-and-skills.md"
-TIME_MASK_BULLET='- PreToolUse(Bash|Write|Edit): `{{OPS_REPO}}/scripts/hooks/time-mask-warn.sh` warns on a minute-fuzzed time in newly written bd writes, orca message bodies, or memory/docs files (never blocks)'
+TIME_MASK_BULLET='- PreToolUse(Bash|Write|Edit): the time-mask hook behavior is covered by `{{OPS_REPO}}/scripts/test-time-mask-warn.sh` (warn and never-block cases)'
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 # Each test owns its home, state, and release report paths.

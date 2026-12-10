@@ -19,6 +19,7 @@ If no PR is specified, review the current branch's PR. If no focus is specified,
    - if bare integer input: use `<NUMBER>` in the **current checkout repository only**,
      and derive `<OWNER>/<REPO>` from `git remote get-url origin` (normalize
      SSH/HTTPS form to `owner/repo`; reject if derivation fails)
+   - reject anything else; never pass raw `$ARGUMENTS` into shell commands
    - use:
      - `gh pr view <NUMBER> --repo <OWNER>/<REPO> --json files` for changed files metadata
      - `gh pr diff <NUMBER> --repo <OWNER>/<REPO>` for unified diff text

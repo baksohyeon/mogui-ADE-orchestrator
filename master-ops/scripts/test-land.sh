@@ -872,7 +872,7 @@ if [ "${rc_u}" -eq 1 ] && [ "${branch_u}" = "main" ] && [ "${head_u}" != "${star
   && printf '%s' "${out_u}" | rg -q "local main remains at ${head_u}" \
   && printf '%s' "${out_u}" | rg -q "push to ${head_u} may already have landed" \
   && rg -q 'refs/heads/main' "${push_args_u}" \
-  && ! rg -q -- '--force' "${push_args_u}"; then
+  && ! rg -q -- '^(\+|-f$|--force)' "${push_args_u}"; then
   ok "post-push fetch failure preserves local main and uses a non-forced explicit main refspec"
 else
   fail "post-push fetch failure did not preserve local main: rc=${rc_u} branch=${branch_u} head=${head_u} remote=${remote_u} want_start=${start_u}"

@@ -61,8 +61,9 @@ runbooks_waived: [merge-ready]
 ```
 
 `runbooks` names active runbook file stems under `docs/runbooks/`; the dispatch gate
-refuses a missing or retired name. `runbooks_waived` records a deliberate exception
-to trigger matching (`tests/test_dispatch_gate_front_matter.py::test_retired_runbook_is_refused`).
+refuses a missing or retired name, matches active runbook triggers against the contract
+body, and records both keys in the dispatch ledger. `runbooks_waived` records a
+deliberate exception to trigger matching (`tests/test_dispatch_gate_front_matter.py::test_retired_runbook_is_refused`).
 
 ## 1. Workspace clause: name the worker's own path, and the forbidden one [measured]
 

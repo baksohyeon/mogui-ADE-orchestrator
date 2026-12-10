@@ -1,17 +1,70 @@
 #!/usr/bin/env bash
-# Detect deletion or line removal from generation logs in a branch diff.
+# Travelog generation logs (docs/travelog/gen-*.md) are append-only.
+#
+#   test-travelog-append-only.sh                run the rule against a fixture repository (history-free; CI-safe)
+#   test-travelog-append-only.sh --against REV  also run the rule on this checkout, diffing REV...HEAD
+#
+# The template ships no gen-*.md, so a real run only means something in an instance; the default
+# mode proves the rule itself against a throwaway repository.
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BASE="${1:-origin/main}"
-if ! git -C "$ROOT" rev-parse --verify "$BASE" >/dev/null 2>&1; then
-  echo "FAIL: base revision does not resolve: $BASE"
-  exit 2
-fi
+PATHSPEC='docs/travelog/gen-*.md'
 
-diff=$(git -C "$ROOT" diff --unified=0 "$BASE...HEAD" -- 'docs/travelog/gen-*.md')
-if grep -Eq '^-[^-]' <<<"$diff" || grep -Eq '^diff --git .*gen-[^ ]+ b/dev/null$' <<<"$diff"; then
-  echo "FAIL: a travelog generation log deletes existing content"
-  exit 1
+# check_range REPO BASE: exit 0 when no gen log lost a line or a file between BASE and HEAD.
+check_range() {
+  local repo="$1" base="$2" removed deleted
+  git -C "$repo" rev-parse --verify "$base" >/dev/null 2>&1 || { echo "FAIL: base revision does not resolve: $base"; return 2; }
+  removed=$(git -C "$repo" diff --numstat "$base...HEAD" -- "$PATHSPEC" | awk '$2 ~ /^[0-9]+$/ && $2 > 0 { n += $2 } END { print n + 0 }')
+  deleted=$(git -C "$repo" diff --name-only --diff-filter=D "$base...HEAD" -- "$PATHSPEC")
+  if [ "$removed" -gt 0 ] || [ -n "$deleted" ]; then
+    echo "FAIL: a travelog generation log deletes existing content"
+    return 1
+  fi
+  return 0
+}
+
+fixture_commit() {
+  git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -q -m "$2"
+}
+
+self_test() {
+  local repo base_sha rc failures=0
+  repo="$(mktemp -d)"
+  trap 'rm -rf "$repo"' RETURN
+  git -C "$repo" init -q -b main
+  mkdir -p "$repo/docs/travelog"
+  printf -- '- one\n--- rule\n- two\n' >"$repo/docs/travelog/gen-1.md"
+  git -C "$repo" add -A && fixture_commit "$repo" base
+  base_sha=$(git -C "$repo" rev-parse HEAD)
+
+  expect() { # expect WANT_EXIT LABEL
+    check_range "$repo" "$base_sha" >/dev/null; rc=$?
+    if [ "$rc" -eq "$1" ]; then echo "ok   : $2"; else echo "FAIL: $2 (exit $rc, wanted $1)"; failures=$((failures + 1)); fi
+    git -C "$repo" reset -q --hard "$base_sha"
+  }
+
+  printf -- '- three\n' >>"$repo/docs/travelog/gen-1.md"
+  git -C "$repo" add -A && fixture_commit "$repo" append
+  expect 0 "an appended line passes"
+
+  sed -i.bak '/^- two$/d' "$repo/docs/travelog/gen-1.md"; rm -f "$repo/docs/travelog/gen-1.md.bak"
+  git -C "$repo" add -A && fixture_commit "$repo" drop-line
+  expect 1 "a removed ordinary line fails"
+
+  sed -i.bak '/^--- rule$/d' "$repo/docs/travelog/gen-1.md"; rm -f "$repo/docs/travelog/gen-1.md.bak"
+  git -C "$repo" add -A && fixture_commit "$repo" drop-dash-line
+  expect 1 "a removed line that starts with a dash fails"
+
+  git -C "$repo" rm -q docs/travelog/gen-1.md && fixture_commit "$repo" drop-file
+  expect 1 "a deleted generation log fails"
+
+  [ "$failures" -eq 0 ]
+}
+
+if [ "${1:-}" = "--against" ]; then
+  [ -n "${2:-}" ] || { echo "usage: $0 [--against REV]"; exit 2; }
+  check_range "$ROOT" "$2" || exit $?
 fi
+self_test || exit 1
 echo "PASS: travelog generation logs are append-only"

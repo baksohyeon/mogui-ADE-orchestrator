@@ -352,10 +352,10 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--limit must be >= 1")
     if not math.isfinite(args.query_delay) or args.query_delay < 0:
         ap.error("--query-delay must be a finite number >= 0")
-    if args.max_words < 1:
-        ap.error("--max-words must be >= 1")
-    if args.max_code_terms < 1:
-        ap.error("--max-code-terms must be >= 1")
+    if args.max_words < 0:
+        ap.error("--max-words must be >= 0")
+    if args.max_code_terms < 0:
+        ap.error("--max-code-terms must be >= 0")
 
     body = ""
     if args.body_file:

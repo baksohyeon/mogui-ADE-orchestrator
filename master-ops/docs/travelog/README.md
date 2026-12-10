@@ -13,7 +13,7 @@ Shared attribution legend and integrity rules: `docs/observability/README.md`.
 
 ## Format
 
-- File `gen-<N>.md`, append-only; `scripts/test-travelog-append-only.sh` rejects deletion or removal of an existing line.
+- File `gen-<N>.md`, append-only; `scripts/test-travelog-append-only.sh --against <base>` rejects deletion of a log or removal of an existing line in an instance checkout; run without arguments it proves the rule on a fixture repository.
 - Entry shape: `## HH:MM <title>` followed by short prose. For verification work, record
   **the command run, what was observed, and the conclusion** — not just the conclusion.
 - The tracker is the execution-state SSOT and Git is the code-fact SSOT. Identifiers and

@@ -4,7 +4,7 @@ Load rule: read this file only when Step 0 begins. Router: [`../ONBOARDING.md`](
 
 **Position and action:** Step 0 starts after orientation, with no workspace state changed: run `bash scripts/onboarding-preflight.sh` from `{{RUNTIME_ROOT}}` and fix every FAIL before continuing.
 
-**Why/caution:** Orca, its skills, Beads, Python, the selected agent CLI, a worker runtime, Git, the GitHub CLI (`gh`), and the organization rules file are required; fix every FAIL before continuing (`tests/test_text_audit_u2b.py::test_preflight_dependency_text_names_checks_the_script_emits`).
+**Why/caution:** Orca, an orchestration Run bound to this terminal, the Orca skills, Beads, Python, the selected agent CLI, a worker runtime, Git, the GitHub CLI (`gh`), and the organization rules file are required; do not offer a non-Orca fallback, and never suggest skipping the preflight, which discards every other check with it (`tests/test_text_audit_u2b.py::test_preflight_dependency_text_names_checks_the_script_emits`).
 
 ## Owner script (kind ELI5, adapt to the owner's language)
 

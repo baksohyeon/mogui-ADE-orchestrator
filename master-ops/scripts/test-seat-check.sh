@@ -34,6 +34,7 @@ if [ ! -f "$SELFCHECK_BIN" ]; then
 fi
 
 TMP=$(mktemp -d)
+PROFILE_DB="$TMP/profile-state.db"
 trap 'rm -rf "$TMP"' EXIT
 # Each test owns its home, state, and release report paths.
 export MISE_DATA_DIR="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
@@ -72,7 +73,7 @@ EOF
 }
 
 write_profile_state_db() {
-  "$PY" - "$TMP/profile-state.db" "$@" <<'EOF'
+  "$PY" - "$PROFILE_DB" "$@" <<'EOF'
 import json, sqlite3, sys
 out, rows = sys.argv[1], sys.argv[2:]
 payload = []
@@ -384,7 +385,7 @@ check "sole workspace on the recorded path passes" "sole workspace" "$SEAT_WS"
 write_orca_data "${SEAT_WS#folder:}|/tmp/mogui-wrong-seat|0"
 write_profile_state_db "${SEAT_WS#folder:}|$SEAT_PATH|0"
 check "profile-state.db folderWorkspaces payload resolves the seat" "sole workspace" "$SEAT_WS"
-rm -f "$TMP/profile-state.db"
+rm -f "$PROFILE_DB"
 
 # 2. Seated in the recorded workspace, but a clone of the path exists.
 #    Nothing has gone wrong yet; the next succession is what lands in the clone,

@@ -2092,12 +2092,13 @@ def test_spawn_startup_command_covers_agent_variants_and_shell_quoting() -> None
 
 
 def test_successor_startup_command_omits_worker_only_flags() -> None:
-    command = _spawn_startup_command(
-        "/repo", "successor-model", "/repo/kickoff.md", "claude"
-    )
+    for agent in ("claude", "codex", "grok", "cursor", "agy", "custom-agent"):
+        command = _spawn_startup_command(
+            "/repo", "successor-model", "/repo/kickoff.md", agent
+        )
 
-    assert "--approve-for-me" not in command
-    assert "network_access=true" not in command
+        assert "--approve-for-me" not in command, agent
+        assert "network_access=true" not in command, agent
 
 
 def test_spawn_startup_command_decodes_windows_style_kickoff_path() -> None:

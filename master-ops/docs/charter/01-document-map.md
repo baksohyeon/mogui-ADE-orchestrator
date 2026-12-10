@@ -18,7 +18,7 @@ Document roles stay narrow; each surface keeps the other surfaces' content out:
 - Operations repository: `{{OPS_REPO}}`
 - Workspace root: `{{WORKSPACE_ROOT}}`
 - Workspace repositories: `{{REPO_LIST}}`
-- Append-only evidence: `docs/decisions/closed-decisions-and-facts.md`, `docs/lineage/MASTER-LINEAGE.md`; `tests/test_text_audit_u2b.py::test_instance_evidence_is_append_only_against_origin_main` rejects edits and deletions.
+- Append-only evidence: `docs/decisions/closed-decisions-and-facts.md`, `docs/lineage/MASTER-LINEAGE.md`; `tests/test_text_audit_u2b.py::test_append_only_rule_accepts_appends_and_rejects_edits` proves the rule that rejects edits and deletions, on a fixture repository.
 - Field cards: `docs/runbooks/succession-boot-card.md`
 - Role state SSOT: `docs/runbooks/role-state.md`
 - Review voice (public-surface prose): [Review voice](../runbooks/review-voice.md)

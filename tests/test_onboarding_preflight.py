@@ -555,10 +555,12 @@ def test_no_worker_runtime_at_all_fails(tmp_path: Path) -> None:
     assert "cannot delegate" in result.stdout
 
 
-@skip_windows_exec_surface
-def test_missing_git_reports_documented_failure(tmp_path: Path) -> None:
-    env = _host(tmp_path, sanitized_path=True)
-    (tmp_path / "bin" / "git").unlink()
+def _isolate_system_path(tmp_path: Path, env: dict[str, str]) -> None:
+    """Point PATH at stub bin plus only the system tools the script needs.
+
+    /usr/bin and /bin stay out: ubuntu runners ship `gh` and `git` there, which
+    would satisfy a "missing tool" check.
+    """
     system_tools = tmp_path / "system-tools"
     system_tools.mkdir()
     for name in (
@@ -581,6 +583,13 @@ def test_missing_git_reports_documented_failure(tmp_path: Path) -> None:
         (system_tools / name).symlink_to(source)
     (system_tools / "python3").symlink_to(sys.executable)
     env["PATH"] = f"{tmp_path / 'bin'}:{system_tools}"
+
+
+@skip_windows_exec_surface
+def test_missing_git_reports_documented_failure(tmp_path: Path) -> None:
+    env = _host(tmp_path, sanitized_path=True)
+    (tmp_path / "bin" / "git").unlink()
+    _isolate_system_path(tmp_path, env)
     result = _run(env, tmp_path)
     assert result.returncode == 1, result.stdout
     assert "git" in _labels(result.stdout, "FAIL"), result.stdout
@@ -591,6 +600,7 @@ def test_missing_git_reports_documented_failure(tmp_path: Path) -> None:
 def test_missing_gh_reports_documented_failure(tmp_path: Path) -> None:
     env = _host(tmp_path, sanitized_path=True)
     (tmp_path / "bin" / "gh").unlink()
+    _isolate_system_path(tmp_path, env)
     result = _run(env, tmp_path)
     assert result.returncode == 1, result.stdout
     assert "gh" in _labels(result.stdout, "FAIL"), result.stdout

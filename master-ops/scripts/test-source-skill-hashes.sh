@@ -12,13 +12,12 @@ from pathlib import Path
 
 root = Path(sys.argv[1])
 expected = {
-    "skills/agent-security-hardening/SOURCE.md": "skills/agent-security-hardening/SKILL.md",
-    "skills/growth-log/SOURCE.md": "skills/growth-log/SKILL.md",
-    "skills/learn-eval/SOURCE.md": "skills/learn-eval/SKILL.md",
-    "skills/loop-design-check/SOURCE.md": "skills/loop-design-check/SKILL.md",
-    "skills/skill-host-compat/SOURCE.md": "skills/skill-host-compat/SKILL.md",
+    source.relative_to(root).as_posix(): (source.parent / "SKILL.md").relative_to(root).as_posix()
+    for source in sorted(root.glob("skills/*/SOURCE.md"))
 }
-failed = False
+failed = not expected
+if failed:
+    print("FAIL: no skills/*/SOURCE.md found")
 for source_rel, skill_rel in expected.items():
     source = root / source_rel
     skill = root / skill_rel

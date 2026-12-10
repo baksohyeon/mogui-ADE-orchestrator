@@ -209,7 +209,7 @@ The reap record is appended to the ledger (fields alphabetical per `sort_keys=Tr
 ```
 
 `mogui_log.emit()` writes a `reaped` event only for a real reap, never a
-`--dry-run`; `tests/test_worker_reap_cli.py::test_dry_run_does_not_emit_reaped_event`
+`--dry-run`; `tests/test_worker_reap_cli.py::WorkerReapCliTests::test_dry_run_does_not_emit_reaped_event`
 checks this. See `master-ops/docs/runbooks/dispatch-timeline.md` for joining
 the event with the ledger and live dispatch state.
 

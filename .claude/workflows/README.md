@@ -11,9 +11,7 @@ A native port of **orch-pipeline Phase 5 (Review)**.
 The gated outer loop (Gate 1 after Plan, Gate 2 before Commit) **stays in the main conversation** — native workflows run autonomously in the background and cannot pause for interactive approval. This script owns only the segment *between* the gates:
 
 1. **Review** — one reviewer agent per dimension, in parallel:
-   - `code-reviewer` (correctness & quality) — always
    - language dimension uses the vendored `code-reviewer` map when `args.language` is provided
-   - `silent-failure-hunter` — only when the security trigger matches the diff/paths
 2. **Dedup** — independent reviewers routinely flag the same line, so findings are merged across dimensions keyed on evidence plus location identity. Each surviving finding records which `dimensions` reported it and keeps the strictest-severity payload.
 3. **Verify** — every *unique* `CRITICAL`/`HIGH` finding is handed to an independent adversarial verifier that keeps uncertain findings **blocking** (fail closed) rather than refuting them. `MEDIUM`/`LOW` pass through as advisory.
 
@@ -49,8 +47,6 @@ Invalid input throws (the gate **fails closed**): a missing/empty `diff`, malfor
   "stats": { "dimensions": 3, "failed": 0, "raw": 11, "unique": 4, "confirmed": 4, "unverified": 0, "uncertain": 0, "refuted": 0 }
 }
 ```
-
-The main loop presents `blocking` at Gate 2; the human still approves the commit. The gate fails closed at every stage: if a reviewer dies the dimension is recorded in `failedDimensions` (verdict never a clean `APPROVE`), and if a *verifier* dies or returns null the blocker is kept in `blocking` (tagged "could not be verified") rather than demoted to advisory — an unreviewed security dimension or an unverifiable CRITICAL must not pass as approved.
 
 ## Invoking it
 

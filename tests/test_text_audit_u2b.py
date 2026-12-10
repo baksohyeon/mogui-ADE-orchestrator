@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -221,6 +223,28 @@ def _append_only_violations(repo: Path, base: str, relative: str) -> list[str]:
     before = _git(repo, "show", f"{base}:{relative}")
     after = (repo / relative).read_text(encoding="utf-8")
     return [] if after.startswith(before) else [f"append-only evidence changed: {relative}"]
+
+
+EVIDENCE_FILES = (
+    "master-ops/docs/decisions/closed-decisions-and-facts.md",
+    "master-ops/docs/lineage/MASTER-LINEAGE.md",
+)
+
+
+def test_evidence_files_are_append_only_where_a_base_exists() -> None:
+    # Needs a full clone: CI checks out one commit, where there is nothing to compare
+    # against, so the check is skipped there and runs for contributors and in instances.
+    probe = subprocess.run(
+        ["git", "merge-base", "HEAD", "origin/main"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if probe.returncode != 0:
+        pytest.skip("no origin/main merge-base in this checkout")
+    base = probe.stdout.strip()
+    for relative in EVIDENCE_FILES:
+        assert _append_only_violations(ROOT, base, relative) == []
 
 
 def test_append_only_rule_accepts_appends_and_rejects_edits(tmp_path: Path) -> None:

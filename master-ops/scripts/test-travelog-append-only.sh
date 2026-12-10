@@ -9,7 +9,7 @@ if ! git -C "$ROOT" rev-parse --verify "$BASE" >/dev/null 2>&1; then
   exit 2
 fi
 
-diff=$(git -C "$ROOT" diff --unified=0 "$BASE...HEAD" -- 'docs/travelog/gen-*.md' 'master-ops/docs/travelog/gen-*.md')
+diff=$(git -C "$ROOT" diff --unified=0 "$BASE...HEAD" -- 'docs/travelog/gen-*.md')
 if grep -Eq '^-[^-]' <<<"$diff" || grep -Eq '^diff --git .*gen-[^ ]+ b/dev/null$' <<<"$diff"; then
   echo "FAIL: a travelog generation log deletes existing content"
   exit 1

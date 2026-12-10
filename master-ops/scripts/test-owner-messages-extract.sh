@@ -12,9 +12,13 @@ export HOME="$TMP/home"; mkdir -p "$HOME"   # keep a real ~/.claude out of the r
 unset CLAUDE_CONFIG_DIR
 CFG="$TMP/cfg"
 WS="/fixture/ws"
-DIR="$CFG/projects/-fixture-ws"
-mkdir -p "$DIR" "$CFG/projects/-fixture-ws-other" "$CFG/projects/-fixture-wsx"
+PROJECTS="$CFG/projects"
+DIR="$PROJECTS/-fixture-ws"
+OTHER_DIR="$PROJECTS/-fixture-ws-other"   # a sibling whose slug extends this one
+PREFIX_DIR="$PROJECTS/-fixture-wsx"       # a sibling whose name extends this one
+mkdir -p "$DIR" "$OTHER_DIR" "$PREFIX_DIR"
 OUT="$TMP/out"
+HUMAN='"origin":{"kind":"human"}'
 
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 
@@ -44,8 +48,8 @@ EOF
 printf '%s\n' '{"type":"user","timestamp":"2026-12-01T00:16:00Z","origin":{"kind":"human"},"message":{"content":"KEEP seventh"}}' \
   > "$DIR/resumed-3333.jsonl"
 printf '%s\n' '{"type":"user","timestamp":"2026-12-01T00:00:30Z","origin":{"kind":"human"},"message":{"content":"SIBLING must never be read"}}' \
-  > "$CFG/projects/-fixture-ws-other/s.jsonl"
-cp "$CFG/projects/-fixture-ws-other/s.jsonl" "$CFG/projects/-fixture-wsx/s.jsonl"
+  > "$OTHER_DIR/s.jsonl"
+cp "$OTHER_DIR/s.jsonl" "$PREFIX_DIR/s.jsonl"
 
 SUMMARY=$("$TOOL" --workspace "$WS" --config-dir "$CFG" --out "$OUT") || fail "extractor exit $?"
 ALL=$(cat "$OUT"/slice-*.txt)
@@ -74,6 +78,62 @@ LINE=$(grep -F '[agent before]: x' "$OUT/slice-1.txt" | head -1)
 [ "$(printf '%s' "${LINE#\[agent before\]: }" | wc -c | tr -d ' ')" = 400 ] || fail "agent window is not 400 characters"
 grep -qF 'END' <<<"$LINE" || fail "agent window is not the tail"
 grep -qF 'START' <<<"$LINE" && fail "agent window kept the head"
+
+# Item 1: well-formed JSON of the wrong shape is counted and the run goes on.
+SHAPE_DIR="$PROJECTS/-fixture-shape"; mkdir -p "$SHAPE_DIR"
+{
+  echo '[1,2]'
+  echo '{"type":"user","timestamp":"2026-12-03T00:01:00Z","message":"oops"}'
+  echo '{"type":"user","timestamp":null,"message":{"content":"NULL-TS must not be kept"}}'
+  echo ''
+  echo "{\"type\":\"user\",\"timestamp\":\"2026-12-03T00:02:00Z\",$HUMAN,\"message\":{\"content\":\"KEEP after odd rows\"}}"
+} > "$SHAPE_DIR/s.jsonl"
+SHAPE=$("$TOOL" --workspace /fixture/shape --config-dir "$CFG" --out "$TMP/shape-out") || fail "odd-shape rows crashed the run (exit $?)"
+for want in '"kept": 1' '"bad_shape": 3'; do
+  grep -qF "$want" <<<"$SHAPE" || fail "shape summary lacks $want: $SHAPE"
+done
+grep -qF '"bad_json"' <<<"$SHAPE" && fail "a blank line was counted as bad_json: $SHAPE"
+
+# Item 2: fewer slices on a re-run leave no earlier slice behind.
+"$TOOL" --workspace "$WS" --config-dir "$CFG" --out "$TMP/stale" --slices 4 >/dev/null || fail "stale run 1 exit $?"
+"$TOOL" --workspace "$WS" --config-dir "$CFG" --out "$TMP/stale" --slices 2 >/dev/null || fail "stale run 2 exit $?"
+[ "$(ls "$TMP/stale" | tr '\n' ' ')" = "slice-1.txt slice-2.txt " ] || fail "stale slices left behind: $(ls "$TMP/stale" | tr '\n' ' ')"
+
+# Item 3: a transcript of only noise rows exits 3 and still prints the summary.
+NOISE_DIR="$PROJECTS/-fixture-noise"; mkdir -p "$NOISE_DIR"
+printf '%s\n' '{"type":"user","timestamp":"2026-12-04T00:00:00Z","isMeta":true,"message":{"content":"DROP meta"}}' \
+  '{"type":"user","timestamp":"2026-12-04T00:01:00Z","message":{"content":[{"type":"tool_result","content":"DROP"}]}}' > "$NOISE_DIR/s.jsonl"
+set +e
+NOISE=$("$TOOL" --workspace /fixture/noise --config-dir "$CFG" --out "$TMP/noise-out"); rc=$?
+set -e
+[ "$rc" = 3 ] || fail "noise-only transcript exited $rc, want 3"
+grep -qF '"kept": 0' <<<"$NOISE" || fail "noise summary lacks kept 0: $NOISE"
+
+# Item 4: /fixture/a/b-c and /fixture/a/b.c share one slug; only cwd under the workspace is kept.
+COLLIDE_DIR="$PROJECTS/-fixture-a-b-c"; mkdir -p "$COLLIDE_DIR"
+for entry in "00:01 /fixture/a/b-c KEEP at root" "00:02 /fixture/a/b-c/sub KEEP inside" \
+             "00:03 /fixture/a/b.c DROP sibling dot" "00:04 /fixture/a/b-cd DROP sibling prefix"; do
+  read -r ts cwd text <<<"$entry"
+  printf '%s\n' "{\"type\":\"user\",\"timestamp\":\"2026-12-05T$ts:00Z\",\"cwd\":\"$cwd\",$HUMAN,\"message\":{\"content\":\"$text\"}}"
+done > "$COLLIDE_DIR/s.jsonl"
+COLLIDE=$("$TOOL" --workspace /fixture/a/b-c --config-dir "$CFG" --out "$TMP/collide-out") || fail "collision run exit $?"
+for want in '"kept": 2' '"other_workspace": 2'; do
+  grep -qF "$want" <<<"$COLLIDE" || fail "collision summary lacks $want: $COLLIDE"
+done
+if grep -qF 'DROP' "$TMP"/collide-out/slice-*.txt; then fail "a sibling workspace's row was kept"; fi
+
+# Item 5: a repeated meta row counts once, the summary names the config roots, and typed words
+# beside a pasted kickoff survive.
+MISC_DIR="$PROJECTS/-fixture-misc"; mkdir -p "$MISC_DIR"
+META='{"type":"user","timestamp":"2026-12-06T00:00:00Z","isMeta":true,"message":{"content":"DROP meta"}}'
+printf '%s\n' "$META" "{\"type\":\"user\",\"timestamp\":\"2026-12-06T00:01:00Z\",$HUMAN,\"message\":{\"content\":\"KEEP typed beside <pasted_content id=\\\"1\\\">You are working inside Orca</pasted_content id=\\\"1\\\">\"}}" > "$MISC_DIR/a.jsonl"
+printf '%s\n' "$META" > "$MISC_DIR/b.jsonl"
+MISC=$("$TOOL" --workspace /fixture/misc --config-dir "$CFG" --out "$TMP/misc-out") || fail "misc run exit $?"
+for want in '"meta": 1' '"duplicate": 0' '"kept": 1'; do
+  grep -qF "$want" <<<"$MISC" || fail "misc summary lacks $want: $MISC"
+done
+grep -qE '"config_roots": \["[^"]*/cfg"\]' <<<"$MISC" || fail "summary does not name the config root read: $MISC"
+grep -qF 'KEEP typed beside' "$TMP/misc-out/slice-1.txt" || fail "typed words beside a pasted kickoff were dropped"
 
 # Exit codes: unknown workspace is 2, zero slices is 1.
 set +e

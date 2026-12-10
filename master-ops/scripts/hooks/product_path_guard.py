@@ -21,6 +21,16 @@ WRITABLE_DEVICES = {os.path.realpath(p) for p in ("/dev/null", "/dev/stdout", "/
 deny_cause=[]
 if WORKER_MODE:
     atexit.register(lambda: deny_cause and print("OUTSIDE\t" + deny_cause[-1]))
+# pkill/killall match and kill by process name across every process the
+# caller owns, not only one it started; worker mode refuses them outright.
+PROCESS_KILL_REFUSED=("pkill", "killall", "killall5")
+PROCESS_KILL_REFUSED_MESSAGE=" is refused in worker mode: it kills by process name across every process the user owns, not only its own; kill a pid you started and recorded instead"
+KILL_BY_PGREP_MESSAGE="kill is refused in worker mode: its pid comes from a pgrep or pidof name match somewhere in the same command, not a pid you started and recorded; kill a pid you started and recorded instead"
+PGREP_OR_PIDOF_RE=re.compile(r"\b(pgrep|pidof)\b", re.IGNORECASE)
+BARE_KILL_RE=re.compile(r"\bkill\b", re.IGNORECASE)
+if WORKER_MODE and PGREP_OR_PIDOF_RE.search(command) and BARE_KILL_RE.search(command):
+    print("DENY\tkill\t" + KILL_BY_PGREP_MESSAGE)
+    raise SystemExit
 def mentions_root(text):
     return not WORKER_MODE and any(root in text for root in roots)
 INTERPRETER_NAMES = {"bash", "sh", "dash", "ksh", "zsh", "python", "python3", "perl", "ruby", "node"}
@@ -1651,6 +1661,97 @@ def command_substitution_bodies(text):
     # reaches every descendant exactly once.
     spans=nested_expansion_spans(text)
     return None if spans is None else [body for _, _, body in spans]
+def refused_name_at_command_position(tokens, names):
+    for index, token in enumerate(tokens):
+        if index and tokens[index - 1] not in COMMAND_POSITION_PRECEDERS:
+            continue
+        name=os.path.basename(token).lower()
+        if name in names:
+            return name
+    return None
+def shell_launcher_command_body(name, parts):
+    # A shell launcher's -c argument, including a combined short-flag cluster
+    # that bundles c with other flags (-lc, -ec, -xc), is executable shell code.
+    if name not in SHELL_INTERPRETER_NAMES:
+        return None
+    for index, token in enumerate(parts[1:], 1):
+        if not token.startswith("-") or token.startswith("--"):
+            break
+        if "c" in token[1:]:
+            return parts[index + 1] if index + 1 < len(parts) else ""
+    return None
+def refused_process_kill_in_tokens(tokens):
+    # Check command positions after the shell separators, then unwrap the
+    # supported command prefixes so sudo/env/command/exec/xargs are covered.
+    refused=refused_name_at_command_position(tokens, PROCESS_KILL_REFUSED)
+    if refused:
+        return refused
+    commands=[]
+    current=[]
+    for token in tokens:
+        if token in SEGMENT_SEPARATORS:
+            if current:
+                commands.append(current)
+            current=[]
+        else:
+            current.append(token)
+    if current:
+        commands.append(current)
+    for raw_parts in commands:
+        if not raw_parts:
+            continue
+        ungrouped=strip_group_tokens(raw_parts)
+        if ungrouped and ungrouped[0] == "!":
+            ungrouped=ungrouped[1:]
+        expanded=expand_variable_tokens(ungrouped, {})
+        if expanded and os.path.basename(expanded[0]).lower() == "xargs":
+            for token in expanded[1:]:
+                candidate=os.path.basename(token).lower()
+                if candidate in PROCESS_KILL_REFUSED:
+                    return candidate
+        parts, _, _, _=unwrap_command_prefix(expanded)
+        name=os.path.basename(parts[0]).lower() if parts else ""
+        if name in PROCESS_KILL_REFUSED:
+            return name
+        if name == "xargs":
+            for token in expanded[1:]:
+                candidate=os.path.basename(token).lower()
+                if candidate in PROCESS_KILL_REFUSED:
+                    return candidate
+        if name == "eval" and len(parts) > 1:
+            try:
+                eval_tokens=shlex.split(" ".join(parts[1:]))
+            except ValueError:
+                eval_tokens=[]
+            nested=refused_process_kill_in_tokens(eval_tokens)
+            if nested:
+                return nested
+        launcher_body=shell_launcher_command_body(name, parts)
+        if launcher_body:
+            try:
+                launcher_tokens=shlex.split(launcher_body)
+            except ValueError:
+                launcher_tokens=[]
+            nested=refused_process_kill_in_tokens(launcher_tokens)
+            if nested:
+                return nested
+    return None
+def nested_body_refuses_process_kill(text):
+    nested_bodies=command_substitution_bodies(strip_unquoted_comments(text))
+    if nested_bodies is None:
+        return None
+    for body in nested_bodies:
+        nested= nested_body_refuses_process_kill(body)
+        if nested:
+            return nested
+    try:
+        lexing_command=mark_attached_cd_fds(mark_unquoted_newlines(strip_unquoted_comments(text)))
+        lexer=shlex.shlex(lexing_command, posix=True, punctuation_chars=SHELL_PUNCTUATION_CHARS)
+        lexer.commenters=""
+        nested_tokens=join_home_expansion_tokens(list(lexer))
+    except Exception:
+        return None
+    return refused_process_kill_in_tokens(nested_tokens)
 def interpreter_body_targets_root(parts, base, unknown_variables, inspect_nested=True):
     # Interpreter -c bodies are opaque to the shell lexer. Reuse the nested
     # command policy for the body so direct writes, nested expansions, and a
@@ -1984,6 +2085,7 @@ QUOTED_CHAR="_"
 REMOTE_SHELL_REFUSED=("sftp", "ssh-copy-id")
 # Words after which the next word is still in command position.
 COMMAND_POSITION_WORDS=("{", "(", "!", "if", "then", "else", "elif", "do", "while", "until")
+COMMAND_POSITION_PRECEDERS=(";", "&&", "||", "|", "&") + COMMAND_POSITION_WORDS
 def refused_remote_shell(raw_parts, variables):
     start=0
     while start < len(raw_parts):
@@ -2572,6 +2674,16 @@ try:
 except Exception:
     print("DENY\tunparseable\tunparseable command")
     raise SystemExit
+if WORKER_MODE:
+    refused_kill_name=refused_process_kill_in_tokens(tokens)
+    if refused_kill_name:
+        print("DENY\t" + refused_kill_name + "\t" + refused_kill_name + PROCESS_KILL_REFUSED_MESSAGE)
+        raise SystemExit
+    for kill_marker, kill_substitution_body in substitution_records:
+        nested_kill_refused=nested_body_refuses_process_kill(kill_substitution_body)
+        if nested_kill_refused:
+            print("DENY\t" + nested_kill_refused + "\t" + nested_kill_refused + PROCESS_KILL_REFUSED_MESSAGE)
+            raise SystemExit
 function_definitions, function_spans, function_records=parse_function_definitions(tokens)
 if function_spans:
     definition_indices={index for start, end in function_spans for index in range(start, end)}
@@ -2585,6 +2697,10 @@ if function_spans:
             body_refused=refused_remote_shell(body_piece, {}) if body_piece else None
             if body_refused:
                 print("DENY\t" + body_refused + "\t" + body_refused + " is refused in worker mode: its batch or key install writes are not parsed")
+                raise SystemExit
+            body_kill_refused=refused_process_kill_in_tokens(body_piece) if body_piece else None
+            if body_kill_refused:
+                print("DENY\t" + body_kill_refused + "\t" + body_kill_refused + PROCESS_KILL_REFUSED_MESSAGE)
                 raise SystemExit
             body_piece=[]
     function_body_root_statuses=function_body_touches_root(function_records, cwd, substitution_records)
@@ -2655,6 +2771,11 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
     if refused_name:
         print("DENY\t" + refused_name + "\t" + refused_name + " is refused in worker mode: its batch or key install writes are not parsed")
         raise SystemExit
+    if WORKER_MODE:
+        refused_kill_name=refused_process_kill_in_tokens(raw_parts)
+        if refused_kill_name:
+            print("DENY\t" + refused_kill_name + "\t" + refused_kill_name + PROCESS_KILL_REFUSED_MESSAGE)
+            raise SystemExit
     if WORKER_MODE and raw_parts and (raw_parts[0] in GROUP_OPENERS or raw_parts[-1] in GROUP_CLOSERS):
         ungrouped_parts=strip_group_tokens(raw_parts)
         ungrouped_command=unwrap_command_prefix(expand_variable_tokens(ungrouped_parts, shell_variables))[0] if ungrouped_parts else []
@@ -2662,6 +2783,11 @@ for raw_parts, segment_boundary, segment_depth, segment_after, segment_start in 
             raw_parts=ungrouped_parts
     expanded_raw_parts=expand_variable_tokens(raw_parts, shell_variables)
     parts, leading_assignments, prefix_allowed, wrapper_operands = unwrap_command_prefix(expanded_raw_parts)
+    if WORKER_MODE and parts:
+        refused_kill_name=os.path.basename(parts[0]).lower()
+        if refused_kill_name in PROCESS_KILL_REFUSED:
+            print("DENY\t" + refused_kill_name + "\t" + refused_kill_name + PROCESS_KILL_REFUSED_MESSAGE)
+            raise SystemExit
     # Wrapper options stay separate from the nested command so their values
     # cannot shift command operands. An env -C form still needs one explicit
     # safety check before the generic command policy runs:

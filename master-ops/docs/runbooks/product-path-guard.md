@@ -214,7 +214,18 @@ mode refuses `sftp`, including `sftp -b` and commands piped to it, and
 letter case, and wherever the word stands in command position: after `{`, `(`,
 `!`, `if`, `then`, `else`, `elif`, `do`, `while` or `until`, and inside a
 function body. The message names the tool; sftp batch files are not parsed.
-Master-mode verdicts do not change. Interpreter-wrapped forms such as
+Worker mode also refuses `pkill`, `killall` and `killall5` outright, the same
+way as `sftp` and `ssh-copy-id`: compared case-insensitively, at any command
+position, behind `sudo`, `env`, `command`, `exec`, `xargs`, `eval`, a
+`sh -c`/`bash -c`/`zsh -c` body including combined short-flag clusters such as
+`-lc`, and inside a `$( )` or backtick substitution at any nesting depth. An
+`xargs` placeholder such as `-I{}` is read before the command it hands off to.
+`kill` itself stays admitted for a literal pid or pid held in a variable,
+including `kill -- -<pgid>`. It is refused only when the same command also
+uses `pgrep` or `pidof`, so a pid that reaches `kill` through a loop, variable,
+pipe into `xargs kill` or substitution is refused as well. `pgrep` and `pidof`
+alone remain admitted. Master-mode verdicts do not move.
+Interpreter-wrapped forms such as
 `bash -c 'ssh host true'`, and wrappers that run a command without parsing it
 (`setsid`, `caffeinate`, `watch`, `parallel`, `find -exec`, `env -S`, a name
 split across a variable such as `t=sft; $t"p"`), are not parsed by it either. In worker mode only, a segment whose command

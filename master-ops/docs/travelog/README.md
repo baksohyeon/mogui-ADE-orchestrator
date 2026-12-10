@@ -13,8 +13,7 @@ Shared attribution legend and integrity rules: `docs/observability/README.md`.
 
 ## Format
 
-- File `gen-<N>.md`, append-only. Do not delete a generation's log when that generation
-  ends; the point is that a later generation can read it.
+- File `gen-<N>.md`, append-only; `scripts/test-travelog-append-only.sh` rejects deletion or removal of an existing line.
 - Entry shape: `## HH:MM <title>` followed by short prose. For verification work, record
   **the command run, what was observed, and the conclusion** — not just the conclusion.
 - The tracker is the execution-state SSOT and Git is the code-fact SSOT. Identifiers and

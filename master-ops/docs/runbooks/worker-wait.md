@@ -106,7 +106,9 @@ delivery, for the coordinator to act and then re-run `worker-wait`.
   keystroke. Redispatch into the cleared pane
   passes `--terminal <pane>` alone; pre-trust is skipped on a reused pane,
   and the post-inject `hook-trust` check still stops the dispatch if the
-  modal is back. `scripts/dispatch` never clicks an option itself: when
+  modal is back. `scripts/dispatch` never clicks an option itself;
+  `scripts/test-dispatch-runtime.sh` checks that no modal keystroke is sent.
+  When
   `codex_start_screen_problem` reads this modal, `scripts/dispatch` first
   runs `codex_hooks_vet_homes`. A vet failure reports at once (exit 3, pane
   left open, claim released) without running the script. On a vet pass it

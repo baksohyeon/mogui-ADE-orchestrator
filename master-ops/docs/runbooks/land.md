@@ -57,7 +57,7 @@ In order, stopping at the first failure:
    commits, amends, checks out something else, or leaves an edit on a tracked file without
    committing it fails this step
 5. confirm `origin/main` (as fetched in step 1) is an ancestor of `picked`
-6. `git push origin "${picked}:refs/heads/main"` (never `--force`), the sha the gate actually ran on, not
+6. `git push origin "${picked}:refs/heads/main"` (never `--force`; `scripts/test-land.sh` checks the push argv), the sha the gate actually ran on, not
    whatever `HEAD` happens to be by then
 7. fetch again and confirm `origin/main` now has `picked` as an ancestor; if this post-push fetch
    or confirmation fails, leave local `main` at the pushed sha because the push may already have

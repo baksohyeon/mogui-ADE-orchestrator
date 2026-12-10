@@ -37,7 +37,8 @@ No script creates the directory. Production never sets this variable.
 The master's bounded loop over `loop-ok` tracker items
 (`scripts/loop-check`) reads a per-run progress file and the owner's stop
 file (`STOP` beside it, or `--stop-file`), and nothing else: no tracker, no
-`orca`, no `git`. State lives in one markdown file per run,
+`orca`, no `git`; `scripts/test-loop-check.sh` stubs all three to verify this.
+State lives in one markdown file per run,
 `docs/loop/<YYYY-MM-DD>-<name>.md` in ops. See the
 [loop runbook](loop.md).
 

@@ -17,7 +17,7 @@ The gated outer loop (Gate 1 after Plan, Gate 2 before Commit) **stays in the ma
 2. **Dedup** — independent reviewers routinely flag the same line, so findings are merged across dimensions keyed on evidence plus location identity. Each surviving finding records which `dimensions` reported it and keeps the strictest-severity payload.
 3. **Verify** — every *unique* `CRITICAL`/`HIGH` finding is handed to an independent adversarial verifier that keeps uncertain findings **blocking** (fail closed) rather than refuting them. `MEDIUM`/`LOW` pass through as advisory.
 
-A verifier that is unavailable leaves its finding in `blocking` with the tag `could not be verified`.
+A verifier that is unavailable leaves its finding in `blocking` with a `note` field that begins `could not be verified`.
 
 The Review→Verify barrier is deliberate: deduping before verification is exactly the case the Workflow guidance calls a justified barrier — it stops the verifier running N times on the same bug (in local testing, 11 raw findings collapsed to 4 unique, roughly halving verifier cost).
 

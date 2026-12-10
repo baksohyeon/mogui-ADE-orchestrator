@@ -19,7 +19,7 @@ This is the same pattern as CI pipeline gates — automated, deterministic check
 | Check | Mechanism | On Hit |
 |-------|-----------|--------|
 | Rationalization patterns | Regex on transcript tail | **Warning only** (never blocks) |
-| Stale learning libraries | mtime on 5 configurable paths | Warning if some stale; **Block** if >=3 stale OR growth-log stale + complex task |
+| Stale learning libraries | mtime on 5 configurable paths | Warning if some stale; **Block** during a complex task if >=3 stale or growth-log is stale |
 | Disk space < 50GB | `shutil.disk_usage` | Reminder |
 | Disk space < 30GB | `shutil.disk_usage` | Warning |
 | Disk space < 15GB | `shutil.disk_usage` | **Block** (exit 2) |
@@ -105,7 +105,7 @@ stderr: "Blocked: disk space at 12GB (threshold: 15GB)."
 
 ## Limitations
 
-The hook enforces the **habit** of touching learning libraries, not the **quality** of what was recorded. It blocks complex sessions when `growth-log` is stale (even if another library changed), and it also blocks when 3 or more libraries are stale. This is by design: mechanical gates check machine-verifiable facts. For content quality verification, pair with `self-audit`.
+The hook enforces the **habit** of touching learning libraries, not the **quality** of what was recorded. It blocks complex sessions when `growth-log` is stale (even if another library changed), and it also blocks complex sessions when 3 or more libraries are stale. Critical disk space blocks every session. This is by design: mechanical gates check machine-verifiable facts. For content quality verification, pair with `self-audit`.
 
 ## Compatibility
 

@@ -102,7 +102,7 @@ $ test -f config/workspace-descriptor.json || cp config/workspace-descriptor.exa
 3. Set workspace-level fields: `workspace_root_is_plain_folder: true` (always; do not offer submodules), `workspace_root` to the confirmed absolute `{{WORKSPACE_ROOT}}` (so absolute path checks can bind under this root), and `master_seat` to the seat form you will use in the seat step (folder workspace of the workspace root is the usual multi-repo answer; primary worktree when the workspace is one repository).
 4. Read the draft back for owner confirmation before treating it as final. Never invent repositories that were not measured. The filled instance file may hold this machine's absolute `workspace_root`; never commit that filled file — the template ships only the example.
 
-Resolution order for consumers (same shape as instance runtime config): environment override (`WORKSPACE_DESCRIPTOR` or `MOGUI_WORKSPACE_DESCRIPTOR`) → this file → honest unconfigured. The first consumer is worker routing / `scripts/workspace-descriptor-check`, which refuses product-repo `direct-main-commit` and `force-push` from the descriptor instead of a hardcoded path list.
+Consumers use [`scripts/workspace-descriptor-check`](../../scripts/workspace-descriptor-check) for descriptor decisions.
 
 ## Verify
 

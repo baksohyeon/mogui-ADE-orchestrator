@@ -1082,10 +1082,25 @@ scan_commit_tree() {
   local files_path="${WORK_DIR}/tree-${sha}.files"
   local path object_type target_path
   mkdir -p "${tree_root}"
-  if ! git diff-tree -r --root --no-commit-id -m -z --diff-filter=AMT --name-only "${sha}" > "${files_path}"; then
+  # Combined diff lists a merge path only when it differs from every parent, so
+  # content brought in unchanged from one side is not charged to the merge.
+  if ! git diff-tree -r --root --no-commit-id -c -z --diff-filter=AMT --name-only "${sha}" > "${files_path}"; then
     echo "redaction-scan: FAIL — cannot list changed blobs for commit ${sha:0:12}" >&2
     exit 2
   fi
+  # A blob that equals one parent is not necessarily present at the range base:
+  # a merge can restore a file from a side branch that an earlier commit
+  # deleted, and a later commit can delete it again, leaving it in no diff and
+  # no endpoint tree. For a merge, also list every path that differs from the
+  # range base tree. A side that is the range start itself matches the base
+  # blob and stays uncharged.
+  if [[ -n "${RANGE_BASE}" ]] && git rev-parse --verify --quiet "${sha}^2" >/dev/null; then
+    if ! git diff-tree -r -z --diff-filter=AMT --name-only "${RANGE_BASE}" "${sha}" >> "${files_path}"; then
+      echo "redaction-scan: FAIL — cannot list blobs of merge ${sha:0:12} against the range base" >&2
+      exit 2
+    fi
+  fi
+  sort -z -u -o "${files_path}" "${files_path}"
   while IFS= read -r -d '' path; do
     [[ -z "${path}" ]] && continue
     object_type="$(git cat-file -t "${sha}:${path}" 2>/dev/null)" || {
@@ -1195,9 +1210,15 @@ if [[ "${MODE}" == "range" ]]; then
     echo "redaction-scan: FAIL — range tip .gitleaksignore is not a blob" >&2
     exit 2
   fi
+  # Merge commits are excluded here: any --diff-merges value either charges a
+  # merge for a file pulled in unchanged from one parent (first-parent) or
+  # misses a secret introduced by the conflict resolution itself (combined,
+  # which gitleaks does not parse). scan_commit_trees below covers merges
+  # instead, via diff-tree -c, which lists only paths that actually differ
+  # from every parent.
   engine_rc=0
   run_engine gitleaks git \
-    --log-opts="${RANGE} ${RANGE_DIFF_MERGES} --text --no-textconv" \
+    --log-opts="${RANGE} --no-merges --text --no-textconv" \
     --gitleaks-ignore-path "${RANGE_EMPTY_IGNORE}" \
     --config "${CONFIG}" \
     --no-banner \

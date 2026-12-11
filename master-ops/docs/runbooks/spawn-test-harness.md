@@ -208,7 +208,7 @@ Report is committed with evidence appended to `docs/reports/spawn-test-<date>.md
 - **Onboarding Flow**: `{{RUNTIME_ROOT}}` product skeleton `ONBOARDING.md` (template-side router; not installed into ops)
 - **Structure Check**: generated operations repository with `docs/MASTER-OPERATIONS.md`
 - **Master Operations**: `<sandbox>/sandbox-ops/docs/MASTER-OPERATIONS.md`
-- **Worker Contract**: `contracts/2026-08-04-spawn-test-harness.md`
+- **Worker Contract**: the 2026-08-04 spawn test harness contract
 
 ---
 

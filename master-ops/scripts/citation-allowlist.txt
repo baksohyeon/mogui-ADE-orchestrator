@@ -1,0 +1,15 @@
+# file<TAB>citation<TAB>reason   (see scripts/citation-check)
+# History: written against the instance at the time, kept as written.
+CHANGELOG.md	*	release history names scripts, configs and docs as they stood at each release, including ones since retired
+docs/reports/test-gaps-2026-10-07.md	*	dated audit of the authoring instance, kept as written
+docs/reports/upgrade-rehearsal-2026-10-07.md	*	dated rehearsal record of the authoring instance, kept as written
+# Instance-owned: each install creates these; the template ships only an example or nothing.
+*	config/workspace-descriptor.json	created by each install from the shipped example
+*	config/instance-runtime.json	created by each install from the shipped example
+*	config/model-tier-policy.json	created by each install from the shipped example
+*	config/standing-rules.overlay.md	optional per-install overlay, absent by default
+*	config/template-retirements.json	written by the template upgrade in each install
+*	workspace-card/LOCAL.md	optional per-install additions, absent by default
+*	contracts/	each install's own worker contracts directory
+*	memory/	each install's own memory directory
+*	memory/MEMORY.md	each install's own memory index

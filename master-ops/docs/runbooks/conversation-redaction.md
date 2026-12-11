@@ -131,6 +131,6 @@ To validate the scanner works, seed a synthetic marker in a test fixture and ver
 
 ## Related docs
 
-- `docs/analysis/2026-08-03-redaction-conversation-surface.md` - Design analysis and approach comparison
+- The 2026-08-03 redaction conversation surface analysis - Design analysis and approach comparison
 - Product repo `config/gitleaks.toml` - Canonical redaction patterns (home_path, etc.)
-- Contract `contracts/2026-08-04-conversation-redaction-guard.md` - Worker contract and incident record
+- The 2026-08-04 conversation redaction guard contract - Worker contract and incident record

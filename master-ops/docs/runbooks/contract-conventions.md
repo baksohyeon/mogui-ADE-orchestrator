@@ -5,7 +5,7 @@ summary: documents contract structure, review handling, and scope boundaries
 
 # Contract conventions
 
-Reusable clauses for worker contracts under `contracts/`. Each one exists because
+Reusable clauses for worker contracts, kept in each instance's own contracts directory. Each one exists because
 something went wrong without it. Copy the clause, do not paraphrase it: the precision
 is the part that works.
 
@@ -69,9 +69,8 @@ deliberate exception to trigger matching (`tests/test_dispatch_gate_front_matter
 
 Grade basis: measured on the authoring instance via worker-contract artifacts that require
 first-action `pwd` plus `git branch --show-current` and an explicit forbidden-path stop
-condition, including `contracts/2026-08-03-windows-ci-measurement.md`,
-`contracts/2026-08-03-cursor-worker-pretrust.md`, and
-`contracts/2026-08-03-worker-host-diversity-redispatch.md`.
+condition, including the 2026-08-03 Windows CI measurement, Cursor worker pretrust, and
+worker host diversity redispatch contracts.
 
 Give the absolute path the worker must work in, and name the master's own checkout
 explicitly as a stop condition.
@@ -113,8 +112,8 @@ checkout is not a workspace to lend out.
 ## 2. Batching clause: group the work, do not iterate it [measured]
 
 Grade basis: measured on the authoring instance via batched-thread procedure artifacts in
-`contracts/2026-08-03-pr66-rebase-and-gates.md` and
-`contracts/2026-08-03-pr67-threads-takeover.md`, which require one pull of all
+the 2026-08-03 pull request 66 rebase-and-gates and pull request 67 threads-takeover
+contracts, which require one pull of all
 threads, grouped fixes, per-thread replies, and end-of-round verification.
 
 When a task has many similar units (review threads, files, findings), require the worker
@@ -157,7 +156,7 @@ takeover and what evidence already exists.
 
 Grade basis: measured on the authoring instance via pull-request body artifacts and
 contract requirements, especially
-`contracts/2026-08-03-pr-template-narrative-sections.md`, which requires the four named
+the 2026-08-03 pull request template narrative sections contract, which requires the four named
 sections and reviewable accepted/rejected examples.
 
 A pull request body is read by people who were not in the room. The repository template
@@ -224,8 +223,7 @@ A report must not end with unresolved items parked for someone who does not exis
 ## 6. Merge stewardship clause [measured]
 
 Grade basis: measured on the authoring instance via stewardship artifacts in
-`contracts/2026-08-03-windows-ci-measurement.md` and
-`contracts/2026-08-03-cursor-worker-pretrust.md`, which require the four
+the 2026-08-03 Windows CI measurement and Cursor worker pretrust contracts, which require the four
 merge-readiness measurements and exact blocker reporting when not ready.
 
 The worker that opens a pull request stewards it to merge-ready. The master does not poll
@@ -302,7 +300,7 @@ toward whichever side it read first.
 
 Grade basis: measured through count-based verification requirements and
 recorded counterexamples in this runbook, plus operational artifacts such as
-`contracts/2026-08-03-pr66-rebase-and-gates.md` that require non-empty check
+the 2026-08-03 pull request 66 rebase-and-gates contract that require non-empty check
 conclusions and explicit gate counts.
 
 Require counts, not adjectives. "Gates pass" is not a report; "448 passed, redaction scan

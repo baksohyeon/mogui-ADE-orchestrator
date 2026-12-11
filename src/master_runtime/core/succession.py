@@ -83,6 +83,7 @@ class SessionInfo:
     worktree_id: str = ""
     session_id: str = ""
     process_id: Optional[int] = None
+    agent_identity: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -97,6 +98,20 @@ class DuplicateMatch:
         payload = self.session.to_dict()
         payload["reason"] = self.reason
         return payload
+
+
+@dataclass(frozen=True)
+class DuplicateCheckResult:
+    duplicates: Tuple[DuplicateMatch, ...]
+    expected_predecessor: Optional[SessionInfo] = None
+
+    def to_dict(self) -> dict:
+        return {
+            "duplicates": [match.to_dict() for match in self.duplicates],
+            "expected_predecessor": (
+                self.expected_predecessor.to_dict() if self.expected_predecessor else None
+            ),
+        }
 
 
 # Per-check disappearance values on RetirementReport.disappearances.
@@ -365,34 +380,52 @@ def detect_duplicate_instances(
     session_marker: str,
     self_handle: str,
     orca_runner: Optional[OrcaRunner] = None,
-) -> Tuple[DuplicateMatch, ...]:
+    expect_predecessor: Optional[str] = None,
+) -> DuplicateCheckResult:
     """Find live terminals sharing this seat, plus marker matches Orca cannot seat.
 
     The seat axis is the caller's own ``worktree_id``, looked up via
-    ``self_handle``: any other terminal in that same worktree is a duplicate,
-    even when its session id differs from ``session_marker`` (a predecessor
-    pane in the same folder workspace was previously missed this way).
+    ``self_handle``: any other agent terminal in that same worktree is a
+    duplicate, even when its session id differs from ``session_marker`` (a
+    predecessor pane in the same folder workspace was previously missed this
+    way). A plain shell tab in the seat (no ``agentIdentity`` on the Orca
+    terminal record) is not an agent pane and is never reported. A missing
+    ``self_handle`` (the caller's own handle rotated and no longer appears in
+    the terminal list) raises rather than silently seating an empty worktree
+    id, which used to drop a live predecessor and return an empty result.
     ``self_handle`` only excludes the caller from the result; it never widens
-    a match. ``session_marker`` stays as a fallback for terminals with no
-    recorded ``worktree_id`` (started outside Orca), where the seat axis has
-    nothing to compare against.
+    a match. ``session_marker`` stays as a fallback that matches any
+    terminal, seated or not, since the seat axis alone cannot see a terminal
+    Orca never seated. ``expect_predecessor``, when given, excludes that
+    handle from ``duplicates`` and returns its session as
+    ``expected_predecessor``, for a caller that knows a predecessor is still
+    alive until the succession handshake completes.
     """
 
     _require_handle(self_handle)
     marker = _require_substr(session_marker, "session_marker")
     sessions = find_sessions(orca_runner)
     self_session = next((session for session in sessions if session.handle == self_handle), None)
-    self_worktree_id = self_session.worktree_id if self_session else ""
+    if self_session is None:
+        raise SuccessionError("self handle not in the terminal list")
+    self_worktree_id = self_session.worktree_id
+
+    expected_session = next(
+        (session for session in sessions if session.handle == expect_predecessor), None
+    )
 
     matches = []
     for session in sessions:
         if session.handle == self_handle:
             continue
+        if expect_predecessor and session.handle == expect_predecessor:
+            continue
         if _worktrees_match(session.worktree_id, self_worktree_id):
-            matches.append(DuplicateMatch(session, "same_seat"))
-        elif not session.worktree_id and _session_matches(session, marker):
+            if session.agent_identity:
+                matches.append(DuplicateMatch(session, "same_seat"))
+        elif _session_matches(session, marker):
             matches.append(DuplicateMatch(session, "marker"))
-    return tuple(matches)
+    return DuplicateCheckResult(tuple(matches), expected_session)
 
 
 def retire_predecessor(
@@ -1589,6 +1622,7 @@ def _parse_session(item: Mapping[str, object]) -> SessionInfo:
         worktree_id=str(item.get("worktreeId") or ""),
         session_id=str(item.get("sessionId") or item.get("sessionID") or ""),
         process_id=_optional_int(item.get("processId") or item.get("pid")),
+        agent_identity=str(item.get("agentIdentity") or ""),
     )
 
 

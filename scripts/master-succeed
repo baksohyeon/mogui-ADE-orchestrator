@@ -75,8 +75,10 @@ def _dispatch(args, runner):
         report = json.loads(Path(args.report).read_text(encoding="utf-8"))
         return verify_successor(report).to_dict()
     if args.command == "check-duplicates":
-        duplicates = detect_duplicate_instances(args.marker, args.self_handle, runner)
-        return {"duplicates": [match.to_dict() for match in duplicates]}
+        result = detect_duplicate_instances(
+            args.marker, args.self_handle, runner, expect_predecessor=args.expect_predecessor
+        )
+        return result.to_dict()
     if args.command == "retire":
         report = retire_predecessor(
             predecessor_selector=args.expected or "",
@@ -137,6 +139,14 @@ def _build_parser() -> argparse.ArgumentParser:
     duplicates = subparsers.add_parser("check-duplicates", parents=[common])
     duplicates.add_argument("--self-handle", required=True)
     duplicates.add_argument("--marker", required=True)
+    duplicates.add_argument(
+        "--expect-predecessor",
+        help=(
+            "Handle of a predecessor expected to stay alive until the "
+            "succession handshake completes. Excluded from duplicates and "
+            "reported separately as expected_predecessor."
+        ),
+    )
 
     retire = subparsers.add_parser("retire", parents=[common])
     retire.add_argument("--self-handle", required=True)

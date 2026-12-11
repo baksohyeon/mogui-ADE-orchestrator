@@ -1,9 +1,11 @@
 ------------------------- MODULE ReapSuccession -------------------------
 (***************************************************************************)
-(* Property: no interleaving of succession retirement, handle recycling,   *)
-(* reaping, or concurrent worker-wait lock recovery can close an unrelated *)
-(* session, delete a protected branch, or give two waiters one Run lock.   *)
-(* Patched = FALSE models the code at cd9b1fa9; TRUE models the audit fix. *)
+(* Property: within the interleavings modeled here, handle recycling,     *)
+(* reaping, and concurrent worker-wait lock recovery cannot close an      *)
+(* unrelated session, delete a protected branch, or give two waiters one  *)
+(* Run lock. Retire lists and closes in ONE step, so a recycle between    *)
+(* the list (succession.py:404) and the close (:439) is not covered.      *)
+(* Patched = FALSE models the code at cd9b1fa9; TRUE models the audit fix.*)
 (***************************************************************************)
 EXTENDS FiniteSets
 CONSTANT Patched
@@ -26,7 +28,7 @@ vars == <<term, recycled, retired, closed, dispatchBr, deleted, lock, pc>>
 Init ==
   /\ term = [h \in Handles |-> IF h = "hSelf" THEN "sSelf" ELSE "sPred"]
   /\ recycled = FALSE /\ retired = FALSE /\ closed = {}
-  /\ dispatchBr \in {"feat", "main"}
+  /\ dispatchBr \in {"feat"} \cup Protected
   /\ deleted = {}
   /\ lock = "dead"
   /\ pc = [w \in Waiters |-> "start"]

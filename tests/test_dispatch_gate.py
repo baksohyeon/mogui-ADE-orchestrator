@@ -93,6 +93,39 @@ def test_check_records_orchestration_completion_channel(tmp_path: Path) -> None:
     assert _ledger_entries(tmp_path)[-1]["completion_channel"] == "orchestration"
 
 
+def test_ledger_append_preserves_existing_bytes(tmp_path: Path) -> None:
+    first_contract = _contract(tmp_path, "first ledger decision")
+    second_contract = _contract(tmp_path, "second ledger decision")
+    gate = _gate(tmp_path, now=1_000)
+
+    gate.check(
+        _DispatchRequest(
+            runtime="codex",
+            contract_path=first_contract,
+            est_input_chars=10_000,
+            n_agents=1,
+            completion_channel="orchestration",
+            model="gpt-5.6-luna",
+        )
+    )
+    ledger = tmp_path / "ledger.jsonl"
+    first_line = ledger.read_bytes().splitlines(keepends=True)[0]
+
+    gate.check(
+        _DispatchRequest(
+            runtime="codex",
+            contract_path=second_contract,
+            est_input_chars=10_000,
+            n_agents=1,
+            completion_channel="orchestration",
+            model="gpt-5.6-luna",
+        )
+    )
+
+    assert ledger.read_bytes().startswith(first_line)
+    assert len(_ledger_entries(tmp_path)) == 2
+
+
 def test_check_without_model_records_denial_in_ledger(tmp_path: Path) -> None:
     contract = _contract(tmp_path, "missing model")
     gate = _gate(tmp_path, now=1_000)

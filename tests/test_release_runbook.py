@@ -162,3 +162,25 @@ def test_tag_push_uses_pinned_commit() -> None:
     refspecs = re.findall(r'^git push origin "([^"]+)"$', runbook, re.MULTILINE)
 
     assert refspecs == ["${commit}:refs/tags/v${version}"]
+
+
+def test_tag_retry_recomputes_version_before_review() -> None:
+    runbook = RUNBOOK.read_text(encoding="utf-8")
+    section = runbook.split("If the tag push is rejected", 1)[1].split(
+        "### Resume after the tag is pushed", 1
+    )[0]
+    assert section.index("git fetch origin main --tags") < section.index(
+        'version="$(./scripts/next-version)"'
+    )
+    assert "stop the cut for review" in section
+    assert "reuse the old number" in section
+
+
+def test_release_create_keeps_notes_and_tag_guards() -> None:
+    runbook = RUNBOOK.read_text(encoding="utf-8")
+    command = next(
+        line for line in runbook.splitlines() if line.startswith("gh release create ")
+    )
+    assert "--notes-file \"${notes_path}\"" in command
+    assert "--verify-tag" in command
+    assert "--generate-notes" in command

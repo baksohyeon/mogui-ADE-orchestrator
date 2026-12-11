@@ -25,7 +25,7 @@ connected, and title-matched, and absent from the pre-spawn snapshot. When closu
 confirmed it reports the closed handle; when the handle was pre-existing or closure cannot be
 confirmed, it reports that ownership is unconfirmed and the operator reconciles with
 `orca terminal list`. Successor launch posture is host-specific; worker-only flags such as
-`--approve-for-me` and `network_access=true` do not apply to this path. The successor records
+`--approve-for-me` and `network_access=true` do not apply to this path (`tests/test_succession.py::test_successor_startup_command_omits_worker_only_flags`). The successor records
 the measured model and placement posture in step 4 of the
 [succession boot card](../runbooks/succession-boot-card.md).
 

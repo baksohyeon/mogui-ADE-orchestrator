@@ -78,6 +78,21 @@ class WorkerReapCliTests(unittest.TestCase):
         self.assertIn("deprecated", stderr.getvalue().lower())
         self.assertIn("orca terminal close --worktree <sel> --all", stderr.getvalue())
 
+    def test_dry_run_does_not_emit_reaped_event(self) -> None:
+        emitted: list[tuple[object, ...]] = []
+
+        def record_emit(*args: object, **kwargs: object) -> None:
+            emitted.append((*args, kwargs))
+
+        with (
+            mock.patch.object(worker_reap_cli, "WorkerReaper", _SuccessfulReaper),
+            mock.patch.object(worker_reap_cli, "mogui_emit", side_effect=record_emit),
+        ):
+            exit_code = worker_reap_cli.main(["--task-id", "t1", "--dry-run"])
+
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(emitted, [])
+
     def test_invalid_state_dir_is_a_command_line_failure(self) -> None:
         env = os.environ.copy()
         env["MOGUI_STATE_DIR"] = "relative/state"

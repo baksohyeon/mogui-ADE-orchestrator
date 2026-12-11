@@ -36,9 +36,8 @@ git diff HEAD                      # diff text
 
 **PR Mode:**
 
-First derive a **safe PR target** from `$ARGUMENTS` — never pass the raw
-argument to the shell. Normalize URL input by stripping query strings, hash
-fragments, and trailing slashes first. Then:
+Normalize URL input by stripping query strings, hash fragments, and trailing
+slashes first. Then:
 
 - If input is a GitHub PR URL, extract `<OWNER>`, `<REPO>`, and `<NUMBER>`.
 - If input is a bare integer, treat it as `<NUMBER>` in the **current checkout

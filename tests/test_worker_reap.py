@@ -2113,6 +2113,12 @@ class RevisionTwoWorkerReapTests(unittest.TestCase):
                 self.assertIn("protected branch", reason)
                 self.assertEqual(removed, [])
 
+                record = WorkerReaper(orca_runner=runner).reap(task_id="t1", execute=True)
+
+                self.assertEqual(removed, [])
+                self.assertIn("worktree_left:", record.actions_taken)
+                self.assertNotIn("worktree_remove_requested:", record.actions_taken)
+
     def test_refused_reap_is_not_recorded_as_reaped(self) -> None:
         # BUG-11: a refused reap must leave the lease visible to ReapObservability.
         with tempfile.TemporaryDirectory() as tmp:

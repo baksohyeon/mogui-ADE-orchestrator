@@ -174,6 +174,7 @@ else:
 
 
 class ConcurrencyAndCloseTests(unittest.TestCase):
+    @unittest.skipIf(sys.platform == "win32", "work ledger runs unlocked without fcntl on Windows")
     def test_concurrent_register_in_real_processes_admits_one(self) -> None:
         # BUG-25: two processes race register_track on one id; exactly one wins.
         src = str(Path(__file__).resolve().parents[1] / "src")

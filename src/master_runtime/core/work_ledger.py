@@ -153,7 +153,11 @@ class JsonlWorkLedger(WorkLedger):
 
     @contextmanager
     def _mutation_lock(self) -> Iterator[None]:
-        """Hold an exclusive flock across one read-check-append mutation."""
+        """Hold an exclusive flock across one read-check-append mutation.
+
+        Without fcntl (native Windows) this runs unlocked, as dispatch_gate's
+        ticket lock does; cross-process admission is only guaranteed on POSIX.
+        """
         self.ledger_path.parent.mkdir(parents=True, exist_ok=True)
         lock_path = self.ledger_path.with_name(self.ledger_path.name + ".lock")
         with lock_path.open("a", encoding="utf-8") as lock_file:

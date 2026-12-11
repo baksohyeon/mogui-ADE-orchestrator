@@ -562,8 +562,9 @@ def _close_not_confirmed(stdout: str) -> str:
     if not isinstance(payload, Mapping) or payload.get("ok") is not True:
         return "ok is not true"
     result = payload.get("result")
-    if not isinstance(result, Mapping) or result.get("ptyKilled") is not True:
-        return "ptyKilled is not true"
+    close = result.get("close") if isinstance(result, Mapping) else None
+    if not isinstance(close, Mapping) or close.get("ptyKilled") is not True:
+        return "close.ptyKilled is not true"
     return ""
 
 

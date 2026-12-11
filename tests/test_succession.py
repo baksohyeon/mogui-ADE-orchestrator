@@ -89,7 +89,7 @@ ORCA_LIST_JSON = json.dumps(
         },
     }
 )
-_CLOSE_OK = '{"ok":true,"result":{"ptyKilled":true}}'
+_CLOSE_OK = '{"ok":true,"result":{"close":{"handle":"term-u8","ptyKilled":true}}}'
 _LIST_COMMAND = ("orca", "terminal", "list", "--json")
 _GLOBAL_SNAPSHOT_FIXTURE = object()
 
@@ -4441,7 +4441,9 @@ def test_retire_requires_all_exact_criteria_to_match() -> None:
     "close_stdout",
     [
         '{"ok":false}',
-        '{"ok":true,"result":{"ptyKilled":false}}',
+        '{"ok":true,"result":{"close":{"handle":"term-u8","ptyKilled":false}}}',
+        '{"ok":true,"result":{"ptyKilled":true}}',
+        '{"ok":true,"result":{"close":{}}}',
         '{"ok":true}',
         "not json",
     ],
@@ -4469,6 +4471,37 @@ def test_retire_refuses_unconfirmed_close_output(close_stdout) -> None:
 
     assert report.status == "REFUSED"
     assert report.closed is False
+
+
+# Measured `orca terminal close --terminal <h> --json` response.
+_MEASURED_CLOSE_JSON = (
+    '{"id":"req-1","ok":true,"result":{"close":{"handle":"term_1","tabId":"tab-1",'
+    '"ptyKilled":true}},"_meta":{"runtimeId":"rt-1"}}'
+)
+
+
+def test_retire_confirms_the_measured_orca_close_payload() -> None:
+    close = ("orca", "terminal", "close", "--terminal", "term-u8", "--json")
+    runner = _runner(
+        {
+            _LIST_COMMAND: [
+                (0, _orca_json_with_handles(("term-self", "me"), ("term-u8", "u8-recovery")), ""),
+                (0, _orca_json_with_handles(("term-self", "me")), ""),
+            ],
+            close: (0, _MEASURED_CLOSE_JSON, ""),
+        }
+    )
+
+    report = retire_predecessor(
+        predecessor_selector="u8-recovery",
+        self_handle="term-self",
+        expected_substr="u8-recovery",
+        orca_runner=runner,
+        execute=True,
+    )
+
+    assert report.status != "REFUSED"
+    assert report.closed is True
 
 
 @skip_windows_exec_surface

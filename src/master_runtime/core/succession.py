@@ -88,6 +88,17 @@ class SessionInfo:
         return asdict(self)
 
 
+@dataclass(frozen=True)
+class DuplicateMatch:
+    session: SessionInfo
+    reason: str
+
+    def to_dict(self) -> dict:
+        payload = self.session.to_dict()
+        payload["reason"] = self.reason
+        return payload
+
+
 # Per-check disappearance values on RetirementReport.disappearances.
 # CLOSED requires pane=measured and no still_present. Any skipped:* forces
 # CLOSED_PARTIAL so a partial measurement cannot read as a full three-way close.
@@ -354,16 +365,34 @@ def detect_duplicate_instances(
     session_marker: str,
     self_handle: str,
     orca_runner: Optional[OrcaRunner] = None,
-) -> Tuple[SessionInfo, ...]:
-    """Find same-marker Orca sessions while excluding the current handle."""
+) -> Tuple[DuplicateMatch, ...]:
+    """Find live terminals sharing this seat, plus marker matches Orca cannot seat.
+
+    The seat axis is the caller's own ``worktree_id``, looked up via
+    ``self_handle``: any other terminal in that same worktree is a duplicate,
+    even when its session id differs from ``session_marker`` (a predecessor
+    pane in the same folder workspace was previously missed this way).
+    ``self_handle`` only excludes the caller from the result; it never widens
+    a match. ``session_marker`` stays as a fallback for terminals with no
+    recorded ``worktree_id`` (started outside Orca), where the seat axis has
+    nothing to compare against.
+    """
 
     _require_handle(self_handle)
     marker = _require_substr(session_marker, "session_marker")
-    return tuple(
-        session
-        for session in find_sessions(orca_runner)
-        if session.handle != self_handle and _session_matches(session, marker)
-    )
+    sessions = find_sessions(orca_runner)
+    self_session = next((session for session in sessions if session.handle == self_handle), None)
+    self_worktree_id = self_session.worktree_id if self_session else ""
+
+    matches = []
+    for session in sessions:
+        if session.handle == self_handle:
+            continue
+        if _worktrees_match(session.worktree_id, self_worktree_id):
+            matches.append(DuplicateMatch(session, "same_seat"))
+        elif not session.worktree_id and _session_matches(session, marker):
+            matches.append(DuplicateMatch(session, "marker"))
+    return tuple(matches)
 
 
 def retire_predecessor(
@@ -1716,6 +1745,7 @@ __all__ = (
     "DISAPPEARANCE_MEASURED",
     "DISAPPEARANCE_PROBE_FAILED",
     "DISAPPEARANCE_STILL_PRESENT",
+    "DuplicateMatch",
     "FrozenState",
     "RetirementReport",
     "STATUS_CLOSED",

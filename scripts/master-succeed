@@ -76,7 +76,7 @@ def _dispatch(args, runner):
         return verify_successor(report).to_dict()
     if args.command == "check-duplicates":
         duplicates = detect_duplicate_instances(args.marker, args.self_handle, runner)
-        return {"duplicates": [session.to_dict() for session in duplicates]}
+        return {"duplicates": [match.to_dict() for match in duplicates]}
     if args.command == "retire":
         report = retire_predecessor(
             predecessor_selector=args.expected or "",

@@ -194,7 +194,105 @@ def test_detect_duplicate_instances_excludes_self_handle() -> None:
         _runner({_LIST_COMMAND: (0, ORCA_LIST_JSON, "")}),
     )
 
-    assert [session.handle for session in duplicates] == ["term-u8-shadow"]
+    assert [match.session.handle for match in duplicates] == ["term-u8-shadow"]
+    assert duplicates[0].reason == "same_seat"
+
+
+def test_detect_duplicate_instances_reports_same_seat_even_without_marker_match() -> None:
+    fixture = _orca_json_from_terminals(
+        {
+            "handle": "term-self",
+            "ptyId": "pty-self",
+            "worktreeId": "repo:seat",
+            "worktreePath": "/repo/mogui-ADE-orchestrator/seat",
+            "branch": "feat/seat",
+            "connected": True,
+            "title": "seat master",
+        },
+        {
+            "handle": "term-predecessor",
+            "ptyId": "pty-predecessor",
+            "worktreeId": "repo:seat",
+            "worktreePath": "/repo/mogui-ADE-orchestrator/seat",
+            "branch": "feat/seat",
+            "connected": True,
+            "title": "conversation summary rewrote this pane title",
+            "sessionId": "session-does-not-match-marker",
+        },
+    )
+
+    duplicates = detect_duplicate_instances(
+        "self-session-id-unrelated-to-predecessor",
+        "term-self",
+        _runner({_LIST_COMMAND: (0, fixture, "")}),
+    )
+
+    assert [match.session.handle for match in duplicates] == ["term-predecessor"]
+    assert duplicates[0].reason == "same_seat"
+
+
+def test_detect_duplicate_instances_excludes_other_workspace() -> None:
+    fixture = _orca_json_from_terminals(
+        {
+            "handle": "term-self",
+            "ptyId": "pty-self",
+            "worktreeId": "repo:seat",
+            "worktreePath": "/repo/mogui-ADE-orchestrator/seat",
+            "branch": "feat/seat",
+            "connected": True,
+            "title": "seat master",
+        },
+        {
+            "handle": "term-other",
+            "ptyId": "pty-other",
+            "worktreeId": "repo:other-seat",
+            "worktreePath": "/repo/mogui-ADE-orchestrator/other-seat",
+            "branch": "feat/other-seat",
+            "connected": True,
+            "title": "unrelated workspace",
+        },
+    )
+
+    duplicates = detect_duplicate_instances(
+        "no-match-marker",
+        "term-self",
+        _runner({_LIST_COMMAND: (0, fixture, "")}),
+    )
+
+    assert duplicates == ()
+
+
+def test_detect_duplicate_instances_marker_fallback_for_terminal_outside_orca() -> None:
+    fixture = _orca_json_from_terminals(
+        {
+            "handle": "term-self",
+            "ptyId": "pty-self",
+            "worktreeId": "repo:seat",
+            "worktreePath": "/repo/mogui-ADE-orchestrator/seat",
+            "branch": "feat/seat",
+            "connected": True,
+            "title": "seat master",
+        },
+        {
+            "handle": "term-untracked",
+            "ptyId": "pty-untracked",
+            "worktreeId": "",
+            "worktreePath": "",
+            "branch": "",
+            "connected": True,
+            "title": "started outside orca",
+            "sessionId": "shared-session-marker",
+        },
+    )
+
+    duplicates = detect_duplicate_instances(
+        "shared-session-marker",
+        "term-self",
+        _runner({_LIST_COMMAND: (0, fixture, "")}),
+    )
+
+    assert [match.session.handle for match in duplicates] == ["term-untracked"]
+    assert duplicates[0].reason == "marker"
 
 
 def test_retire_predecessor_rejects_self_handle() -> None:
@@ -3265,6 +3363,128 @@ def test_cli_check_duplicates_outputs_json() -> None:
     assert result.returncode == 0
     payload = json.loads(result.stdout)
     assert [item["handle"] for item in payload["duplicates"]] == ["term-u8-shadow"]
+    assert payload["duplicates"][0]["worktree_id"] == "repo:u8"
+    assert payload["duplicates"][0]["reason"] == "same_seat"
+
+
+def _fake_orca_listing(path: Path, terminals_json: str) -> None:
+    path.write_text(
+        '#!/usr/bin/env bash\n'
+        'case "$*" in\n'
+        '  "terminal list --json") printf \'%s\\n\' \'{0}\' ;;\n'
+        '  *) exit 1 ;;\n'
+        'esac\n'.format(terminals_json.replace("'", "'\\''")),
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+
+
+def _run_check_duplicates_via_path(
+    tmp_path: Path, bin_dir: Path, self_handle: str, marker: str
+) -> subprocess.CompletedProcess[str]:
+    env = dict(os.environ)
+    env["PATH"] = "{0}:{1}".format(bin_dir, env["PATH"])
+    return subprocess.run(
+        [
+            str(Path(__file__).resolve().parent.parent / "scripts" / "master-succeed"),
+            "check-duplicates",
+            "--self-handle",
+            self_handle,
+            "--marker",
+            marker,
+            "--json",
+        ],
+        cwd=tmp_path,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+@skip_windows_exec_surface
+def test_check_duplicates_seat_axis_rows_against_stub_orca(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    orca_path = bin_dir / "orca"
+
+    # Row: the caller alone gives an empty list.
+    _fake_orca_listing(
+        orca_path,
+        _orca_json_from_terminals(
+            {
+                "handle": "term-self",
+                "ptyId": "pty-self",
+                "worktreeId": "repo:seat",
+                "worktreePath": "/repo/mogui-ADE-orchestrator/seat",
+                "branch": "feat/seat",
+                "connected": True,
+                "title": "seat master",
+            }
+        ),
+    )
+    result = _run_check_duplicates_via_path(tmp_path, bin_dir, "term-self", "no-match")
+    assert result.returncode == 0
+    assert json.loads(result.stdout)["duplicates"] == []
+
+    # Row: a second agent terminal in the same seat is reported, and the
+    # caller is never reported.
+    _fake_orca_listing(
+        orca_path,
+        _orca_json_from_terminals(
+            {
+                "handle": "term-self",
+                "ptyId": "pty-self",
+                "worktreeId": "repo:seat",
+                "worktreePath": "/repo/mogui-ADE-orchestrator/seat",
+                "branch": "feat/seat",
+                "connected": True,
+                "title": "seat master",
+            },
+            {
+                "handle": "term-predecessor",
+                "ptyId": "pty-predecessor",
+                "worktreeId": "repo:seat",
+                "worktreePath": "/repo/mogui-ADE-orchestrator/seat",
+                "branch": "feat/seat",
+                "connected": True,
+                "title": "predecessor in the same seat",
+            },
+        ),
+    )
+    result = _run_check_duplicates_via_path(tmp_path, bin_dir, "term-self", "no-match")
+    assert result.returncode == 0
+    handles = [item["handle"] for item in json.loads(result.stdout)["duplicates"]]
+    assert handles == ["term-predecessor"]
+    assert "term-self" not in handles
+
+    # Row: a terminal in another workspace is not reported.
+    _fake_orca_listing(
+        orca_path,
+        _orca_json_from_terminals(
+            {
+                "handle": "term-self",
+                "ptyId": "pty-self",
+                "worktreeId": "repo:seat",
+                "worktreePath": "/repo/mogui-ADE-orchestrator/seat",
+                "branch": "feat/seat",
+                "connected": True,
+                "title": "seat master",
+            },
+            {
+                "handle": "term-other",
+                "ptyId": "pty-other",
+                "worktreeId": "repo:other-seat",
+                "worktreePath": "/repo/mogui-ADE-orchestrator/other-seat",
+                "branch": "feat/other-seat",
+                "connected": True,
+                "title": "unrelated workspace",
+            },
+        ),
+    )
+    result = _run_check_duplicates_via_path(tmp_path, bin_dir, "term-self", "no-match")
+    assert result.returncode == 0
+    assert json.loads(result.stdout)["duplicates"] == []
 
 
 @skip_windows_exec_surface

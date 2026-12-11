@@ -4437,20 +4437,25 @@ def test_retire_requires_all_exact_criteria_to_match() -> None:
     assert report.candidates == ()
 
 
-@pytest.mark.parametrize(
-    "close_stdout",
-    [
-        '{"ok":false}',
-        '{"ok":true,"result":{"close":{"handle":"term-u8","ptyKilled":false}}}',
-        '{"ok":true,"result":{"ptyKilled":true}}',
-        '{"ok":true,"result":{"close":{}}}',
-        '{"ok":true}',
-        "not json",
-    ],
+_UNCONFIRMED_CLOSE_OUTPUTS = (
+    '{"ok":false}',
+    '{"ok":true,"result":{"close":{"handle":"term-u8","ptyKilled":false}}}',
+    '{"ok":true,"result":{"ptyKilled":true}}',
+    '{"ok":true,"result":{"close":{}}}',
+    '{"ok":true}',
+    "not json",
 )
-def test_retire_refuses_unconfirmed_close_output(close_stdout) -> None:
+
+
+def test_retire_refuses_unconfirmed_close_output() -> None:
     # BUG-08: exit 0 from close is not enough; ok and ptyKilled must be true.
-    close = ("orca", "terminal", "close", "--terminal", "term-u8", "--json")
+    # Zero-argument on purpose: load_tests wraps it in FunctionTestCase, which passes no arguments.
+    for close_stdout in _UNCONFIRMED_CLOSE_OUTPUTS:
+        _assert_close_output_refused(close_stdout)
+
+
+def _assert_close_output_refused(close_stdout: str) -> None:
+    close =("orca", "terminal", "close", "--terminal", "term-u8", "--json")
     runner = _runner(
         {
             _LIST_COMMAND: [
@@ -4469,8 +4474,8 @@ def test_retire_refuses_unconfirmed_close_output(close_stdout) -> None:
         execute=True,
     )
 
-    assert report.status == "REFUSED"
-    assert report.closed is False
+    assert report.status == "REFUSED", close_stdout
+    assert report.closed is False, close_stdout
 
 
 # Measured `orca terminal close --terminal <h> --json` response.

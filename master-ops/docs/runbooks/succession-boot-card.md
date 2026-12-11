@@ -34,11 +34,11 @@ changed this exit code used to read as a pass to a step that only checks for non
 | Exit | Meaning | Action |
 |------|---------|--------|
 | 0 | Clean: no gap, no blocking warning | Continue |
-| 1 | A hard gap (Orca, skill, hook, tracker, card/twins, template), or a `BLOCK:` warning on its own | Stop. Fix the named gap or read every `BLOCK:` line the summary counts, then rerun before continuing |
+| 1 | A hard gap (Orca, skill, hook, tracker, card/twins, template), or a `BLOCK:` warning on its own | Stop. Fix the named gap, and for every `BLOCK:` line the summary counts fix what the line names (or tell the owner why the boot continues without it), then rerun before continuing |
 | 2 | Could not measure at all (an unreadable settings file, or the script could not cd to the workspace root) | Stop. Fix the blocker, then rerun |
 | 3 | A seat failure (misseated, undecided, ambiguous, or could not check); it wins over every measured result except could-not-measure | Halt the boot. Do not continue: report the `Seat:` line to the owner, fix the seat, then rerun |
 
-A `BLOCK:` line is a required-infra probe (`Infra:` line) that failed or is incomplete: unmeasurable, empty, unregistered, partially covered, or stale. On its own it exits 1, so it is never a pass.
+A `BLOCK:` line is any measured blocking warning, whatever its prefix (`Infra:`, `Memory:`, `Template:`, or `Tracker:`): a required-infra probe that failed or is incomplete, a memory curator that could not measure or found an injection-budget violation, a template line that did not format, or a tracker Dolt remote that is missing or unreachable. On its own it exits 1, so it is never a pass.
 
 A line tagged `INFO:` never changes the exit code; the boot is correct without it, but read it anyway
 (for example a stale "Master seat (workspace id)" record to correct in `docs/runbooks/role-state.md`).

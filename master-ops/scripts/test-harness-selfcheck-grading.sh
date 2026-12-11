@@ -288,10 +288,16 @@ check_case "a single blocking Infra warning escalates the exit code to 1, not 3"
 # A2 (card mgm-q1s): a seat failure present at the same time as that same
 # BLOCK still wins the exit code -- 3, not 1 -- because a seat failure is
 # reserved to win over every other result this run measures.
+MISSEATED_WS="wrong::$TMP/elsewhere"
 check_case "a seat failure exits 3 even with a BLOCK present" \
-  "Seat: MISSEATED" 3 "wrong::$TMP/elsewhere"
+  "Seat: MISSEATED" 3 "$MISSEATED_WS"
 check_case "the BLOCK line still prints alongside the seat failure" \
-  "BLOCK: Infra: code-review-graph WARN launcher 'code-review-graph' absent from PATH" 3 "wrong::$TMP/elsewhere"
+  "BLOCK: Infra: code-review-graph WARN launcher 'code-review-graph' absent from PATH" 3 "$MISSEATED_WS"
+# A3: a seat branch other than MISSEATED (an id that resolves to no path) must
+# also exit 3, so a branch that sets exit_code=1 directly instead of calling
+# seat_fail is caught.
+check_case "an unresolvable seat id exits 3, not 1" \
+  "Seat: " 3 "unresolvable-id"
 SAFE_PATH="$ORIGINAL_SAFE_PATH"
 
 # B. An informational-only warning (ctx-upgrade behind latest, ctx and

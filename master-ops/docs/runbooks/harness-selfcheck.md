@@ -116,7 +116,7 @@ bash scripts/harness-selfcheck.sh
 | 0 | All components reachable; check names what was covered (counts) | All clear |
 | 1 | Gap detected: skill unreachable, hook missing, script unwired, tracker misresolved, an entry-file pair diverged/undeployed, or a blocking (`BLOCK:`) warning on its own | Fix the gap; see details in output |
 | 2 | Check could not measure (settings file unreadable, etc.) | Investigate blocker; rerun after fixing |
-| 3 | Reserved for a seat failure; it wins over every other result the same run measures, including a blocking warning | Halt the boot and report to the owner; see the boot card |
+| 3 | Reserved for a seat failure; it wins over every measured result except could-not-measure (exit 2), including a blocking warning | Halt the boot and report to the owner; see the boot card |
 
 A passing line names the scope ("Skills: 3 reachable", "Hooks: 5 wired", "Tracker: resolves to..."). Exit 2 never prints a passing line. An `INFO:` line records a measured non-blocking condition and keeps the existing exit code. A `BLOCK:` line increments the blocking-warning count; the final exit is 1 when nothing else failed. A seat failure exits 3 even when a `BLOCK:` line is also present.
 

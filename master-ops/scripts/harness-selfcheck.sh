@@ -8,7 +8,7 @@
 # misseated or undecided, card/twins diverged, template drifted). 2 could
 # not measure at all (settings file unreadable, or this script cannot cd to
 # WORKSPACE_ROOT). 3 is reserved for a seat failure (card mgm-q1s): it wins
-# over every other result the same run measures, including a BLOCK, so a boot
+# over every measured result except could-not-measure (2), including a BLOCK, so a boot
 # can gate on the exit code alone. A line graded BLOCK (#336 item 2: a
 # required-infra probe failed or is incomplete -- unmeasurable, empty,
 # unregistered, partially covered, or stale) on its own exits 1, like any

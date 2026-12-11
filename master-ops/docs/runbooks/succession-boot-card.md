@@ -34,9 +34,11 @@ changed this exit code used to read as a pass to a step that only checks for non
 | Exit | Meaning | Action |
 |------|---------|--------|
 | 0 | Clean: no gap, no blocking warning | Continue |
-| 1 | A hard gap (Orca, skill, hook, tracker, seat, card/twins, template) | Stop. Fix the named gap, then rerun before continuing |
+| 1 | A hard gap (Orca, skill, hook, tracker, card/twins, template), or a `BLOCK:` warning on its own | Stop. Fix the named gap or read every `BLOCK:` line the summary counts, then rerun before continuing |
 | 2 | Could not measure at all (an unreadable settings file, or the script could not cd to the workspace root) | Stop. Fix the blocker, then rerun |
-| 3 | No hard gap, but at least one line is tagged `BLOCK:` | Do not treat this as a pass. A required-infra probe (`Infra:` line) failed or is incomplete: unmeasurable, empty, unregistered, partially covered, or stale. Read the summary line and every `BLOCK:` line it counts, then either fix the gap or tell the owner why this boot continues without it |
+| 3 | A seat failure (misseated, undecided, ambiguous, or could not check); it wins over every measured result except could-not-measure | Halt the boot. Do not continue: report the `Seat:` line to the owner, fix the seat, then rerun |
+
+A `BLOCK:` line is a required-infra probe (`Infra:` line) that failed or is incomplete: unmeasurable, empty, unregistered, partially covered, or stale. On its own it exits 1, so it is never a pass.
 
 A line tagged `INFO:` never changes the exit code; the boot is correct without it, but read it anyway
 (for example a stale "Master seat (workspace id)" record to correct in `docs/runbooks/role-state.md`).

@@ -23,7 +23,9 @@ $ PYTHONPATH=src python3 -m pytest tests -q
 $ failed=0; for t in master-ops/scripts/test-*.sh; do bash "$t" || failed=1; done; [ "$failed" -eq 0 ]
 ```
 
-The runtime is standard library only. The test run needs pytest (`python3 -m pip install pytest`).
+The runtime uses only the standard library, checked by
+`tests/test_text_audit_u2b.py::test_runtime_imports_are_stdlib_only`. The test
+run needs pytest (`python3 -m pip install pytest`).
 
 CI (`.github/workflows/gates.yml`) runs both the pytest suite and every `master-ops/scripts/test-*.sh` on
 every pull request. Run them locally before opening one anyway: CI reports a result, the local run is what

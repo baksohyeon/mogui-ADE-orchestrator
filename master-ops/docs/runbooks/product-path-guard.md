@@ -182,7 +182,7 @@ An empty or unset `MOGUI_WORKER_WRITE_ROOT` is not this failure: it means master
 not a refusal, and a newly created Claude pane gets a non-empty, absolute path; reused panes and
 other runtimes are not covered by this settings file.
 
-In worker mode, the second pass refuses `> "$OUT"`, `mkdir -p "$PWD/build"`, and `cp a "${DEST:-./b}"`; the main parser admitted each form.
+In worker mode, the second pass refuses `> "$OUT"`, `mkdir -p "$PWD/build"`, and `cp a "${DEST:-./b}"`; `scripts/test-product-path-guard.sh` covers all three forms.
 
 What it leaves out, by design or as a known gap:
 

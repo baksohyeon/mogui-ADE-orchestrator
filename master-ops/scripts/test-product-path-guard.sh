@@ -240,6 +240,13 @@ expect_blocked() {
   echo "PASS: $label"
 }
 
+# The last denial must carry this reason, not a generic fail-safe such as an
+# unavailable or timed-out extra parser.
+expect_denial_text() {
+  grep -qF "BLOCKED: $1" "$TMP/stderr" || { echo "FAIL: denial did not say '$1'" >&2; cat "$TMP/stderr" >&2; exit 1; }
+  echo "PASS: denial names: $1"
+}
+
 expect_allowed() {
   local label="$1" rc
   shift
@@ -2737,6 +2744,12 @@ fi
 echo "PASS: worker mode: no outside path carried over from an earlier segment"
 expect_allowed "worker mode: read-only git against the master checkout" run_worker bash "git -C $product status"
 expect_blocked "worker mode: mutating git against the master checkout" run_worker bash "git -C $product reset --hard"
+expect_blocked "worker mode: dynamic output redirection is refused by the second pass" run_worker bash 'printf x > "$OUT"'
+expect_denial_text "unresolved expansion in shell redirection"
+expect_blocked "worker mode: dynamic mkdir target is refused by the second pass" run_worker bash 'mkdir -p "$PWD/build"'
+expect_denial_text "unresolved expansion in write operand for mkdir"
+expect_blocked "worker mode: defaulted dynamic copy target is refused by the second pass" run_worker bash 'cp a "${DEST:-./b}"'
+expect_denial_text "unresolved expansion in write operand for cp"
 GIT_INDEX_FILE="$ops/inherited-index" expect_allowed "worker mode: reassigned inherited index inside the write root" run_worker bash "GIT_INDEX_FILE=$worker_root/new-index; git add --all"
 expect_verdict pass "worker mode: reassigned inherited index inside the write root"
 expect_allowed "worker mode: interpreter reading a path inside the root" run_worker bash "python3 -c \"print(open('$worker_root/notes.md').read())\""

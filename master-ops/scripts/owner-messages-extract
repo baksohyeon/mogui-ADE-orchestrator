@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""Extract the messages one owner typed in one workspace, in N time slices.
+
+Reads Claude Code transcripts only (<config>/projects/<slug>/*.jsonl, where the
+slug is the workspace path with every non-alphanumeric character replaced by
+"-"; measured against every directory under the local Claude projects roots). Codex and other hosts are not read: their row formats change between
+versions and a reader here would drift unnoticed. Reads exactly one slug
+directory per config root; never a sibling or a prefix match.
+
+A slug is lossy (/a/b-c and /a/b.c share one), so each row's own "cwd" is also
+checked: a row is kept only when its cwd is the workspace or a path under it
+(sessions may cd inside the workspace). Rows from elsewhere are counted as
+other_workspace; rows with no cwd cannot be checked, so they are kept and their
+count is reported as no_cwd in the summary.
+
+Each kept message is written as an [OWNER] line preceded by the last 400
+characters of the agent text before it. Output: slice-1.txt .. slice-N.txt in
+--out, and one JSON summary line on stdout (counts per drop class, config roots
+read). The extractor owns slice-*.txt in --out: it removes the old ones before
+writing, so a run with fewer slices never leaves an earlier run's files behind.
+The slices hold private words: --out is created with mode 0700 and each slice
+with 0600 (an existing --out or slice is tightened).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+PROG = "owner-messages-extract"
+CONTEXT_CHARS = 400
+PRIVATE_DIR_MODE = 0o700
+PRIVATE_FILE_MODE = 0o600
+# Windows Python has no O_NOFOLLOW; there the open follows links, as it did before this flag.
+NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+# Prefixes of hook-injected or harness-injected text that arrives as a plain user row.
+INJECTED_PREFIXES = (
+    "<command-", "<local-command", "<bash-", "<system-reminder", "<task-notification",
+    "Base directory for this skill", "This session is being continued",
+    "[Request interrupted", "Caveat: The messages below",
+)
+# Text that marks a pasted dispatch kickoff or handover, wherever it appears.
+KICKOFF_MARKERS = ("You are working inside Orca", "=== TASK ===", "orchestration check --terminal")
+PASTE_RE = re.compile(r"<pasted_content\b[^>]*>.*?</pasted_content\b[^>]*>", re.S)
+INJECTED_ORCH_RE = re.compile(r"^You have \d+ orchestration message")
+# Optional row keys and the type each must have when present and not null.
+ROW_KEY_TYPES = (("message", dict), ("origin", dict), ("timestamp", str), ("cwd", str))
+
+
+def die(code: int, msg: str) -> int:
+    print(f"{PROG}: {msg}", file=sys.stderr)
+    return code
+
+
+def slug_for(workspace: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "-", os.path.abspath(workspace))
+
+
+def write_private(path: Path, text: str) -> None:
+    """Write text to a file only the owner can read, tightening one that already exists."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | NOFOLLOW, PRIVATE_FILE_MODE)
+    except OSError as e:
+        raise SystemExit(die(1, f"write_private: cannot open {path}: {e}"))
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        os.fchmod(fh.fileno(), PRIVATE_FILE_MODE)
+        fh.write(text)
+
+
+def config_roots(extra: list[str]) -> list[Path]:
+    roots = [Path(p) for p in extra]
+    if os.environ.get("CLAUDE_CONFIG_DIR"):
+        roots.append(Path(os.environ["CLAUDE_CONFIG_DIR"]))
+    roots.append(Path.home() / ".claude")
+    seen, out = set(), []
+    for root in roots:
+        real = root.resolve()
+        if real not in seen:
+            seen.add(real)
+            out.append(root)
+    return out
+
+
+def has_tool_result(content) -> bool:
+    return isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
+
+
+def row_shape_ok(row) -> bool:
+    """Well-formed JSON of the wrong shape (a list, a string message, a null timestamp) is not a row."""
+    if not isinstance(row, dict):
+        return False
+    if "timestamp" in row and row["timestamp"] is None:
+        return False
+    return all(row.get(key) is None or isinstance(row[key], kind) for key, kind in ROW_KEY_TYPES)
+
+
+def in_workspace(row: dict, workspace: str) -> bool:
+    """True when the row's cwd is the workspace or under it, or when the row carries no cwd."""
+    if not row.get("cwd"):
+        return True
+    cwd = os.path.realpath(row["cwd"])
+    return cwd == workspace or cwd.startswith(workspace.rstrip(os.sep) + os.sep)
+
+
+def text_of(content) -> str:
+    """Typed text of a user row; "" when the row carries none (tool results, images only)."""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list) or has_tool_result(content):
+        return ""
+    return "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+
+
+def classify(row: dict) -> tuple[str, str]:
+    """Return ("keep", text) or (drop_class, "")."""
+    content = (row.get("message") or {}).get("content")
+    if has_tool_result(content):
+        return "tool_result", ""
+    if row.get("isMeta"):
+        return "meta", ""
+    if row.get("isSidechain"):
+        return "sidechain", ""
+    kind = (row.get("origin") or {}).get("kind")
+    if kind not in (None, "human"):
+        return "origin_" + str(kind), ""
+    raw = text_of(content).strip()
+    # Strip pastes first: words the owner typed beside a pasted kickoff stay, and only a
+    # kickoff the owner typed (or a message that is nothing but the paste) is dropped.
+    text = PASTE_RE.sub("", raw).strip()
+    if any(m in (text or raw) for m in KICKOFF_MARKERS):
+        return "pasted_kickoff", ""
+    if not text:
+        return "empty", ""
+    if INJECTED_ORCH_RE.match(text) or text.startswith(INJECTED_PREFIXES):
+        return "system_notification", ""
+    return "keep", text
+
+
+def assistant_text(row: dict) -> str:
+    content = (row.get("message") or {}).get("content")
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    return " ".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+
+
+def squash(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def read_file(path: Path, workspace: str) -> tuple[list[dict], dict]:
+    """Return (kept rows, dropped), dropped mapping a class to a set of row keys, so a row
+    that a resumed session copied into a second file is counted once, not twice."""
+    kept, dropped, last_agent = [], {}, ""
+
+    def drop(verdict: str, key) -> None:
+        dropped.setdefault(verdict, set()).add(key)
+
+    with path.open(encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                drop("bad_json", line.strip())
+                continue
+            if not row_shape_ok(row):
+                drop("bad_shape", line.strip())
+                continue
+            if row.get("type") == "assistant" and not row.get("isSidechain"):
+                text = assistant_text(row)
+                if text.strip() and in_workspace(row, workspace):
+                    last_agent = squash(text)[-CONTEXT_CHARS:]
+                continue
+            if row.get("type") != "user":
+                continue
+            key = (row.get("timestamp"), json.dumps(row.get("message"), sort_keys=True))
+            if not in_workspace(row, workspace):
+                drop("other_workspace", key)
+                continue
+            verdict, text = classify(row)
+            if verdict != "keep":
+                drop(verdict, key)
+                continue
+            kept.append({"ts": row.get("timestamp") or "", "session": path.stem[:8], "agent": last_agent, "owner": text,
+                         "no_cwd": not row.get("cwd")})
+            last_agent = ""
+    return kept, dropped
+
+
+def split_slices(items: list[dict], n: int) -> list[list[dict]]:
+    size, extra = divmod(len(items), n)
+    out, start = [], 0
+    for i in range(n):
+        end = start + size + (1 if i < extra else 0)
+        out.append(items[start:end])
+        start = end
+    return out
+
+
+def render(items: list[dict]) -> str:
+    blocks = []
+    for it in items:
+        blocks.append(f"### {it['ts'][:16]}Z session {it['session']}\n[agent before]: {it['agent']}\n[OWNER]: {it['owner']}\n")
+    return "\n".join(blocks)
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--workspace", required=True, help="workspace root whose transcripts to read")
+    ap.add_argument("--out", required=True, help="directory for slice-N.txt (created; old slice-*.txt removed)")
+    ap.add_argument("--slices", type=int, default=3)
+    ap.add_argument("--config-dir", action="append", default=[], help="extra Claude config root (repeatable)")
+    args = ap.parse_args(argv)
+    if args.slices < 1:
+        return die(1, "--slices must be >= 1")
+    slug = slug_for(args.workspace)
+    workspace = os.path.realpath(args.workspace)
+    dirs = [r / "projects" / slug for r in config_roots(args.config_dir)]
+    dirs = [d for d in dirs if d.is_dir()]
+    if not dirs:
+        return die(2, f"no transcript directory for slug {slug}")
+    dropped: dict = {}
+    kept, files = [], 0
+    for d in dirs:
+        for path in sorted(d.glob("*.jsonl")):
+            files += 1
+            file_kept, file_dropped = read_file(path, workspace)
+            kept.extend(file_kept)
+            for verdict, keys in file_dropped.items():
+                dropped.setdefault(verdict, set()).update(keys)
+    drops = {verdict: len(keys) for verdict, keys in dropped.items()}
+    # Resumed or forked sessions copy earlier history into a new file: one message, one row.
+    unique = {(it["ts"], it["owner"]): it for it in reversed(kept)}
+    drops["duplicate"] = len(kept) - len(unique)
+    kept = sorted(unique.values(), key=lambda it: it["ts"])
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    out.chmod(PRIVATE_DIR_MODE)
+    for stale in out.glob("slice-*.txt"):
+        stale.unlink()
+    slices = split_slices(kept, args.slices)
+    for i, items in enumerate(slices, 1):
+        write_private(out / f"slice-{i}.txt", render(items))
+    summary = {
+        "slug": slug, "config_roots": [str(d.parent.parent) for d in dirs], "files": files,
+        "kept": len(kept), "dropped": dict(sorted(drops.items())),
+        "slices": [len(s) for s in slices],
+        "no_cwd": sum(1 for it in kept if it["no_cwd"]),
+        "first": kept[0]["ts"] if kept else None, "last": kept[-1]["ts"] if kept else None,
+        "unsupported_hosts": ["codex", "other non-Claude-Code hosts"],
+    }
+    print(json.dumps(summary, ensure_ascii=False))
+    return 0 if kept else 3
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

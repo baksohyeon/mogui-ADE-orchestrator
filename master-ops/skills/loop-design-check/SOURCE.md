@@ -3,7 +3,7 @@
 - Origin: `affaan-m/ECC`, path `skills/loop-design-check/SKILL.md`, `https://raw.githubusercontent.com/affaan-m/ECC/b38be6a7f6350964d59328b52f0624e1d1d552d1/skills/loop-design-check/SKILL.md`
 - Commit: `b38be6a7f6350964d59328b52f0624e1d1d552d1`
 - Fetched: 2026-11-11
-- sha256 (first 12): `d48c239c8b9f`
+- sha256: `d48c239c8b9ff253d103d7de7b9839c5bf9dbd3c90eddef7c4ac612b28d71bbd`
 - License: MIT. See `LICENSE` in this folder, a byte-for-byte copy of the upstream `LICENSE` at the same commit.
 
 ## Why this one
@@ -13,7 +13,7 @@ hand-to-human condition, all in one place in a contract.
 
 ## Vendor-neutral reading
 
-`SKILL.md` is unedited. Read Claude-only phrases this way:
+The vendored `SKILL.md` matches the recorded SHA-256; `scripts/test-source-skill-hashes.sh` verifies it. Read Claude-only phrases this way:
 
 | Phrase in `SKILL.md` | Vendor-neutral reading |
 |---|---|

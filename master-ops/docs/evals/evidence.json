@@ -175,6 +175,15 @@
       "measure_by": "2026-12-11"
     },
     {
+      "key": "skills/owner-conventions/SKILL.md",
+      "kind": "skill",
+      "loads": "every use",
+      "status": "untested",
+      "plan": "prereg page due by measure_by",
+      "owner": "master",
+      "measure_by": "2026-12-17"
+    },
+    {
       "key": "scripts/hooks/bash-bare-cd-warn.sh",
       "kind": "hook",
       "loads": "every use",

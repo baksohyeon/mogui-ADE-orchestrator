@@ -13,3 +13,17 @@ docs/reports/upgrade-rehearsal-2026-10-07.md	*	dated rehearsal record of the aut
 *	contracts/	each install's own worker contracts directory
 *	memory/	each install's own memory directory
 *	memory/MEMORY.md	each install's own memory index
+# Template-repository tools: the cited path exists one level above the shipped tree and is not copied into installs.
+changelog.d/2026-12-07-pretrust-worktree-validator.md	scripts/pretrust-validate-path.sh	lives in the template repository root, which does not ship into an install
+changelog.d/README.md	scripts/changelog-release	lives in the template repository root, which does not ship into an install
+docs/charter/04-worker-routing-review.md	config/workspace-descriptor.example.json	lives in the template repository root, which does not ship into an install
+docs/charter/04-worker-routing-review.md	scripts/cursor-worker-pretrust	lives in the template repository root, which does not ship into an install
+docs/runbooks/contract-conventions.md	config/gitleaks.toml	lives in the template repository root, which does not ship into an install
+docs/runbooks/conversation-redaction.md	config/gitleaks.toml	lives in the template repository root, which does not ship into an install
+docs/runbooks/dispatch-timeline.md	scripts/worker-reap	lives in the template repository root, which does not ship into an install
+docs/runbooks/dispatch-timeline.md	scripts/dispatch-timeline	lives in the template repository root, which does not ship into an install
+docs/runbooks/worker-wait.md	scripts/worker-reap	lives in the template repository root, which does not ship into an install
+onboarding/02-workspace-facts.md	scripts/workspace-descriptor-check	lives in the template repository root, which does not ship into an install
+onboarding/03-ops-repo.md	scripts/generate-manifest	lives in the template repository root, which does not ship into an install
+onboarding/upgrade.md	config/gitleaks.toml	lives in the template repository root, which does not ship into an install
+docs/reports/test-audit-2026-10-06.md	*	dated audit of the authoring instance, kept as written

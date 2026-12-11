@@ -300,7 +300,7 @@ toward whichever side it read first.
 
 Grade basis: measured through count-based verification requirements and
 recorded counterexamples in this runbook, plus operational artifacts such as
-the 2026-08-03 pull request 66 rebase-and-gates contract that require non-empty check
+the 2026-08-03 pull request 66 rebase-and-gates contract that requires non-empty check
 conclusions and explicit gate counts.
 
 Require counts, not adjectives. "Gates pass" is not a report; "448 passed, redaction scan

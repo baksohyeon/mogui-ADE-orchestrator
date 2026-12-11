@@ -5,20 +5,22 @@ A template file that names `config/foo.json` or `contracts/bar.md` sends a
 reader to a path that exists in the ops instance but not in this tree. Two
 kinds of citation are collected from each markdown file, outside fenced code:
 
-- a markdown link target, `[text](path)`, resolved against the file's own
-  directory (a bare `#anchor` or a URL is not a path and is skipped);
+- a markdown link target, `[text](path)` or a reference definition,
+  `[ref]: path`, resolved against the file's own directory (a bare `#anchor`
+  or a URL is not a path and is skipped);
 - a backticked token that starts with a top-level directory name (`config/`,
   `docs/`, ...) and has no glob, placeholder, or variable character, resolved
-  against the template root, the repository root above it, and then the
-  file's directory.
+  against the template root and then the file's directory. The repository
+  root above the template is not a base: it does not ship into an install.
+  An anchor (`#section`) and a leading `./` are dropped before resolving.
 
 Run it from anywhere; the root defaults to the directory above `scripts/`:
 
     scripts/citation-check [--root DIR] [--allowlist FILE]
 
 Exit 0 when every citation resolves or is allowlisted, 1 when any does not,
-2 on a usage or read error. The allowlist, `scripts/citation-allowlist.txt`
-by default, holds one `file<TAB>citation<TAB>reason` row per citation that
+2 on a usage or read error. The allowlist, DEFAULT_ALLOWLIST
+below by default, holds one `file<TAB>citation<TAB>reason` row per citation that
 points at the operator's own instance on purpose; `file` is relative to the
 root, and `*` as `citation` allows the whole file, and `*` as `file` allows that
 citation anywhere. A row with no reason, or a
@@ -40,6 +42,7 @@ PREFIXES = (
     "orca-plugins", "rules", "scripts", "skills", "templates", "workspace-card",
 )
 LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+REF_DEF_RE = re.compile(r"^ {0,3}\[[^\]]+\]:\s*<?([^>\s]+)>?")
 TICK_RE = re.compile(r"`([^`\n]+)`")
 FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 NOT_A_PATH = re.compile(r"[*<>{}$|\s]|^\w+://|^mailto:")
@@ -68,9 +71,9 @@ def strip_fences(text: str) -> list[tuple[int, str]]:
 
 def candidate(token: str, is_link: bool) -> str | None:
     """Normalize a link target or backticked token to a path, or None."""
-    token = token.strip()
-    if is_link:
-        token = token.split("#", 1)[0]
+    token = token.strip().split("#", 1)[0]
+    while token.startswith("./"):
+        token = token[2:]
     token = LINE_SUFFIX_RE.sub("", token.rstrip(".,;"))
     if not token or NOT_A_PATH.search(token) or token.startswith("/") or token.startswith("~"):
         return None
@@ -82,9 +85,7 @@ def candidate(token: str, is_link: bool) -> str | None:
 
 
 def resolves(path: str, root: Path, base: Path, is_link: bool) -> bool:
-    # The repository root above `root` ships its own `scripts/`, so a
-    # backticked path may resolve there.
-    bases = [base] if is_link else [root, root.parent, base]
+    bases = [base] if is_link else [root, base]
     return any((b / path).exists() for b in bases)
 
 
@@ -101,6 +102,7 @@ def citations(root: Path) -> list[tuple[str, int, str]]:
             # A link written inside backticks is an example of link syntax.
             for is_link, rx, scan in (
                 (True, LINK_RE, TICK_RE.sub("", line)),
+                (True, REF_DEF_RE, line),
                 (False, TICK_RE, line),
             ):
                 for raw in rx.findall(scan):

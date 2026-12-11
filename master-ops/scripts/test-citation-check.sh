@@ -30,18 +30,15 @@ if [ -f "$ROOT/../scripts/generate-manifest" ]; then
   expect 0 "$rc" "shipped tree is clean" "$out"
 
   # Case 2: removing a cited file from a copy of the shipped tree fails it.
-  # The copy keeps links to the repository-level scripts/ and config/ that
-  # backticked citations may resolve against.
   t="$(mktemp -d)"; mkdir -p "$t/tree"
   cp -R "$ROOT/." "$t/tree/"
-  ln -s "$ROOT/../scripts" "$t/scripts"; ln -s "$ROOT/../config" "$t/config"
   rm "$t/tree/scripts/workstream-render.sh"
   out=$(python3 "$SCRIPT" --root "$t/tree" 2>&1); rc=$?
   expect 1 "$rc" "copy missing a cited script fails" "$out"
   case "$out" in *workstream-render.sh*) echo "  ok:   names the missing citation" ;; *) echo "  FAIL: names the missing citation: $out"; F=1 ;; esac
   rm -rf "$t"
 else
-  echo "  skip: shipped-tree cases (not a template checkout)"
+  echo "  SKIP: shipped-tree cases (not a template checkout)"
 fi
 
 # Case 3: a backticked and a linked unshipped path both fail.
@@ -73,12 +70,24 @@ out=$(run "$d" --allowlist "$d/al.txt"); rc=$?
 expect 2 "$rc" "allowlist row with no reason is an error" "$out"
 rm -rf "$d"
 
-# Case 6: a repository-root path resolves for a backticked citation.
+# Case 6: the repository root above the tree is not a base: a path that exists
+# only there does not ship, so a backticked citation of it is reported.
 d="$(mk_tree)"
-printf 'x\n' >"$d/scripts-tool"; mkdir -p "$d/scripts"; printf 'x\n' >"$d/scripts/tool"
-printf 'Run `scripts/tool`.\n' >"$d/root/docs/a.md"
+mkdir -p "$d/scripts" "$d/docs"; printf 'x\n' >"$d/scripts/tool"; printf 'x\n' >"$d/docs/repo-only.md"
+printf 'Run `scripts/tool` and read `docs/repo-only.md`.\n' >"$d/root/docs/a.md"
 out=$(run "$d"); rc=$?
-expect 0 "$rc" "repository-root script resolves" "$out"
+expect 1 "$rc" "repository-root-only citations are reported" "$out"
+[ "$(printf '%s\n' "$out" | grep -c cites)" = 2 ] && echo "  ok:   both reported" || { echo "  FAIL: want 2 reports: $out"; F=1; }
+rm -rf "$d"
+
+# Case 7: a leading ./, a reference definition, and an anchor on a backticked
+# token are handled: the first two are reported when unshipped, the third
+# resolves when the file exists.
+d="$(mk_tree)"
+printf 'See `./docs/gone.md`.\n\n[ref]: docs/gone2.md\n[ok]: real.md#top\nAnd `docs/real.md#sec`.\n' >"$d/root/docs/a.md"
+out=$(run "$d"); rc=$?
+expect 1 "$rc" "dot-slash and reference definition are reported" "$out"
+[ "$(printf '%s\n' "$out" | grep -c cites)" = 2 ] && echo "  ok:   exactly the two unshipped are reported" || { echo "  FAIL: want 2 reports: $out"; F=1; }
 rm -rf "$d"
 
 exit "$F"

@@ -52,7 +52,7 @@ turns on `SettleAll` alone and `unpatched-single-registration.cfg` turns on
 
 | Variable | Code |
 |---|---|
-| `allows` | ALLOW rows counted by `_tier_window_agents`, `dispatch_gate.py:1458` |
+| `allows` | agents of ALLOW rows summed by `_tier_window_agents`, `dispatch_gate.py:1458` (the model counts one agent per dispatch) |
 | `snap` | the `used` local in `check()`, `dispatch_gate.py:516` |
 | `regRows` | rows carrying a `job_id`, appended at `dispatch_gate.py:884`, read by `_pending_dispatches`, `:1630` |
 | `settledRows` | `token_usage_settled` set at `dispatch_gate.py:932-949` |
@@ -92,7 +92,7 @@ claims only after an ALLOW.
 
 ## Not modelled
 
-Time (the window never expires), the contract and runtime keys of
+Dispatches with `n_agents > 1` (`_tier_window_agents` sums `n_agents` while `Admit` adds 1, so the cap is checked for single-agent dispatches only), launches with `--no-card` or a failed claim (`resolve_tracker_card` carries a recorded reason instead of a claimed card, so no card exists for the invariant to protect; modelling them adds a card-less branch with no new property), time (the window never expires), the contract and runtime keys of
 `_pending_dispatches` (BUG-02, BUG-04), ticket files (BUG-03), a truncated
 ledger line (BUG-05), contract delivery (BUG-19b) and the worker_done baseline
 (BUG-19c). `Pending > 0` stands in for a matching ticket. A failure between

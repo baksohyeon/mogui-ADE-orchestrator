@@ -11,8 +11,9 @@ import os
 import re
 import stat
 import sys
+from threading import local as _thread_state
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -306,6 +307,8 @@ class ReasonCode(str, Enum):
     RUNBOOK_INJECT_UNSUPPORTED = "RUNBOOK_INJECT_UNSUPPORTED"
     RUNBOOK_BRIEF_MISSING = "RUNBOOK_BRIEF_MISSING"
     LEDGER_LOCK_TIMEOUT = "LEDGER_LOCK_TIMEOUT"
+    LEDGER_CORRUPT = "LEDGER_CORRUPT"
+    DUPLICATE_JOB_ID = "DUPLICATE_JOB_ID"
 
 
 @dataclass(frozen=True)
@@ -448,8 +451,30 @@ class DispatchGate:
         self._clock = clock or time.time
 
     def check(self, request: DispatchRequest, *, record: bool = True) -> GateDecision:
-        """Return a gate decision, optionally appending it to the ledger."""
+        """Return a gate decision, optionally appending it to the ledger.
 
+        A recording check holds the ledger lock from the fanout-cap read to the
+        ticket write, so two concurrent checks cannot both read the same window
+        total and both pass. A ledger that cannot be parsed denies the dispatch
+        instead of raising: the window total is unknowable, so the gate fails
+        closed and writes nothing, since an append after a torn line would glue
+        a new row onto it.
+        """
+
+        lock = (
+            _ledger_lock(Path(self.config.ledger_path))
+            if record
+            else nullcontext()
+        )
+        try:
+            with lock:
+                return self._check_locked(request, record=record)
+        except LedgerCorrupt as error:
+            return GateDecision(False, ReasonCode.LEDGER_CORRUPT, message=str(error))
+
+    def _check_locked(
+        self, request: DispatchRequest, *, record: bool
+    ) -> GateDecision:
         def append_decision(decision: GateDecision) -> None:
             if record:
                 self._append_decision(request, decision)
@@ -773,6 +798,17 @@ class DispatchGate:
 
         with _ledger_lock(Path(self.config.ledger_path)):
             with _ticket_lock(Path(self.config.ticket_dir)):
+                # settle_usage updates the first row for a job id, so a second
+                # registration would leave its own row unsettled for good.
+                if any(
+                    entry.get("job_id") == job_id and entry.get("decision") == "ALLOW"
+                    for entry in self._read_entries()
+                ):
+                    return GateDecision(
+                        False,
+                        ReasonCode.DUPLICATE_JOB_ID,
+                        message=f"job_id={job_id}",
+                    )
                 candidate, denial = self._registration_candidate(
                     contract_sha,
                     runtime_filter,
@@ -801,11 +837,8 @@ class DispatchGate:
                         ),
                     )
 
-                if contract_sha is not None and selected_ticket is not None:
-                    try:
-                        selected_ticket.path.unlink()
-                    except FileNotFoundError:
-                        pass
+                if selected_ticket is not None:
+                    _consume_dispatch_ticket(selected_ticket)
 
                 decision = GateDecision(
                     allow=True,
@@ -1628,22 +1661,25 @@ class DispatchGate:
         )
 
     def _pending_dispatches(self) -> tuple[Mapping[str, object], ...]:
-        registered_counts: dict[str, int] = {}
+        # Keyed by (contract, runtime): the same contract can be allowed for two
+        # runtimes, and a registration only consumes its own runtime's ALLOW.
+        registered_counts: dict[tuple[str, str | None], int] = {}
         pending: list[Mapping[str, object]] = []
         for entry in reversed(self._read_entries()):
             contract_sha = _string_or_none(entry.get("contract_sha"))
             if contract_sha is None:
                 continue
+            key = (contract_sha, _string_or_none(entry.get("runtime")))
             if entry.get("job_id"):
-                registered_counts[contract_sha] = (
-                    registered_counts.get(contract_sha, 0) + 1
-                )
+                registered_counts[key] = registered_counts.get(key, 0) + 1
             elif entry.get("decision") == "ALLOW":
-                registrations = registered_counts.get(contract_sha, 0)
-                if registrations == 0:
+                # An ALLOW for n agents has n registration slots; it stays
+                # pending until all of them are used.
+                slots = _positive_int_or_none(entry.get("n_agents")) or 1
+                used = min(slots, registered_counts.get(key, 0))
+                registered_counts[key] = registered_counts.get(key, 0) - used
+                if used < slots:
                     pending.append(entry)
-                else:
-                    registered_counts[contract_sha] = registrations - 1
         return tuple(pending)
 
     def _read_entries(self) -> Sequence[Mapping[str, object]]:
@@ -1653,9 +1689,13 @@ class DispatchGate:
 
         entries: list[Mapping[str, object]] = []
         with ledger_path.open("r", encoding="utf-8") as ledger:
-            for line in ledger:
-                if line.strip():
+            for number, line in enumerate(ledger, start=1):
+                if not line.strip():
+                    continue
+                try:
                     entries.append(json.loads(line))
+                except json.JSONDecodeError as error:
+                    raise LedgerCorrupt(ledger_path, number) from error
         return entries
 
     def _valid_dispatch_tickets(
@@ -2938,6 +2978,19 @@ def _ticket_lock(ticket_dir: Path) -> Iterator[None]:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
+class LedgerCorrupt(RuntimeError):
+    """Raised when a ledger row is not valid JSON, for example a torn append."""
+
+    def __init__(self, ledger_path: Path, line_number: int) -> None:
+        self.ledger_path = ledger_path
+        self.line_number = line_number
+        self.reason = ReasonCode.LEDGER_CORRUPT
+        super().__init__(
+            f"ledger row {line_number} is not valid JSON in {ledger_path}; "
+            "repair or move the file before dispatching"
+        )
+
+
 class LedgerLockTimeout(RuntimeError):
     """Raised when the ledger lock cannot be acquired within its timeout.
 
@@ -2987,8 +3040,33 @@ def _warn_invalid_ledger_lock_timeout(raw_value: str) -> None:
 _LEDGER_LOCK_CONTENTION_ERRNOS = frozenset({errno.EACCES, errno.EAGAIN})
 
 
+_LEDGER_LOCKS_HELD = _thread_state()
+
+
 @contextmanager
 def _ledger_lock(ledger_path: Path) -> Iterator[None]:
+    """Serialize ledger updates; reentrant within one thread.
+
+    A caller that already holds the lock (check, for the whole decision) can
+    call helpers that take it again. Separate flock descriptors in one process
+    would otherwise block each other until the timeout.
+    """
+
+    held: set[Path] = _LEDGER_LOCKS_HELD.__dict__.setdefault("paths", set())
+    lock_path = ledger_lock_path(ledger_path)
+    if lock_path in held:
+        yield
+        return
+    held.add(lock_path)
+    try:
+        with _ledger_flock(ledger_path):
+            yield
+    finally:
+        held.discard(lock_path)
+
+
+@contextmanager
+def _ledger_flock(ledger_path: Path) -> Iterator[None]:
     """Serialize ledger updates without creating the ticket directory."""
 
     lock_path = ledger_lock_path(ledger_path)
@@ -3040,6 +3118,29 @@ def _ledger_lock(ledger_path: Path) -> Iterator[None]:
         finally:
             if fcntl is not None:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def _consume_dispatch_ticket(ticket: DispatchTicket) -> None:
+    """Use one registration slot: lower the ticket count, or remove it at the last."""
+
+    if ticket.count > 1:
+        payload = {
+            "runtime": ticket.runtime,
+            "contract_sha": ticket.contract_sha,
+            "issued_ts": ticket.issued_ts,
+            "count": ticket.count - 1,
+        }
+        tmp_path = ticket.path.with_name(f".{ticket.path.name}.{os.getpid()}.tmp")
+        tmp_path.write_text(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(tmp_path, ticket.path)
+        return
+    try:
+        ticket.path.unlink()
+    except FileNotFoundError:
+        pass
 
 
 def _decode_dispatch_ticket(path: Path) -> DispatchTicket | None:

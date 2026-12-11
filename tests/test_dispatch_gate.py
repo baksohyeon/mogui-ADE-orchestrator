@@ -9,6 +9,7 @@ import runpy
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -5709,6 +5710,148 @@ def test_measure_model_rejects_array_evidence_lines(
 
     assert measured.allow is False
     assert measured.reason == ReasonCode.MODEL_EVIDENCE_INVALID
+
+
+def _wave1_gate(tmp_path: Path, caps: dict | None = None) -> DispatchGate:
+    policy = _tier_policy_v2(
+        tmp_path,
+        caps=caps or {"top": 5, "efficient": 5},
+        runtimes=["claude", "codex"],
+    )
+    return _gate(tmp_path, tier_policy_path=policy)
+
+
+def _wave1_request(contract: Path, runtime: str = "codex", model: str = "gpt-5.6-luna", n: int = 1):
+    return DispatchRequest(
+        runtime=runtime,
+        model=model,
+        contract_path=contract,
+        est_input_chars=100,
+        n_agents=n,
+    )
+
+
+def test_concurrent_checks_cannot_both_pass_a_fanout_cap_of_one(tmp_path: Path) -> None:
+    # BUG-01: the cap read and the ledger append must be one critical section.
+    policy = _tier_policy_v2(tmp_path, caps={"top": 1, "unknown": 1}, runtimes=["claude"])
+    config = _gate(tmp_path, tier_policy_path=policy).config
+
+    class SlowReadGate(DispatchGate):
+        def _tier_window_agents(self, tier, policy):
+            used = super()._tier_window_agents(tier, policy)
+            time.sleep(0.3)  # widen the window between the read and the append
+            return used
+
+    for attempt in range(3):
+        ledger = Path(config.ledger_path)
+        ledger.unlink(missing_ok=True)
+        contracts = [_contract(tmp_path, f"race {attempt} {i}") for i in (0, 1)]
+        results: list[GateDecision] = []
+
+        def worker(contract: Path) -> None:
+            gate = SlowReadGate(config, clock=lambda: 1_000)
+            results.append(
+                gate.check(_wave1_request(contract, "claude", "claude-opus-5"))
+            )
+
+        threads = [threading.Thread(target=worker, args=(c,)) for c in contracts]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+
+        allows = [r for r in results if r.allow]
+        denies = [r for r in results if not r.allow]
+        assert len(results) == 2
+        assert len(allows) == 1
+        assert denies[0].reason == ReasonCode.TIER_FANOUT_CAP
+        rows = [json.loads(line) for line in ledger.read_text().splitlines()]
+        assert sum(1 for row in rows if row["decision"] == "ALLOW") == 1
+
+
+def test_check_denies_with_a_structured_reason_when_the_ledger_has_a_torn_row(
+    tmp_path: Path,
+) -> None:
+    # BUG-05: a half-written trailing row must not escape as JSONDecodeError.
+    gate = _wave1_gate(tmp_path)
+    ledger = Path(gate.config.ledger_path)
+    torn = '{"decision":"ALLOW","ts":1}\n{"decision":"ALLOW","trun'
+    ledger.write_text(torn, encoding="utf-8")
+
+    decision = gate.check(_wave1_request(_contract(tmp_path, "torn"), "claude", "claude-opus-5"))
+
+    assert decision.allow is False
+    assert decision.reason == ReasonCode.LEDGER_CORRUPT
+    assert ledger.read_text() == torn  # nothing appended after the torn row
+
+
+def test_register_for_one_runtime_does_not_consume_another_runtimes_allow(
+    tmp_path: Path,
+) -> None:
+    # BUG-02
+    gate = _wave1_gate(tmp_path)
+    contract = _contract(tmp_path, "two runtimes")
+    codex = gate.check(_wave1_request(contract, "codex"))
+    claude = gate.check(_wave1_request(contract, "claude", "claude-opus-5"))
+    sha = codex.contract_sha
+    assert codex.allow and claude.allow
+
+    first = gate.register_job("j-codex", lambda _: True, contract_sha=sha, runtime="codex")
+    second = gate.register_job("j-claude", lambda _: True, contract_sha=sha, runtime="claude")
+    third = gate.register_job("j-codex-2", lambda _: True, contract_sha=sha, runtime="codex")
+
+    assert first.allow and second.allow
+    assert third.allow is False
+    assert third.reason == ReasonCode.NO_MATCHING_TICKET
+
+
+def test_register_without_contract_sha_removes_the_selected_ticket(tmp_path: Path) -> None:
+    # BUG-03
+    gate = _wave1_gate(tmp_path)
+    assert gate.check(_wave1_request(_contract(tmp_path, "first"))).allow
+    assert gate.register_job("j1", lambda _: True).allow
+    assert list(Path(gate.config.ticket_dir).glob("*.json")) == []
+
+    assert gate.check(_wave1_request(_contract(tmp_path, "second"))).allow
+    second = gate.register_job("j2", lambda _: True)
+
+    assert second.allow is True
+
+
+def test_check_for_two_agents_allows_two_registrations(tmp_path: Path) -> None:
+    # BUG-04
+    gate = _wave1_gate(tmp_path)
+    decision = gate.check(_wave1_request(_contract(tmp_path, "pair"), n=2))
+    sha = decision.contract_sha
+
+    first = gate.register_job("j1", lambda _: True, contract_sha=sha, runtime="codex")
+    second = gate.register_job("j2", lambda _: True, contract_sha=sha, runtime="codex")
+    third = gate.register_job("j3", lambda _: True, contract_sha=sha, runtime="codex")
+
+    assert first.allow and second.allow
+    assert third.allow is False
+    assert third.reason == ReasonCode.NO_MATCHING_TICKET
+    assert list(Path(gate.config.ticket_dir).glob("*.json")) == []
+
+
+def test_register_denies_a_duplicate_job_id(tmp_path: Path) -> None:
+    # BUG-06
+    gate = _wave1_gate(tmp_path)
+    contract = _contract(tmp_path, "dup")
+    first_check = gate.check(_wave1_request(contract))
+    gate.check(_wave1_request(contract))
+    sha = first_check.contract_sha
+
+    first = gate.register_job("dup", lambda _: True, contract_sha=sha, runtime="codex")
+    second = gate.register_job("dup", lambda _: True, contract_sha=sha, runtime="codex")
+    settled = gate.settle_usage("dup", {"source": "test", "total_tokens": 1})
+
+    assert first.allow is True
+    assert second.allow is False
+    assert second.reason == ReasonCode.DUPLICATE_JOB_ID
+    assert settled.allow is True
+    rows = [e for e in gate.ledger_entries() if e.get("job_id") == "dup"]
+    assert [bool(e.get("token_usage_settled")) for e in rows] == [True]
 
 
 def test_default_ledger_path_env_override_wins(tmp_path: Path, monkeypatch) -> None:

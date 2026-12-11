@@ -9,6 +9,9 @@ here=$(cd "${0%/*}/.." && pwd) || exit 2
 helper=${HELPER:-$here/scripts/with-scratch-home}
 # A relative override is read against the caller's directory; the rows below run from inside the throwaway repository.
 case $helper in /*) ;; *) helper="$PWD/$helper";; esac
+# The real, un-overridden script: the PTY timing budgets below are read from this one, never from a HELPER override,
+# so a mutant HELPER with different timing constants cannot silently relax the budget the real script must meet.
+real_helper="$here/scripts/with-scratch-home"
 work=$(mktemp -d "${TMPDIR:-/tmp}/with-scratch-home-test.XXXXXX") || exit 2
 # git reports the resolved path (macOS /var is a symlink to /private/var), so compare against the resolved one.
 work=$(cd "$work" && pwd -P) || exit 2
@@ -36,6 +39,29 @@ out=$(run true 2>&1); check "prints nothing on success" "" "$out"
 noisy=0
 for _ in $(seq 300); do [ -z "$(run true 2>&1)" ] || noisy=$((noisy + 1)); done
 check "300 instant commands print nothing on stderr" 0 "$noisy"
+
+# The command is dispatched through bash, so it exits with bash's own conventions for a command that cannot be
+# exec'd (127 not found, 126 not executable, never the raw errno) and a shell builtin runs like a direct invocation.
+run totally-bogus-command-xyz-not-on-path 2>/dev/null
+check "a missing command exits 127, not errno" 127 $?
+noexec="$work/noexec.sh"; printf '#!/bin/sh\necho hi\n' >"$noexec"; chmod -x "$noexec"
+run "$noexec" 2>/dev/null
+check "a non-executable file exits 126, not errno" 126 $?
+run : ; check "the : builtin runs and exits 0" 0 $?
+
+# A Perl that is on PATH but cannot actually be used must not be picked by a plain "command -v perl": the helper
+# probes with the same setpgrp call it depends on, so it treats that Perl as absent and still runs the command.
+perl8_row() {
+  local fakebin="$work/fakebin-item8"
+  local fake="$fakebin/perl"
+  mkdir -p "$fakebin"
+  printf '#!/bin/sh\nexit 1\n' >"$fake"
+  chmod +x "$fake"
+  local rc
+  (cd "$repo" && env PATH="$fakebin:$PATH" "$helper" true); rc=$?
+  check "a Perl on PATH that cannot run still runs the command" 0 "$rc"
+}
+perl8_row
 
 seen="$work/seen"
 run sh -c 'printf "%s\n%s\n" "$HOME" "$TMPDIR" > "$0"; touch "$HOME/marker"' "$seen"
@@ -345,14 +371,38 @@ tty_stdin_row
 # The budgets come from the helper's own timing constants, one variable each, so a slow runner's python start-up does not
 # fail the row but a wrapper that waits out the grace still does. INT may spend its INT window; both signals then get the
 # same fixed slack, which stays well below the grace (half of it). The python driver's deadline sits above the budget.
-helper_tenths() { sed -n "s/^$1=\([0-9][0-9]*\)\([^0-9].*\)\{0,1\}\$/\1/p" "$helper" | head -n 1; }
+helper_tenths() { sed -n "s/^$1=\([0-9][0-9]*\)\([^0-9].*\)\{0,1\}\$/\1/p" "$real_helper" | head -n 1; }
 stop_grace_tenths=$(helper_tenths STOP_GRACE_TENTHS)
 int_window_tenths=$(helper_tenths INT_WINDOW_TENTHS)
 case "$stop_grace_tenths$int_window_tenths" in
   ''|*[!0-9]*) bad "PTY signal budget: could not read STOP_GRACE_TENTHS and INT_WINDOW_TENTHS from the helper" ;;
 esac
-signal_slack_tenths=$((${stop_grace_tenths:-30} / 2))
+signal_slack_for() { echo $(( ($1 + 1) / 2 )); }
+signal_slack_tenths=$(signal_slack_for "${stop_grace_tenths:-30}")
 pty_budget_tenths() { if [ "$1" = INT ]; then echo $((${int_window_tenths:-5} + signal_slack_tenths)); else echo "$signal_slack_tenths"; fi; }
+
+# Check each constant on its own so one missing value next to one present value is still caught.
+unread_names() {
+  local names=""
+  case "$1" in ''|*[!0-9]*) names="STOP_GRACE_TENTHS" ;; esac
+  case "$2" in ''|*[!0-9]*) names="${names:+$names }INT_WINDOW_TENTHS" ;; esac
+  printf '%s' "$names"
+}
+
+# Proof rows for the budget-computation behaviours above; independent of the real helper's actual constants.
+budget_source_row() {
+  local dummy="$work/dummy-helper-budget-source" got saved
+  printf 'STOP_GRACE_TENTHS=999\n' > "$dummy"
+  saved="$helper"
+  helper="$dummy"
+  got=$(helper_tenths STOP_GRACE_TENTHS)
+  helper="$saved"
+  check "PTY signal budget reads STOP_GRACE_TENTHS from the real helper, not a HELPER override" "$stop_grace_tenths" "$got"
+}
+budget_source_row
+check "a missing STOP_GRACE_TENTHS next to a present INT_WINDOW_TENTHS is named" STOP_GRACE_TENTHS "$(unread_names "" 5)"
+check "a missing INT_WINDOW_TENTHS next to a present STOP_GRACE_TENTHS is named" INT_WINDOW_TENTHS "$(unread_names 30 "")"
+check "signal slack for a 1-tenth grace does not truncate to zero" 1 "$(signal_slack_for 1)"
 pty_signal_row() {
   local sig="$1" want_rc="$2"
   if ! command -v python3 >/dev/null 2>&1; then
@@ -420,7 +470,7 @@ try:
     time.sleep(0.01)
   time.sleep(0.15)
   os.kill(pid, getattr(signal, "SIG" + sig))
-  start = time.time()
+  start = time.monotonic()
   reaped = drain_until(time.monotonic() + DEADLINE)
   if reaped is None:
     try:
@@ -430,7 +480,7 @@ try:
     reaped = drain_until(time.monotonic() + KILL_GRACE)
   if reaped is None:
     sys.exit(1)
-  elapsed = time.time() - start
+  elapsed = time.monotonic() - start
   exitcode = os.waitstatus_to_exitcode(reaped[1])
   # Read before the master closes. The child ignores HUP: the helper is the session leader here, so its exit (and the
   # master closing) would otherwise hang up the child and hide whether the helper left it running.
@@ -484,6 +534,13 @@ PYEOF
 }
 pty_signal_row TERM 143
 pty_signal_row INT 130
+
+# The PTY signal rows above measure elapsed time against a wall clock that a clock adjustment can move backwards.
+elapsed_clock_row() {
+  local wall="time${1:-.}time()"
+  check "PTY signal elapsed time does not use the wall clock" 0 "$(grep -c -- "$wall" "$0")"
+}
+elapsed_clock_row .
 
 # Shared driver for the rows below: runs argv under a fresh pty, optionally types Ctrl-C once the command is ready, and
 # records the exit code and the pty output. usage: ptydrive.py <repo> <status> <output> <ready|-> <ctrlc|none> <argv...>

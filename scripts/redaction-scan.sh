@@ -63,7 +63,11 @@ RANGE=""
 RANGE_BASE=""
 RANGE_RIGHT=""
 RANGE_TIP=""
+# Range sizing follows the first-parent history view used by the existing
+# preflight contract. The finding scan uses combined merge diffs so files
+# brought in unchanged from one parent are not charged to the merge itself.
 RANGE_DIFF_MERGES="--diff-merges=first-parent"
+RANGE_SCAN_DIFF_MERGES="--diff-merges=combined"
 COMMIT_RANGE=""
 VERBOSE=0
 REQUIRE_EXTRA="${REDACTION_REQUIRE_EXTRA:-0}"
@@ -1082,7 +1086,9 @@ scan_commit_tree() {
   local files_path="${WORK_DIR}/tree-${sha}.files"
   local path object_type target_path
   mkdir -p "${tree_root}"
-  if ! git diff-tree -r --root --no-commit-id -m -z --diff-filter=AMT --name-only "${sha}" > "${files_path}"; then
+  # Combined diff lists a merge path only when it differs from every parent, so
+  # content brought in unchanged from one side is not charged to the merge.
+  if ! git diff-tree -r --root --no-commit-id -c -z --diff-filter=AMT --name-only "${sha}" > "${files_path}"; then
     echo "redaction-scan: FAIL — cannot list changed blobs for commit ${sha:0:12}" >&2
     exit 2
   fi
@@ -1197,7 +1203,7 @@ if [[ "${MODE}" == "range" ]]; then
   fi
   engine_rc=0
   run_engine gitleaks git \
-    --log-opts="${RANGE} ${RANGE_DIFF_MERGES} --text --no-textconv" \
+    --log-opts="${RANGE} ${RANGE_SCAN_DIFF_MERGES} --text --no-textconv" \
     --gitleaks-ignore-path "${RANGE_EMPTY_IGNORE}" \
     --config "${CONFIG}" \
     --no-banner \

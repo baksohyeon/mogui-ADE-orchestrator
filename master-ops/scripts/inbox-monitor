@@ -27,7 +27,7 @@ import tempfile
 import time
 from pathlib import Path
 
-TYPES = "escalation,worker_done,question"
+TYPES = "escalation,worker_done,question,status"
 WAIT_MS = 1_790_000
 WAIT_MARGIN_S = 60
 PAUSE_S = 30
@@ -83,8 +83,15 @@ def parse_lines(text: str) -> tuple[list[dict], list[str]]:
             else:
                 errors.append(f"unexpected message entry: {str(entry)[:160]}")
     if saw_envelope:
-        # A wait that delivered its result is not a failed read for an extra stray line.
-        errors = [e for e in errors if not e.startswith("not json: ")]
+        # A wait that delivered its result is not a failed read for an extra stray line,
+        # but a dropped line is still worth a look: print it once, uncounted.
+        kept: list[str] = []
+        for err in errors:
+            if err.startswith("not json: "):
+                print(f"inbox-monitor: {err}", flush=True)
+            else:
+                kept.append(err)
+        errors = kept
     elif not errors:
         errors.append("no result envelope in orca output")
     return messages, errors
@@ -217,7 +224,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--seen-file", default=None)
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--types", default=TYPES,
-                    help="wake types, comma-separated (default: %(default)s)")
+                    help="wake types, comma-separated (default: %(default)s; status is included)")
     args = ap.parse_args(argv)
     seen = Path(args.seen_file or Path(tempfile.gettempdir()) / f"inbox-monitor-{args.run}.seen")
     try:

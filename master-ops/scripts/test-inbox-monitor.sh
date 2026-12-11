@@ -65,7 +65,7 @@ grep -Fqx 'inbox: msg_other worker_done term_other Worker finished' "$WORK/out"
 [ "$(grep -c '^terminal read --terminal' "$WORK/calls")" -eq 5 ]
 
 # --- seen-file dedup and the argv the monitor sends ---
-grep -Fqx 'orchestration check --run run_test --peek --wait --types escalation,worker_done,question --timeout-ms 1790000 --json' "$WORK/calls"
+grep -Fqx 'orchestration check --run run_test --peek --wait --types escalation,worker_done,question,status --timeout-ms 1790000 --json' "$WORK/calls"
 cp "$seen" "$WORK/seen.before"
 ORCA_CALLS="$WORK/calls2" PATH="$WORK:$PATH" "$PYTHON" "$monitor" \
   --run run_test --seen-file "$seen" --once >"$WORK/out2"
@@ -103,6 +103,7 @@ case "$mode" in
   nonascii)   printf '%s\n' '{"ok":true,"result":{"messages":[{"id":"msg_é","type":"worker_done","from":"term_u8","subject":"s"}]}}' ;;
   emptyid)    printf '%s\n' '{"ok":true,"result":{"messages":[{"id":"","type":"worker_done","from":"term_empty"}]}}' ;;
   newline)    printf '%s\n' '{"ok":true,"result":{"messages":[{"id":"msg_nl","type":"worker_done","from":"term_nl","subject":"first\r\nsecond\nthird"}]}}' ;;
+  stray)      printf '%s\n' 'stray non-json line' '{"ok":true,"result":{"messages":['"$msg"']}}' ;;
   *)          echo "unexpected mode '$mode' on call $n" >&2; exit 1 ;;
 esac
 ORCA
@@ -232,15 +233,19 @@ row_own_clock() {
 }
 row row_driver_clock_not_shared_with_subprocess row_own_clock
 
-# 7. The wake line is printed and flushed before its id is recorded in the seen file.
+# 7. The wake line is printed and flushed before its id is (attempted to be) recorded in the seen
+# file: on a write failure the wake line's output line number precedes the seen-error line's, not
+# merely both present, so a swap of the print and write blocks is caught even though both still run.
 row_print_before_seen() {
   local d="$WORK/print_first"; mkdir -p "$d"; : >"$d/seen"; chmod 444 "$d/seen"
   if ( : >>"$d/seen" ) 2>/dev/null; then echo "     (seen file stayed writable, row cannot run as this user)"; return 0; fi
   DRIVE_REQUIRE_FLUSH=1 run_seq print_first '--once' one_msg
   chmod 644 "$d/seen"
-  grep -Fq 'inbox: msg_1 worker_done term_seq s' "$d/out" && ! grep -q Traceback "$d/out" \
-    && ! grep -q '^NOFLUSH' "$d/out" \
-    && grep -Eq '^inbox-monitor: .*seen' "$d/out" || { show print_first; return 1; }
+  local wake_at seen_err_at
+  wake_at=$(grep -nFm1 'inbox: msg_1 worker_done term_seq s' "$d/out" | cut -d: -f1)
+  seen_err_at=$(grep -nEm1 '^inbox-monitor: .*seen' "$d/out" | cut -d: -f1)
+  [ -n "$wake_at" ] && [ -n "$seen_err_at" ] && [ "$wake_at" -lt "$seen_err_at" ] \
+    && ! grep -q Traceback "$d/out" && ! grep -q '^NOFLUSH' "$d/out" || { show print_first; return 1; }
 }
 row row_wake_line_printed_before_seen_is_recorded row_print_before_seen
 
@@ -258,13 +263,21 @@ row_result_on_stderr() {
 }
 row row_result_read_from_stderr_too row_result_on_stderr
 
-# 9. A wait that delivered its result is not a failed read because of an extra non-JSON stderr line.
+# 9. A non-JSON stderr line next to a good result is logged but is not a failed read on its own.
 row_stderr_text() {
   run_seq stderr_text '' $(rep stderr_text 10)
   [ "$(cat "$WORK/stderr_text/rc")" = 99 ] && grep -Fq 'inbox: msg_1 worker_done term_seq s' "$WORK/stderr_text/out" \
-    && ! grep -q '^inbox-monitor:' "$WORK/stderr_text/out" || { show stderr_text; return 1; }
+    && grep -Fqx 'inbox-monitor: not json: orca: warning: slow daemon' "$WORK/stderr_text/out" || { show stderr_text; return 1; }
 }
 row row_stderr_text_does_not_fail_a_good_wait row_stderr_text
+
+# 9b. A non-JSON line next to a good envelope is logged, not silently dropped, and does not count as a failure.
+row_stray_line() {
+  run_seq stray_line '' $(rep stray 10)
+  [ "$(cat "$WORK/stray_line/rc")" = 99 ] && grep -Fq 'inbox: msg_1 worker_done term_seq s' "$WORK/stray_line/out" \
+    && grep -Fqx 'inbox-monitor: not json: stray non-json line' "$WORK/stray_line/out" || { show stray_line; return 1; }
+}
+row row_stray_nonjson_line_logged_not_failed row_stray_line
 
 # 10. A message with a non-string id, no id, or whitespace in its id prints one warning and the loop goes on.
 row_malformed() {
@@ -323,12 +336,13 @@ row row_missing_seen_dir_is_created_or_named row_seen_dir
 
 # 12. The default seen path follows the platform temp dir ($TMPDIR), not a hardcoded /tmp.
 row_default_seen() {
-  local d="$WORK/default_seen" leaked=/tmp/inbox-monitor-run_default_seen.seen
+  local d="$WORK/default_seen" run=run_default_seen
+  local leaked="$("$PYTHON" -c 'import tempfile; print(tempfile.gettempdir())')/inbox-monitor-${run}.seen"
   mkdir -p "$d/bin" "$d/tmp"
   cp "$WORK/orca_seq" "$d/bin/orca"; printf '%s\n' one_msg >"$d/modes"; : >"$d/calls"
   ORCA_CALLS="$d/calls" ORCA_MODES="$d/modes" TMPDIR="$d/tmp" PATH="$d/bin:$PATH" \
-    "$PYTHON" "$DRIVER" "$monitor" --run run_default_seen --once >"$d/out" 2>&1 || true
-  [ -f "$d/tmp/inbox-monitor-run_default_seen.seen" ] && [ ! -e "$leaked" ] || { rm -f "$leaked"; show default_seen; return 1; }
+    "$PYTHON" "$DRIVER" "$monitor" --run "$run" --once >"$d/out" 2>&1 || true
+  [ -f "$d/tmp/inbox-monitor-${run}.seen" ] && [ ! -e "$leaked" ] || { rm -f "$leaked"; show default_seen; return 1; }
 }
 row row_default_seen_path_uses_tempdir row_default_seen
 

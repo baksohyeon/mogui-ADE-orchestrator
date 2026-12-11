@@ -155,7 +155,14 @@ with tempfile.TemporaryDirectory(prefix="model-facts-cfg-") as cfg:
 removed = run_cli("default", "codex")
 check(removed.returncode == 2, "default subcommand is removed")
 
-ops_policy = json.loads((root / "model-tier-policy.json").read_text(encoding="utf-8"))
+policy_path = Path(os.environ.get("MOGUI_TEST_MODEL_POLICY", root / "model-tier-policy.json"))
+ops_policy = json.loads(policy_path.read_text(encoding="utf-8"))
+# The efficient list is ordered for unnamed runtime selection: the first Claude ids are Sonnet,
+# while both Haiku ids remain available to an explicit model selection.
+efficient_claude = [model_id for model_id in ops_policy["tiers"]["efficient"] if model_id.startswith("claude-")]
+check(efficient_claude[:2] == ["claude-sonnet-5-5", "claude-sonnet-5"], "Claude efficient defaults lead with Sonnet")
+check(efficient_claude[2:4] == ["claude-haiku-4-5", "claude-haiku-4-5-20251001"], "Haiku remains reachable explicitly")
+check(classify("claude-haiku-4-5", ops_policy, {}) == ("efficient", "family:claude-haiku"), "explicit Haiku remains efficient")
 classes_path = root / "config" / "model-classes.json"
 if classes_path.exists():
     ops_overrides = json.loads(classes_path.read_text(encoding="utf-8"))

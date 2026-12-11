@@ -13,7 +13,8 @@
 # If a member of the group survives KILL for the whole post-KILL wait, one warning on stderr names the group and the
 # scratch directory is left in place rather than removed under a live process.
 # When stdin is a terminal, job control is disabled and signals target the command pid; scratch stays in place after a
-# signal in case descendants remain. Only stdin is checked, so a command that opens /dev/tty with redirected stdin
+# signal in case descendants remain; a Ctrl-C typed on the terminal reaches the command (perl resets INT and QUIT, which a
+# background command otherwise starts with ignored) and its status is kept. Only stdin is checked, so a command that opens /dev/tty with redirected stdin
 # still runs with job control.
 # Prints nothing of its own on success; exits with the command's status (128+n when a signal ended it).
 set -u
@@ -36,6 +37,8 @@ job_control=""
 # After TERM the group has this many tenths of a second to exit before it gets KILL; after KILL, this many more to be gone.
 STOP_GRACE_TENTHS=30
 STOP_KILL_TENTHS=30
+# On a terminal, how long an INT lets the command act on the Ctrl-C it received before the helper sends TERM.
+INT_WINDOW_TENTHS=5
 cleanup() { [ -z "$keep" ] || return 0; rm -rf -- "${scratch:?}"; }
 group_alive() { kill -0 -- "-$1" 2>/dev/null; }
 pid_alive() { kill -0 "$1" 2>/dev/null; }
@@ -46,7 +49,7 @@ pid_alive() { kill -0 "$1" 2>/dev/null; }
 # "$!" is read with nounset off, so a signal before any background job does not abort the trap. A signal that lands after
 # "wait" returned but before "rc=$?" records the status, it waits on the already-exited child to retain its status.
 stop() {
-  local pid=$child waited=0 code=$1
+  local pid=$child waited=0 code=$1 gone=""
   trap '' INT TERM
   if [ -z "$pid" ]; then set +u; pid=$!; set -u; fi
   if [ -n "$rc" ]; then
@@ -54,11 +57,13 @@ stop() {
   elif [ -n "$child" ] && ! pid_alive "$child"; then
     wait "$child" 2>/dev/null
     code=$?
+    gone=1
   fi
   if [ -z "$finished" ] && [ -n "$pid" ]; then
     if [ -n "$job_control" ]; then
       # Job control is on; signal the whole process group.
       kill -TERM -- "-$pid" 2>/dev/null
+      pid_alive "$pid" && kill -TERM "$pid" 2>/dev/null
       while group_alive "$pid" && [ "$waited" -lt "$STOP_GRACE_TENTHS" ]; do sleep 0.1; waited=$((waited + 1)); done
       if group_alive "$pid"; then
         kill -KILL -- "-$pid" 2>/dev/null
@@ -70,19 +75,28 @@ stop() {
         fi
       fi
     else
-      # Job control is off; signal the command pid directly.
-      kill -TERM "$pid" 2>/dev/null
-      while pid_alive "$pid" && [ "$waited" -lt "$STOP_GRACE_TENTHS" ]; do sleep 0.1; waited=$((waited + 1)); done
-      if pid_alive "$pid"; then
-        kill -KILL "$pid" 2>/dev/null
+      # Job control is off; signal the command pid directly, and only while it has not already been reaped.
+      # A terminal delivers Ctrl-C to the command itself; for INT the command gets a short window to act on it and its
+      # own status is kept, before the helper sends TERM. A signal sent to the helper alone costs only that window.
+      if [ -z "$gone" ] && [ "$1" = 130 ]; then
+        while pid_alive "$pid" && [ "$waited" -lt "$INT_WINDOW_TENTHS" ]; do sleep 0.1; waited=$((waited + 1)); done
+        if ! pid_alive "$pid"; then wait "$pid" 2>/dev/null; code=$?; gone=1; fi
         waited=0
-        while pid_alive "$pid" && [ "$waited" -lt "$STOP_KILL_TENTHS" ]; do sleep 0.1; waited=$((waited + 1)); done
+      fi
+      if [ -z "$gone" ]; then
+        kill -TERM "$pid" 2>/dev/null
+        while pid_alive "$pid" && [ "$waited" -lt "$STOP_GRACE_TENTHS" ]; do sleep 0.1; waited=$((waited + 1)); done
         if pid_alive "$pid"; then
-          keep=1
-          echo "with-scratch-home: process $pid survived KILL; leaving $scratch in place" >&2
+          kill -KILL "$pid" 2>/dev/null
+          waited=0
+          while pid_alive "$pid" && [ "$waited" -lt "$STOP_KILL_TENTHS" ]; do sleep 0.1; waited=$((waited + 1)); done
+          if pid_alive "$pid"; then
+            keep=1
+            echo "with-scratch-home: process $pid survived KILL; leaving $scratch in place" >&2
+          fi
         fi
       fi
-      if [ -z "$keep" ]; then
+      if [ -z "$keep" ] && [ -z "$gone" ]; then
         keep=1
         echo "with-scratch-home: terminal command may have live descendants; leaving $scratch in place" >&2
       fi
@@ -110,9 +124,21 @@ export HOME="$scratch" TMPDIR="$scratch_tmp"
 # Backgrounded and waited on so a signal reaches the trap at once; <&0 keeps the caller's stdin.
 set -m
 job_control=1
+# With perl the child makes itself a group leader before exec, so bash needs no job control of its own: bash's
+# setpgid for a child that has already exec'd or exited fails with "child setpgid ...: Operation not permitted" on
+# stderr, which a command like "true" hits about once in a few hundred runs.
+have_perl=""
+command -v perl >/dev/null 2>&1 && have_perl=1
 # When stdin is a terminal, the backgrounded command would receive SIGTTIN on read; skip job control in that case.
-if [ -t 0 ]; then set +m; job_control=""; fi
-"$@" <&0 &
+if [ -t 0 ]; then set +m; job_control=""; elif [ -n "$have_perl" ]; then set +m; fi
+# Without job control a background command starts with INT and QUIT ignored, and bash cannot reset an ignored signal
+# ("trap - INT" is refused), so a terminal Ctrl-C would never reach the command. perl resets them before exec; without
+# perl the command keeps the ignored signals on a terminal.
+if [ -n "$have_perl" ]; then
+  perl -e 'my $group = shift; $SIG{INT} = $SIG{QUIT} = "DEFAULT"; setpgrp(0, 0) if $group; exec { $ARGV[0] } @ARGV or die "with-scratch-home: $ARGV[0]: $!\n"' -- "$job_control" "$@" <&0 &
+else
+  "$@" <&0 &
+fi
 child=$!
 set +m
 wait "$child"

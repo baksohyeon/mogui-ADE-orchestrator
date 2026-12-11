@@ -1088,6 +1088,19 @@ scan_commit_tree() {
     echo "redaction-scan: FAIL — cannot list changed blobs for commit ${sha:0:12}" >&2
     exit 2
   fi
+  # A blob that equals one parent is not necessarily present at the range base:
+  # a merge can restore a file from a side branch that an earlier commit
+  # deleted, and a later commit can delete it again, leaving it in no diff and
+  # no endpoint tree. For a merge, also list every path that differs from the
+  # range base tree. A side that is the range start itself matches the base
+  # blob and stays uncharged.
+  if [[ -n "${RANGE_BASE}" ]] && git rev-parse --verify --quiet "${sha}^2" >/dev/null; then
+    if ! git diff-tree -r -z --diff-filter=AMT --name-only "${RANGE_BASE}" "${sha}" >> "${files_path}"; then
+      echo "redaction-scan: FAIL — cannot list blobs of merge ${sha:0:12} against the range base" >&2
+      exit 2
+    fi
+  fi
+  sort -z -u -o "${files_path}" "${files_path}"
   while IFS= read -r -d '' path; do
     [[ -z "${path}" ]] && continue
     object_type="$(git cat-file -t "${sha}:${path}" 2>/dev/null)" || {

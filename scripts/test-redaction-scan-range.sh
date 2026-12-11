@@ -56,6 +56,30 @@ printf 'feature edit on top of main secret: %s\n' "$EDIT_ON_TOP_TOKEN" >"$REPO/m
 (cd "$REPO" && git_env add main-shared.txt && git_env commit -q -m "feature: edit main-shared file with secret")
 NETDIFF_EDIT_ON_TOP_SHA="$(cd "$REPO" && git_env rev-parse HEAD)"
 
+# Merge-restore fixture (mgm-lr84): a blob a merge restores from a side branch
+# is not new to the merge's parents, yet it is absent at the range base. Ancestor
+# O holds the file, base A deletes it, the side branch still holds it, the merge
+# in A..tip brings it back (an evil merge), and the tip commit deletes it again.
+# Neither the merge's combined diff nor the tip tree shows the file.
+(cd "$REPO" && git_env checkout -q -b restore-main "$CLEAN_SHA")
+RESTORE_TOKEN="ghp_""RRRRSSSSTTTTUUUUVVVVWWWW"
+printf 'restored secret: %s\n' "$RESTORE_TOKEN" >"$REPO/restored-leak.txt"
+(cd "$REPO" && git_env add restored-leak.txt && git_env commit -q -m "restore: ancestor holds the file")
+RESTORE_O_SHA="$(cd "$REPO" && git_env rev-parse HEAD)"
+(cd "$REPO" && git_env checkout -q -b restore-side "$RESTORE_O_SHA")
+printf '%s\n' 'side branch clean file' >"$REPO/side-only.txt"
+(cd "$REPO" && git_env add side-only.txt && git_env commit -q -m "restore: side branch keeps the file")
+(cd "$REPO" && git_env checkout -q restore-main)
+git_env -C "$REPO" rm -q restored-leak.txt
+(cd "$REPO" && git_env commit -q -m "restore: base deletes the file")
+RESTORE_BASE_SHA="$(cd "$REPO" && git_env rev-parse HEAD)"
+(cd "$REPO" && git_env merge -q --no-ff --no-commit restore-side \
+  && git_env checkout restore-side -- restored-leak.txt \
+  && git_env commit -q -m "restore: merge brings the file back from the side branch")
+git_env -C "$REPO" rm -q restored-leak.txt
+(cd "$REPO" && git_env commit -q -m "restore: tip deletes the file again")
+RESTORE_TIP_SHA="$(cd "$REPO" && git_env rev-parse HEAD)"
+
 run_range() {
   (cd "$REPO" && bash scripts/redaction-scan.sh --range "$1")
 }
@@ -142,12 +166,40 @@ fi
 # resolved snapshot is never listed or scanned; the gitleaks git leg skips
 # merges too (--no-merges), and the tip no longer carries the secret after
 # cleanup, so nothing catches it.
-sed -e 's/ -c -z/ -z/' "$T/scanner-good" >"$REPO/scripts/redaction-scan.sh"
+# The range-base listing for merges also reaches that blob, so the mutant
+# switches that listing off too, to isolate what -c alone contributes.
+sed -e 's/ -c -z/ -z/' \
+  -e 's/\[\[ -n "\${RANGE_BASE}" \]\] && git rev-parse/false \&\& git rev-parse/' \
+  "$T/scanner-good" >"$REPO/scripts/redaction-scan.sh"
 out="$(run_range "$CLEAN_SHA..$CONFLICT_CLEANED_SHA" 2>&1)"; rc=$?
 if [ "$rc" -eq 0 ]; then
   ok "mutant without -c misses the merge conflict resolution secret"
 else
   fail "mutant without -c unexpectedly caught the merge conflict resolution secret (exit=$rc)"; echo "       got: $out"
+fi
+cp "$T/scanner-good" "$REPO/scripts/redaction-scan.sh"
+
+# A blob a merge restores from a side branch (absent at the range base,
+# deleted again by the tip) is scanned from the merge commit's tree.
+out="$(run_range "$RESTORE_BASE_SHA..$RESTORE_TIP_SHA" 2>&1)"; rc=$?
+if [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q "restored-leak.txt"; then
+  ok "merge-restored blob deleted by the tip still exits 1"
+else
+  fail "merge-restored blob was not caught (exit=$rc)"; echo "       got: $out"
+fi
+
+# The mutant narrows the base-diff filter from AMT to MT, so a path absent at
+# the range base (status A) is no longer listed and the restored blob escapes.
+sed -e '/"\${RANGE_BASE}" "\${sha}"/s/--diff-filter=AMT/--diff-filter=MT/' "$T/scanner-good" >"$REPO/scripts/redaction-scan.sh"
+if cmp -s "$T/scanner-good" "$REPO/scripts/redaction-scan.sh"; then
+  fail "merge-restore mutant did not change the scanner"
+else
+  out="$(run_range "$RESTORE_BASE_SHA..$RESTORE_TIP_SHA" 2>&1)"; rc=$?
+  if [ "$rc" -eq 0 ]; then
+    ok "mutant with diff-filter MT misses the merge-restored blob"
+  else
+    fail "mutant with diff-filter MT still caught the merge-restored blob (exit=$rc)"; echo "       got: $out"
+  fi
 fi
 cp "$T/scanner-good" "$REPO/scripts/redaction-scan.sh"
 

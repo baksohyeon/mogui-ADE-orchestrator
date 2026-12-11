@@ -265,12 +265,12 @@ exit 1
 EOF
 chmod +x "$OPS_DIR/scripts/memory-curate"
 check_case "an unexpected curator exit is blocking" \
-  "BLOCK: Memory: curator exited unexpectedly (1)" 3
+  "BLOCK: Memory: curator exited unexpectedly (1)" 1
 
 # A. One blocking Infra warning (code-review-graph's launcher absent from
-# PATH) is enough on its own to move the exit code off 0, to the documented
-# blocking-warning code -- distinct from both a clean pass (0) and a hard
-# failure (1).
+# PATH) is enough on its own to move the exit code off 0 -- to 1, same as any
+# other non-seat failure (card mgm-q1s: a BLOCK alone is never 3; 3 is
+# reserved for a seat failure, proven below).
 reset_fixture
 rm -f "$BIN_DIR/code-review-graph"
 ORIGINAL_SAFE_PATH="$SAFE_PATH"
@@ -281,9 +281,17 @@ if [ -n "$real_crg" ]; then
   SAFE_PATH="${SAFE_PATH%:}"
 fi
 check_case "a single blocking Infra warning is tagged BLOCK:" \
-  "BLOCK: Infra: code-review-graph WARN launcher 'code-review-graph' absent from PATH" 3
-check_case "a single blocking Infra warning escalates the exit code" \
-  "Self-check summary: 1 blocking warning(s), 0 informational warning(s)" 3
+  "BLOCK: Infra: code-review-graph WARN launcher 'code-review-graph' absent from PATH" 1
+check_case "a single blocking Infra warning escalates the exit code to 1, not 3" \
+  "Self-check summary: 1 blocking warning(s), 0 informational warning(s)" 1
+
+# A2 (card mgm-q1s): a seat failure present at the same time as that same
+# BLOCK still wins the exit code -- 3, not 1 -- because a seat failure is
+# reserved to win over every other result this run measures.
+check_case "a seat failure exits 3 even with a BLOCK present" \
+  "Seat: MISSEATED" 3 "wrong::$TMP/elsewhere"
+check_case "the BLOCK line still prints alongside the seat failure" \
+  "BLOCK: Infra: code-review-graph WARN launcher 'code-review-graph' absent from PATH" 3 "wrong::$TMP/elsewhere"
 SAFE_PATH="$ORIGINAL_SAFE_PATH"
 
 # B. An informational-only warning (ctx-upgrade behind latest, ctx and
@@ -302,7 +310,7 @@ check_case "an informational-only warning never escalates the exit code" \
 reset_fixture
 printf '{"repos": []}\n' > "$CRG_REGISTRY"
 check_case "an empty registry (empty probe result) is graded blocking" \
-  "BLOCK: Infra: code-review-graph WARN no repository registered" 3
+  "BLOCK: Infra: code-review-graph WARN no repository registered" 1
 
 # D. The main ctx line itself (not just ctx-upgrade or code-review-graph)
 # is graded blocking, end to end: ctx absent from PATH is a single blocking
@@ -320,11 +328,11 @@ if [ -n "$real_ctx" ]; then
   SAFE_PATH="${SAFE_PATH%:}"
 fi
 check_case "the main ctx line is tagged BLOCK:" \
-  "BLOCK: Infra: ctx WARN absent from PATH" 3
+  "BLOCK: Infra: ctx WARN absent from PATH" 1
 check_case "the dependent ctx-upgrade line names ctx as the cause, without its own count" \
-  "BLOCK: Infra: ctx-upgrade WARN absent from PATH (follows from ctx missing)" 3
+  "BLOCK: Infra: ctx-upgrade WARN absent from PATH (follows from ctx missing)" 1
 check_case "a missing ctx counts once, not twice, for one cause" \
-  "Self-check summary: 1 blocking warning(s), 0 informational warning(s)" 3
+  "Self-check summary: 1 blocking warning(s), 0 informational warning(s)" 1
 SAFE_PATH="$ORIGINAL_SAFE_PATH"
 
 # E. A failed (non-timeout) ctx-upgrade probe whose raw first line of output
@@ -350,7 +358,7 @@ exit 1
 EOF
 chmod +x "$BIN_DIR/ctx"
 check_case "a failed probe whose text happens to say 'is behind' is still graded BLOCK:" \
-  "BLOCK: Infra: ctx-upgrade WARN scheduled rollout is behind plan, aborting" 3
+  "BLOCK: Infra: ctx-upgrade WARN scheduled rollout is behind plan, aborting" 1
 
 # A malformed template report makes the formatter fail before it can print a
 # Template line. The self-check must grade that measurement failure as BLOCK.
@@ -358,7 +366,7 @@ reset_fixture
 printf '%s\n' '#!/bin/bash' 'printf "%s\\n" "not-json"' > "$OPS_DIR/scripts/template-check"
 chmod +x "$OPS_DIR/scripts/template-check"
 check_case "a formatter failure without a Template line is blocking" \
-  "BLOCK: Template: formatter produced no Template line" 3
+  "BLOCK: Template: formatter produced no Template line" 1
 
 # The live template report can contain a large list of unknown files. The
 # formatter must consume that report through stdin rather than putting it in a

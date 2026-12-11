@@ -38,7 +38,8 @@ cat > "$DIR/aaaaaaaa-1111.jsonl" <<'EOF'
 {"type":"user","timestamp":"2026-12-01T00:10:00Z","message":{"content":"<system-reminder>DROP reminder</system-reminder>"}}
 {"type":"user","timestamp":"2026-12-01T00:11:00Z","origin":{"kind":"human"},"message":{"content":"You have 2 orchestration messages. DROP hook text"}}
 {"type":"user","timestamp":"2026-12-01T00:12:00Z","origin":{"kind":"human"},"message":{"content":"\n\n<pasted_content id=\"1\">DROP only a paste</pasted_content id=\"1\">"}}
-{"type":"user","timestamp":"2026-12-01T00:13:00Z","origin":{"kind":"human"},"message":{"content":"Please run this. You are working inside Orca, a multi-agent IDE. DROP kickoff"}}
+{"type":"user","timestamp":"2026-12-01T00:13:00Z","origin":{"kind":"human"},"message":{"content":"You are working inside Orca, a multi-agent IDE. DROP kickoff"}}
+{"type":"user","timestamp":"2026-12-01T00:13:30Z","origin":{"kind":"human"},"message":{"content":"KEEP mentions mid-message: You are working inside Orca later"}}
 {"type":"user","timestamp":"2026-12-01T00:14:00Z","origin":{"kind":"human"},"message":{"content":"   "}}
 {"type":"user","timestamp":"2026-12-01T00:15:00Z","origin":{"kind":"human"},"message":{"content":"KEEP words <pasted_content id=\"2\">DROP-paste-body</pasted_content id=\"2\"> after"}}
 not json at all
@@ -54,15 +55,16 @@ cp "$OTHER_DIR/s.jsonl" "$PREFIX_DIR/s.jsonl"
 SUMMARY=$("$TOOL" --workspace "$WS" --config-dir "$CFG" --out "$OUT") || fail "extractor exit $?"
 ALL=$(cat "$OUT"/slice-*.txt)
 
-for want in "KEEP human string" "KEEP legacy row" "KEEP text beside image" "KEEP words" "KEEP seventh"; do
+for want in "KEEP human string" "KEEP legacy row" "KEEP text beside image" "KEEP mentions mid-message" "KEEP words" "KEEP seventh"; do
   grep -qF "$want" <<<"$ALL" || fail "missing kept line: $want"
 done
 if grep -qE 'DROP|SIBLING' <<<"$ALL"; then fail "a noise line or another workspace leaked: $(grep -E 'DROP|SIBLING' <<<"$ALL" | head -1)"; fi
 grep -qF '[agent before]: AGENT-SAID-ONE' <<<"$ALL" || fail "agent text before the first owner line is missing"
 grep -qF 'HEAD-OF-LONG-REPLY' <<<"$ALL" && fail "an earlier assistant row replaced the latest one"
 
-# Counts: 5 kept in 3 slices (2,2,1); one drop per class; the bad line is counted.
-for want in '"kept": 5' '"slices": [2, 2, 1]' '"tool_result": 1' '"meta": 1' '"sidechain": 1' \
+# Counts: 6 kept in 3 slices (2,2,2); one drop per class; the bad line is counted. A typed
+# correction that only mentions a kickoff marker mid-message is kept, not dropped (item 9).
+for want in '"kept": 6' '"slices": [2, 2, 2]' '"tool_result": 1' '"meta": 1' '"sidechain": 1' \
             '"origin_task-notification": 1' '"origin_peer": 1' '"pasted_kickoff": 1' '"empty": 2' \
             '"system_notification": 3' '"bad_json": 1' '"duplicate": 1'; do
   grep -qF "$want" <<<"$SUMMARY" || fail "summary lacks $want: $SUMMARY"
@@ -79,17 +81,20 @@ LINE=$(grep -F '[agent before]: x' "$OUT/slice-1.txt" | head -1)
 grep -qF 'END' <<<"$LINE" || fail "agent window is not the tail"
 grep -qF 'START' <<<"$LINE" && fail "agent window kept the head"
 
-# Item 1: well-formed JSON of the wrong shape is counted and the run goes on.
+# Item 1: well-formed JSON of the wrong shape is counted and the run goes on. A user row with
+# no usable timestamp (missing, or a text block whose own text is not a string) is bad_shape too.
 SHAPE_DIR="$PROJECTS/-fixture-shape"; mkdir -p "$SHAPE_DIR"
 {
   echo '[1,2]'
   echo '{"type":"user","timestamp":"2026-12-03T00:01:00Z","message":"oops"}'
   echo '{"type":"user","timestamp":null,"message":{"content":"NULL-TS must not be kept"}}'
   echo ''
+  echo "{\"type\":\"user\",$HUMAN,\"message\":{\"content\":\"NO-TS must not be kept\"}}"
+  echo "{\"type\":\"user\",\"timestamp\":\"2026-12-03T00:01:30Z\",$HUMAN,\"message\":{\"content\":[{\"type\":\"text\",\"text\":null}]}}"
   echo "{\"type\":\"user\",\"timestamp\":\"2026-12-03T00:02:00Z\",$HUMAN,\"message\":{\"content\":\"KEEP after odd rows\"}}"
 } > "$SHAPE_DIR/s.jsonl"
 SHAPE=$("$TOOL" --workspace /fixture/shape --config-dir "$CFG" --out "$TMP/shape-out") || fail "odd-shape rows crashed the run (exit $?)"
-for want in '"kept": 1' '"bad_shape": 3'; do
+for want in '"kept": 1' '"bad_shape": 5'; do
   grep -qF "$want" <<<"$SHAPE" || fail "shape summary lacks $want: $SHAPE"
 done
 grep -qF '"bad_json"' <<<"$SHAPE" && fail "a blank line was counted as bad_json: $SHAPE"
@@ -136,7 +141,7 @@ grep -qE '"config_roots": \["[^"]*/cfg"\]' <<<"$MISC" || fail "summary does not 
 grep -qF 'KEEP typed beside' "$TMP/misc-out/slice-1.txt" || fail "typed words beside a pasted kickoff were dropped"
 
 # Item 6: rows without a cwd cannot be checked; they are kept and counted in the summary.
-grep -qF '"no_cwd": 5' <<<"$SUMMARY" || fail "summary does not count kept rows without cwd: $SUMMARY"
+grep -qF '"no_cwd": 6' <<<"$SUMMARY" || fail "summary does not count kept rows without cwd: $SUMMARY"
 grep -qF '"no_cwd": 0' <<<"$COLLIDE" || fail "rows with a cwd were counted as no_cwd: $COLLIDE"
 
 # Item 7: --out is owner-only (0700) and slices are 0600, including ones left by an earlier run.
@@ -171,6 +176,39 @@ grep -qF 'cannot open' "$SYMLINK_TEST/stderr.txt" || fail "no rejection message:
 UNDER_DIR="$PROJECTS/-fixture-under-score"; mkdir -p "$UNDER_DIR"
 printf '%s\n' "{\"type\":\"user\",\"timestamp\":\"2026-12-07T00:01:00Z\",\"cwd\":\"/fixture/under_score\",$HUMAN,\"message\":{\"content\":\"KEEP underscore\"}}" > "$UNDER_DIR/s.jsonl"
 "$TOOL" --workspace /fixture/under_score --config-dir "$CFG" --out "$TMP/under-out" >/dev/null || fail "underscore workspace exit $?"
+grep -qF 'KEEP underscore' "$TMP/under-out"/slice-*.txt || fail "underscore workspace row was not kept"
+
+# Item 9: a duplicate's no_cwd flag is merged (AND) across occurrences, not kept from one
+# occurrence arbitrarily. The no-cwd copy is written first so an arbitrary pick is visibly wrong.
+DUP_DIR="$PROJECTS/-fixture-dup"; mkdir -p "$DUP_DIR"
+printf '%s\n' \
+  "{\"type\":\"user\",\"timestamp\":\"2026-12-08T00:00:00Z\",$HUMAN,\"message\":{\"content\":\"KEEP dup\"}}" \
+  "{\"type\":\"user\",\"timestamp\":\"2026-12-08T00:00:00Z\",\"cwd\":\"/fixture/dup\",$HUMAN,\"message\":{\"content\":\"KEEP dup\"}}" \
+  > "$DUP_DIR/s.jsonl"
+DUP=$("$TOOL" --workspace /fixture/dup --config-dir "$CFG" --out "$TMP/dup-out") || fail "dup run exit $?"
+for want in '"kept": 1' '"duplicate": 1' '"no_cwd": 0'; do
+  grep -qF "$want" <<<"$DUP" || fail "dup summary lacks $want: $DUP"
+done
+
+# Item 10: a run that keeps nothing (exit 3) leaves an earlier out directory's slices in place.
+STALE0_OUT="$TMP/stale0-out"; mkdir -p "$STALE0_OUT"
+echo "earlier slice" > "$STALE0_OUT/slice-1.txt"
+set +e
+"$TOOL" --workspace /fixture/noise --config-dir "$CFG" --out "$STALE0_OUT" >/dev/null; rc=$?
+set -e
+[ "$rc" = 3 ] || fail "kept==0 stale-slice run exited $rc, want 3"
+[ "$(cat "$STALE0_OUT/slice-1.txt")" = "earlier slice" ] || fail "a kept==0 run wiped an earlier slice"
+
+# Item 11: an assistant row from another workspace just before an owner row must not supply
+# that owner row's [agent before] text.
+XWS_DIR="$PROJECTS/-fixture-xws"; mkdir -p "$XWS_DIR"
+printf '%s\n' \
+  "{\"type\":\"assistant\",\"timestamp\":\"2026-12-09T00:00:00Z\",\"cwd\":\"/fixture/other\",\"message\":{\"content\":\"OUTSIDE-AGENT-TEXT\"}}" \
+  "{\"type\":\"user\",\"timestamp\":\"2026-12-09T00:01:00Z\",\"cwd\":\"/fixture/xws\",$HUMAN,\"message\":{\"content\":\"KEEP after outside agent\"}}" \
+  > "$XWS_DIR/s.jsonl"
+XWS=$("$TOOL" --workspace /fixture/xws --config-dir "$CFG" --out "$TMP/xws-out") || fail "xws run exit $?"
+grep -qF 'KEEP after outside agent' "$TMP/xws-out"/slice-*.txt || fail "xws kept row missing"
+grep -qF 'OUTSIDE-AGENT-TEXT' "$TMP/xws-out"/slice-*.txt && fail "agent text from another workspace leaked into [agent before]"
 
 # Exit codes: unknown workspace is 2, zero slices is 1.
 set +e
@@ -178,6 +216,17 @@ set +e
 [ "$rc" = 2 ] || fail "unknown workspace exited $rc, want 2"
 "$TOOL" --workspace "$WS" --config-dir "$CFG" --out "$OUT" --slices 0 2>/dev/null; rc=$?
 [ "$rc" = 1 ] || fail "--slices 0 exited $rc, want 1"
+
+# Off POSIX the extractor stops before reading or deleting anything: an earlier slice in --out survives.
+NT_OUT="$TMP/nt-out"; mkdir -p "$NT_OUT"; echo "earlier run" > "$NT_OUT/slice-1.txt"
+set +e
+python3 -c 'import importlib.machinery as M, importlib.util as U, os, sys
+l = M.SourceFileLoader("ome", sys.argv[1]); m = U.module_from_spec(U.spec_from_loader("ome", l)); l.exec_module(m)
+os.name = "nt"; sys.exit(m.main(sys.argv[2:]))' "$TOOL" --workspace "$WS" --config-dir "$CFG" --out "$NT_OUT" 2>"$TMP/nt.err"; rc=$?
+set -e
+[ "$rc" = 1 ] || fail "non-POSIX run exited $rc, want 1"
+grep -qF 'POSIX only' "$TMP/nt.err" || fail "non-POSIX run gave no POSIX-only message: $(cat "$TMP/nt.err")"
+[ "$(cat "$NT_OUT/slice-1.txt")" = "earlier run" ] || fail "non-POSIX run touched an earlier slice"
 set -e
 
 echo "PASS: owner-messages-extract"

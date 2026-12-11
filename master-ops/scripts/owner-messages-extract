@@ -20,6 +20,10 @@ read). The extractor owns slice-*.txt in --out: it removes the old ones before
 writing, so a run with fewer slices never leaves an earlier run's files behind.
 The slices hold private words: --out is created with mode 0700 and each slice
 with 0600 (an existing --out or slice is tightened).
+
+POSIX only (macOS, Linux): the owner-only modes and the refusal to write through a
+symlink need POSIX file semantics, so on any other platform it exits 1 before
+reading or deleting anything.
 """
 from __future__ import annotations
 
@@ -34,8 +38,8 @@ PROG = "owner-messages-extract"
 CONTEXT_CHARS = 400
 PRIVATE_DIR_MODE = 0o700
 PRIVATE_FILE_MODE = 0o600
-# Windows Python has no O_NOFOLLOW; there the open follows links, as it did before this flag.
-NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+SLICE_GLOB = "slice-*.txt"
+SLICE_NAME = "slice-{}.txt"
 # Prefixes of hook-injected or harness-injected text that arrives as a plain user row.
 INJECTED_PREFIXES = (
     "<command-", "<local-command", "<bash-", "<system-reminder", "<task-notification",
@@ -62,7 +66,7 @@ def slug_for(workspace: str) -> str:
 def write_private(path: Path, text: str) -> None:
     """Write text to a file only the owner can read, tightening one that already exists."""
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | NOFOLLOW, PRIVATE_FILE_MODE)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, PRIVATE_FILE_MODE)
     except OSError as e:
         raise SystemExit(die(1, f"write_private: cannot open {path}: {e}"))
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -89,12 +93,24 @@ def has_tool_result(content) -> bool:
 
 
 def row_shape_ok(row) -> bool:
-    """Well-formed JSON of the wrong shape (a list, a string message, a null timestamp) is not a row."""
+    """Well-formed JSON of the wrong shape is not a row: not a dict, a null or
+    missing timestamp on a user row, an optional field of the wrong type, or a
+    text block whose text is not a string."""
     if not isinstance(row, dict):
         return False
     if "timestamp" in row and row["timestamp"] is None:
         return False
-    return all(row.get(key) is None or isinstance(row[key], kind) for key, kind in ROW_KEY_TYPES)
+    if row.get("type") == "user" and not isinstance(row.get("timestamp"), str):
+        return False
+    if not all(row.get(key) is None or isinstance(row[key], kind) for key, kind in ROW_KEY_TYPES):
+        return False
+    content = (row.get("message") or {}).get("content")
+    if isinstance(content, list) and any(
+        isinstance(b, dict) and b.get("type") == "text" and not isinstance(b.get("text", ""), str)
+        for b in content
+    ):
+        return False
+    return True
 
 
 def in_workspace(row: dict, workspace: str) -> bool:
@@ -128,9 +144,10 @@ def classify(row: dict) -> tuple[str, str]:
         return "origin_" + str(kind), ""
     raw = text_of(content).strip()
     # Strip pastes first: words the owner typed beside a pasted kickoff stay, and only a
-    # kickoff the owner typed (or a message that is nothing but the paste) is dropped.
+    # kickoff the owner typed (or a message that is nothing but the paste) is dropped. The
+    # marker must open the message: a typed correction that mentions one elsewhere is kept.
     text = PASTE_RE.sub("", raw).strip()
-    if any(m in (text or raw) for m in KICKOFF_MARKERS):
+    if (text or raw).startswith(KICKOFF_MARKERS):
         return "pasted_kickoff", ""
     if not text:
         return "empty", ""
@@ -211,6 +228,8 @@ def render(items: list[dict]) -> str:
 
 
 def main(argv: list[str]) -> int:
+    if os.name != "posix":
+        return die(1, "POSIX only (macOS, Linux): owner-only modes and symlink refusal need POSIX file semantics")
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--workspace", required=True, help="workspace root whose transcripts to read")
     ap.add_argument("--out", required=True, help="directory for slice-N.txt (created; old slice-*.txt removed)")
@@ -236,17 +255,26 @@ def main(argv: list[str]) -> int:
                 dropped.setdefault(verdict, set()).update(keys)
     drops = {verdict: len(keys) for verdict, keys in dropped.items()}
     # Resumed or forked sessions copy earlier history into a new file: one message, one row.
-    unique = {(it["ts"], it["owner"]): it for it in reversed(kept)}
+    # A duplicate keeps one occurrence, but its no_cwd flag is merged (AND) across every
+    # occurrence, since a copy with a usable cwd confirms the row even if another lacks one.
+    unique: dict = {}
+    for it in kept:
+        key = (it["ts"], it["owner"])
+        prev = unique.get(key)
+        unique[key] = it if prev is None else {**prev, "no_cwd": prev["no_cwd"] and it["no_cwd"]}
     drops["duplicate"] = len(kept) - len(unique)
     kept = sorted(unique.values(), key=lambda it: it["ts"])
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     out.chmod(PRIVATE_DIR_MODE)
-    for stale in out.glob("slice-*.txt"):
-        stale.unlink()
     slices = split_slices(kept, args.slices)
-    for i, items in enumerate(slices, 1):
-        write_private(out / f"slice-{i}.txt", render(items))
+    # A run that keeps nothing leaves an earlier out directory's slices untouched instead of
+    # wiping them: the housekeeping and the write only run when there is something to write.
+    if kept:
+        for stale in out.glob(SLICE_GLOB):
+            stale.unlink()
+        for i, items in enumerate(slices, 1):
+            write_private(out / SLICE_NAME.format(i), render(items))
     summary = {
         "slug": slug, "config_roots": [str(d.parent.parent) for d in dirs], "files": files,
         "kept": len(kept), "dropped": dict(sorted(drops.items())),

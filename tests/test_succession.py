@@ -4471,6 +4471,7 @@ def test_retire_refuses_unconfirmed_close_output(close_stdout) -> None:
     assert report.closed is False
 
 
+@skip_windows_exec_surface
 def test_cli_retire_exits_nonzero_on_refusal() -> None:
     # BUG-08: a REFUSED retire must not exit 0.
     fixture = _orca_json_from_terminals(
@@ -4495,4 +4496,4 @@ def test_cli_retire_exits_nonzero_on_refusal() -> None:
     )
 
     assert json.loads(result.stdout)["status"] == "REFUSED"
-    assert result.returncode != 0
+    assert result.returncode == 3

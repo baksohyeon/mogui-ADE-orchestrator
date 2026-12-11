@@ -137,7 +137,7 @@ scripts/master-succeed spawn \
 
 The recorded `master_seat_path` must identify exactly one live workspace. A missing match or an ambiguous match stops the spawn and names the path so the operator can correct the seat or provide an explicit selector.
 
-`./ops/successor-kickoff.txt` must carry `docs/runbooks/succession-boot-card.md`'s path too, for the same reason as the founding example above.
+`./ops/successor-kickoff.txt` must carry `docs/runbooks/succession-boot-card.md`; the spawn rejects a kickoff without that path (`tests/test_succession.py::test_spawn_successor_refuses_kickoff_without_boot_card_path`).
 
 The successor then proves recovery through a report shape consumed by:
 

@@ -31,6 +31,7 @@ def _gate(
     tier_policy_path: Path | None = None,
     standing_rules_path: Path | None = None,
     standing_rules_local_path: Path | None = None,
+    runbook_dir: Path | None = None,
 ) -> DispatchGate:
     return DispatchGate(
         DispatchGateConfig(
@@ -42,6 +43,7 @@ def _gate(
             standing_rules_local_path=(
                 standing_rules_local_path or tmp_path / "missing-standing-rules.overlay.md"
             ),
+            runbook_dir=runbook_dir or tmp_path / "missing-runbooks",
         ),
         clock=lambda: 1_000,
     )
@@ -242,6 +244,24 @@ def test_unknown_standing_rule_is_refused(tmp_path: Path) -> None:
     assert decision.allow is False
     assert decision.reason == ReasonCode.STANDING_RULE_UNKNOWN
     assert "nonexistent" in decision.message
+
+
+def test_retired_runbook_is_refused(tmp_path: Path) -> None:
+    runbook_dir = tmp_path / "runbooks"
+    runbook_dir.mkdir()
+    (runbook_dir / "merge-ready.md").write_text(
+        "---\nstatus: retired\nsummary: old\n---\n", encoding="utf-8"
+    )
+    contract = _contract(
+        tmp_path,
+        "---\ntier: efficient\nruntime: claude\nrepo: example-repo\n"
+        "runbooks: [merge-ready]\n---\n",
+    )
+    decision = _gate(tmp_path, runbook_dir=runbook_dir).check(_request(contract))
+
+    assert decision.allow is False
+    assert decision.reason == ReasonCode.RUNBOOK_UNKNOWN
+    assert "merge-ready" in decision.message
 
 
 def test_standing_rule_from_the_local_overlay_only_is_accepted(

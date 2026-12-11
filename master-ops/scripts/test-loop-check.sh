@@ -84,6 +84,30 @@ assert_malformed() {  # label stderr_prefix file arg...
   fi
 }
 
+# The runbook promises that this bounded evaluator reads only its progress
+# file and arguments. Stubs make any accidental external probe observable.
+external_probe_test() (
+  local probe="$work/external-probe.log" bin pf
+  bin="$work/external-bin"
+  mkdir -p "$bin"
+  for tool in bd git gh orca; do
+    cat >"$bin/$tool" <<EOF
+#!/bin/sh
+printf '%s\\n' "$tool" >>"$probe"
+exit 99
+EOF
+    chmod +x "$bin/$tool"
+  done
+  pf="$(fixture running 3 4 0 2026-10-20T09:00:00+09:00 '1|mgm-a|merge-ready')"
+  if ! PATH="$bin:$PATH" "$SCRIPT" "$pf" --now 2026-10-20T10:00:00+09:00 --ready-count 2 >/dev/null; then
+    echo "FAIL: loop-check did not complete successfully"
+    return 1
+  fi
+  [ ! -s "$probe" ] || { echo "FAIL: loop-check invoked an external tool: $(cat "$probe")"; return 1; }
+  echo "  ok:   loop-check reads only the progress file and arguments"
+)
+external_probe_test || exit 1
+
 # --- Case 1: continue_pick ---------------------------------------------------
 pf="$(fixture running 3 4 0 2026-10-20T09:00:00+09:00 '1|mgm-a|merge-ready')"
 assert_case continue_pick 0 "continue round=2 pick" "$pf" \

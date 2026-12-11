@@ -21,10 +21,10 @@ Classifications below follow `scripts/onboarding-preflight.sh` as read on this b
 | `orca` on `PATH` | `command -v orca` then `orca status`. Supported basenames: `orca`, `orca-dev`, `orca-ide`. | Same `orca` FAIL as above. App may be open while spawn and retire scripts still cannot call the host. Register the shell command in Orca settings (below). |
 | Master agent CLI | `command -v` for the CLI you will run as master (`claude`, or another host you actually use). | FAIL on `agent-cli` when `ORCA_AGENT_CLI` is unset or not on `PATH`. Onboarding sets the variable; install the binary before then. |
 | At least one worker runtime | `command -v codex` and/or `command -v cursor-agent`. | FAIL on `worker-runtime` when neither is on `PATH`. One present is enough; a missing second runtime is WARN only. |
-| `git` | `git --version` | FAIL: `git is required; this repository is managed through pull requests`. |
-| `gh` (GitHub CLI) | `gh --version` | FAIL: `gh is required; this repository is managed through pull requests`. Login is separate: when `gh` is present but not authenticated, preflight WARNs on `gh-auth` (and on missing `workflow` scope) rather than blocking. |
+| `git` | `git --version` | FAIL: `git is required; this repository is managed through pull requests` (`tests/test_onboarding_preflight.py::test_missing_git_reports_documented_failure`). |
+| `gh` (GitHub CLI) | `gh --version` | FAIL: `gh is required; this repository is managed through pull requests`. Login is separate: an unauthenticated `gh` produces a `gh-auth` warning (`tests/test_onboarding_preflight.py::test_missing_gh_reports_documented_failure`, `tests/test_onboarding_preflight.py::test_unauthenticated_gh_warns_without_blocking`). |
 | `python3` on `PATH` | `python3 --version` | FAIL: entry points are `python3` scripts. No version floor; tools that need a newer interpreter locate one themselves or skip loudly ([Reference](reference.md)). |
-| `bd` (Beads) | `command -v bd` | FAIL: `binary missing; install Beads before onboarding`. Later, `bd where` must resolve inside an ops repository; a marker without a working `bd where` is also FAIL. |
+| `bd` (Beads) | `command -v bd` | FAIL: `binary missing; install Beads before onboarding` (`tests/test_onboarding_preflight.py::test_missing_bd_reports_documented_failure`). Later, `bd where` must resolve inside an ops repository; a marker without a working `bd where` is also FAIL. |
 | Orca skills `orca-cli` and `orchestration` | Confirm both skill directories resolve under your agent skills roots, or that a skills package manager lists them globally. | FAIL on `skills` when neither the on-disk artifacts nor a successful global list shows both names. |
 | Organization redaction rules file | Default lookup is the workspace root `.redaction-extra.txt`, then `~/.config/redaction-extra.txt`; `REDACTION_EXTRA_PATTERNS` overrides both. File must yield at least one compilable rule (three pipe-separated fields: id, description, regex); the preflight counts `workspace_` rules regardless of profile. `REDACTION_PROFILE=export` is the default; the scanner under `internal` skips rules whose id starts with `workspace_`. | FAIL on `redaction-extra`: two of the three publish gates refuse without a usable rules file. |
 
@@ -75,7 +75,7 @@ $ gh api -X POST "repos/OWNER/REPO/actions/policies" \
 
 Use this exact `policy.json` content. `enforcement: active` turns the policy on;
 `conditions.workflow_path` scopes the `restrict_action_events` rule to
-`.github/workflows/labeler.yml`, and the rule allows `pull_request_target` only:
+`.github/workflows/labeler.yml`, and the rule allows `pull_request_target` only. `tests/test_text_audit_u2b.py::test_documented_github_policy_matches_labeler_workflow` checks the policy block:
 
 ```json
 {

@@ -22,6 +22,9 @@ run_checks() {
   ORCA_JSON_MODULE="$1" python3 - <<'PYEOF'
 import importlib.util
 import os
+import ast
+import sys
+from pathlib import Path
 
 module_path = os.environ["ORCA_JSON_MODULE"]
 spec = importlib.util.spec_from_file_location("orca_json_under_test", module_path)
@@ -32,6 +35,17 @@ spec.loader.exec_module(m)
 def check(name, shape, got, want):
     status = "PASS" if got == want else f"FAIL got={got!r} want={want!r}"
     print(f"{name}:{shape}:{status}")
+
+
+tree = ast.parse(Path(module_path).read_text(encoding="utf-8"))
+imports = []
+for node in ast.walk(tree):
+    if isinstance(node, ast.Import):
+        imports.extend(alias.name.split(".", 1)[0] for alias in node.names)
+    elif isinstance(node, ast.ImportFrom) and node.module:
+        imports.append(node.module.split(".", 1)[0])
+stdlib = getattr(sys, "stdlib_module_names", set())
+check("stdlib_imports", "module", all(name in stdlib or name == "__future__" for name in imports), True)
 
 
 check("task_id", "old", m.task_id({"task": {"id": "task_old1"}}), "task_old1")

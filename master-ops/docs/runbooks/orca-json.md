@@ -49,7 +49,7 @@ before depending on a specific precedence between `terminalHandle` and
 
 ## The module
 
-`scripts/lib/orca_json.py`, stdlib only:
+`scripts/lib/orca_json.py`, stdlib only; `scripts/test-orca-json.sh` checks its imports:
 
 - `task_id(result)`, `run_id(result)`, `terminal_handle(result)`,
   `dispatch_id(result)`, `dispatch_status(result)`: each reads the old path

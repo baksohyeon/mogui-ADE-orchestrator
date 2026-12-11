@@ -7,3 +7,5 @@ Hardens `scripts/owner-messages-extract` for well-formed JSON rows of the wrong 
 The extractor now creates `--out` with mode 0700 and each slice with mode 0600, tightens existing output, and reports `no_cwd` for kept rows whose workspace could not be checked. The fixture covers an underscore workspace path, private output modes, and the no-cwd summary. The skill treats slices as untrusted evidence, requires one quote per independent session slice, inspects written rules for prune candidates, names check proposals with their destination, keeps quotes in owner-only scratch, and points to evaluation preregistration before queueing candidates.
 
 The fixture's `mode()` helper now tries GNU `stat -c` before the BSD `stat -f` fallback, and `write_private()` opens with `O_NOFOLLOW` and exits cleanly with a stderr message instead of raising when the target is a symlink; the fixture adds a row that exercises the symlink rejection.
+
+`write_private()` now reads `O_NOFOLLOW` through `getattr(os, "O_NOFOLLOW", 0)`, since Python on Windows has no such flag and the bare attribute access raised `AttributeError` there.

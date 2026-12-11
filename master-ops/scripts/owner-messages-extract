@@ -34,6 +34,8 @@ PROG = "owner-messages-extract"
 CONTEXT_CHARS = 400
 PRIVATE_DIR_MODE = 0o700
 PRIVATE_FILE_MODE = 0o600
+# Windows Python has no O_NOFOLLOW; there the open follows links, as it did before this flag.
+NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 # Prefixes of hook-injected or harness-injected text that arrives as a plain user row.
 INJECTED_PREFIXES = (
     "<command-", "<local-command", "<bash-", "<system-reminder", "<task-notification",
@@ -60,7 +62,7 @@ def slug_for(workspace: str) -> str:
 def write_private(path: Path, text: str) -> None:
     """Write text to a file only the owner can read, tightening one that already exists."""
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, PRIVATE_FILE_MODE)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | NOFOLLOW, PRIVATE_FILE_MODE)
     except OSError as e:
         raise SystemExit(die(1, f"write_private: cannot open {path}: {e}"))
     with os.fdopen(fd, "w", encoding="utf-8") as fh:

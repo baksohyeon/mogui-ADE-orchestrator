@@ -10,9 +10,12 @@ kinds of citation are collected from each markdown file, outside fenced code:
   or a URL is not a path and is skipped);
 - a backticked token that starts with a top-level directory name (`config/`,
   `docs/`, ...) and has no glob, placeholder, or variable character, resolved
-  against the template root and then the file's directory. The repository
-  root above the template is not a base: it does not ship into an install.
-  An anchor (`#section`) and a leading `./` are dropped before resolving.
+  against the template root and then the file's directory. Backticked tokens
+  that do not start with one of those names are not checked.
+
+A citation counts as shipped only when its normalised path exists inside the
+template root. A link that climbs out of the root to a file in the repository
+above it is reported, because that file does not ship into an install. An anchor (`#section`) and a leading `./` are dropped before resolving.
 
 Run it from anywhere; the root defaults to the directory above `scripts/`:
 
@@ -42,11 +45,11 @@ PREFIXES = (
     "orca-plugins", "rules", "scripts", "skills", "templates", "workspace-card",
 )
 LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
-REF_DEF_RE = re.compile(r"^ {0,3}\[[^\]]+\]:\s*<?([^>\s]+)>?")
+REF_DEF_RE = re.compile(r"^ {0,3}\[(?!\^)[^\]]+\]:\s*<?([^>\s]+)>?")
 TICK_RE = re.compile(r"`([^`\n]+)`")
 FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
-NOT_A_PATH = re.compile(r"[*<>{}$|\s]|^\w+://|^mailto:")
-LINE_SUFFIX_RE = re.compile(r":\d+(?:-\d+)?$")
+NOT_A_PATH = re.compile(r"[*?\[\]<>{}$|\s]|^\w+://|^mailto:")
+LINE_SUFFIX_RE = re.compile(r":\d+(?:[-,]\d+)*$")
 DEFAULT_ALLOWLIST = "scripts/citation-allowlist.txt"
 
 
@@ -85,12 +88,19 @@ def candidate(token: str, is_link: bool) -> str | None:
 
 
 def resolves(path: str, root: Path, base: Path, is_link: bool) -> bool:
+    """True when the path exists inside the template root, once normalised."""
     bases = [base] if is_link else [root, base]
-    return any((b / path).exists() for b in bases)
+    for b in bases:
+        target = (b / path).resolve()
+        if target.is_relative_to(root) and target.exists():
+            return True
+    return False
 
 
 def citations(root: Path) -> list[tuple[str, int, str]]:
     """Every unresolved (file, line, citation), file relative to root."""
+    if not root.is_dir():
+        raise CitationCheckError(f"not a directory: {root}")
     found = []
     for md in sorted(root.rglob("*.md")):
         try:
@@ -116,7 +126,11 @@ def load_allowlist(path: Path) -> list[tuple[str, str]]:
     rows = []
     if not path.exists():
         return rows
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise CitationCheckError(f"cannot read allowlist {path}: {exc}") from exc
+    for number, line in enumerate(text.splitlines(), 1):
         if not line.strip() or line.startswith("#"):
             continue
         parts = line.split("\t")
@@ -143,11 +157,9 @@ def main(argv: list[str]) -> int:
     used = set()
     bad = []
     for rel, number, path in missing:
-        hit = next(
-            (r for r in allow if r[0] in (rel, "*") and r[1] in ("*", path)), None
-        )
-        if hit:
-            used.add(hit)
+        hits = [r for r in allow if r[0] in (rel, "*") and r[1] in ("*", path)]
+        if hits:
+            used.update(hits)
         else:
             bad.append((rel, number, path))
     unused = [row for row in allow if row not in used]

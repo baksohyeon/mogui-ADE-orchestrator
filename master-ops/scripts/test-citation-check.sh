@@ -90,4 +90,38 @@ expect 1 "$rc" "dot-slash and reference definition are reported" "$out"
 [ "$(printf '%s\n' "$out" | grep -c cites)" = 2 ] && echo "  ok:   exactly the two unshipped are reported" || { echo "  FAIL: want 2 reports: $out"; F=1; }
 rm -rf "$d"
 
+# Case 8: a link that climbs out of the root to an existing file above it is
+# reported; a link that climbs and comes back inside still resolves.
+d="$(mk_tree)"
+mkdir -p "$d/config"; printf '{}\n' >"$d/config/example.json"
+printf 'See [x](../../config/example.json) and [y](../docs/real.md).\n' >"$d/root/docs/a.md"
+out=$(run "$d"); rc=$?
+expect 1 "$rc" "link climbing out of the root is reported" "$out"
+[ "$(printf '%s\n' "$out" | grep -c cites)" = 1 ] && echo "  ok:   only the escaping link is reported" || { echo "  FAIL: want 1 report: $out"; F=1; }
+rm -rf "$d"
+
+# Case 9: a whole-file row and a narrower row on the same citation are both used.
+d="$(mk_tree)"
+printf 'Uses `config/mine.json`.\n' >"$d/root/docs/a.md"
+printf 'docs/a.md\t*\twhole file\ndocs/a.md\tconfig/mine.json\tnarrow\n' >"$d/al.txt"
+out=$(run "$d" --allowlist "$d/al.txt"); rc=$?
+expect 0 "$rc" "overlapping allowlist rows both count as used" "$out"
+rm -rf "$d"
+
+# Case 10: a missing --root and an unreadable allowlist are errors (exit 2).
+d="$(mk_tree)"
+out=$(python3 "$SCRIPT" --root "$d/nope" 2>&1); rc=$?
+expect 2 "$rc" "missing --root is an error" "$out"
+printf 'x\n' >"$d/al.txt"; chmod 000 "$d/al.txt"
+out=$(run "$d" --allowlist "$d/al.txt"); rc=$?
+if [ "$(id -u)" = 0 ]; then echo "  SKIP: unreadable allowlist (running as root)"; else expect 2 "$rc" "unreadable allowlist is an error" "$out"; fi
+chmod 600 "$d/al.txt"; rm -rf "$d"
+
+# Case 11: footnote definitions and glob-like tokens are not citations.
+d="$(mk_tree)"
+printf 'Note[^1] and `docs/file?.md` and `docs/[ab].md`.\n\n[^1]: Some note text\n' >"$d/root/docs/a.md"
+out=$(run "$d"); rc=$?
+expect 0 "$rc" "footnote definitions and ?/[ globs pass" "$out"
+rm -rf "$d"
+
 exit "$F"

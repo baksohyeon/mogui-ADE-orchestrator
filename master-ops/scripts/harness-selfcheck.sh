@@ -4,16 +4,16 @@
 # from the host discovery paths (section 8 of the charter: silence is not pass).
 #
 # Exit codes: 0 clean (no gap, no blocking warning). 1 a hard gap (Orca
-# absent, skill unreachable, hook missing/unwired, tracker misresolved, seat
-# misseated or undecided, card/twins diverged, template drifted). 2 could
+# absent, skill unreachable, hook missing/unwired, tracker misresolved,
+# card/twins diverged, template drifted) or a blocking warning alone. 2 could
 # not measure at all (settings file unreadable, or this script cannot cd to
-# WORKSPACE_ROOT). 3 is reserved for a seat failure (card mgm-q1s): it wins
-# over every measured result except could-not-measure (2), including a BLOCK, so a boot
-# can gate on the exit code alone. A line graded BLOCK (#336 item 2: a
-# required-infra probe failed or is incomplete -- unmeasurable, empty,
-# unregistered, partially covered, or stale) on its own exits 1, like any
-# other non-seat failure. A line graded INFO never changes the exit code; the
-# boot is correct without it.
+# WORKSPACE_ROOT); it wins over everything. 3 a seat failure (misseated,
+# undecided, ambiguous, or could not check; card mgm-q1s); it wins over 1 and
+# over blocking warnings, so a boot can gate on the exit code alone. A line
+# graded BLOCK (#336 item 2: a required-infra probe failed or is incomplete --
+# unmeasurable, empty, unregistered, partially covered, or stale) on its own
+# exits 1, like any other non-seat failure. A line graded INFO never changes
+# the exit code; the boot is correct without it.
 set -e
 PY="${MOGUI_PYTHON:-python3}"
 

@@ -35,8 +35,8 @@ changed this exit code used to read as a pass to a step that only checks for non
 |------|---------|--------|
 | 0 | Clean: no gap, no blocking warning | Continue |
 | 1 | A hard gap (Orca, skill, hook, tracker, card/twins, template), or a `BLOCK:` warning on its own | Stop. Fix the named gap, and for every `BLOCK:` line the summary counts fix what the line names (or tell the owner why the boot continues without it), then rerun before continuing |
-| 2 | Could not measure at all (an unreadable settings file, or the script could not cd to the workspace root) | Stop. Fix the blocker, then rerun |
-| 3 | A seat failure (misseated, undecided, ambiguous, or could not check); it wins over every measured result except could-not-measure | Halt the boot. Do not continue: report the `Seat:` line to the owner, fix the seat, then rerun |
+| 2 | Could not measure (an unreadable settings file, or the script could not cd to the workspace root); it wins over everything | Stop. Fix the blocker, then rerun |
+| 3 | A seat failure (misseated, undecided, ambiguous, or could not check); it wins over exit 1 and over blocking warnings | Halt the boot. Do not continue: report the `Seat:` line to the owner, fix the seat, then rerun |
 
 A `BLOCK:` line is any measured blocking warning, whatever its prefix (`Infra:`, `Memory:`, `Template:`, or `Tracker:`): a required-infra probe that failed or is incomplete, a memory curator that could not measure or found an injection-budget violation, a template line that did not format, or a tracker Dolt remote that is missing or unreachable. On its own it exits 1, so it is never a pass.
 

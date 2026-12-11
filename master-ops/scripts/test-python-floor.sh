@@ -2,7 +2,7 @@
 # Python-floor lint for the files this template ships: the six wired hooks
 # (product-path-guard.sh, bash-bare-cd-warn.sh, bash-output-size-warn.sh,
 # bash-output-trim-warn.sh, orch-inbox-warn.sh, tracker-check.sh) and
-# harness-selfcheck.sh must not call a bare python3 (they use MOGUI_PYTHON),
+# harness-selfcheck.sh (when the tree has it) must not call a bare python3 (they use MOGUI_PYTHON),
 # and product-path-guard.sh must record the interpreter it ran with in its
 # fire log, including when MOGUI_PYTHON is broken. It does not check the
 # self-check's interpreter verdict, repo-write-guard.sh, a python-interpreter
@@ -18,8 +18,17 @@ FLOOR_FILES=(
   "$ROOT/scripts/hooks/bash-output-trim-warn.sh"
   "$ROOT/scripts/hooks/orch-inbox-warn.sh"
   "$ROOT/scripts/hooks/tracker-check.sh"
-  "$ROOT/scripts/harness-selfcheck.sh"
 )
+# harness-selfcheck.sh is instance-owned (template_common.py): a rendered copy
+# of the template ships none, so it is linted when present and may be absent
+# only while template_common.py in this same tree still lists it as owned.
+SELFCHECK="$ROOT/scripts/harness-selfcheck.sh"
+if [ -f "$SELFCHECK" ]; then
+  FLOOR_FILES+=("$SELFCHECK")
+elif ! grep -Eq '^[[:space:]]*"scripts/harness-selfcheck\.sh",?[[:space:]]*$' "$ROOT/scripts/template_common.py" 2>/dev/null; then
+  echo "FAIL: floor file is missing: scripts/harness-selfcheck.sh" >&2
+  exit 1
+fi
 for floor_file in "${FLOOR_FILES[@]}"; do
   [ -f "$floor_file" ] || { echo "FAIL: floor file is missing: ${floor_file#"$ROOT"/}" >&2; exit 1; }
 done

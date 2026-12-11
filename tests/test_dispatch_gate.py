@@ -5731,6 +5731,10 @@ def _wave1_request(contract: Path, runtime: str = "codex", model: str = "gpt-5.6
     )
 
 
+@pytest.mark.skipif(
+    dispatch_gate.fcntl is None,
+    reason="the ledger and ticket locks are no-ops without fcntl (win32), so concurrent checks do not serialise",
+)
 def test_concurrent_checks_cannot_both_pass_a_fanout_cap_of_one(tmp_path: Path) -> None:
     # BUG-01: the cap read and the ledger append must be one critical section.
     policy = _tier_policy_v2(tmp_path, caps={"top": 1, "unknown": 1}, runtimes=["claude"])
@@ -5785,6 +5789,10 @@ def test_check_denies_with_a_structured_reason_when_the_ledger_has_a_torn_row(
     assert ledger.read_text() == torn  # nothing appended after the torn row
 
 
+@pytest.mark.skipif(
+    dispatch_gate.fcntl is None,
+    reason="the ledger lock is a no-op without fcntl (win32), so a dry-run check cannot wait on an append",
+)
 def test_dry_run_check_waits_for_an_append_in_progress_instead_of_reading_a_torn_row(
     tmp_path: Path,
 ) -> None:

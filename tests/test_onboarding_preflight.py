@@ -629,6 +629,11 @@ def test_unauthenticated_gh_warns_without_blocking(tmp_path: Path) -> None:
 def test_missing_bd_reports_documented_failure(tmp_path: Path) -> None:
     env = _host(tmp_path, sanitized_path=True)
     (tmp_path / "bin" / "bd").unlink()
+    retained_system = tmp_path / "retained-system"
+    retained_system.mkdir()
+    _write_stub(retained_system / "bd", BD_STUB)
+    env["PATH"] = f"{env['PATH']}:{retained_system}"
+    _isolate_system_path(tmp_path, env)
     result = _run(env, tmp_path)
     assert result.returncode == 1, result.stdout
     assert "bd" in _labels(result.stdout, "FAIL"), result.stdout

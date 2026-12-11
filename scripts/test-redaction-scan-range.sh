@@ -60,17 +60,19 @@ run_range() {
   (cd "$REPO" && bash scripts/redaction-scan.sh --range "$1")
 }
 
-# The mutant restores -m and first-parent merge logging. It must charge the
-# merge's main-only file, so the clean merge range fails before the real
-# combined-diff rows are exercised.
+# The mutant swaps --no-merges for an explicit first-parent diff on the
+# gitleaks git leg (the old origin/main behavior). That leg then walks the
+# merge commit and charges it for main-only.txt pulled in unchanged from the
+# other parent, so the clean merge range fails before the real rows below
+# are exercised.
 cp "$REPO/scripts/redaction-scan.sh" "$T/scanner-good"
-sed -e 's/ -c -z/ -m -z/' -e 's/--diff-merges=combined/--diff-merges=first-parent/' \
+sed -e 's/ --no-merges --text --no-textconv/ ${RANGE_DIFF_MERGES} --text --no-textconv/' \
   "$T/scanner-good" >"$REPO/scripts/redaction-scan.sh"
 out="$(run_range "$NETDIFF_MAIN_SHA..$NETDIFF_MERGE_SHA" 2>&1)"; rc=$?
 if [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q "main-only.txt"; then
-  ok "mutant -m/first-parent fails the merge netdiff row"
+  ok "mutant with first-parent instead of --no-merges fails the clean merge netdiff row"
 else
-  fail "mutant -m/first-parent did not fail the merge netdiff row (exit=$rc)"; echo "       got: $out"
+  fail "mutant with first-parent instead of --no-merges did not fail the clean merge netdiff row (exit=$rc)"; echo "       got: $out"
 fi
 cp "$T/scanner-good" "$REPO/scripts/redaction-scan.sh"
 
@@ -101,6 +103,53 @@ if [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q "main-shared.txt" \
 else
   fail "branch's edit on top of the merged-in file did not fail as expected (exit=$rc)"; echo "       got: $out"
 fi
+
+# A merge whose conflict resolution adds a secret-shaped token, cleaned up by
+# a later commit in the same range: neither parent's blob carries the token,
+# so it exists only in the merge commit's own resolved snapshot. The cleanup
+# commit means the range tip no longer holds it either, so only a scan of
+# each commit's own tree (the merge included) can find it.
+(cd "$REPO" && git_env checkout -q -b conflict-main "$CLEAN_SHA")
+printf '%s\n' 'main line' >"$REPO/conflict-file.txt"
+(cd "$REPO" && git_env add conflict-file.txt && git_env commit -q -m "main: add conflict file with main content")
+
+(cd "$REPO" && git_env checkout -q -b conflict-feature "$CLEAN_SHA")
+printf '%s\n' 'feature line' >"$REPO/conflict-file.txt"
+(cd "$REPO" && git_env add conflict-file.txt && git_env commit -q -m "feature: add conflict file with feature content")
+
+RESOLUTION_TOKEN="ghp_""WWWWYYYYZZZZAAAABBBBCCCC"
+(cd "$REPO" && git_env merge --no-ff conflict-main -m "merge conflict-main into conflict-feature") >/dev/null 2>&1
+printf 'resolved: %s\n' "$RESOLUTION_TOKEN" >"$REPO/conflict-file.txt"
+(cd "$REPO" && git_env add conflict-file.txt && git_env commit -q -m "merge conflict-main into conflict-feature")
+
+printf '%s\n' 'cleaned' >"$REPO/conflict-file.txt"
+(cd "$REPO" && git_env add conflict-file.txt && git_env commit -q -m "feature: clean up the resolved conflict file")
+CONFLICT_CLEANED_SHA="$(cd "$REPO" && git_env rev-parse HEAD)"
+
+# diff-tree -c lists conflict-file.txt on the merge commit because the
+# resolved blob differs from every parent, so scan_commit_trees extracts and
+# scans that historical snapshot even though the tip (the cleanup commit) no
+# longer carries the secret.
+out="$(run_range "$CLEAN_SHA..$CONFLICT_CLEANED_SHA" 2>&1)"; rc=$?
+if [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q "conflict-file.txt"; then
+  ok "merge conflict resolution with a secret fails the scan even after cleanup"
+else
+  fail "merge conflict resolution with a secret did not fail as expected (exit=$rc)"; echo "       got: $out"
+fi
+
+# The mutant drops -c from the tree leg's diff-tree call. Without it, git
+# diff-tree shows no diff at all for a merge commit by default, so the
+# resolved snapshot is never listed or scanned; the gitleaks git leg skips
+# merges too (--no-merges), and the tip no longer carries the secret after
+# cleanup, so nothing catches it.
+sed -e 's/ -c -z/ -z/' "$T/scanner-good" >"$REPO/scripts/redaction-scan.sh"
+out="$(run_range "$CLEAN_SHA..$CONFLICT_CLEANED_SHA" 2>&1)"; rc=$?
+if [ "$rc" -eq 0 ]; then
+  ok "mutant without -c misses the merge conflict resolution secret"
+else
+  fail "mutant without -c unexpectedly caught the merge conflict resolution secret (exit=$rc)"; echo "       got: $out"
+fi
+cp "$T/scanner-good" "$REPO/scripts/redaction-scan.sh"
 
 echo "----"
 [ "$F" -eq 0 ] && echo "pass" || echo "fail"

@@ -63,11 +63,7 @@ RANGE=""
 RANGE_BASE=""
 RANGE_RIGHT=""
 RANGE_TIP=""
-# Range sizing follows the first-parent history view used by the existing
-# preflight contract. The finding scan uses combined merge diffs so files
-# brought in unchanged from one parent are not charged to the merge itself.
 RANGE_DIFF_MERGES="--diff-merges=first-parent"
-RANGE_SCAN_DIFF_MERGES="--diff-merges=combined"
 COMMIT_RANGE=""
 VERBOSE=0
 REQUIRE_EXTRA="${REDACTION_REQUIRE_EXTRA:-0}"
@@ -1201,9 +1197,15 @@ if [[ "${MODE}" == "range" ]]; then
     echo "redaction-scan: FAIL — range tip .gitleaksignore is not a blob" >&2
     exit 2
   fi
+  # Merge commits are excluded here: any --diff-merges value either charges a
+  # merge for a file pulled in unchanged from one parent (first-parent) or
+  # misses a secret introduced by the conflict resolution itself (combined,
+  # which gitleaks does not parse). scan_commit_trees below covers merges
+  # instead, via diff-tree -c, which lists only paths that actually differ
+  # from every parent.
   engine_rc=0
   run_engine gitleaks git \
-    --log-opts="${RANGE} ${RANGE_SCAN_DIFF_MERGES} --text --no-textconv" \
+    --log-opts="${RANGE} --no-merges --text --no-textconv" \
     --gitleaks-ignore-path "${RANGE_EMPTY_IGNORE}" \
     --config "${CONFIG}" \
     --no-banner \

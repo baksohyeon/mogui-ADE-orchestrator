@@ -23,6 +23,7 @@ CHANGELOG.md	scripts/redaction-inventory	release history names this as it stood 
 CHANGELOG.md	scripts/redaction-scan.sh	release history names this as it stood at that release; it may since have been retired
 CHANGELOG.md	scripts/worker-reap	release history names this as it stood at that release; it may since have been retired
 CHANGELOG.md	scripts/workspace-descriptor-check	release history names this as it stood at that release; it may since have been retired
+docs/reports/upgrade-rehearsal-2026-10-07.md	scripts/__pycache__/	dated record quoting a clone's git status output, where this untracked directory appeared; it was never shipped
 docs/reports/test-audit-2026-10-06.md	scripts/dispatch-gate	dated record of the authoring instance, kept as written
 docs/reports/test-gaps-2026-10-07.md	changelog.d/2026-10-06-release-v0-5-239.md	dated record of the authoring instance, kept as written
 docs/reports/test-gaps-2026-10-07.md	scripts/dispatch-gate	dated record of the authoring instance, kept as written

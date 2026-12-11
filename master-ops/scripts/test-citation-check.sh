@@ -124,4 +124,26 @@ out=$(run "$d"); rc=$?
 expect 0 "$rc" "footnote definitions and ?/[ globs pass" "$out"
 rm -rf "$d"
 
+# Case 12: inside a git work tree a citation that resolves only to an
+# untracked or ignored file is reported; a tracked one still resolves; outside
+# git the filesystem is the fallback.
+d="$(mk_tree)"
+git -C "$d/root" init -q
+printf '__pycache__/\n' >"$d/root/.gitignore"
+mkdir -p "$d/root/scripts/__pycache__"; printf 'x\n' >"$d/root/scripts/__pycache__/m.pyc"
+printf 'x\n' >"$d/root/docs/untracked.md"
+printf 'Cites `docs/real.md`, `docs/untracked.md`, `scripts/__pycache__/`.\n' >"$d/root/docs/a.md"
+git -C "$d/root" add .gitignore docs/real.md docs/a.md
+out=$(run "$d"); rc=$?
+expect 1 "$rc" "untracked and ignored citations are reported in a git tree" "$out"
+[ "$(printf '%s\n' "$out" | grep -c cites)" = 2 ] && echo "  ok:   only the untracked and ignored are reported" || { echo "  FAIL: want 2 reports: $out"; F=1; }
+git -C "$d/root" add -f scripts/__pycache__/m.pyc; git -C "$d/root" add docs/untracked.md
+out=$(run "$d"); rc=$?
+expect 0 "$rc" "tracked files and directories resolve in a git tree" "$out"
+rm -rf "$d/root/.git"
+out=$(run "$d"); rc=$?
+expect 0 "$rc" "outside git the filesystem fallback resolves them" "$out"
+case "$out" in *filesystem*) echo "  ok:   fallback says so" ;; *) echo "  FAIL: fallback silent: $out"; F=1 ;; esac
+rm -rf "$d"
+
 exit "$F"

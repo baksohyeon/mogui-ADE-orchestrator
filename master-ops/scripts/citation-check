@@ -14,7 +14,11 @@ kinds of citation are collected from each markdown file, outside fenced code:
   that do not start with one of those names are not checked.
 
 A citation counts as shipped only when its normalised path exists inside the
-template root. A link that climbs out of the root to a file in the repository
+template root and, when the root is in a git work tree, is tracked there: an
+untracked or ignored file (a `__pycache__/`, a local scratch file) is not in
+a clean checkout, so it does not count. Outside git, or when no file under the
+root is tracked, the check falls back to the filesystem and says so on stderr.
+A link that climbs out of the root to a file in the repository
 above it is reported, because that file does not ship into an install. An anchor (`#section`) and a leading `./` are dropped before resolving.
 
 Run it from anywhere; the root defaults to the directory above `scripts/`:
@@ -34,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -87,12 +92,36 @@ def candidate(token: str, is_link: bool) -> str | None:
     return token
 
 
-def resolves(path: str, root: Path, base: Path, is_link: bool) -> bool:
-    """True when the path exists inside the template root, once normalised."""
+def tracked_paths(root: Path) -> set[str] | None:
+    """Tracked files under root and their parent directories, as posix paths
+    relative to root; None when root is not in a git work tree or holds no
+    tracked file, so the caller falls back to the filesystem."""
+    try:
+        run = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z"],
+            capture_output=True, check=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    files = {f for f in run.stdout.decode("utf-8", "surrogateescape").split("\0") if f}
+    if not files:
+        return None
+    paths = set(files)
+    for f in files:
+        paths.update(p.as_posix() for p in Path(f).parents)
+    return paths
+
+
+def resolves(path: str, root: Path, base: Path, is_link: bool,
+             tracked: set[str] | None) -> bool:
+    """True when the path exists inside the template root, once normalised,
+    and (when tracked is given) is a tracked file or a directory holding one."""
     bases = [base] if is_link else [root, base]
     for b in bases:
         target = (b / path).resolve()
-        if target.is_relative_to(root) and target.exists():
+        if not (target.is_relative_to(root) and target.exists()):
+            continue
+        if tracked is None or target.relative_to(root).as_posix() in tracked:
             return True
     return False
 
@@ -101,6 +130,10 @@ def citations(root: Path) -> list[tuple[str, int, str]]:
     """Every unresolved (file, line, citation), file relative to root."""
     if not root.is_dir():
         raise CitationCheckError(f"not a directory: {root}")
+    tracked = tracked_paths(root)
+    if tracked is None:
+        print("citation-check: not in a git work tree with tracked files; "
+              "resolving against the filesystem", file=sys.stderr)
     found = []
     for md in sorted(root.rglob("*.md")):
         try:
@@ -117,7 +150,7 @@ def citations(root: Path) -> list[tuple[str, int, str]]:
             ):
                 for raw in rx.findall(scan):
                     path = candidate(raw, is_link)
-                    if path and not resolves(path, root, md.parent, is_link):
+                    if path and not resolves(path, root, md.parent, is_link, tracked):
                         found.append((rel, number, path))
     return found
 

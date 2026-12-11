@@ -4,16 +4,16 @@
 # from the host discovery paths (section 8 of the charter: silence is not pass).
 #
 # Exit codes: 0 clean (no gap, no blocking warning). 1 a hard gap (Orca
-# absent, skill unreachable, hook missing/unwired, tracker misresolved, seat
-# misseated or undecided, card/twins diverged, template drifted). 2 could
+# absent, skill unreachable, hook missing/unwired, tracker misresolved,
+# card/twins diverged, template drifted) or a blocking warning alone. 2 could
 # not measure at all (settings file unreadable, or this script cannot cd to
-# WORKSPACE_ROOT). 3 no hard gap, but at least one line below is graded
-# BLOCK (#336 item 2): a required-infra probe failed or is incomplete --
-# unmeasurable, empty, unregistered, partially covered, or stale -- the same
-# severity as a hard gap, kept on its own code so a boot card that already
-# treats any non-zero as "stop" can still tell "a check is broken" (1) apart
-# from "a check ran and found a real gap in required infra" (3). A line
-# graded INFO never changes the exit code; the boot is correct without it.
+# WORKSPACE_ROOT); it wins over everything. 3 a seat failure (misseated,
+# undecided, ambiguous, or could not check; card mgm-q1s); it wins over 1 and
+# over blocking warnings, so a boot can gate on the exit code alone. A line
+# graded BLOCK (#336 item 2: a required-infra probe failed or is incomplete --
+# unmeasurable, empty, unregistered, partially covered, or stale) on its own
+# exits 1, like any other non-seat failure. A line graded INFO never changes
+# the exit code; the boot is correct without it.
 set -e
 PY="${MOGUI_PYTHON:-python3}"
 
@@ -31,6 +31,7 @@ SKILLS_DISCOVERY_PATH="$WORKSPACE_ROOT/.claude/skills"
 HOOKS_REPO_DIR="$OPS_DIR/scripts/hooks"
 TEMPLATE_CHECK="$OPS_DIR/scripts/template-check"
 exit_code=0
+seat_failed=0
 
 # --- Warning grading (#336 item 2) ---
 # A warning line that never touches exit_code lets a boot card that "stops
@@ -220,6 +221,7 @@ read_seat_field() {
 seat_fail() {
   echo "Seat: $1"
   exit_code=1
+  seat_failed=1
 }
 
 recorded_seat=$(read_seat_field 'absolute path')
@@ -1564,10 +1566,14 @@ fi
 
 # --- Warning grading summary (#336 item 2) ---
 echo "Self-check summary: $blocking_warnings blocking warning(s), $informational_warnings informational warning(s)"
-if [ "$exit_code" -eq 0 ] && [ "$blocking_warnings" -gt 0 ]; then
-  # A hard gap above (exit_code already 1) stays 1: it is the more severe,
-  # already-established signal and a blocking warning must not downgrade it.
+if [ "$seat_failed" -eq 1 ]; then
+  # A seat failure gets the reserved code even when a BLOCK is also present
+  # (card mgm-q1s): "not the sole workspace for the recorded path" must halt
+  # a boot the same way every time, not depend on which other check also
+  # tripped this run.
   exit_code=3
+elif [ "$exit_code" -eq 0 ] && [ "$blocking_warnings" -gt 0 ]; then
+  exit_code=1
 fi
 
 exit "$exit_code"

@@ -114,11 +114,11 @@ bash scripts/harness-selfcheck.sh
 | Code | Meaning | Action |
 |------|---------|--------|
 | 0 | All components reachable; check names what was covered (counts) | All clear |
-| 1 | Gap detected: skill unreachable, hook missing, script unwired, tracker misresolved, or an entry-file pair diverged/undeployed | Fix the gap; see details in output |
-| 2 | Check could not measure (settings file unreadable, etc.) | Investigate blocker; rerun after fixing |
-| 3 | A blocking warning was measured, including required-infrastructure or memory injection-cap failure | Fix the blocking warning; rerun after fixing |
+| 1 | Gap detected: skill unreachable, hook missing, script unwired, tracker misresolved, an entry-file pair diverged/undeployed, or a blocking (`BLOCK:`) warning on its own | Fix the gap; see details in output |
+| 2 | Could not measure (an unreadable settings file, or the script could not cd to the workspace root); it wins over everything | Investigate blocker; rerun after fixing |
+| 3 | A seat failure (misseated, undecided, ambiguous, or could not check); it wins over exit 1 and over blocking warnings | Halt the boot and report to the owner; see the boot card |
 
-A passing line names the scope ("Skills: 3 reachable", "Hooks: 5 wired", "Tracker: resolves to..."). Exit 2 never prints a passing line. An `INFO:` line records a measured non-blocking condition and keeps the existing exit code. A `BLOCK:` line increments the blocking-warning count; if no other check already set a non-zero code, the final exit is 3.
+A passing line names the scope ("Skills: 3 reachable", "Hooks: 5 wired", "Tracker: resolves to..."). Exit 2 never prints a passing line. An `INFO:` line records a measured non-blocking condition and keeps the existing exit code. A `BLOCK:` line increments the blocking-warning count; the final exit is 1 when nothing else failed. A seat failure exits 3 even when a `BLOCK:` line is also present, and could-not-measure exits 2 before either.
 
 ## Important: reachability is not correctness
 

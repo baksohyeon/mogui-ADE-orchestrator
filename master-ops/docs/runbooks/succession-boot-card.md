@@ -34,9 +34,11 @@ changed this exit code used to read as a pass to a step that only checks for non
 | Exit | Meaning | Action |
 |------|---------|--------|
 | 0 | Clean: no gap, no blocking warning | Continue |
-| 1 | A hard gap (Orca, skill, hook, tracker, seat, card/twins, template) | Stop. Fix the named gap, then rerun before continuing |
-| 2 | Could not measure at all (an unreadable settings file, or the script could not cd to the workspace root) | Stop. Fix the blocker, then rerun |
-| 3 | No hard gap, but at least one line is tagged `BLOCK:` | Do not treat this as a pass. A required-infra probe (`Infra:` line) failed or is incomplete: unmeasurable, empty, unregistered, partially covered, or stale. Read the summary line and every `BLOCK:` line it counts, then either fix the gap or tell the owner why this boot continues without it |
+| 1 | A hard gap (Orca, skill, hook, tracker, card/twins, template), or a `BLOCK:` warning on its own | Stop. Fix the named gap, and for every `BLOCK:` line the summary counts fix what the line names (or tell the owner why the boot continues without it), then rerun before continuing |
+| 2 | Could not measure (an unreadable settings file, or the script could not cd to the workspace root); it wins over everything | Stop. Fix the blocker, then rerun |
+| 3 | A seat failure (misseated, undecided, ambiguous, or could not check); it wins over exit 1 and over blocking warnings | Halt the boot. Do not continue: report the `Seat:` line to the owner, fix the seat, then rerun |
+
+A `BLOCK:` line is any measured blocking warning, whatever its prefix (`Infra:`, `Memory:`, `Template:`, or `Tracker:`): a required-infra probe that failed or is incomplete, a memory curator that could not measure or found an injection-budget violation, a template line that did not format, or a tracker Dolt remote that is missing or unreachable. On its own it exits 1, so it is never a pass.
 
 A line tagged `INFO:` never changes the exit code; the boot is correct without it, but read it anyway
 (for example a stale "Master seat (workspace id)" record to correct in `docs/runbooks/role-state.md`).

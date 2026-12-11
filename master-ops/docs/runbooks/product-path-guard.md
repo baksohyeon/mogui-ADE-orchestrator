@@ -492,6 +492,12 @@ that a hook `ask` still prompts there.
   depend on the settings path are dropped.
 - The project `.claude/settings.json`, `settings.local.json` and lookalike
   names (`settings.json.bak`) are other files and pass.
+- The rule guards the two `settings.json` files and not their directory. It
+  refuses a command that names one of them unless it is a read, or a write
+  operand that can resolve to one; it admits a command that only mentions a
+  path under the profile directory, such as `echo "$CLAUDE_CONFIG_DIR"` or
+  `model-drift-audit --transcript "$CLAUDE_CONFIG_DIR/projects/<slug>/<session>.jsonl"`,
+  including when that directory has a space in it (`Application Support`).
 - Worker mode is unchanged: the profile file is outside a worker's write root
   and was already refused.
 - `MOGUI_SETTINGS_JSON_EDIT_OVERRIDE=1`, set by the owner when starting the

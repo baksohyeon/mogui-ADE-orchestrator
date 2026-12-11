@@ -256,7 +256,7 @@ settings_json_deny() {
 # text, heredoc and -c/-e bodies included) and is not one read-only shape from
 # the allowlist; otherwise "pass". Anything it cannot tell is a deny.
 settings_json_unread_target_verdict() {
-  "$PY" -I - "$1" $SETTINGS_TARGETS <<'PY'
+  "$PY" -I - "$1" "${SETTINGS_TARGET_ARRAY[@]}" <<'PY'
 import os, re, shlex, sys
 
 command, targets = sys.argv[1], sys.argv[2:]
@@ -439,11 +439,18 @@ done <<<"$repos"
 
 SETTINGS_TARGETS=""
 [ -n "$WORKER_ROOT" ] || SETTINGS_TARGETS=$(settings_json_targets 2>/dev/null) || SETTINGS_TARGETS=""
+# One path per line; an array keeps a path with a space (the Orca profile
+# directory, "Application Support") whole instead of splitting it into words
+# that then name the parent directory as if it were settings.json.
+SETTINGS_TARGET_ARRAY=()
+while IFS= read -r settings_target_line; do
+  [ -n "$settings_target_line" ] && SETTINGS_TARGET_ARRAY+=("$settings_target_line")
+done <<<"$SETTINGS_TARGETS"
 
 file_path=$(printf '%s' "$input" | "$PY" -I -c 'import json,sys; tool=json.load(sys.stdin)["tool_input"]; print(tool.get("file_path") or tool.get("notebook_path") or "")' 2>/dev/null) || blocked "invalid hook input" ""
 if [ -n "$file_path" ]; then
   target=$("$PY" -I -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "$file_path") || blocked "cannot resolve file target" ""
-  if [ -n "$SETTINGS_TARGETS" ] && [ "$(is_under_any "$target" $SETTINGS_TARGETS)" = yes ]; then
+  if [ -n "$SETTINGS_TARGETS" ] && [ "$(is_under_any "$target" "${SETTINGS_TARGET_ARRAY[@]}")" = yes ]; then
     settings_json_deny file file-tool
   fi
   if [ -n "$WORKER_ROOT" ]; then

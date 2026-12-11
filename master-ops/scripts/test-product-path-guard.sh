@@ -3315,6 +3315,32 @@ E"
  expect_settings_passes "master mode: redirect into a project .claude/settings.json still passes" bash "jq . x > $settings_project"
 ) || exit 1
 
+# Profile directory is not the guarded thing: only the settings.json files are. A command that
+# merely mentions a path under the profile directory (the boot card's model-drift-audit step, a
+# transcript under projects/) passes; a write that can reach settings.json is still denied. The
+# profile directory has a space in it (Application Support), as the real one does: the target list
+# was once word-split on that space, so its first word named the parent directory.
+mkdir -p "$TMP/Library/Application Support/orca/claude-profiles/p1/home/projects"
+profile_cfg=$(cd "$TMP/Library/Application Support/orca/claude-profiles/p1/home" && pwd -P)
+printf '{}\n' >"$profile_cfg/settings.json"
+printf '{}\n' >"$profile_cfg/projects/x.jsonl"
+(export CLAUDE_CONFIG_DIR="$profile_cfg"
+ expect_settings_passes "master mode: echo of the profile directory passes" bash "echo \"$profile_cfg\""
+ expect_settings_passes "master mode: echo of profile projects piped to wc passes" bash "echo \"$profile_cfg/projects\" | wc -c"
+ expect_settings_passes "master mode: a variable naming a profile transcript passes" bash "T=\"$profile_cfg/projects/x.jsonl\"; grep -c model \"\$T\""
+ expect_settings_passes "master mode: python3 with a profile transcript argument passes" bash "python3 - \"$profile_cfg/projects/x.jsonl\" < /dev/null"
+ expect_settings_passes "master mode: model-drift-audit on a profile transcript passes" bash "mogui-ADE-orchestrator/scripts/model-drift-audit --transcript \"$profile_cfg/projects/s/s1.jsonl\""
+ expect_settings_passes "master mode: cat of a profile transcript passes" bash "cat \"$profile_cfg/projects/x.jsonl\""
+ expect_settings_passes "master mode: ls of the profile projects directory passes" bash "ls \"$profile_cfg/projects\""
+ expect_settings_passes "master mode: grep -c of a profile transcript passes" bash "grep -c model \"$profile_cfg/projects/x.jsonl\""
+ expect_settings_passes "master mode: ls of the home projects directory passes" bash "ls ~/.claude/projects"
+ expect_settings_passes "master mode: echo of a path with spaces piped to wc passes" bash 'echo "/tmp/a b/c" | wc -c'
+ expect_settings_denied "master mode: Write to the profile settings.json under a spaced directory is denied" file "$profile_cfg/settings.json"
+ expect_settings_denied "master mode: redirect into the profile settings.json is still denied" bash "echo {} > \"$profile_cfg/settings.json\""
+ expect_settings_denied "master mode: cp onto the profile settings.json is still denied" bash "cp x \"$profile_cfg/settings.json\""
+ expect_settings_denied "master mode: unknown tool writing through a settings.json variable is still denied" bash "F=\"$profile_cfg/settings.json\"; mytool --out \"\$F\""
+) || exit 1
+
 # Worker mode is unchanged: the profile file is outside the write root and was already refused by the write-root rule.
 expect_blocked "worker mode: Write to the profile settings.json is refused as before" run_worker file "$settings_target"
 if grep -q AskUserQuestion "$TMP/stderr"; then echo "FAIL: worker mode must not carry the master settings.json reason" >&2; exit 1; fi

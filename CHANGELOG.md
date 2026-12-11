@@ -23,6 +23,14 @@ you build on it.
 
 ## [Unreleased]
 
+### Added
+
+- `formal/reap-succession/` holds a TLC-checked TLA+ model of succession
+  retirement, reaping, and the worker-wait lock, with an unpatched and a
+  patched mode. `check.sh` passes only when each `unpatched-*.cfg` run finds
+  its violation and the patched run, which must name every targeted invariant,
+  finds none.
+
 ### Changed
 
 - Runtime path and configuration resolution now keeps relative bootstrap paths

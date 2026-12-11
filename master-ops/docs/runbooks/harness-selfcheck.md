@@ -171,7 +171,7 @@ retirements=malformed) — run Upgrade mode` for a broken retirements file.
 
 ### Tracker does not resolve
 **Problem:** `bd where` does not show `{{OPS_REPO}}/.beads`.
-**Fix:** Check `BEADS_DIR` environment variable and `.beads/config` file. See [tracker-check.sh](./tracker-check.sh) for diagnosis.
+**Fix:** Check `BEADS_DIR` environment variable and `.beads/config` file. Run the tracker check hook (`scripts/hooks/tracker-check.sh`) for diagnosis.
 
 ## Self-test: three cases
 

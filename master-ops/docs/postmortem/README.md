@@ -11,7 +11,7 @@ how each was tested, why the fix was chosen, and what stayed unverified. It also
 the judgment layer the earlier retro ledger held, since reasoning and misjudgment are the
 same record read twice.
 
-This directory replaced the former `docs/retro/` directory on 2026-09-14 by owner decision.
+This directory replaced the former retro directory on 2026-09-14 by owner decision.
 The template supplies the generator and destination, while an installation keeps its own
 incident records here. Maintainer development histories stay in their private operations
 repositories and are not part of the shipped template. The generator is `skills/postmortem`,

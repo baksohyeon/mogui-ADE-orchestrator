@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""List relative paths that the template's markdown files cite but do not ship.
+
+A template file that names `config/foo.json` or `contracts/bar.md` sends a
+reader to a path that exists in the ops instance but not in this tree. Two
+kinds of citation are collected from each markdown file, outside fenced code:
+
+- a markdown link target, `[text](path)` or a reference definition,
+  `[ref]: path`, resolved against the file's own directory (a bare `#anchor`
+  or a URL is not a path and is skipped);
+- a backticked token that starts with a top-level directory name (`config/`,
+  `docs/`, ...) and has no glob, placeholder, or variable character, resolved
+  against the template root and then the file's directory. Backticked tokens
+  that do not start with one of those names are not checked.
+
+A citation counts as shipped only when its normalised path exists inside the
+template root and, when the root is in a git work tree, is tracked there: an
+untracked or ignored file (a `__pycache__/`, a local scratch file) is not in
+a clean checkout, so it does not count. Outside git, or when no file under the
+root is tracked, the check falls back to the filesystem and says so on stderr.
+A link that climbs out of the root to a file in the repository
+above it is reported, because that file does not ship into an install. An anchor (`#section`) and a leading `./` are dropped before resolving.
+
+Run it from anywhere; the root defaults to the directory above `scripts/`:
+
+    scripts/citation-check [--root DIR] [--allowlist FILE]
+
+Exit 0 when every citation resolves or is allowlisted, 1 when any does not,
+2 on a usage or read error. The allowlist, DEFAULT_ALLOWLIST
+below by default, holds one `file<TAB>citation<TAB>reason` row per citation that
+points at the operator's own instance on purpose; `file` is relative to the
+root, and `*` as `citation` allows the whole file, and `*` as `file` allows that
+citation anywhere. A row with no reason, or a
+row that matches no citation, is an error, so the list cannot go stale.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+# First path segments that mark a backticked token as a repo-relative citation.
+# `contracts` and `memory` are listed although the template does not ship them:
+# those are exactly the instance directories a citation must not rely on.
+PREFIXES = (
+    "changelog.d", "config", "contracts", "docs", "memory", "onboarding",
+    "orca-plugins", "rules", "scripts", "skills", "templates", "workspace-card",
+)
+LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+REF_DEF_RE = re.compile(r"^ {0,3}\[(?!\^)[^\]]+\]:\s*<?([^>\s]+)>?")
+TICK_RE = re.compile(r"`([^`\n]+)`")
+FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+NOT_A_PATH = re.compile(r"[*?\[\]<>{}$|\s]|^\w+://|^mailto:")
+LINE_SUFFIX_RE = re.compile(r":\d+(?:[-,]\d+)*$")
+DEFAULT_ALLOWLIST = "scripts/citation-allowlist.txt"
+
+
+class CitationCheckError(Exception):
+    """A fatal, already-named error; main turns it into exit 2."""
+
+
+def strip_fences(text: str) -> list[tuple[int, str]]:
+    """Return (line number, line) for lines outside fenced code blocks."""
+    out, opening = [], None
+    for number, line in enumerate(text.splitlines(), 1):
+        match = FENCE_RE.match(line)
+        if opening is None:
+            if match:
+                opening = match.group(1)
+            else:
+                out.append((number, line))
+        elif match and match.group(1)[0] == opening[0] and len(match.group(1)) >= len(opening):
+            opening = None
+    return out
+
+
+def candidate(token: str, is_link: bool) -> str | None:
+    """Normalize a link target or backticked token to a path, or None."""
+    token = token.strip().split("#", 1)[0]
+    while token.startswith("./"):
+        token = token[2:]
+    token = LINE_SUFFIX_RE.sub("", token.rstrip(".,;"))
+    if not token or NOT_A_PATH.search(token) or token.startswith("/") or token.startswith("~"):
+        return None
+    if not is_link and token.split("/", 1)[0] not in PREFIXES:
+        return None
+    if not is_link and "/" not in token:
+        return None
+    return token
+
+
+def tracked_paths(root: Path) -> set[str] | None:
+    """Tracked files under root and their parent directories, as posix paths
+    relative to root; None when root is not in a git work tree or holds no
+    tracked file, so the caller falls back to the filesystem."""
+    try:
+        run = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z"],
+            capture_output=True, check=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    files = {f for f in run.stdout.decode("utf-8", "surrogateescape").split("\0") if f}
+    if not files:
+        return None
+    paths = set(files)
+    for f in files:
+        paths.update(p.as_posix() for p in Path(f).parents)
+    return paths
+
+
+def resolves(path: str, root: Path, base: Path, is_link: bool,
+             tracked: set[str] | None) -> bool:
+    """True when the path exists inside the template root, once normalised,
+    and (when tracked is given) is a tracked file or a directory holding one."""
+    bases = [base] if is_link else [root, base]
+    for b in bases:
+        target = (b / path).resolve()
+        if not (target.is_relative_to(root) and target.exists()):
+            continue
+        if tracked is None or target.relative_to(root).as_posix() in tracked:
+            return True
+    return False
+
+
+def citations(root: Path) -> list[tuple[str, int, str]]:
+    """Every unresolved (file, line, citation), file relative to root."""
+    if not root.is_dir():
+        raise CitationCheckError(f"not a directory: {root}")
+    tracked = tracked_paths(root)
+    if tracked is None:
+        print("citation-check: not in a git work tree with tracked files; "
+              "resolving against the filesystem", file=sys.stderr)
+    found = []
+    for md in sorted(root.rglob("*.md")):
+        try:
+            text = md.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise CitationCheckError(f"cannot read {md}: {exc}") from exc
+        rel = md.relative_to(root).as_posix()
+        for number, line in strip_fences(text):
+            # A link written inside backticks is an example of link syntax.
+            for is_link, rx, scan in (
+                (True, LINK_RE, TICK_RE.sub("", line)),
+                (True, REF_DEF_RE, line),
+                (False, TICK_RE, line),
+            ):
+                for raw in rx.findall(scan):
+                    path = candidate(raw, is_link)
+                    if path and not resolves(path, root, md.parent, is_link, tracked):
+                        found.append((rel, number, path))
+    return found
+
+
+def load_allowlist(path: Path) -> list[tuple[str, str]]:
+    rows = []
+    if not path.exists():
+        return rows
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise CitationCheckError(f"cannot read allowlist {path}: {exc}") from exc
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) != 3 or not all(p.strip() for p in parts):
+            raise CitationCheckError(
+                f"{path}:{number}: want file<TAB>citation<TAB>reason, all non-empty"
+            )
+        rows.append((parts[0].strip(), parts[1].strip()))
+    return rows
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
+    parser.add_argument("--allowlist", type=Path)
+    args = parser.parse_args(argv)
+    root = args.root.resolve()
+    try:
+        allow = load_allowlist(args.allowlist or root / DEFAULT_ALLOWLIST)
+        missing = citations(root)
+    except CitationCheckError as exc:
+        print(f"citation-check: {exc}", file=sys.stderr)
+        return 2
+    used = set()
+    bad = []
+    for rel, number, path in missing:
+        hits = [r for r in allow if r[0] in (rel, "*") and r[1] in ("*", path)]
+        if hits:
+            used.update(hits)
+        else:
+            bad.append((rel, number, path))
+    unused = [row for row in allow if row not in used]
+    for rel, number, path in bad:
+        print(f"{rel}:{number}: cites {path}, which is not shipped")
+    for rel, path in unused:
+        print(f"allowlist row matches no citation: {rel}\t{path}")
+    return 1 if bad or unused else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

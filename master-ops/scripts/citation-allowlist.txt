@@ -1,0 +1,58 @@
+# file<TAB>citation<TAB>reason   (see scripts/citation-check)
+# History: written against the instance at the time, kept as written. Each row names one citation, so a new stale citation in these files is still reported.
+CHANGELOG.md	config/model-tier-policy.example.json	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	docs/agent-journey/	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	docs/CODEOWNERS	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	docs/evals/evidence.instance.json	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	docs/field-notes/	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	docs/internal/release-runbook.md	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	docs/public/orca-concepts.md	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	docs/public/reference.md	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	docs/runbooks/worker-reap.md	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/changelog-fragment-check	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/changelog-release	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/claude-worker-pretrust	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/codex-worker-pretrust	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/dispatch-timeline	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/generate-manifest	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/model-identity-probe	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/model-probe-rollout	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/next-version	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/onboarding-preflight.sh	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/redaction-inventory	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/redaction-scan.sh	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/worker-reap	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/workspace-descriptor-check	release history names this as it stood at that release; it may since have been retired
+docs/reports/upgrade-rehearsal-2026-10-07.md	scripts/__pycache__/	dated record quoting a clone's git status output, where this untracked directory appeared; it was never shipped
+docs/reports/test-audit-2026-10-06.md	scripts/dispatch-gate	dated record of the authoring instance, kept as written
+docs/reports/test-gaps-2026-10-07.md	changelog.d/2026-10-06-release-v0-5-239.md	dated record of the authoring instance, kept as written
+docs/reports/test-gaps-2026-10-07.md	scripts/dispatch-gate	dated record of the authoring instance, kept as written
+# Instance-owned: each install creates these; the template ships only an example or nothing.
+*	config/workspace-descriptor.json	created by each install from the shipped example
+*	config/instance-runtime.json	created by each install from the shipped example
+*	config/model-tier-policy.json	created by each install from the shipped example
+*	config/standing-rules.overlay.md	optional per-install overlay, absent by default
+*	config/template-retirements.json	written by the template upgrade in each install
+*	workspace-card/LOCAL.md	optional per-install additions, absent by default
+*	contracts/	each install's own worker contracts directory
+*	memory/	each install's own memory directory
+*	memory/MEMORY.md	each install's own memory index
+docs/runbooks/spawn-test-harness.md	contracts/2026-08-04-spawn-test-harness.md	instance-owned worker contract, kept as a locator for readers of the authoring instance
+# Template-repository files: the cited path exists one level above the shipped tree and is not copied into installs.
+# The descriptor example is instance setup: onboarding copies it from the template repository root when an install is created, so it is allowlisted instead of shipped inside the template tree.
+*	config/workspace-descriptor.example.json	instance-setup seed in the template repository root, copied once when an install is created
+*	config/gitleaks.toml	lives in the template repository root, which does not ship into an install
+changelog.d/2026-12-07-pretrust-worktree-validator.md	scripts/pretrust-validate-path.sh	lives in the template repository root, which does not ship into an install
+changelog.d/README.md	scripts/changelog-release	lives in the template repository root, which does not ship into an install
+docs/charter/04-worker-routing-review.md	scripts/cursor-worker-pretrust	lives in the template repository root, which does not ship into an install
+docs/runbooks/dispatch-timeline.md	scripts/worker-reap	lives in the template repository root, which does not ship into an install
+docs/runbooks/dispatch-timeline.md	scripts/dispatch-timeline	lives in the template repository root, which does not ship into an install
+docs/runbooks/worker-wait.md	scripts/worker-reap	lives in the template repository root, which does not ship into an install
+onboarding/02-workspace-facts.md	scripts/workspace-descriptor-check	lives in the template repository root, which does not ship into an install
+onboarding/03-ops-repo.md	scripts/generate-manifest	lives in the template repository root, which does not ship into an install
+# Links that climb out of the shipped tree to template-repository documents and tools, which do not ship into an install.
+CHANGELOG.md	../docs/internal/promotion-audit-2026-08-06.md	release history names a template-repository document that does not ship into an install
+docs/charter/03-execution-principles.md	../../../docs/runbooks/worker-reap.md	template-repository runbook, which does not ship into an install
+onboarding/00-orientation.md	../../docs/public/orca-concepts.md	template-repository public doc, which does not ship into an install
+onboarding/04-seat.md	../../docs/public/orca-concepts.md	template-repository public doc, which does not ship into an install
+onboarding/02-workspace-facts.md	../../scripts/workspace-descriptor-check	template-repository tool, which does not ship into an install

@@ -140,13 +140,31 @@ grep -qF '"no_cwd": 5' <<<"$SUMMARY" || fail "summary does not count kept rows w
 grep -qF '"no_cwd": 0' <<<"$COLLIDE" || fail "rows with a cwd were counted as no_cwd: $COLLIDE"
 
 # Item 7: --out is owner-only (0700) and slices are 0600, including ones left by an earlier run.
-mode() { stat -f %Lp "$1" 2>/dev/null || stat -c %a "$1"; }
+mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 PRIV="$TMP/private/out"
 "$TOOL" --workspace "$WS" --config-dir "$CFG" --out "$PRIV" >/dev/null || fail "private run exit $?"
 [ "$(mode "$PRIV")" = 700 ] || fail "--out mode is $(mode "$PRIV"), want 700"
 for f in "$PRIV"/slice-*.txt; do [ "$(mode "$f")" = 600 ] || fail "$f mode is $(mode "$f"), want 600"; done
 chmod 755 "$PRIV"; "$TOOL" --workspace "$WS" --config-dir "$CFG" --out "$PRIV" >/dev/null || fail "tighten run exit $?"
 [ "$(mode "$PRIV")" = 700 ] || fail "existing --out was not tightened: $(mode "$PRIV")"
+
+# Item 7b: write_private() rejects symlinks with O_NOFOLLOW, failing with nonzero exit and clear message.
+SYMLINK_TEST="$TMP/symlink-test"
+mkdir -p "$SYMLINK_TEST"
+OUTSIDE="$SYMLINK_TEST/outside.txt"
+echo "sensitive data" > "$OUTSIDE"
+SYMLINK_PATH="$SYMLINK_TEST/slice-1.txt"
+ln -sf "$OUTSIDE" "$SYMLINK_PATH"
+set +e
+python3 -c 'import importlib.machinery as M, importlib.util as U, sys
+from pathlib import Path
+l = M.SourceFileLoader("ome", sys.argv[1]); m = U.module_from_spec(U.spec_from_loader("ome", l)); l.exec_module(m)
+m.write_private(Path(sys.argv[2]), "x")' "$TOOL" "$SYMLINK_PATH" 2>"$SYMLINK_TEST/stderr.txt"; symlink_rc=$?
+set -e
+[ "$symlink_rc" -ne 0 ] || fail "write_private followed a symlink (rc 0)"
+[ "$(cat "$OUTSIDE")" = "sensitive data" ] || fail "outside file was modified through the symlink"
+grep -qF 'cannot open' "$SYMLINK_TEST/stderr.txt" || fail "no rejection message: $(cat "$SYMLINK_TEST/stderr.txt")"
+! grep -q Traceback "$SYMLINK_TEST/stderr.txt" || fail "write_private crashed instead of exiting: $(cat "$SYMLINK_TEST/stderr.txt")"
 
 # Item 8: a workspace whose path holds an underscore resolves to the all-dash directory name
 # Claude Code writes (every non-alphanumeric character becomes a dash).

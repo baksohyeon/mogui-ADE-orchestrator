@@ -517,6 +517,16 @@ def retire_predecessor(
             False,
             attempts,
         )
+    close_problem = _close_not_confirmed(stdout)
+    if close_problem:
+        return RetirementReport(
+            STATUS_REFUSED,
+            target.handle,
+            "orca terminal close not confirmed: " + close_problem,
+            (target,),
+            False,
+            attempts,
+        )
     remaining = find_sessions(runner)
     disappearances, measured_pid = _measure_disappearances(
         target=target,
@@ -540,6 +550,21 @@ def retire_predecessor(
         attempts,
         disappearances,
     )
+
+
+def _close_not_confirmed(stdout: str) -> str:
+    """Return why a zero-exit close is not a confirmed kill, or "" when it is."""
+
+    try:
+        payload = json.loads(stdout)
+    except ValueError:
+        return "close output is not JSON"
+    if not isinstance(payload, Mapping) or payload.get("ok") is not True:
+        return "ok is not true"
+    result = payload.get("result")
+    if not isinstance(result, Mapping) or result.get("ptyKilled") is not True:
+        return "ptyKilled is not true"
+    return ""
 
 
 def _measure_disappearances(
@@ -1573,6 +1598,7 @@ def _retirement_candidates(
     attempts = []
     for session in sessions:
         matched_fields = []
+        unmatched_exact = False
         for label, expected, exact in criteria:
             fields = _retirement_match_fields(session)
             if exact:
@@ -1597,7 +1623,11 @@ def _retirement_candidates(
                 )
             )
             matched_fields.extend(matches)
-        if matched_fields:
+            if exact and not matches:
+                unmatched_exact = True
+        # Every given exact criterion must match: a recycled handle alone must
+        # not select a session whose pty or session id differ.
+        if matched_fields and not unmatched_exact:
             candidates.append(session)
     return tuple(candidates), tuple(attempts)
 

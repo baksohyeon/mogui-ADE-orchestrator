@@ -13,7 +13,7 @@ import stat
 import sys
 from threading import local as _thread_state
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -453,21 +453,17 @@ class DispatchGate:
     def check(self, request: DispatchRequest, *, record: bool = True) -> GateDecision:
         """Return a gate decision, optionally appending it to the ledger.
 
-        A recording check holds the ledger lock from the fanout-cap read to the
-        ticket write, so two concurrent checks cannot both read the same window
-        total and both pass. A ledger that cannot be parsed denies the dispatch
+        Every check holds the ledger lock from the fanout-cap read to the ticket
+        write, so two concurrent recorded checks cannot both read the same
+        window total and both pass, and a dry run cannot read a row that a
+        concurrent append has half written. A ledger that cannot be parsed denies the dispatch
         instead of raising: the window total is unknowable, so the gate fails
         closed and writes nothing, since an append after a torn line would glue
         a new row onto it.
         """
 
-        lock = (
-            _ledger_lock(Path(self.config.ledger_path))
-            if record
-            else nullcontext()
-        )
         try:
-            with lock:
+            with _ledger_lock(Path(self.config.ledger_path)):
                 return self._check_locked(request, record=record)
         except LedgerCorrupt as error:
             return GateDecision(False, ReasonCode.LEDGER_CORRUPT, message=str(error))

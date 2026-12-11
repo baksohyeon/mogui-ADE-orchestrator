@@ -5785,6 +5785,45 @@ def test_check_denies_with_a_structured_reason_when_the_ledger_has_a_torn_row(
     assert ledger.read_text() == torn  # nothing appended after the torn row
 
 
+def test_dry_run_check_waits_for_an_append_in_progress_instead_of_reading_a_torn_row(
+    tmp_path: Path,
+) -> None:
+    # Round 2: a record=False check must read under the ledger lock too.
+    gate = _wave1_gate(tmp_path)
+    ledger = Path(gate.config.ledger_path)
+    request = _wave1_request(_contract(tmp_path, "dry"), "claude", "claude-opus-5")
+    half_written = threading.Event()
+    release = threading.Event()
+    results: list[GateDecision] = []
+
+    def appender() -> None:
+        row = json.dumps({"decision": "ALLOW", "ts": 1}) + "\n"
+        with dispatch_gate._ledger_lock(ledger):
+            with ledger.open("a", encoding="utf-8") as stream:
+                stream.write(row[:10])
+                stream.flush()
+                half_written.set()
+                release.wait(5)
+                stream.write(row[10:])
+
+    writer = threading.Thread(target=appender)
+    writer.start()
+    assert half_written.wait(5)
+    reader = threading.Thread(
+        target=lambda: results.append(gate.check(request, record=False))
+    )
+    reader.start()
+    reader.join(timeout=0.5)
+    still_waiting = reader.is_alive()
+    release.set()
+    writer.join(timeout=5)
+    reader.join(timeout=5)
+
+    assert still_waiting
+    assert results[0].reason != ReasonCode.LEDGER_CORRUPT
+    assert results[0].allow is True
+
+
 def test_register_for_one_runtime_does_not_consume_another_runtimes_allow(
     tmp_path: Path,
 ) -> None:

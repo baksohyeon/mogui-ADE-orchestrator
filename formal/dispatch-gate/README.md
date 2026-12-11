@@ -1,62 +1,100 @@
 # Dispatch gate TLA+ model
 
 Models the fanout cap, the tracker-card claim and the ledger registration and
-settlement of one dispatch, at `cd9b1fa9`. Property: no concurrent dispatches,
-retries or mid-step crashes can exceed a tier's fanout cap, leave a live worker
-on an unclaimed card, or split a job's registration and settlement across rows.
+settlement of one dispatch. Property: no concurrent dispatches, retries or
+mid-step crashes can exceed a tier's fanout cap, leave a live worker on an
+unclaimed card, register one job twice, or split a job's registration and
+settlement across rows.
 
 Run `formal/dispatch-gate/check.sh`. It exits 0 only when every unpatched
-configuration violates its named invariant and every patched one passes.
+configuration violates its named invariant and every patched one passes. It
+exits 2 when `mise` or the tla2tools jar is missing, before any model runs.
 Needs `mise` with `java@temurin-25` and the `http-tla2tools` jar
 (`TLA2TOOLS_JAR` overrides the default path).
+
+## Where the code lives
+
+Line numbers in this file were checked against three sources:
+
+- `src/master_runtime/core/dispatch_gate.py` in this repository at `cd9b1fa9`,
+  the base of this branch.
+- `master-ops/scripts/dispatch` in this repository at `cd9b1fa9` (the template
+  copy), written `template:<line>` below.
+- `scripts/dispatch` in the private `mogui-master-ops` repository at
+  `776b0938` (the operations copy), written `ops:<line>` below. That
+  repository is not part of this one, so a pin to `cd9b1fa9` cannot reach it.
+
+## Reproductions
+
+The audit's reproduction scripts (`repro_01_dispatch_gate.py`,
+`repro_07_dispatch_wrapper.sh` and the others) are not part of this
+repository. They live in `mogui-master-ops` at
+`docs/audits/2026-12-11-state-machines/repros/`. This model replaces them as
+the checked statement of the property; the traces below name the script each
+one matches.
 
 ## Switches (fixes the audit names)
 
 | Constant | FALSE (code today) | TRUE (fix) |
 |---|---|---|
 | `LockFix` | `check()` reads the window unlocked, appends later | one lock hold across read and append |
-| `UniqueJob` | `register_job()` accepts a repeated job_id; `settle_usage()` marks the first row | repeated job_id denied; settle marks every row of the job |
+| `UniqueJob` | `register_job()` accepts a repeated job_id | a repeated job_id is denied |
+| `SettleAll` | `settle_usage()` marks the first matching row | settle marks every row of the job |
 | `NoUnclaimLive` | post-inject failure unclaims the card | card stays claimed while the worker is live |
+
+`UniqueJob` and `SettleAll` are separate so that `NoSplitSettlement` is not
+true by construction: with `UniqueJob = TRUE` a job has at most one row and
+settling "the first row" already marks all of them. `patched-settle-only.cfg`
+turns on `SettleAll` alone and `unpatched-single-registration.cfg` turns on
+`SettleAll` without `UniqueJob`; each isolates one fix.
 
 ## Variables
 
 | Variable | Code |
 |---|---|
-| `allows` | ALLOW rows counted by `_tier_window_agents`, `src/master_runtime/core/dispatch_gate.py:1458` |
+| `allows` | ALLOW rows counted by `_tier_window_agents`, `dispatch_gate.py:1458` |
 | `snap` | the `used` local in `check()`, `dispatch_gate.py:516` |
 | `regRows` | rows carrying a `job_id`, appended at `dispatch_gate.py:884`, read by `_pending_dispatches`, `:1630` |
 | `settledRows` | `token_usage_settled` set at `dispatch_gate.py:932-949` |
-| `card` | `CARD_CLAIMED`, `mogui-master-ops/scripts/dispatch:1578`, released at `:1616` |
-| `worker` | the pane started by `orca orchestration dispatch --inject`, `dispatch:4841` |
+| `card` | `CARD_CLAIMED`, claimed at template:1518 (ops:1578), released by `release_tracker_claim`, template:1555 (ops:1615) |
+| `worker` | the pane started by `orca orchestration dispatch --inject`, template:4407 (ops:4841) |
 | `pc` | the wrapper step; `dead_pre` and `dead_post` are a crash before and after inject |
 
 ## Actions
 
+The wrapper runs the recording `check` first. On DENY it exits 2 before
+`resolve_tracker_card`, so a denied dispatch never claims a card, and the model
+claims only after an ALLOW.
+
 | Action | Code |
 |---|---|
-| `Claim` | `tracker_write update --claim`, `dispatch:1574` |
-| `CheckRead` | `_tier_window_agents(tier, policy)`, `dispatch_gate.py:516` |
+| `CheckRead` | `_tier_window_agents(tier, policy)`, `dispatch_gate.py:516`; wrapper call template:4014 (ops:4465) |
 | `CheckAppend` | cap test `:517`, then `_append_decision` `:700`, lock at `:1550` |
 | `CheckLocked` | the same three steps under one `_ledger_lock` (the fix) |
-| `Inject` | `dispatch:4841` |
-| `Register` | `register_job`, `dispatch_gate.py:705-884`; the wrapper call is `dispatch:5242` |
-| `PostInjectFail` | `fail_after_tracker_claim`, `dispatch:1643`, called at `:5253-5262` |
-| `Settle` | `settle_usage`, `dispatch_gate.py:898-950`; wrapper `dispatch:1021` |
+| `Claim` | `resolve_tracker_card`, called at template:4032 (ops:4477); `tracker_write update --claim` at template:1514 (ops:1574) |
+| `Inject` | template:4407 (ops:4841) |
+| `Register` | `register_job`, `dispatch_gate.py:705-884`; wrapper call template:4801 (ops:5242) |
+| `PostInjectFail` | `fail_after_tracker_claim`, template:1564 (ops:1643), called at template:4812-4821 (ops:5253-5262) |
+| `Settle` | `settle_usage`, `dispatch_gate.py:898-950`; wrapper template:747 (ops:1021) |
 | `Crash`, `Retry` | a wrapper process death between steps, and a rerun of register for the same dispatch id |
 
 ## What each configuration shows
 
 | Config | Result | Bug |
 |---|---|---|
-| `unpatched-fanout.cfg` | `FanoutCap` violated, 7 states: both dispatches read `allows = 0`, both append | BUG-01, `repro_01_dispatch_gate.py` |
-| `unpatched-split-brain.cfg` | `NoLiveWorkerUnclaimed` violated, 5 states: inject, register denied, card released, worker live | BUG-19a, `repro_07_dispatch_wrapper.sh` |
-| `unpatched-registry.cfg` | `NoSplitSettlement` violated, 11 states: a retried register adds a second row, settle marks one | BUG-06 |
-| `unpatched.cfg` | all four invariants listed; TLC stops at the first it breaks | all |
+| `unpatched-fanout.cfg` | `FanoutCap` violated, 5 states: both dispatches read `allows = 0`, both append | BUG-01, `repro_01_dispatch_gate.py` |
+| `unpatched-split-brain.cfg` | `NoLiveWorkerUnclaimed` violated, 5 states: check, claim, inject, register denied, card released, worker live | BUG-19a, `repro_07_dispatch_wrapper.sh` |
+| `unpatched-registry.cfg` | `NoSplitSettlement` violated, 10 states: a retried register adds a second row, settle marks one | BUG-06 |
+| `unpatched-single-registration.cfg` | `SingleRegistration` violated, 9 states: a retried register adds a second row; only this invariant is checked | BUG-06 |
+| `unpatched.cfg` | all four invariants listed; TLC stops at the first it breaks, which `check.sh` pins to `FanoutCap` | all |
 | `patched.cfg`, `patched-cap2.cfg` | no error | n/a |
+| `patched-settle-only.cfg` | no error: `SettleAll` alone keeps `NoSplitSettlement` while a job still registers twice | BUG-06 |
 
 ## Not modelled
 
 Time (the window never expires), the contract and runtime keys of
 `_pending_dispatches` (BUG-02, BUG-04), ticket files (BUG-03), a truncated
 ledger line (BUG-05), contract delivery (BUG-19b) and the worker_done baseline
-(BUG-19c). `Pending > 0` stands in for a matching ticket.
+(BUG-19c). `Pending > 0` stands in for a matching ticket. A failure between
+claim and inject releases the card with no worker running; the model does not
+add that step because it cannot break any of the four invariants.

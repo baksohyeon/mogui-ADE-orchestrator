@@ -23,6 +23,10 @@ you build on it.
 
 ## [Unreleased]
 
+### Added
+
+- `formal/dispatch-gate/` holds a TLA+ model of the dispatch gate's fanout cap, the wrapper's tracker-card claim and the ledger registration and settlement, with one switch for each fix the state-machine audit names. `check.sh` passes only when each unpatched configuration violates its invariant (`FanoutCap`, `NoLiveWorkerUnclaimed`, `SingleRegistration` and `NoSplitSettlement`) and each patched configuration finds no error. No product code changes.
+
 ### Changed
 
 - Runtime path and configuration resolution now keeps relative bootstrap paths

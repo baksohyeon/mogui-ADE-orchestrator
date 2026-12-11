@@ -3161,16 +3161,31 @@ expect_blocked "worker mode: a relative write root is refused" run_worker_relati
 # ~/.claude/settings.json answer with a PreToolUse permissionDecision "deny" (exit 0, JSON on
 # stdout); worker mode, reads, and project .claude/settings.json are unchanged. The Bash rows
 # reuse the parser's resolved path tokens, so a lookalike name or a project file never matches.
-SETTINGS_BASELINE_SHA=1a0c2637810eea25f69dfd0c7c83a361bf282011
+# The "before" hook is this checkout's own guard with the settings rule switched off (the line
+# that collects the target list is replaced by an empty list), so the rows need no git history:
+# a shallow CI clone has the same files this test is running. The sed must change the file, or the
+# baseline would silently be the current guard and every baseline row would fail for that reason.
+make_settings_baseline() {  # dir: build the guard without the profile settings rule under dir
+  local dir="$1" baseline_hook="$1/scripts/hooks/product-path-guard.sh" baseline_file
+  mkdir -p "$dir/scripts/hooks"
+  for baseline_file in product_path_guard.py product_path_guard_extra.py product-path-guard-readonly-allowlist.txt; do
+    cp "$ROOT/scripts/hooks/$baseline_file" "$dir/scripts/hooks/$baseline_file" \
+      || { echo "FAIL: could not copy $baseline_file for the settings baseline" >&2; exit 1; }
+  done
+  cp "$ROOT/scripts/dispatch" "$dir/scripts/dispatch"
+  sed 's|^\[ -n "\$WORKER_ROOT" \] \|\| SETTINGS_TARGETS=\$(settings_json_targets.*$|SETTINGS_TARGETS=""|' "$ROOT/scripts/hooks/product-path-guard.sh" >"$baseline_hook"
+  if cmp -s "$ROOT/scripts/hooks/product-path-guard.sh" "$baseline_hook"; then
+    echo "FAIL: the settings rule line was not found in product-path-guard.sh, so the baseline is not a pre-change guard" >&2
+    exit 1
+  fi
+  chmod +x "$baseline_hook"
+}
 SETTINGS_BASELINE_DIR="$TMP/settings-baseline-template"
-mkdir -p "$SETTINGS_BASELINE_DIR/scripts/hooks" "$TMP/home/.claude" "$TMP/settings-config-dir" "$TMP/project-ops/.claude"
-for settings_baseline_file in product-path-guard.sh product_path_guard.py product_path_guard_extra.py product-path-guard-readonly-allowlist.txt; do
-  git -C "$ROOT" show "$SETTINGS_BASELINE_SHA:$(basename "$ROOT")/scripts/hooks/$settings_baseline_file" >"$SETTINGS_BASELINE_DIR/scripts/hooks/$settings_baseline_file" \
-    || { echo "FAIL: could not load $settings_baseline_file from $SETTINGS_BASELINE_SHA" >&2; exit 1; }
-done
-cp "$ROOT/scripts/dispatch" "$SETTINGS_BASELINE_DIR/scripts/dispatch"
-chmod +x "$SETTINGS_BASELINE_DIR/scripts/hooks/product-path-guard.sh"
+mkdir -p "$TMP/home/.claude" "$TMP/settings-config-dir" "$TMP/project-ops/.claude"
+make_settings_baseline "$SETTINGS_BASELINE_DIR"
 SETTINGS_BASELINE_HOOK="$SETTINGS_BASELINE_DIR/scripts/hooks/product-path-guard.sh"
+# The rows below set these themselves; an inherited value would change what they test.
+unset CLAUDE_CONFIG_DIR MOGUI_SETTINGS_JSON_EDIT_OVERRIDE
 settings_target="$TMP/home/.claude/settings.json"
 settings_config_target="$TMP/settings-config-dir/settings.json"
 settings_project="$TMP/project-ops/.claude/settings.json"
@@ -3226,8 +3241,8 @@ expect_settings_baseline_passes() {  # label kind value [cwd]
   local label="$1" kind="$2" value="$3" cwd="${4:-$ops}" rc
   run_settings_hook "$SETTINGS_BASELINE_HOOK" "$kind" "$value" "$cwd"; rc=$?
   { [ "$rc" -eq 0 ] && [ ! -s "$TMP/settings-stdout" ]; } \
-    || { echo "FAIL: $label is already stopped on $SETTINGS_BASELINE_SHA (rc=$rc), so the row proves nothing" >&2; cat "$TMP/settings-stdout" "$TMP/stderr" >&2; exit 1; }
-  echo "PASS: $label fails on $SETTINGS_BASELINE_SHA (rc=0, no decision)"
+    || { echo "FAIL: $label is already stopped by the baseline guard (rc=$rc), so the row proves nothing" >&2; cat "$TMP/settings-stdout" "$TMP/stderr" >&2; exit 1; }
+  echo "PASS: $label fails on the baseline guard without the settings rule (rc=0, no decision)"
 }
 
 # Each stopped shape first passes on the pinned pre-change hook, then is stopped here.
@@ -3264,21 +3279,13 @@ expect_settings_passes "master mode: a lookalike name beside the profile setting
 expect_settings_denied "master mode: echo naming the file in a quoted string is not on the read allowlist and is denied" bash "echo 'edit $settings_target later'"
 
 # Round 2: a command that names a profile settings.json is denied unless the whole command is a
-# read from a short allowlist. The template uses its own pre-change revision as the baseline.
-SETTINGS_R2_BASELINE_SHA=1a0c2637810eea25f69dfd0c7c83a361bf282011
+# read from a short allowlist. The baseline is the same guard with the settings rule removed.
 SETTINGS_R2_BASELINE_DIR="$TMP/settings-r2-baseline-template"
-mkdir -p "$SETTINGS_R2_BASELINE_DIR/scripts/hooks"
-for settings_baseline_file in product-path-guard.sh product_path_guard.py product_path_guard_extra.py product-path-guard-readonly-allowlist.txt; do
-  git -C "$ROOT" show "$SETTINGS_R2_BASELINE_SHA:$(basename "$ROOT")/scripts/hooks/$settings_baseline_file" >"$SETTINGS_R2_BASELINE_DIR/scripts/hooks/$settings_baseline_file" \
-    || { echo "FAIL: could not load $settings_baseline_file from $SETTINGS_R2_BASELINE_SHA" >&2; exit 1; }
-done
-cp "$ROOT/scripts/dispatch" "$SETTINGS_R2_BASELINE_DIR/scripts/dispatch"
-chmod +x "$SETTINGS_R2_BASELINE_DIR/scripts/hooks/product-path-guard.sh"
+make_settings_baseline "$SETTINGS_R2_BASELINE_DIR"
 settings_r2_rows() {  # label command: baseline passes on the pre-change template hook, then denied here; CLAUDE_CONFIG_DIR is set
   local label="$1" command="$2"
   (
     export CLAUDE_CONFIG_DIR="$TMP/settings-config-dir"
-    SETTINGS_BASELINE_SHA="$SETTINGS_R2_BASELINE_SHA"
     SETTINGS_BASELINE_HOOK="$SETTINGS_R2_BASELINE_DIR/scripts/hooks/product-path-guard.sh"
     expect_settings_baseline_passes "baseline: $label" bash "$command" || exit 1
     expect_settings_denied "master mode: $label is denied" bash "$command" || exit 1
@@ -3291,6 +3298,11 @@ settings_r2_rows "redirect into the literal \${CLAUDE_CONFIG_DIR}/settings.json"
 settings_r2_rows "node -e writeFileSync on settings.json" "node -e \"require('fs').writeFileSync('$settings_config_target','{}')\""
 settings_r2_rows "python3 heredoc that opens settings.json for writing" "python3 - <<'E'
 open('$settings_config_target','w').write('{}')
+E"
+settings_r2_rows "redirect into a quoted \"\$CLAUDE_CONFIG_DIR\"/settings.json" 'echo {} > "$CLAUDE_CONFIG_DIR"/settings.json'
+settings_r2_rows "python3 heredoc that writes settings.json inside an f-string" "python3 - <<'E'
+import pathlib
+f\"{pathlib.Path('$settings_config_target').write_text('{}')}\"
 E"
 (export CLAUDE_CONFIG_DIR="$TMP/settings-config-dir"
  expect_settings_denied "master mode: cat redirected out of settings.json is not a read" bash "cat $settings_config_target > $TMP/copy.json"

@@ -474,14 +474,15 @@ that a hook `ask` still prompts there.
 - File tools compare the resolved target.
 - Bash is a read allowlist. A command whose text names a target (the resolved
   path, `~/.claude/settings.json`, `$HOME/.claude/settings.json`,
-  `$CLAUDE_CONFIG_DIR/settings.json` or `${CLAUDE_CONFIG_DIR}/settings.json`,
-  anywhere in the text, heredoc and `-c`/`-e` bodies included) is denied unless
+  `${HOME}/.claude/settings.json`, `$CLAUDE_CONFIG_DIR/settings.json` or
+  `${CLAUDE_CONFIG_DIR}/settings.json`, with or without quotes around the
+  variable, anywhere in the text, heredoc and `-c`/`-e` bodies included) is denied unless
   the whole command is a read: `cat`, `head`, `tail`, `less`, `grep`, `rg`
-  (without `--pre`), `jq` (no redirection, no in-place flag), `diff`, `cmp`,
+  (without `--pre` or `--hostname-bin`), `jq` (no redirection, no in-place flag), `diff`, `cmp`,
   `wc`, `ls`, `stat`, `test`, `[`, joined only by `|`, `&&`, `||` or `;`, or a
   `python3 -c` or `python3 - <<'TAG'` body that only reads (no write call, no
   import beyond `json`, `re`, `sys`, `pathlib`, `collections`, `itertools`, and
-  `open` only in read mode). A command substitution, backtick, redirection or
+  `open` only in read mode, and no f-string, whose braces run code). A command substitution, backtick, redirection or
   anything the check cannot read is a deny. This is an allowlist because write
   forms (`rsync`, `perl -pi`, `node -e`, an unexpanded `$CLAUDE_CONFIG_DIR`, a
   python heredoc) kept appearing faster than they could be listed, and a read
@@ -491,7 +492,9 @@ that a hook `ask` still prompts there.
   path), with a control run against an unreachable root so denials that do not
   depend on the settings path are dropped.
 - The project `.claude/settings.json`, `settings.local.json` and lookalike
-  names (`settings.json.bak`) are other files and pass.
+  names (`settings.json.bak`) are not matched by this profile-settings rule;
+  the product-root guard still applies to a project file inside a configured
+  product root.
 - The rule guards the two `settings.json` files and not their directory. It
   refuses a command that names one of them unless it is a read, or a write
   operand that can resolve to one; it admits a command that only mentions a

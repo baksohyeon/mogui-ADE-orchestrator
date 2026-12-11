@@ -272,7 +272,13 @@ if home:
 if config_dir:
     spellings.add(config_dir.rstrip("/") + "/settings.json")
 # A name that continues (settings.json.bak, settings.json-old) is another file.
-named = any(re.search(re.escape(spelling) + r"(?![\w.-])", command) for spelling in spellings)
+# Quotes are dropped for a second look, so "$CLAUDE_CONFIG_DIR"/settings.json names the target too.
+unquoted = command.replace('"', "").replace("'", "")
+named = any(
+    re.search(re.escape(spelling) + r"(?![\w.-])", candidate)
+    for spelling in spellings
+    for candidate in (command, unquoted)
+)
 # The opaque-interpreter fallback widens this to any mention of the file name, for a cd inside the body.
 if os.environ.get("SETTINGS_JSON_NAME_ONLY") == "1" and "settings.json" in command:
     named = True
@@ -287,7 +293,12 @@ PYTHON_WRITE_WORDS = re.compile(
 )
 READ_ONLY_OPEN = re.compile(r"open\s*\(\s*[^,()]+(,\s*(?:'rb?'|\"rb?\"))?\s*\)")
 
+PYTHON_FSTRING = re.compile(r"(?<![\w])[rRbBuU]?[fF][rR]?['\"]")
+
 def python_body_reads_only(body):
+    # The braces of an f-string run code, so the literal-stripping below would hide a write inside one.
+    if PYTHON_FSTRING.search(body):
+        return False
     # Words inside string literals (a path such as .../move/...) are data, not calls.
     if PYTHON_WRITE_WORDS.search(re.sub(r"'[^']*'|\"[^\"]*\"", "''", body)):
         return False

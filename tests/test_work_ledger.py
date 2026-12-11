@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -148,6 +151,64 @@ class WorkLedgerTests(unittest.TestCase):
             self.assertEqual(active["track-b"].status, "RUNNING")
             self.assertEqual(all_tracks["track-c"].status, "CLOSED")
             self.assertEqual(all_tracks["track-c"].resolution, "done")
+
+
+_RACING_REGISTER = """
+import sys, time
+from pathlib import Path
+from master_runtime.core.work_ledger import JsonlWorkLedger
+
+class Slow(JsonlWorkLedger):
+    def _replay(self):
+        tracks = super()._replay()
+        time.sleep(0.4)  # widen the read-check-append window
+        return tracks
+
+try:
+    Slow(Path(sys.argv[1])).register_track("t1", sys.argv[2], ())
+except ValueError as exc:
+    print("refused:" + str(exc))
+else:
+    print("registered")
+"""
+
+
+class ConcurrencyAndCloseTests(unittest.TestCase):
+    def test_concurrent_register_in_real_processes_admits_one(self) -> None:
+        # BUG-25: two processes race register_track on one id; exactly one wins.
+        src = str(Path(__file__).resolve().parents[1] / "src")
+        env = {**os.environ, "PYTHONPATH": src}
+        for _round in range(3):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "work-ledger.jsonl"
+                procs = [
+                    subprocess.Popen(
+                        [sys.executable, "-c", _RACING_REGISTER, str(path), title],
+                        stdout=subprocess.PIPE,
+                        text=True,
+                        env=env,
+                    )
+                    for title in ("Owner A", "Owner B")
+                ]
+                outputs = sorted(p.communicate(timeout=30)[0].strip() for p in procs)
+
+                self.assertEqual(len(_jsonl_events(path)), 1)
+                self.assertEqual(outputs[1], "registered")
+                self.assertTrue(outputs[0].startswith("refused:track already active"))
+
+    def test_update_track_rejects_closed_status(self) -> None:
+        # BUG-25: closing through update_track skipped closed_at and resolution.
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = JsonlWorkLedger(Path(tmp) / "work-ledger.jsonl")
+            ledger.register_track("t2", "Track 2", ())
+
+            with self.assertRaisesRegex(ValueError, "close_track"):
+                ledger.update_track("t2", "CLOSED", "bypass")
+
+            self.assertIn("t2", ledger.active_tracks())
+            closed = ledger.close_track("t2", "done")
+            self.assertIsNotNone(closed.closed_at)
+            self.assertEqual(closed.resolution, "done")
 
 
 class _Clock:

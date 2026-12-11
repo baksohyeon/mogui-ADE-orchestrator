@@ -12,11 +12,13 @@ from unittest import mock
 from master_runtime.core.worker_reap import (
     AGENT_CLI_COMMANDS,
     DispatchState,
+    PROTECTED_BRANCHES,
     ReapError,
     ReapRecord,
     WorkerReaper,
 )
 from master_runtime.core.paths import StateDirectoryError
+from master_runtime.core.work_ledger import ReapObservability
 
 
 class DispatchStateTests(unittest.TestCase):
@@ -234,13 +236,13 @@ class _MeasuredEnvironment:
         if "git" in cmd and "status" in cmd:
             return 0, "", ""
         if "git" in cmd and "branch" in cmd and "--show-current" in cmd:
-            return 0, "main\n", ""
+            return 0, "feature-x\n", ""
         if "git" in cmd and "rev-parse" in cmd and cmd[-1] == "HEAD":
             return 0, "tip\n", ""
         if "git" in cmd and "branch" in cmd and "-r" in cmd and "--contains" in cmd:
             return 0, "  origin/main\n", ""
         if "git" in cmd and "branch" in cmd and "--merged" in cmd:
-            return 0, "* main\n", ""
+            return 0, "* feature-x\n", ""
         if "git" in cmd and "worktree" in cmd and "remove" in cmd:
             self.removed_worktrees.append(cmd[-1])
             return 0, "", ""
@@ -753,13 +755,13 @@ class WorkerReaperTests(unittest.TestCase):
                 if "git" in cmd and "status" in cmd:
                     return 0, "", ""
                 if "git" in cmd and "branch" in cmd and "--show-current" in cmd:
-                    return 0, "main\n", ""
+                    return 0, "feature-x\n", ""
                 if "git" in cmd and "rev-parse" in cmd and cmd[-1] == "HEAD":
                     return 0, "tip\n", ""
                 if "git" in cmd and "branch" in cmd and "-r" in cmd and "--contains" in cmd:
                     return 0, "  origin/main\n", ""
                 if "git" in cmd and "branch" in cmd and "--merged" in cmd:
-                    return 0, "* main\n", ""
+                    return 0, "* feature-x\n", ""
                 if "git" in cmd and "rev-parse" in cmd and "--git-common-dir" in cmd:
                     return 0, f"{FAKE_GIT_COMMON_DIR}\n", ""
                 if "git" in cmd and "worktree" in cmd and "remove" in cmd:
@@ -806,8 +808,8 @@ class WorkerReaperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fake_runner, _removed_paths = _clean_worktree_runner(
                 tmp,
-                current_branch="main",
-                merged_branches="* main\n",
+                current_branch="feature-x",
+                merged_branches="* feature-x\n",
             )
             original_runner = fake_runner
 
@@ -833,8 +835,8 @@ class WorkerReaperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fake_runner, _removed_paths = _clean_worktree_runner(
                 tmp,
-                current_branch="main",
-                merged_branches="* main\n",
+                current_branch="feature-x",
+                merged_branches="* feature-x\n",
             )
             original_runner = fake_runner
 
@@ -866,6 +868,7 @@ class WorkerReaperTests(unittest.TestCase):
             _git(repo, "add", "file.txt")
             _git(repo, "commit", "-m", "base")
             _git(repo, "update-ref", "refs/remotes/origin/main", "main")
+            _git(repo, "checkout", "-b", "feature-x")
             # A directory untracked in its entirety collapses to one porcelain
             # line for the directory itself (`?? __pycache__/`), not its
             # contents — so it must sit at a level git won't fold into an
@@ -884,7 +887,7 @@ class WorkerReaperTests(unittest.TestCase):
             tmp_path = tmp
             fake_runner, removed_paths = _clean_worktree_runner(
                 tmp_path,
-                current_branch="main",
+                current_branch="feature-x",
                 merged_branches="* main\n  feature-x\n",
             )
 
@@ -917,8 +920,8 @@ class WorkerReaperTests(unittest.TestCase):
             commands = []
             fake_runner, _removed_paths = _clean_worktree_runner(
                 tmp_path,
-                current_branch="main",
-                merged_branches="* main\n",
+                current_branch="feature-x",
+                merged_branches="* feature-x\n",
             )
 
             def recording_runner(cmd: list[str]) -> tuple[int, str, str]:
@@ -1267,8 +1270,8 @@ class WorkerReaperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fake_runner, removed_paths = _clean_worktree_runner(
                 tmp,
-                current_branch="main",
-                merged_branches="* main\n",
+                current_branch="feature-x",
+                merged_branches="* feature-x\n",
             )
             original_runner = fake_runner
 
@@ -1293,8 +1296,8 @@ class WorkerReaperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fake_runner, removed_paths = _clean_worktree_runner(
                 tmp,
-                current_branch="main",
-                merged_branches="* main\n",
+                current_branch="feature-x",
+                merged_branches="* feature-x\n",
             )
             original_runner = fake_runner
 
@@ -1322,8 +1325,8 @@ class WorkerReaperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fake_runner, removed_paths = _clean_worktree_runner(
                 tmp,
-                current_branch="main",
-                merged_branches="* main\n",
+                current_branch="feature-x",
+                merged_branches="* feature-x\n",
             )
             original_runner = fake_runner
 
@@ -1350,8 +1353,8 @@ class WorkerReaperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fake_runner, removed_paths = _clean_worktree_runner(
                 tmp,
-                current_branch="main",
-                merged_branches="* main\n",
+                current_branch="feature-x",
+                merged_branches="* feature-x\n",
             )
             original_runner = fake_runner
 
@@ -1371,8 +1374,8 @@ class WorkerReaperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fake_runner, removed_paths = _clean_worktree_runner(
                 tmp,
-                current_branch="main",
-                merged_branches="* main\n",
+                current_branch="feature-x",
+                merged_branches="* feature-x\n",
             )
             original_runner = fake_runner
 
@@ -1392,8 +1395,8 @@ class WorkerReaperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fake_runner, removed_paths = _clean_worktree_runner(
                 tmp,
-                current_branch="main",
-                merged_branches="* main\n",
+                current_branch="feature-x",
+                merged_branches="* feature-x\n",
             )
             original_runner = fake_runner
 
@@ -1417,8 +1420,8 @@ class WorkerReaperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fake_runner, removed_paths = _clean_worktree_runner(
                 tmp,
-                current_branch="main",
-                merged_branches="* main\n",
+                current_branch="feature-x",
+                merged_branches="* feature-x\n",
             )
             original_runner = fake_runner
 
@@ -1449,8 +1452,8 @@ class WorkerReaperTests(unittest.TestCase):
                         "status": "COMPLETED",
                     }
                     return 0, json.dumps(dispatch), ""
-                if "terminal" in cmd and "close" in cmd:
-                    return 0, '{"ok":true}', ""
+                if cmd[:4] == ["orca", "terminal", "list", "--json"]:
+                    return 0, json.dumps({"result": {"terminals": []}}), ""
                 return 0, "", ""
 
             reaper = WorkerReaper(
@@ -2073,14 +2076,79 @@ class RevisionTwoWorkerReapTests(unittest.TestCase):
                 self.assertEqual(runner.closed_commands, [])
                 self.assertEqual(runner.removed_commands, [])
 
-    def test_content_difference_keeps_main_verdict_without_pr_lookup(self) -> None:
+    def test_content_difference_without_matching_pr_keeps_main_verdict(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            runner = _RevisionTwoRunner(tmp, content_difference=True)
+            runner = _RevisionTwoRunner(tmp, content_difference=True, pr_case="tip")
             record = WorkerReaper(orca_runner=runner).reap(task_id="t1")
 
             self.assertIn("differing paths: src/worker.py", record.actions_taken)
-            self.assertFalse(any(cmd[:3] == ["gh", "pr", "list"] for cmd in runner.commands))
+            self.assertTrue(any(cmd[:3] == ["gh", "pr", "list"] for cmd in runner.commands))
             self.assertEqual(runner.removed_commands, [])
+
+    def test_content_difference_with_matching_merged_pr_counts_as_landed(self) -> None:
+        # BUG-12: a later main commit edits a path the squash touched, so the
+        # path diff differs; the merged-PR proof must still decide.
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = _RevisionTwoRunner(tmp, content_difference=True, pr_case="match")
+            reaper = WorkerReaper(orca_runner=runner)
+            clean, merged, reason = reaper._check_worktree_safe_to_remove(Path(tmp))
+
+            self.assertTrue(clean)
+            self.assertTrue(merged)
+            self.assertEqual(reaper._last_landing_rule, "merged_pr")
+
+    def test_protected_branch_is_never_safe_to_remove(self) -> None:
+        # BUG-09: both the selector and the legacy path start from this check.
+        for branch in sorted(PROTECTED_BRANCHES):
+            with self.subTest(branch=branch), tempfile.TemporaryDirectory() as tmp:
+                runner, removed = _clean_worktree_runner(
+                    tmp, current_branch=branch, merged_branches=f"* {branch}\n"
+                )
+                clean, merged, reason = WorkerReaper(
+                    orca_runner=runner
+                )._check_worktree_safe_to_remove(Path(tmp))
+
+                self.assertFalse(clean)
+                self.assertFalse(merged)
+                self.assertIn("protected branch", reason)
+                self.assertEqual(removed, [])
+
+    def test_refused_reap_is_not_recorded_as_reaped(self) -> None:
+        # BUG-11: a refused reap must leave the lease visible to ReapObservability.
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "ledger.jsonl"
+            ledger.write_text(
+                json.dumps({"event": "dispatch_submitted", "dispatch_id": "d1", "task_id": "t1", "status": "DISPATCHED"})
+                + "\n"
+                + json.dumps({"event": "dispatch_completed", "dispatch_id": "d1", "task_id": "t1", "status": "COMPLETED"})
+                + "\n",
+                encoding="utf-8",
+            )
+            runner = _RevisionTwoRunner(tmp, content_difference=True, pr_case="tip")
+            record = WorkerReaper(
+                orca_runner=runner, reap_ledger_path=ledger, dispatch_ledger_path=ledger
+            ).reap(task_id="t1")
+
+            self.assertIn("worktree_left:", record.actions_taken)
+            self.assertIn("d1", ReapObservability(ledger).unreaped_settled_leases())
+
+    def test_completed_reap_is_recorded_as_reaped(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "ledger.jsonl"
+            ledger.write_text(
+                json.dumps({"event": "dispatch_submitted", "dispatch_id": "d1", "task_id": "t1", "status": "DISPATCHED"})
+                + "\n"
+                + json.dumps({"event": "dispatch_completed", "dispatch_id": "d1", "task_id": "t1", "status": "COMPLETED"})
+                + "\n",
+                encoding="utf-8",
+            )
+            runner = _RevisionTwoRunner(tmp)
+            record = WorkerReaper(
+                orca_runner=runner, reap_ledger_path=ledger, dispatch_ledger_path=ledger
+            ).reap(task_id="t1")
+
+            self.assertIn("worktree_remove_requested:", record.actions_taken)
+            self.assertEqual(ReapObservability(ledger).unreaped_settled_leases(), {})
 
     def test_unpushed_worktree_is_kept_for_both_row_shapes(self) -> None:
         for selector in (True, False):

@@ -19,6 +19,7 @@ from typing import Optional
 from urllib.parse import urlparse
 
 from master_runtime.core.acceptance.process import TIMEOUT_RETURNCODE, run_process
+from master_runtime.core.dispatch_gate import _ledger_lock
 from master_runtime.core.paths import (
     default_ledger_path,
     repository_root,
@@ -63,6 +64,26 @@ WORKER_LIST_PAGE_LIMIT = 100
 # A reaper may be given a worktree for the repository's primary branch by
 # mistake. Keep the branch-protection check independent of the PR lookup.
 PROTECTED_BRANCHES = frozenset({"main", "master"})
+
+# Action prefixes that mean the reap was refused or only partly done.
+_UNFINISHED_ACTION_PREFIXES = (
+    "worktree_left:",
+    "cleanup_partial:",
+    "worktree_remove_failed:",
+)
+
+
+def _reap_completed(actions_taken: str) -> bool:
+    """True when no action says the reap was refused, failed, or partial."""
+    actions = [a for a in actions_taken.split(";") if a]
+    if not actions:
+        return False
+    for action in actions:
+        if action.startswith(_UNFINISHED_ACTION_PREFIXES):
+            return False
+        if action.startswith("terminal_left:") and not action.endswith(":pane_absent"):
+            return False
+    return True
 
 # Dropped from every subprocess env: an inherited value here would point git
 # at the caller's repository (or its index/object store) instead of the one
@@ -1261,6 +1282,8 @@ class WorkerReaper:
         current_branch = branch_output.strip()
         if not current_branch:
             return False, False, "Could not get current branch: detached HEAD"
+        if current_branch in PROTECTED_BRANCHES:
+            return False, False, f"protected branch {current_branch} is never reaped"
 
         # Check if branch is topologically merged.
         code, stdout, stderr = self.orca_runner(
@@ -1484,6 +1507,10 @@ class WorkerReaper:
                             "content",
                         )
                     if diff_code == 1:
+                        # A later main commit may have edited a path the
+                        # squash touched; the merged-PR proof still decides.
+                        if self._squash_landing_proof(worktree_path):
+                            return LandingCheck(True, "", "merged_pr")
                         return LandingCheck(
                             False,
                             "branch changes are not included in origin/main "
@@ -1586,14 +1613,19 @@ class WorkerReaper:
             return
 
         self.reap_ledger_path.parent.mkdir(parents=True, exist_ok=True)
-        with self.reap_ledger_path.open("a", encoding="utf-8") as f:
-            entry = {
-                "event": "reap",
-                "ts": record.timestamp,
-                **record.to_dict(),
-            }
-            f.write(json.dumps(entry, sort_keys=True, separators=(",", ":")))
-            f.write("\n")
+        # Only a completed reap is the "reap" event ReapObservability counts;
+        # a refused or failed one is kept as "reap_attempt" so the lease stays
+        # visible as unreaped.
+        event = "reap" if _reap_completed(record.actions_taken) else "reap_attempt"
+        with _ledger_lock(self.reap_ledger_path):
+            with self.reap_ledger_path.open("a", encoding="utf-8") as f:
+                entry = {
+                    "event": event,
+                    "ts": record.timestamp,
+                    **record.to_dict(),
+                }
+                f.write(json.dumps(entry, sort_keys=True, separators=(",", ":")))
+                f.write("\n")
 
     def _run_subprocess(
         self, command: list[str]

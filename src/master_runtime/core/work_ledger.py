@@ -5,9 +5,15 @@ from __future__ import annotations
 import json
 import time
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Callable, Dict, Iterable, Mapping, Optional, Sequence, Tuple, Union
+from typing import Callable, Dict, Iterable, Iterator, Mapping, Optional, Sequence, Tuple, Union
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX hosts run without the lock
+    fcntl = None  # type: ignore[assignment]
 
 
 @dataclass(frozen=True)
@@ -76,52 +82,57 @@ class JsonlWorkLedger(WorkLedger):
         title: str,
         refs: Sequence[str],
     ) -> TrackState:
-        tracks = self._replay()
-        if track_id in tracks and tracks[track_id].status != "CLOSED":
-            raise ValueError("track already active: {0}".format(track_id))
-        if not track_id:
-            raise ValueError("track_id is required")
-        if not title:
-            raise ValueError("title is required")
+        with self._mutation_lock():
+            tracks = self._replay()
+            if track_id in tracks and tracks[track_id].status != "CLOSED":
+                raise ValueError("track already active: {0}".format(track_id))
+            if not track_id:
+                raise ValueError("track_id is required")
+            if not title:
+                raise ValueError("title is required")
 
-        event = {
-            "ts": float(self._clock()),
-            "event": "register",
-            "track_id": track_id,
-            "title": title,
-            "refs": list(refs),
-        }
-        self._append_event(event)
-        return self._replay()[track_id]
+            event = {
+                "ts": float(self._clock()),
+                "event": "register",
+                "track_id": track_id,
+                "title": title,
+                "refs": list(refs),
+            }
+            self._append_event(event)
+            return self._replay()[track_id]
 
     def update_track(self, track_id: str, status: str, note: str) -> TrackState:
-        current = self._active_track(track_id)
-        if not status:
-            raise ValueError("status is required")
+        with self._mutation_lock():
+            current = self._active_track(track_id)
+            if not status:
+                raise ValueError("status is required")
+            if status.strip().upper() == "CLOSED":
+                raise ValueError("use close_track to close a track")
 
-        event = {
-            "ts": float(self._clock()),
-            "event": "update",
-            "track_id": current.track_id,
-            "status": status,
-            "note": note,
-        }
-        self._append_event(event)
-        return self._replay()[track_id]
+            event = {
+                "ts": float(self._clock()),
+                "event": "update",
+                "track_id": current.track_id,
+                "status": status,
+                "note": note,
+            }
+            self._append_event(event)
+            return self._replay()[track_id]
 
     def close_track(self, track_id: str, resolution: str) -> TrackState:
-        current = self._active_track(track_id)
-        if not resolution:
-            raise ValueError("resolution is required")
+        with self._mutation_lock():
+            current = self._active_track(track_id)
+            if not resolution:
+                raise ValueError("resolution is required")
 
-        event = {
-            "ts": float(self._clock()),
-            "event": "close",
-            "track_id": current.track_id,
-            "resolution": resolution,
-        }
-        self._append_event(event)
-        return self._replay()[track_id]
+            event = {
+                "ts": float(self._clock()),
+                "event": "close",
+                "track_id": current.track_id,
+                "resolution": resolution,
+            }
+            self._append_event(event)
+            return self._replay()[track_id]
 
     def active_tracks(self) -> Mapping[str, TrackState]:
         return {
@@ -139,6 +150,20 @@ class JsonlWorkLedger(WorkLedger):
         if current is None or current.status == "CLOSED":
             raise ValueError("unknown track: {0}".format(track_id))
         return current
+
+    @contextmanager
+    def _mutation_lock(self) -> Iterator[None]:
+        """Hold an exclusive flock across one read-check-append mutation."""
+        self.ledger_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = self.ledger_path.with_name(self.ledger_path.name + ".lock")
+        with lock_path.open("a", encoding="utf-8") as lock_file:
+            if fcntl is not None:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                if fcntl is not None:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
     def _append_event(self, event: Mapping[str, object]) -> None:
         self.ledger_path.parent.mkdir(parents=True, exist_ok=True)

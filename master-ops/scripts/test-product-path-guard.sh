@@ -3157,4 +3157,208 @@ run_worker_relative_root() {
 }
 expect_blocked "worker mode: a relative write root is refused" run_worker_relative_root
 
+# Profile settings.json (master mode): writes to $CLAUDE_CONFIG_DIR/settings.json and
+# ~/.claude/settings.json answer with a PreToolUse permissionDecision "deny" (exit 0, JSON on
+# stdout); worker mode, reads, and project .claude/settings.json are unchanged. The Bash rows
+# reuse the parser's resolved path tokens, so a lookalike name or a project file never matches.
+# The "before" hook is this checkout's own guard with the settings rule switched off (the line
+# that collects the target list is replaced by an empty list), so the rows need no git history:
+# a shallow CI clone has the same files this test is running. The sed must change the file, or the
+# baseline would silently be the current guard and every baseline row would fail for that reason.
+make_settings_baseline() {  # dir: build the guard without the profile settings rule under dir
+  local dir="$1" baseline_hook="$1/scripts/hooks/product-path-guard.sh" baseline_file
+  mkdir -p "$dir/scripts/hooks"
+  for baseline_file in product_path_guard.py product_path_guard_extra.py product-path-guard-readonly-allowlist.txt; do
+    cp "$ROOT/scripts/hooks/$baseline_file" "$dir/scripts/hooks/$baseline_file" \
+      || { echo "FAIL: could not copy $baseline_file for the settings baseline" >&2; exit 1; }
+  done
+  cp "$ROOT/scripts/dispatch" "$dir/scripts/dispatch"
+  sed 's|^\[ -n "\$WORKER_ROOT" \] \|\| SETTINGS_TARGETS=\$(settings_json_targets.*$|SETTINGS_TARGETS=""|' "$ROOT/scripts/hooks/product-path-guard.sh" >"$baseline_hook"
+  if cmp -s "$ROOT/scripts/hooks/product-path-guard.sh" "$baseline_hook"; then
+    echo "FAIL: the settings rule line was not found in product-path-guard.sh, so the baseline is not a pre-change guard" >&2
+    exit 1
+  fi
+  chmod +x "$baseline_hook"
+}
+SETTINGS_BASELINE_DIR="$TMP/settings-baseline-template"
+mkdir -p "$TMP/home/.claude" "$TMP/settings-config-dir" "$TMP/project-ops/.claude"
+make_settings_baseline "$SETTINGS_BASELINE_DIR"
+SETTINGS_BASELINE_HOOK="$SETTINGS_BASELINE_DIR/scripts/hooks/product-path-guard.sh"
+# The rows below set these themselves; an inherited value would change what they test.
+unset CLAUDE_CONFIG_DIR MOGUI_SETTINGS_JSON_EDIT_OVERRIDE
+settings_target="$TMP/home/.claude/settings.json"
+settings_config_target="$TMP/settings-config-dir/settings.json"
+settings_project="$TMP/project-ops/.claude/settings.json"
+printf '{}\n' >"$settings_target"
+printf '{}\n' >"$settings_config_target"
+printf '{}\n' >"$settings_project"
+settings_target_real=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$settings_target")
+
+run_settings_hook() {  # hook kind(file|bash) value [cwd]; env passes through (CLAUDE_CONFIG_DIR, override)
+  local hook="$1" kind="$2" value="$3" cwd="${4:-$ops}"
+  python3 - "$kind" "$value" "$cwd" <<'PY' | HOME="$TMP/home" MOGUI_INLINE_EDIT_OVERRIDE=0 MOGUI_PRODUCT_GUARD_FAIL_CLOSED=0 MOGUI_PRODUCT_GUARD_ALLOWLIST=/dev/null MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_INSTANCE_RUNTIME_CONFIG="$TMP/runtime.json" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$hook" >"$TMP/settings-stdout" 2>"$TMP/stderr"
+import json, sys
+kind, value, cwd = sys.argv[1:]
+tool = {"file_path": value} if kind == "file" else {"command": value, "working_directory": cwd}
+print(json.dumps({"tool_input": tool, "cwd": cwd}))
+PY
+}
+
+settings_stdout_is_deny() {
+  python3 - "$TMP/settings-stdout" <<'PY'
+import json, sys
+try:
+    out = json.load(open(sys.argv[1], encoding="utf-8"))["hookSpecificOutput"]
+except Exception:
+    raise SystemExit(1)
+ok = (out.get("hookEventName") == "PreToolUse" and out.get("permissionDecision") == "deny"
+      and "AskUserQuestion" in out.get("permissionDecisionReason", ""))
+raise SystemExit(0 if ok else 1)
+PY
+}
+
+expect_settings_denied() {  # label kind value [cwd]
+  local label="$1" kind="$2" value="$3" cwd="${4:-$ops}" rc before after
+  before=$(fire_count)
+  run_settings_hook "$HOOK" "$kind" "$value" "$cwd"; rc=$?
+  after=$(fire_count)
+  [ "$rc" -eq 0 ] || { echo "FAIL: $label rc=$rc" >&2; cat "$TMP/stderr" >&2; exit 1; }
+  settings_stdout_is_deny || { echo "FAIL: $label stdout is not a PreToolUse deny with an AskUserQuestion reason: $(cat "$TMP/settings-stdout")" >&2; exit 1; }
+  [ $((after - before)) -eq 1 ] || { echo "FAIL: $label expected exactly one fire-log record" >&2; exit 1; }
+  [ "$(last_verdict)" = block ] || { echo "FAIL: $label fire-log verdict is not block" >&2; exit 1; }
+  echo "PASS: $label"
+}
+
+expect_settings_passes() {  # label kind value [cwd]
+  local label="$1" kind="$2" value="$3" cwd="${4:-$ops}" rc
+  run_settings_hook "$HOOK" "$kind" "$value" "$cwd"; rc=$?
+  [ "$rc" -eq 0 ] || { echo "FAIL: $label rc=$rc" >&2; cat "$TMP/stderr" >&2; exit 1; }
+  [ ! -s "$TMP/settings-stdout" ] || { echo "FAIL: $label printed a decision: $(cat "$TMP/settings-stdout")" >&2; exit 1; }
+  echo "PASS: $label"
+}
+
+expect_settings_baseline_passes() {  # label kind value [cwd]
+  local label="$1" kind="$2" value="$3" cwd="${4:-$ops}" rc
+  run_settings_hook "$SETTINGS_BASELINE_HOOK" "$kind" "$value" "$cwd"; rc=$?
+  { [ "$rc" -eq 0 ] && [ ! -s "$TMP/settings-stdout" ]; } \
+    || { echo "FAIL: $label is already stopped by the baseline guard (rc=$rc), so the row proves nothing" >&2; cat "$TMP/settings-stdout" "$TMP/stderr" >&2; exit 1; }
+  echo "PASS: $label fails on the baseline guard without the settings rule (rc=0, no decision)"
+}
+
+# Each stopped shape first passes on the pinned pre-change hook, then is stopped here.
+expect_settings_baseline_passes "baseline: Write to the profile settings.json" file "$settings_target"
+expect_settings_denied "master mode: Write to the profile settings.json is denied" file "$settings_target"
+expect_settings_baseline_passes "baseline: jq redirected into the profile settings.json" bash "jq . x > $settings_target"
+expect_settings_denied "master mode: jq redirected into the profile settings.json is denied" bash "jq . x > $settings_target"
+expect_settings_baseline_passes "baseline: python3 -c open(w) on the profile settings.json" bash "python3 -c \"open('$settings_target','w')\""
+expect_settings_denied "master mode: python3 -c open(w) on the profile settings.json is denied" bash "python3 -c \"open('$settings_target','w')\""
+expect_settings_baseline_passes "baseline: sed -i on the profile settings.json" bash "sed -i '' s/a/b/ $settings_target"
+expect_settings_denied "master mode: sed -i on the profile settings.json is denied" bash "sed -i '' s/a/b/ $settings_target"
+expect_settings_baseline_passes "baseline: cp onto the profile settings.json" bash "cp x $settings_target"
+expect_settings_denied "master mode: cp onto the profile settings.json is denied" bash "cp x $settings_target"
+
+# Path tokens, not substrings: spellings that resolve to the target match, lookalikes do not.
+expect_settings_denied "master mode: ~ spelling of the profile settings.json is denied" bash "jq . x > ~/.claude/settings.json"
+expect_settings_denied "master mode: dot-dot spelling of the profile settings.json is denied" bash "jq . x > $TMP/home/.claude/../.claude/settings.json"
+expect_settings_denied "master mode: relative redirect after cd into the profile directory is denied" bash "cd $TMP/home/.claude && jq . x > settings.json"
+expect_settings_denied "master mode: tee onto the profile settings.json is denied" bash "tee $settings_target < x"
+ln -s "$settings_target_real" "$TMP/home/settings-link.json"
+expect_settings_denied "master mode: Write through a symlink to the profile settings.json is denied" file "$TMP/home/settings-link.json"
+(export CLAUDE_CONFIG_DIR="$TMP/settings-config-dir"; expect_settings_denied "master mode: CLAUDE_CONFIG_DIR settings.json is denied" bash "jq . x > $settings_config_target") || exit 1
+(export CLAUDE_CONFIG_DIR="$TMP/settings-config-dir"; expect_settings_denied "master mode: the home settings.json is still denied beside CLAUDE_CONFIG_DIR" file "$settings_target") || exit 1
+expect_settings_passes "master mode: a CLAUDE_CONFIG_DIR settings.json is not guarded when the variable is unset" bash "jq . x > $settings_config_target"
+
+# Reads and other files pass.
+expect_settings_passes "master mode: cat of the profile settings.json passes" bash "cat $settings_target"
+expect_settings_passes "master mode: jq without a redirection passes" bash "jq . $settings_target"
+expect_settings_passes "master mode: python3 -c that never names the file passes" bash 'python3 -c "print(1)"'
+expect_settings_passes "master mode: Write to a project .claude/settings.json passes" file "$settings_project"
+expect_settings_passes "master mode: redirect into a project .claude/settings.json passes" bash "jq . x > $settings_project"
+expect_settings_passes "master mode: redirect into settings.local.json passes" bash "jq . x > $TMP/home/.claude/settings.local.json"
+expect_settings_passes "master mode: a lookalike name beside the profile settings.json passes" bash "jq . x > $settings_target.bak"
+expect_settings_denied "master mode: echo naming the file in a quoted string is not on the read allowlist and is denied" bash "echo 'edit $settings_target later'"
+
+# Round 2: a command that names a profile settings.json is denied unless the whole command is a
+# read from a short allowlist. The baseline is the same guard with the settings rule removed.
+SETTINGS_R2_BASELINE_DIR="$TMP/settings-r2-baseline-template"
+make_settings_baseline "$SETTINGS_R2_BASELINE_DIR"
+settings_r2_rows() {  # label command: baseline passes on the pre-change template hook, then denied here; CLAUDE_CONFIG_DIR is set
+  local label="$1" command="$2"
+  (
+    export CLAUDE_CONFIG_DIR="$TMP/settings-config-dir"
+    SETTINGS_BASELINE_HOOK="$SETTINGS_R2_BASELINE_DIR/scripts/hooks/product-path-guard.sh"
+    expect_settings_baseline_passes "baseline: $label" bash "$command" || exit 1
+    expect_settings_denied "master mode: $label is denied" bash "$command" || exit 1
+  ) || exit 1
+}
+settings_r2_rows "rsync onto settings.json" "rsync x $settings_config_target"
+settings_r2_rows "perl -pi on settings.json" "perl -pi -e s/a/b/ $settings_config_target"
+settings_r2_rows "redirect into the literal \$CLAUDE_CONFIG_DIR/settings.json" 'echo {} > $CLAUDE_CONFIG_DIR/settings.json'
+settings_r2_rows "redirect into the literal \${CLAUDE_CONFIG_DIR}/settings.json" 'echo {} > ${CLAUDE_CONFIG_DIR}/settings.json'
+settings_r2_rows "node -e writeFileSync on settings.json" "node -e \"require('fs').writeFileSync('$settings_config_target','{}')\""
+settings_r2_rows "python3 heredoc that opens settings.json for writing" "python3 - <<'E'
+open('$settings_config_target','w').write('{}')
+E"
+settings_r2_rows "redirect into a quoted \"\$CLAUDE_CONFIG_DIR\"/settings.json" 'echo {} > "$CLAUDE_CONFIG_DIR"/settings.json'
+settings_r2_rows "python3 heredoc that writes settings.json inside an f-string" "python3 - <<'E'
+import pathlib
+f\"{pathlib.Path('$settings_config_target').write_text('{}')}\"
+E"
+(export CLAUDE_CONFIG_DIR="$TMP/settings-config-dir"
+ expect_settings_denied "master mode: cat redirected out of settings.json is not a read" bash "cat $settings_config_target > $TMP/copy.json"
+ expect_settings_denied "master mode: a read chained with a write is denied" bash "cat $settings_config_target; rm $settings_config_target"
+ expect_settings_denied "master mode: jq -i on settings.json is denied" bash "jq -i . $settings_config_target"
+ expect_settings_denied "master mode: rg --pre on settings.json is denied" bash "rg --pre ./x y $settings_config_target"
+ expect_settings_denied "master mode: a command substitution around settings.json is denied" bash "cat \$(echo $settings_config_target)"
+ expect_settings_denied "master mode: python3 -c opening settings.json for writing is denied" bash "python3 -c \"open('$settings_config_target','w')\""
+ expect_settings_denied "master mode: python3 heredoc with a subprocess call is denied" bash "python3 - <<'E'
+import subprocess
+subprocess.run(['cp','x','$settings_config_target'])
+E"
+ expect_settings_passes "master mode: cat piped into jq passes" bash "cat $settings_config_target | jq ."
+ expect_settings_passes "master mode: head with the ~ spelling passes" bash "head -n 3 ~/.claude/settings.json"
+ expect_settings_passes "master mode: grep then wc with the \$HOME spelling pass" bash 'grep -n hooks $HOME/.claude/settings.json; wc -l $HOME/.claude/settings.json'
+ expect_settings_passes "master mode: python3 -c that only reads settings.json passes" bash "python3 -c \"import json; print(json.load(open('$settings_config_target')))\""
+ expect_settings_passes "master mode: python3 heredoc that only reads settings.json passes" bash "python3 - <<'E'
+import json
+print(json.load(open('$settings_config_target')))
+E"
+ expect_settings_passes "master mode: redirect into settings.local.json still passes" bash "jq . x > $TMP/settings-config-dir/settings.local.json"
+ expect_settings_passes "master mode: redirect into a project .claude/settings.json still passes" bash "jq . x > $settings_project"
+) || exit 1
+
+# Profile directory is not the guarded thing: only the settings.json files are. A command that
+# merely mentions a path under the profile directory (the boot card's model-drift-audit step, a
+# transcript under projects/) passes; a write that can reach settings.json is still denied. The
+# profile directory has a space in it (Application Support), as the real one does: the target list
+# was once word-split on that space, so its first word named the parent directory.
+mkdir -p "$TMP/Library/Application Support/orca/claude-profiles/p1/home/projects"
+profile_cfg=$(cd "$TMP/Library/Application Support/orca/claude-profiles/p1/home" && pwd -P)
+printf '{}\n' >"$profile_cfg/settings.json"
+printf '{}\n' >"$profile_cfg/projects/x.jsonl"
+(export CLAUDE_CONFIG_DIR="$profile_cfg"
+ expect_settings_passes "master mode: echo of the profile directory passes" bash "echo \"$profile_cfg\""
+ expect_settings_passes "master mode: echo of profile projects piped to wc passes" bash "echo \"$profile_cfg/projects\" | wc -c"
+ expect_settings_passes "master mode: a variable naming a profile transcript passes" bash "T=\"$profile_cfg/projects/x.jsonl\"; grep -c model \"\$T\""
+ expect_settings_passes "master mode: python3 with a profile transcript argument passes" bash "python3 - \"$profile_cfg/projects/x.jsonl\" < /dev/null"
+ expect_settings_passes "master mode: model-drift-audit on a profile transcript passes" bash "mogui-ADE-orchestrator/scripts/model-drift-audit --transcript \"$profile_cfg/projects/s/s1.jsonl\""
+ expect_settings_passes "master mode: cat of a profile transcript passes" bash "cat \"$profile_cfg/projects/x.jsonl\""
+ expect_settings_passes "master mode: ls of the profile projects directory passes" bash "ls \"$profile_cfg/projects\""
+ expect_settings_passes "master mode: grep -c of a profile transcript passes" bash "grep -c model \"$profile_cfg/projects/x.jsonl\""
+ expect_settings_passes "master mode: ls of the home projects directory passes" bash "ls ~/.claude/projects"
+ expect_settings_passes "master mode: echo of a path with spaces piped to wc passes" bash 'echo "/tmp/a b/c" | wc -c'
+ expect_settings_denied "master mode: Write to the profile settings.json under a spaced directory is denied" file "$profile_cfg/settings.json"
+ expect_settings_denied "master mode: redirect into the profile settings.json is still denied" bash "echo {} > \"$profile_cfg/settings.json\""
+ expect_settings_denied "master mode: cp onto the profile settings.json is still denied" bash "cp x \"$profile_cfg/settings.json\""
+ expect_settings_denied "master mode: unknown tool writing through a settings.json variable is still denied" bash "F=\"$profile_cfg/settings.json\"; mytool --out \"\$F\""
+) || exit 1
+
+# Worker mode is unchanged: the profile file is outside the write root and was already refused by the write-root rule.
+expect_blocked "worker mode: Write to the profile settings.json is refused as before" run_worker file "$settings_target"
+if grep -q AskUserQuestion "$TMP/stderr"; then echo "FAIL: worker mode must not carry the master settings.json reason" >&2; exit 1; fi
+echo "PASS: worker mode: the profile settings.json refusal is the write-root refusal"
+
+# Owner-set override: continues into the rest of the guard instead of denying.
+(export MOGUI_SETTINGS_JSON_EDIT_OVERRIDE=1; expect_settings_passes "master mode: MOGUI_SETTINGS_JSON_EDIT_OVERRIDE=1 admits the profile settings.json" file "$settings_target") || exit 1
+
 echo "product-path-guard regression tests passed"

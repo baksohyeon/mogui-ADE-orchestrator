@@ -209,6 +209,200 @@ blocked() {
   exit 2
 }
 
+# Profile-wide harness settings (master mode only): a write to
+# $CLAUDE_CONFIG_DIR/settings.json or ~/.claude/settings.json, compared after
+# realpath, is denied with a reason that sends the agent to the owner. Project
+# .claude/settings.json and settings.local.json are different paths and pass.
+# The hooks reference says only "deny" is enforced in every permission mode,
+# including --dangerously-skip-permissions, and does not say a hook "ask"
+# prompts there, so this answers "deny". Bash matching reuses the Python
+# parser with the settings file(s) as the only guarded roots, so it compares
+# resolved path tokens (redirections, cp/sed -i/tee operands, cd, ~) and
+# reads such as cat or jq without redirection pass. See
+# docs/runbooks/product-path-guard.md "Profile settings.json (master mode)".
+settings_json_targets() {
+  "$PY" -I -c '
+import os
+seen = []
+config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+candidates = []
+if config_dir:
+    candidates.append(os.path.join(os.path.expanduser(config_dir), "settings.json"))
+candidates.append(os.path.join(os.path.expanduser("~"), ".claude", "settings.json"))
+for candidate in candidates:
+    real = os.path.realpath(candidate)
+    if real not in seen:
+        seen.append(real)
+        print(real)
+'
+}
+
+settings_json_deny() {
+  local tool_kind="$1" command_class="$2" reason
+  if [ "${MOGUI_SETTINGS_JSON_EDIT_OVERRIDE:-0}" = 1 ]; then
+    VERDICT="override"
+    mg_emit notice product_path_guard pass override "$command_class" guarded "$tool_kind"
+    return 0
+  fi
+  VERDICT="block"
+  mg_emit error product_path_guard finding settings_json "$command_class" guarded "$tool_kind"
+  reason="This writes the Claude profile settings.json, which changes every session on this machine. Ask the owner in AskUserQuestion first and show the exact change; retry only after the owner approves."
+  "$PY" -I -c 'import json,sys; print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":sys.argv[1]}}))' "$reason"
+  exit 0
+}
+
+# Prints "deny" when the command text names a profile settings.json (resolved
+# path, ~, $HOME, $CLAUDE_CONFIG_DIR or ${CLAUDE_CONFIG_DIR}, anywhere in the
+# text, heredoc and -c/-e bodies included) and is not one read-only shape from
+# the allowlist; otherwise "pass". Anything it cannot tell is a deny.
+settings_json_unread_target_verdict() {
+  "$PY" -I - "$1" "${SETTINGS_TARGET_ARRAY[@]}" <<'PY'
+import os, re, shlex, sys
+
+command, targets = sys.argv[1], sys.argv[2:]
+home = os.environ.get("HOME", "")
+config_dir = os.environ.get("CLAUDE_CONFIG_DIR", "")
+spellings = set(targets)
+spellings.update([
+    "~/.claude/settings.json", "$HOME/.claude/settings.json", "${HOME}/.claude/settings.json",
+    "$CLAUDE_CONFIG_DIR/settings.json", "${CLAUDE_CONFIG_DIR}/settings.json",
+])
+if home:
+    spellings.add(home.rstrip("/") + "/.claude/settings.json")
+if config_dir:
+    spellings.add(config_dir.rstrip("/") + "/settings.json")
+# A name that continues (settings.json.bak, settings.json-old) is another file.
+# Quotes are dropped for a second look, so "$CLAUDE_CONFIG_DIR"/settings.json names the target too.
+unquoted = command.replace('"', "").replace("'", "")
+named = any(
+    re.search(re.escape(spelling) + r"(?![\w.-])", candidate)
+    for spelling in spellings
+    for candidate in (command, unquoted)
+)
+# The opaque-interpreter fallback widens this to any mention of the file name, for a cd inside the body.
+if os.environ.get("SETTINGS_JSON_NAME_ONLY") == "1" and "settings.json" in command:
+    named = True
+
+READ_COMMANDS = {"cat", "head", "tail", "less", "grep", "rg", "jq", "diff", "cmp", "wc", "ls", "stat", "test", "["}
+IN_PLACE_FLAG = re.compile(r"^(-[A-Za-z]*i[A-Za-z]*|--in-place.*)$")
+PYTHON_MODULES = {"json", "re", "sys", "pathlib", "collections", "itertools"}
+PYTHON_WRITE_WORDS = re.compile(
+    r"\b(write\w*|dump\w*|replace|rename|remove|unlink|rmtree|copy\w*|move|system|popen|subprocess|"
+    r"exec\w*|eval|compile|chmod|chown|truncate|touch|mkdir|symlink|link|utime|fdopen|os|shutil|"
+    r"socket|ctypes|getattr|setattr|globals|locals|vars|builtins)\b|__\w+__"
+)
+READ_ONLY_OPEN = re.compile(r"open\s*\(\s*[^,()]+(,\s*(?:'rb?'|\"rb?\"))?\s*\)")
+
+PYTHON_FSTRING = re.compile(r"(?<![\w])[rRbBuU]?[fF][rR]?['\"]")
+
+def python_body_reads_only(body):
+    # The braces of an f-string run code, so the literal-stripping below would hide a write inside one.
+    if PYTHON_FSTRING.search(body):
+        return False
+    # Words inside string literals (a path such as .../move/...) are data, not calls.
+    if PYTHON_WRITE_WORDS.search(re.sub(r"'[^']*'|\"[^\"]*\"", "''", body)):
+        return False
+    modules = re.findall(r"\bimport\s+([\w., ]+)", body) + re.findall(r"\bfrom\s+(\w+)\s+import\b", body)
+    for entry in modules:
+        for name in entry.split(","):
+            if name.strip().split(".")[0].split(" ")[0] not in PYTHON_MODULES:
+                return False
+    for match in re.finditer(r"\bopen\s*\(", body):
+        call = body[match.start():body.find(")", match.start()) + 1]
+        if not READ_ONLY_OPEN.fullmatch(call):
+            return False
+    return True
+
+def shell_reads_only(text):
+    if "\n" in text or "`" in text or "$(" in text:
+        return False
+    try:
+        lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return False
+    segment = []
+    segments = []
+    for token in tokens:
+        if token and all(char in "();<>|&" for char in token):
+            if token not in {"|", "&&", "||", ";"}:
+                return False
+            segments.append(segment)
+            segment = []
+        else:
+            segment.append(token)
+    segments.append(segment)
+    for words in segments:
+        if not words or words[0] not in READ_COMMANDS:
+            if not (words == [] and segments[-1] is words and len(segments) > 1):
+                return False
+            continue
+        name, args = words[0], words[1:]
+        if name == "jq" and any(IN_PLACE_FLAG.match(arg) for arg in args):
+            return False
+        if name == "rg" and any(arg.split("=")[0] in {"--pre", "--hostname-bin"} for arg in args):
+            return False
+    return True
+
+def reads_only(text):
+    stripped = text.strip()
+    inline = re.fullmatch(r"python3?\s+-c\s+(?:'([^']*)'|\"([^\"$`]*)\")", stripped, re.S)
+    if inline:
+        return python_body_reads_only(inline.group(1) if inline.group(1) is not None else inline.group(2))
+    heredoc = re.fullmatch(r"python3?\s+-\s*<<-?\s*(['\"])(\w+)\1\n(.*)\n\2", stripped, re.S)
+    if heredoc:
+        return python_body_reads_only(heredoc.group(3))
+    return shell_reads_only(stripped)
+
+print("deny" if named and not reads_only(command) else "pass")
+PY
+}
+
+# Only reasons that confirm a write to a guarded root count here; "could not
+# decide" reasons (unparseable command, unresolved cd, ...) are not root
+# specific and the product pass below already handles them.
+settings_json_parse() {  # roots (newline separated) -> parser verdict on stdout
+  PRODUCT_ROOTS="$1" WORKER_MODE="" ALLOWLIST="$ALLOWLIST" FAIL_CLOSED="$FAIL_CLOSED" DISPATCH_WRAPPER="$DISPATCH_WRAPPER" run_parser_with_timeout "$PY_GUARD" <<<"$input"
+}
+
+# The parser also refuses some commands whatever root it guards (an unknown
+# variable in a write operand, an unresolved cd). A control run against a root
+# nothing can resolve into tells those apart: a deny counts only when the
+# control run admits the same command, so the verdict rests on the settings
+# path and on nothing else.
+settings_json_bash_check() {
+  local result control command_class reason
+  # A command that names a target is denied unless the whole command is on the
+  # read allowlist. Listing write forms never converged (rsync, perl -pi,
+  # node -e, an unexpanded $CLAUDE_CONFIG_DIR, a python heredoc each slipped
+  # past), so the question asked here is "is it provably a read".
+  if [ "$(settings_json_unread_target_verdict "$command")" = deny ]; then
+    settings_json_deny bash settings-json
+  fi
+  result=$(settings_json_parse "$SETTINGS_TARGETS") || return 0
+  [[ "$result" == DENY$'\t'* ]] && [[ "$result" != *$'\n'* ]] || return 0
+  command_class=${result#*$'\t'}
+  command_class=${command_class%%$'\t'*}
+  reason=${result#*$'\t'*$'\t'}
+  case "$reason" in
+    "write-capable argument is not admitted" \
+      | "output option target is a write" \
+      | "shell redirection is a write" \
+      | "failed or unknown cd state can reach a guarded write" \
+      | "function git write uses a guarded path")
+      control=$(settings_json_parse "/dev/null/settings-json-guard-control") || return 0
+      [[ "$control" == ALLOW$'\t'* ]] && settings_json_deny bash "$command_class"
+      ;;
+    # An opaque interpreter body is not parsed, and the parser refuses one
+    # that merely contains a cd, whatever it writes; it counts here only when
+    # the command text names settings.json.
+    "opaque interpreter command may contain an unparsed write")
+      [ "$(SETTINGS_JSON_NAME_ONLY=1 settings_json_unread_target_verdict "$command")" = deny ] && settings_json_deny bash "$command_class"
+      ;;
+  esac
+}
+
 run_parser_with_timeout() {
   local parser="$1"
   EXTRA_PARSER_NAME="${PY_EXTRA##*/}" "$PY" -I -c '
@@ -254,9 +448,22 @@ while IFS= read -r repo_line; do
   [ -n "$repo_line" ] && repo_array+=("$repo_line")
 done <<<"$repos"
 
+SETTINGS_TARGETS=""
+[ -n "$WORKER_ROOT" ] || SETTINGS_TARGETS=$(settings_json_targets 2>/dev/null) || SETTINGS_TARGETS=""
+# One path per line; an array keeps a path with a space (the Orca profile
+# directory, "Application Support") whole instead of splitting it into words
+# that then name the parent directory as if it were settings.json.
+SETTINGS_TARGET_ARRAY=()
+while IFS= read -r settings_target_line; do
+  [ -n "$settings_target_line" ] && SETTINGS_TARGET_ARRAY+=("$settings_target_line")
+done <<<"$SETTINGS_TARGETS"
+
 file_path=$(printf '%s' "$input" | "$PY" -I -c 'import json,sys; tool=json.load(sys.stdin)["tool_input"]; print(tool.get("file_path") or tool.get("notebook_path") or "")' 2>/dev/null) || blocked "invalid hook input" ""
 if [ -n "$file_path" ]; then
   target=$("$PY" -I -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "$file_path") || blocked "cannot resolve file target" ""
+  if [ -n "$SETTINGS_TARGETS" ] && [ "$(is_under_any "$target" "${SETTINGS_TARGET_ARRAY[@]}")" = yes ]; then
+    settings_json_deny file file-tool
+  fi
   if [ -n "$WORKER_ROOT" ]; then
     [ "$(is_under_any "$target" "$WORKER_ROOT")" = yes ] && { mg_emit info product_path_guard pass file_tool file_tool inside file; exit 0; }
     blocked "$target is outside this worker's write root $WORKER_ROOT; write only inside the worktree" "file-tool" guarded_target
@@ -280,6 +487,8 @@ fi
 
 command=$(printf '%s' "$input" | "$PY" -I -c 'import json,sys; print(json.load(sys.stdin)["tool_input"].get("command", ""))' 2>/dev/null) || blocked "invalid hook input" ""
 [ -n "$command" ] || { mg_emit info product_path_guard pass empty_command; exit 0; }
+
+[ -z "$SETTINGS_TARGETS" ] || settings_json_bash_check
 
 if [ ! -f "$PY_EXTRA" ] || [ ! -r "$PY_EXTRA" ]; then
   blocked "extra parser file missing or unreadable: $PY_EXTRA" "extra" parser_startup

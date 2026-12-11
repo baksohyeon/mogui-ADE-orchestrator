@@ -210,6 +210,7 @@
     "scripts/test-pr-body-check-redaction.sh",
     "scripts/test-pr-done.sh",
     "scripts/test-product-path-guard.sh",
+    "scripts/test-python-floor.sh",
     "scripts/test-redaction-read-token.sh",
     "scripts/test-seat-check.sh",
     "scripts/test-selfcheck-state-isolation.sh",

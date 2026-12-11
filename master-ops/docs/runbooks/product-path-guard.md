@@ -459,6 +459,53 @@ selects the unsandboxed bypass path. An eligible sandbox escalation under
 whether it ever approves a write outside the worktree is unmeasured; one
 observation on 2026-11-12 recorded 7 `~/.mogui` writes denied with none escalated.
 
+## Profile settings.json (master mode)
+
+Profile-wide harness settings change only after the owner approves in
+AskUserQuestion. In master mode the guard therefore answers a write to
+`$CLAUDE_CONFIG_DIR/settings.json` (when set) or `~/.claude/settings.json`,
+compared after `realpath`, with a PreToolUse decision on stdout and exit 0:
+`{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"..."}}`.
+The reason tells the agent to ask the owner in AskUserQuestion first. It is
+`deny` because the hooks reference documents `deny` as enforced in every
+permission mode, including `--dangerously-skip-permissions`, and does not say
+that a hook `ask` still prompts there.
+
+- File tools compare the resolved target.
+- Bash is a read allowlist. A command whose text names a target (the resolved
+  path, `~/.claude/settings.json`, `$HOME/.claude/settings.json`,
+  `${HOME}/.claude/settings.json`, `$CLAUDE_CONFIG_DIR/settings.json` or
+  `${CLAUDE_CONFIG_DIR}/settings.json`, with or without quotes around the
+  variable, anywhere in the text, heredoc and `-c`/`-e` bodies included) is denied unless
+  the whole command is a read: `cat`, `head`, `tail`, `less`, `grep`, `rg`
+  (without `--pre` or `--hostname-bin`), `jq` (no redirection, no in-place flag), `diff`, `cmp`,
+  `wc`, `ls`, `stat`, `test`, `[`, joined only by `|`, `&&`, `||` or `;`, or a
+  `python3 -c` or `python3 - <<'TAG'` body that only reads (no write call, no
+  import beyond `json`, `re`, `sys`, `pathlib`, `collections`, `itertools`, and
+  `open` only in read mode, and no f-string, whose braces run code). A command substitution, backtick, redirection or
+  anything the check cannot read is a deny. This is an allowlist because write
+  forms (`rsync`, `perl -pi`, `node -e`, an unexpanded `$CLAUDE_CONFIG_DIR`, a
+  python heredoc) kept appearing faster than they could be listed, and a read
+  is the shorter list to get right.
+- The parser's resolved path tokens still run as a second layer for the spellings
+  the text check cannot see (`cd` into the profile directory, then a relative
+  path), with a control run against an unreachable root so denials that do not
+  depend on the settings path are dropped.
+- The project `.claude/settings.json`, `settings.local.json` and lookalike
+  names (`settings.json.bak`) are not matched by this profile-settings rule;
+  the product-root guard still applies to a project file inside a configured
+  product root.
+- The rule guards the two `settings.json` files and not their directory. It
+  refuses a command that names one of them unless it is a read, or a write
+  operand that can resolve to one; it admits a command that only mentions a
+  path under the profile directory, such as `echo "$CLAUDE_CONFIG_DIR"` or
+  `model-drift-audit --transcript "$CLAUDE_CONFIG_DIR/projects/<slug>/<session>.jsonl"`,
+  including when that directory has a space in it (`Application Support`).
+- Worker mode is unchanged: the profile file is outside a worker's write root
+  and was already refused.
+- `MOGUI_SETTINGS_JSON_EDIT_OVERRIDE=1`, set by the owner when starting the
+  session, skips this check only; the rest of the guard still runs.
+
 ## Testing
 
 `scripts/test-product-path-guard.sh` covers a pass/deny pair per shape above,

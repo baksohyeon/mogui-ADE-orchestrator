@@ -75,10 +75,11 @@ items, and anything the standing rules route to the owner stay outside it.
    its own state, at the matching step below. A `dispatched` or `dispatched:
    relaunched` row resumes by waiting on its existing dispatch (the row's
    `task` and `dispatch` columns, with `orca orchestration dispatch-show
-   --task <task>`) with [worker-wait](worker-wait.md), never with the manual
-   [orca-wait](orca-wait.md) sequence alone: `orca-wait` only waits for a
-   message and cannot detect a worker that dies without `worker_done`, while
-   `worker-wait` reports `DEAD` and `STALL` from measured pid and pane state.
+   --task <task>`) with [worker-wait](worker-wait.md), never with a manual
+   `scripts/inbox-monitor`/`scripts/inbox-drain` sequence alone: that pair only
+   waits for a message and cannot detect a worker that dies without
+   `worker_done`, while `worker-wait` reports `DEAD` and `STALL` from measured
+   pid and pane state.
    A `DEAD` verdict is the worker-death case of section 4. Never resume by
    re-entering step 6's dispatch path; it relaunches, once, only on the
    worker-death case in section 4.
@@ -96,8 +97,18 @@ items, and anything the standing rules route to the owner stay outside it.
    (`stop reason=5: stop file present`). Otherwise run the existing dispatch
    path, unchanged: worktree, pane, recording gate check, task creation,
    `scripts/dispatch`, register. Wait on the dispatch with
-   [worker-wait](worker-wait.md) or the manual
-   [orca-wait](orca-wait.md) sequence.
+   [worker-wait](worker-wait.md). For a message-only wake path, start
+   `scripts/inbox-monitor` for peek visibility; it keeps waiting by default and
+   returns after one wait with `--once`. Run `scripts/inbox-drain` after a wake
+   to consume the batch. The drain saves the raw response in its `--dir`
+   before parsing or recording ledger events. Exit 2 means the accepted batch
+   was consumed and at least one ledger event failed; use the printed `raw:`
+   path to replay only its `worker_done` events with a `dispatchId`, then keep
+   the monitor running or restart it if it exited. A `worker_done` without a
+   `dispatchId` has no ledger event to replay. Exit 1 can mean the raw response
+   could not be saved, so use a raw file only when the drain printed `raw:`;
+   for exits 1, 3, or 124, preserve any raw evidence, fix the read failure,
+   and re-run the drain before restarting the monitor.
 7. **dispatched → verifying**, on `worker_done`. Run the existing clone
    verification: scope, gates, hygiene, redaction, PR body, in the shape
    [dispatch-smoke](dispatch-smoke.md)'s localization table uses to name

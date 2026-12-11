@@ -40,6 +40,12 @@ fi
 # 2. sleep chained with state-check commands (orca check, git rev-parse, gh pr view, curl)
 
 POLL_DETECTED=0
+INBOX_POLL=0
+GIT_POLL=0
+PR_POLL=0
+HTTP_POLL=0
+CHAINED_STATE_CHECK_PATTERN='(orca[[:space:]]+orchestration[[:space:]]+check|git[[:space:]]+rev-parse|gh[[:space:]]+pr[[:space:]]+view|curl)'
+LOOP_STATE_CHECK_PATTERN='(orca[[:space:]]+orchestration[[:space:]]+check|git[[:space:]]+rev-parse|gh[[:space:]]+pr|curl)'
 
 # Pattern 1: while true with sleep
 if [[ "$CMD" =~ while[[:space:]]+true ]] && [[ "$CMD" =~ sleep ]]; then
@@ -48,20 +54,39 @@ fi
 
 # Pattern 2a: sleep chained with state check via &&, ;, or pipe
 if [[ "$CMD" =~ sleep[[:space:]]+[0-9] ]] && \
-   [[ "$CMD" =~ (&&|;|[|])[[:space:]]*(orca[[:space:]]+orchestration[[:space:]]+check|git[[:space:]]+rev-parse|gh[[:space:]]+pr[[:space:]]+view|curl) ]]; then
+   [[ "$CMD" =~ (&&|;|[|])[[:space:]]*$CHAINED_STATE_CHECK_PATTERN ]]; then
   POLL_DETECTED=1
 fi
 
 # Pattern 2b: while loop with sleep and curl/check
 if [[ "$CMD" =~ while ]]; then
-  if [[ "$CMD" =~ sleep ]] && [[ "$CMD" =~ (curl|orca[[:space:]]+orchestration[[:space:]]+check|git[[:space:]]+rev-parse|gh[[:space:]]+pr) ]]; then
+  if [[ "$CMD" =~ sleep ]] && [[ "$CMD" =~ $LOOP_STATE_CHECK_PATTERN ]]; then
     POLL_DETECTED=1
   fi
 fi
 
 if [[ $POLL_DETECTED -eq 1 ]]; then
   VERDICT="warn"
-  echo "[bash-poll-warn] hand-rolled poll loop detected - event waits use scripts/orca-wait (charter section 4)"
+  [[ "$CMD" =~ orca[[:space:]]+orchestration[[:space:]]+check ]] && INBOX_POLL=1
+  [[ "$CMD" =~ git[[:space:]]+rev-parse ]] && GIT_POLL=1
+  [[ "$CMD" =~ gh[[:space:]]+pr ]] && PR_POLL=1
+  [[ "$CMD" =~ curl ]] && HTTP_POLL=1
+
+  if [[ $INBOX_POLL -eq 1 ]]; then
+    echo "[bash-poll-warn] inbox poll detected - use scripts/inbox-monitor for peek monitoring and scripts/inbox-drain for consuming reads (charter section 8)"
+  fi
+  if [[ $GIT_POLL -eq 1 ]]; then
+    echo "[bash-poll-warn] git poll detected - use a bounded wait"
+  fi
+  if [[ $PR_POLL -eq 1 ]]; then
+    echo "[bash-poll-warn] PR poll detected - use orca automations watch-pr or a bounded wait"
+  fi
+  if [[ $HTTP_POLL -eq 1 ]]; then
+    echo "[bash-poll-warn] HTTP poll detected - use a bounded wait"
+  fi
+  if [[ $INBOX_POLL -eq 0 && $GIT_POLL -eq 0 && $PR_POLL -eq 0 && $HTTP_POLL -eq 0 ]]; then
+    echo "[bash-poll-warn] hand-rolled poll loop detected - use a bounded wait"
+  fi
 fi
 
 exit 0

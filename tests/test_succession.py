@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Optional, Sequence, Tuple
 from unittest.mock import patch
 
+import pytest
+
 from master_runtime.core.acceptance.process import DEFAULT_PROCESS_TIMEOUT_SECONDS, ProcessResult
 from master_runtime.core.bootstrap import RoleState
 from master_runtime.core.recovery import RecoveryReport, RecoveryStep
@@ -87,6 +89,7 @@ ORCA_LIST_JSON = json.dumps(
         },
     }
 )
+_CLOSE_OK = '{"ok":true,"result":{"close":{"handle":"term-u8","ptyKilled":true}}}'
 _LIST_COMMAND = ("orca", "terminal", "list", "--json")
 _GLOBAL_SNAPSHOT_FIXTURE = object()
 
@@ -648,7 +651,7 @@ def test_retire_predecessor_execute_closes_and_rechecks() -> None:
                 (0, _orca_json_with_handles(("term-self", "u9-succession"), ("term-u8", "u8-recovery")), ""),
                 (0, _orca_json_with_handles(("term-self", "u9-succession")), ""),
             ],
-            ("orca", "terminal", "close", "--terminal", "term-u8", "--json"): (0, '{"ok":true}', ""),
+            ("orca", "terminal", "close", "--terminal", "term-u8", "--json"): (0, _CLOSE_OK, ""),
         },
         calls,
     )
@@ -765,7 +768,7 @@ def test_retire_predecessor_explicit_handle_closes_title_drift_folder_context() 
                 (0, first_list, ""),
                 (0, second_list, ""),
             ],
-            ("orca", "terminal", "close", "--terminal", "term-u8", "--json"): (0, '{"ok":true}', ""),
+            ("orca", "terminal", "close", "--terminal", "term-u8", "--json"): (0, _CLOSE_OK, ""),
         },
         calls,
     )
@@ -826,7 +829,7 @@ def test_retire_predecessor_refuses_when_pid_survives_close() -> None:
                     "",
                 ),
             ],
-            ("orca", "terminal", "close", "--terminal", "term-u8", "--json"): (0, '{"ok":true}', ""),
+            ("orca", "terminal", "close", "--terminal", "term-u8", "--json"): (0, _CLOSE_OK, ""),
         }
     )
 
@@ -882,7 +885,7 @@ def test_retire_target_pid_supplied_and_gone_with_tty_is_closed() -> None:
                     "",
                 ),
             ],
-            ("orca", "terminal", "close", "--terminal", "term-u8", "--json"): (0, '{"ok":true}', ""),
+            ("orca", "terminal", "close", "--terminal", "term-u8", "--json"): (0, _CLOSE_OK, ""),
         }
     )
     probed = []
@@ -939,7 +942,7 @@ def test_retire_target_pid_supplied_and_still_present_is_refused() -> None:
                     "",
                 ),
             ],
-            ("orca", "terminal", "close", "--terminal", "term-u8", "--json"): (0, '{"ok":true}', ""),
+            ("orca", "terminal", "close", "--terminal", "term-u8", "--json"): (0, _CLOSE_OK, ""),
         }
     )
 
@@ -994,7 +997,7 @@ def test_retire_pid_omitted_with_null_terminal_pid_is_skipped_not_pass() -> None
                     "",
                 ),
             ],
-            ("orca", "terminal", "close", "--terminal", "term-u8", "--json"): (0, '{"ok":true}', ""),
+            ("orca", "terminal", "close", "--terminal", "term-u8", "--json"): (0, _CLOSE_OK, ""),
         }
     )
     process_probe_calls = []
@@ -1049,7 +1052,7 @@ def test_retire_null_process_id_with_external_target_pid_pins_gen2_shape() -> No
                     "",
                 ),
             ],
-            ("orca", "terminal", "close", "--terminal", "term-u8", "--json"): (0, '{"ok":true}', ""),
+            ("orca", "terminal", "close", "--terminal", "term-u8", "--json"): (0, _CLOSE_OK, ""),
         }
     )
     probed_pids = []
@@ -1100,7 +1103,7 @@ def test_retire_target_tty_supplied_and_gone() -> None:
                     "",
                 ),
             ],
-            ("orca", "terminal", "close", "--terminal", "term-u8", "--json"): (0, '{"ok":true}', ""),
+            ("orca", "terminal", "close", "--terminal", "term-u8", "--json"): (0, _CLOSE_OK, ""),
         }
     )
 
@@ -1144,7 +1147,7 @@ def test_retire_blank_target_tty_is_skipped_not_measured() -> None:
                 "",
             ),
         ],
-        ("orca", "terminal", "close", "--terminal", "term-u8", "--json"): (0, '{"ok":true}', ""),
+        ("orca", "terminal", "close", "--terminal", "term-u8", "--json"): (0, _CLOSE_OK, ""),
     }
 
     for blank_tty in ("   ", "/dev/", " /dev/ "):
@@ -1153,7 +1156,7 @@ def test_retire_blank_target_tty_is_skipped_not_measured() -> None:
                 _LIST_COMMAND: list(base_lists[_LIST_COMMAND]),
                 ("orca", "terminal", "close", "--terminal", "term-u8", "--json"): (
                     0,
-                    '{"ok":true}',
+                    _CLOSE_OK,
                     "",
                 ),
             }
@@ -1331,7 +1334,7 @@ def test_retire_probe_failure_is_reported_and_refuses_closure() -> None:
             ],
             ("orca", "terminal", "close", "--terminal", "term-u8", "--json"): (
                 0,
-                '{"ok":true}',
+                _CLOSE_OK,
                 "",
             ),
         }
@@ -1380,7 +1383,7 @@ def test_retire_target_tty_supplied_and_still_present_is_refused() -> None:
                     "",
                 ),
             ],
-            ("orca", "terminal", "close", "--terminal", "term-u8", "--json"): (0, '{"ok":true}', ""),
+            ("orca", "terminal", "close", "--terminal", "term-u8", "--json"): (0, _CLOSE_OK, ""),
         }
     )
 
@@ -1432,7 +1435,7 @@ def test_retire_pane_surviving_close_is_refused() -> None:
                     "",
                 ),
             ],
-            ("orca", "terminal", "close", "--terminal", "term-u8", "--json"): (0, '{"ok":true}', ""),
+            ("orca", "terminal", "close", "--terminal", "term-u8", "--json"): (0, _CLOSE_OK, ""),
         }
     )
 
@@ -4404,3 +4407,131 @@ def load_tests(loader, tests, pattern):
         if name.startswith("test_") and callable(value):
             suite.addTest(unittest.FunctionTestCase(value))
     return suite
+
+
+def test_retire_requires_all_exact_criteria_to_match() -> None:
+    # BUG-07: a recycled handle must not select a session with another pty id.
+    runner = _runner(
+        {
+            _LIST_COMMAND: (
+                0,
+                _orca_json_from_terminals(
+                    {"handle": "term-self", "ptyId": "pty-self", "title": "me"},
+                    {"handle": "term-u8", "ptyId": "pty-recycled", "title": "other"},
+                ),
+                "",
+            ),
+        }
+    )
+
+    report = retire_predecessor(
+        predecessor_selector="",
+        self_handle="term-self",
+        target_handle="term-u8",
+        target_pty_id="pty-original",
+        orca_runner=runner,
+        execute=False,
+    )
+
+    assert report.status == "REFUSED"
+    assert report.candidates == ()
+
+
+_UNCONFIRMED_CLOSE_OUTPUTS = (
+    '{"ok":false}',
+    '{"ok":true,"result":{"close":{"handle":"term-u8","ptyKilled":false}}}',
+    '{"ok":true,"result":{"ptyKilled":true}}',
+    '{"ok":true,"result":{"close":{}}}',
+    '{"ok":true}',
+    "not json",
+)
+
+
+def test_retire_refuses_unconfirmed_close_output() -> None:
+    # BUG-08: exit 0 from close is not enough; ok and ptyKilled must be true.
+    # Zero-argument on purpose: load_tests wraps it in FunctionTestCase, which passes no arguments.
+    for close_stdout in _UNCONFIRMED_CLOSE_OUTPUTS:
+        _assert_close_output_refused(close_stdout)
+
+
+def _assert_close_output_refused(close_stdout: str) -> None:
+    close =("orca", "terminal", "close", "--terminal", "term-u8", "--json")
+    runner = _runner(
+        {
+            _LIST_COMMAND: [
+                (0, _orca_json_with_handles(("term-self", "me"), ("term-u8", "u8-recovery")), ""),
+                (0, _orca_json_with_handles(("term-self", "me")), ""),
+            ],
+            close: (0, close_stdout, ""),
+        }
+    )
+
+    report = retire_predecessor(
+        predecessor_selector="u8-recovery",
+        self_handle="term-self",
+        expected_substr="u8-recovery",
+        orca_runner=runner,
+        execute=True,
+    )
+
+    assert report.status == "REFUSED", close_stdout
+    assert report.closed is False, close_stdout
+
+
+# Measured `orca terminal close --terminal <h> --json` response.
+_MEASURED_CLOSE_JSON = (
+    '{"id":"req-1","ok":true,"result":{"close":{"handle":"term_1","tabId":"tab-1",'
+    '"ptyKilled":true}},"_meta":{"runtimeId":"rt-1"}}'
+)
+
+
+def test_retire_confirms_the_measured_orca_close_payload() -> None:
+    close = ("orca", "terminal", "close", "--terminal", "term-u8", "--json")
+    runner = _runner(
+        {
+            _LIST_COMMAND: [
+                (0, _orca_json_with_handles(("term-self", "me"), ("term-u8", "u8-recovery")), ""),
+                (0, _orca_json_with_handles(("term-self", "me")), ""),
+            ],
+            close: (0, _MEASURED_CLOSE_JSON, ""),
+        }
+    )
+
+    report = retire_predecessor(
+        predecessor_selector="u8-recovery",
+        self_handle="term-self",
+        expected_substr="u8-recovery",
+        orca_runner=runner,
+        execute=True,
+    )
+
+    assert report.status != "REFUSED"
+    assert report.closed is True
+
+
+@skip_windows_exec_surface
+def test_cli_retire_exits_nonzero_on_refusal() -> None:
+    # BUG-08: a REFUSED retire must not exit 0.
+    fixture = _orca_json_from_terminals(
+        {"handle": "term-self", "ptyId": "pty-self", "title": "me"},
+    )
+    result = subprocess.run(
+        [
+            str(Path(__file__).resolve().parent.parent / "scripts" / "master-succeed"),
+            "retire",
+            "--self-handle",
+            "term-self",
+            "--target-handle",
+            "term-missing",
+            "--execute",
+            "--json",
+            "--fixture-json",
+            fixture,
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert json.loads(result.stdout)["status"] == "REFUSED"
+    assert result.returncode == 3

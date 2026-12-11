@@ -37,6 +37,9 @@ from master_runtime.core.succession import (  # noqa: E402
 )
 
 
+RETIRE_REFUSED_EXIT = 3
+
+
 def main(argv=None) -> int:
     argv, json_requested, fixture_json = _extract_common_args(
         sys.argv[1:] if argv is None else argv
@@ -62,6 +65,12 @@ def main(argv=None) -> int:
             "warning: could not append spawned_at to kickoff: " + str(append_error),
             file=sys.stderr,
         )
+    if (
+        args.command == "retire"
+        and isinstance(payload, dict)
+        and payload.get("status") == "REFUSED"
+    ):
+        return RETIRE_REFUSED_EXIT
     return 0
 
 
@@ -241,7 +250,7 @@ def _fixture_runner(fixture_json: str):
         ):
             return 0, fixture_json, ""
         if len(command) >= 4 and tuple(command[:3]) == ("orca", "terminal", "close"):
-            return 0, '{"ok":true}', ""
+            return 0, '{"ok":true,"result":{"close":{"ptyKilled":true}}}', ""
         return 1, "", "unsupported fixture command"
 
     return run

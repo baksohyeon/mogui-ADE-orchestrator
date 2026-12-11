@@ -385,25 +385,31 @@ def detect_duplicate_instances(
     """Find live terminals sharing this seat, plus marker matches Orca cannot seat.
 
     The seat axis is the caller's own ``worktree_id``, looked up via
-    ``self_handle``: any other agent terminal in that same worktree is a
-    duplicate, even when its session id differs from ``session_marker`` (a
-    predecessor pane in the same folder workspace was previously missed this
-    way). A plain shell tab in the seat (no ``agentIdentity`` on the Orca
-    terminal record) is not an agent pane and is never reported. A missing
-    ``self_handle`` (the caller's own handle rotated and no longer appears in
-    the terminal list) raises rather than silently seating an empty worktree
-    id, which used to drop a live predecessor and return an empty result.
-    ``self_handle`` only excludes the caller from the result; it never widens
-    a match. ``session_marker`` stays as a fallback that matches any
-    terminal, seated or not, since the seat axis alone cannot see a terminal
-    Orca never seated. ``expect_predecessor``, when given, excludes that
-    handle from ``duplicates`` and returns its session as
-    ``expected_predecessor``, for a caller that knows a predecessor is still
-    alive until the succession handshake completes.
+    ``self_handle``: any other connected agent terminal in that same
+    worktree is a duplicate, even when its session id differs from
+    ``session_marker`` (a predecessor pane in the same folder workspace was
+    previously missed this way). A same-seat terminal that is disconnected,
+    or that is a plain shell tab (no ``agentIdentity`` on the Orca terminal
+    record), falls back to the marker check rather than being dropped
+    outright. A missing ``self_handle`` (the caller's own handle rotated and
+    no longer appears in the terminal list) raises rather than silently
+    seating an empty worktree id, which used to drop a live predecessor and
+    return an empty result. ``self_handle`` only excludes the caller from
+    the result; it never widens a match. ``session_marker`` stays as a
+    fallback that matches any terminal not already counted as
+    ``same_seat``, since the seat axis alone cannot see a terminal Orca
+    never seated, rule out a stale same-seat row, or tell apart a caller
+    whose own seat is itself unknown. ``expect_predecessor``, when given,
+    must differ from ``self_handle``; it excludes that handle from
+    ``duplicates`` and returns its session as ``expected_predecessor``, for
+    a caller that knows a predecessor is still alive until the succession
+    handshake completes.
     """
 
     _require_handle(self_handle)
     marker = _require_substr(session_marker, "session_marker")
+    if expect_predecessor and expect_predecessor == self_handle:
+        raise SuccessionError("expect_predecessor must differ from self_handle")
     sessions = find_sessions(orca_runner)
     self_session = next((session for session in sessions if session.handle == self_handle), None)
     if self_session is None:
@@ -421,8 +427,10 @@ def detect_duplicate_instances(
         if expect_predecessor and session.handle == expect_predecessor:
             continue
         if _worktrees_match(session.worktree_id, self_worktree_id):
-            if session.agent_identity:
+            if session.connected and session.agent_identity:
                 matches.append(DuplicateMatch(session, "same_seat"))
+            elif _session_matches(session, marker):
+                matches.append(DuplicateMatch(session, "marker"))
         elif _session_matches(session, marker):
             matches.append(DuplicateMatch(session, "marker"))
     return DuplicateCheckResult(tuple(matches), expected_session)
@@ -1779,6 +1787,7 @@ __all__ = (
     "DISAPPEARANCE_MEASURED",
     "DISAPPEARANCE_PROBE_FAILED",
     "DISAPPEARANCE_STILL_PRESENT",
+    "DuplicateCheckResult",
     "DuplicateMatch",
     "FrozenState",
     "RetirementReport",

@@ -861,22 +861,38 @@ class WorkerReaper:
         )
 
     def _pane_states(self, handles: list[str]) -> Optional[dict[str, str]]:
+        """Each target handle's sweep verdict, or `None` when any is unmeasured.
+
+        The sweep exits 1 when any pane on the host needs a decision, so its
+        status alone says nothing about the target panes.
+        """
         sweep_path = repository_root() / "master-ops" / "scripts" / "worker-pane-sweep"
         if not sweep_path.is_file():
             return None
-        code, stdout, _stderr = self.orca_runner([str(sweep_path)])
-        states: dict[str, str] = {}
-        valid_states = {"working", "idle", "approval", "start-screen", "update", "limit", "shell", "unknown"}
-        for line in stdout.splitlines():
-            fields = line.split(None, 3)
-            if len(fields) < 3 or fields[1] not in valid_states:
-                continue
-            prefix = fields[2]
-            for handle in handles:
-                if handle.startswith(prefix):
-                    states[handle] = fields[1]
-        if code != 0:
+        code, stdout, _stderr = self.orca_runner([str(sweep_path), "--json"])
+        try:
+            payload = json.loads(stdout)
+        except json.JSONDecodeError:
             return None
+        if not isinstance(payload, dict) or payload.get("exit") != code:
+            return None
+        panes = payload.get("panes")
+        notes = payload.get("notes")
+        if not isinstance(panes, list) or not isinstance(notes, list):
+            return None
+        # A non-zero sweep carries one "needs a decision" note. Any further note
+        # means the sweep itself was degraded (approval markers unreadable, so a
+        # prompt can read as idle).
+        if len(notes) > (1 if code else 0):
+            return None
+        valid_states = {"working", "idle", "approval", "start-screen", "update", "limit", "shell", "unknown"}
+        states = {
+            pane["handle"]: pane["verdict"]
+            for pane in panes
+            if isinstance(pane, dict)
+            and pane.get("handle") in handles
+            and pane.get("verdict") in valid_states
+        }
         if any(handle not in states for handle in handles):
             return None
         return states

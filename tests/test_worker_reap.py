@@ -1790,14 +1790,44 @@ class BranchDeletionTests(unittest.TestCase):
             self.assertEqual(env.closed_commands, [])
             self.assertEqual(env.removed_commands, [])
 
-    def test_selector_refuses_nonzero_sweep_with_parsed_state(self) -> None:
+    def test_selector_reaps_idle_target_beside_an_unrelated_approval_pane(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            env = _SelectorEnvironment(tmp, sweep_fails=True)
+            out = _sweep_json(("idle", "term-target"), ("approval", "term-other"), code=1)
+            env = _SelectorEnvironment(tmp, sweep=(1, out))
             record = WorkerReaper(orca_runner=env).reap(task_id="t1", execute=True)
 
-            self.assertIn("pane_state_unmeasured", record.actions_taken)
+            self.assertEqual(record.measurements["pane_states"], {"term-target": "idle"})
+            self.assertEqual(len(env.closed_commands), 1)
+            self.assertEqual(len(env.removed_commands), 1)
+
+    def test_selector_refuses_target_pane_on_approval(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = _sweep_json(("approval", "term-target"), code=1)
+            env = _SelectorEnvironment(tmp, sweep=(1, out))
+            record = WorkerReaper(orca_runner=env).reap(task_id="t1", execute=True)
+
+            self.assertIn("pane_not_idle:term-target:approval", record.actions_taken)
             self.assertEqual(env.closed_commands, [])
             self.assertEqual(env.removed_commands, [])
+
+    def test_selector_refuses_unmeasured_sweep_output(self) -> None:
+        idle = ("idle", "term-target")
+        marker_off = ("approval verdicts are off", "a pane needs a decision")
+        cases = {
+            "unparsable JSON": (0, "ok idle term-target worker\n"),
+            "sweep cannot run": (127, ""),
+            "exit code disagrees with JSON": (1, _sweep_json(idle, code=0)),
+            "target missing from panes": (0, _sweep_json(("idle", "term-other"), code=0)),
+            "approval markers off": (1, _sweep_json(idle, code=1, notes=marker_off)),
+        }
+        for name, sweep in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                env = _SelectorEnvironment(tmp, sweep=sweep)
+                record = WorkerReaper(orca_runner=env).reap(task_id="t1", execute=True)
+
+                self.assertIn("pane_state_unmeasured", record.actions_taken)
+                self.assertEqual(env.closed_commands, [])
+                self.assertEqual(env.removed_commands, [])
 
     def test_selector_records_partial_cleanup_when_worktree_remove_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1841,6 +1871,15 @@ class BranchDeletionTests(unittest.TestCase):
             self.assertEqual(env.removed_commands, [])
 
 
+def _sweep_json(
+    *rows: tuple[str, str], code: int, notes: tuple[str, ...] | None = None
+) -> str:
+    if notes is None:
+        notes = ("a pane needs a decision",) if code else ()
+    panes = [{"verdict": verdict, "handle": handle} for verdict, handle in rows]
+    return json.dumps({"exit": code, "panes": panes, "notes": list(notes)})
+
+
 class _SelectorEnvironment:
     def __init__(
         self,
@@ -1851,7 +1890,7 @@ class _SelectorEnvironment:
         include_title_decoy: bool = False,
         missing_handle: bool = False,
         reused_by: str | None = None,
-        sweep_fails: bool = False,
+        sweep: tuple[int, str] | None = None,
         remove_fails: bool = False,
         no_panes: bool = False,
         no_worktree_path: bool = False,
@@ -1863,7 +1902,7 @@ class _SelectorEnvironment:
         self.include_title_decoy = include_title_decoy
         self.missing_handle = missing_handle
         self.reused_by = reused_by
-        self.sweep_fails = sweep_fails
+        self.sweep = sweep
         self.remove_fails = remove_fails
         self.no_panes = no_panes
         self.no_worktree_path = no_worktree_path
@@ -1927,9 +1966,9 @@ class _SelectorEnvironment:
                 return 0, json.dumps({"result": {"workers": workers, "nextCursor": ""}}), ""
             return 0, json.dumps({"result": {"workers": workers, "page": {"hasMore": False}}}), ""
         if cmd and cmd[0].endswith("worker-pane-sweep"):
-            return (1 if self.sweep_fails else 0), (
-                f"ok {self.pane_state} term-target worker\n"
-            ), ""
+            assert "--json" in cmd
+            default = (0, _sweep_json((self.pane_state, "term-target"), code=0))
+            return (*(self.sweep or default), "")
         if cmd[:5] == ["orca", "terminal", "close", "--worktree", "id:repo:target"]:
             self.closed_commands.append(cmd)
             return 0, "", ""
@@ -2263,7 +2302,8 @@ class _RevisionTwoRunner:
         if cmd[:4] == ["orca", "orchestration", "worker-list", "--limit"]:
             return 0, json.dumps({"result": {"workers": [], "page": {"hasMore": False}}}), ""
         if cmd and cmd[0].endswith("worker-pane-sweep"):
-            return 0, "ok idle term-target worker\n", ""
+            assert "--json" in cmd
+            return 0, _sweep_json(("idle", "term-target"), code=0), ""
         if cmd[:2] == ["ps", "-axo"]:
             return 0, "", ""
         if cmd[:2] == ["orca", "terminal"] and "close" in cmd:

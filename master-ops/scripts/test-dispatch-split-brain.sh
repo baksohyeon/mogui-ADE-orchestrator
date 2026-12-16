@@ -30,12 +30,13 @@ printf '%s\n' '#!/bin/bash' '[ "$1" = unclaim ] && echo UNCLAIMED >> "$BD_MARKER
 printf '%s\n' '#!/bin/bash' '[ "$1 $2" = "terminal close" ] && echo CLOSED >> "$ORCA_MARKER"; exit 0' > "$bin/orca"
 chmod +x "$bin/bd" "$bin/orca"
 
-fns=$(
-  for fn in tracker_write tracker_holder_from_card tracker_holder_is_migration_alias release_tracker_claim \
-            close_created_terminal fail_after_tracker_claim fail_post_inject; do
-    extract_fn "$dispatch" "$fn"
-  done
-)
+fns=""
+for fn in tracker_write tracker_holder_from_card tracker_holder_is_migration_alias release_tracker_claim \
+          fail_after_tracker_claim fail_post_inject; do
+  body=$(extract_fn "$dispatch" "$fn")
+  [ -n "$body" ] || fail "19a: $fn was not found in dispatch, so its row would test nothing"
+  fns+="$body"$'\n'
+done
 # From the register verdict to the last record_* step, the lines between the inject and
 # the delivery gate that can fail while the worker is live.
 sites=$(awk '/^REG=\$\(ledger_locked_command/{f=1} f&&/^record_host_diversity_audit$/{exit} f{print}' "$dispatch" \
@@ -51,6 +52,8 @@ run_site() { # $1: step that fails: register|model|claim|placement
     printf 'ORCA_BIN=%q\n' "$bin/orca"
     printf '%s\n' "$fns"
     echo 'CARD_CLAIMED=1; CARD=card-123; DISPATCH_ACTOR=test-actor; CREATED_TERMINAL=""; DISP=disp-live'
+    # MUTATE_POST_INJECT=1 routes fail_post_inject through the claim-releasing path, the regression 19a guards.
+    [ "${MUTATE_POST_INJECT:-0}" = 1 ] && echo 'fail_post_inject() { fail_after_tracker_claim "$@"; }'
     echo 'REG=x'
     if [ "$1" = register ]; then echo 'jqf() { echo False; }'; else echo 'jqf() { echo True; }'; fi
     echo "record_model_facts() { [ \"$1\" != model ]; }"
@@ -72,6 +75,15 @@ for step in register model claim placement; do
   grep -Fq 'tracker claim kept' "$work/site.out" || fail "19a: a failed $step after inject did not say the claim was kept: $(cat "$work/site.out")"
 done
 ok "19a: a register, model-facts, claim-reason or placement failure after inject exits 4, keeps the claim and the pane"
+
+# Failability: with the post-inject path routed through the claim-releasing one, the same
+# harness must see the card unclaimed.
+MUTATE_POST_INJECT=1 run_site register
+if [ "$SITE_UNCLAIMED" -eq 1 ]; then
+  ok "19a failability: a post-inject failure that releases the claim is seen unclaiming the card"
+else
+  fail "19a failability: the mutant path was not detected (unclaimed=$SITE_UNCLAIMED): $(cat "$work/site.out")"
+fi
 
 # The delivery gate and effort checks sit further down the same path: after the inject
 # marker no step may call the claim-releasing failure path.

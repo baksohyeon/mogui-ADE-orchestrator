@@ -199,7 +199,9 @@ row row_nonzero_exit_counts row_exit_status
 # 3. The wait is bounded, and a missing orca is a failed read, not a traceback.
 row_bounded() {
   run_seq bounded '--once' hang
-  [ "$(cat "$WORK/bounded/secs")" -lt 10 ] && grep -Eq '^inbox-monitor: orca wait timed out' "$WORK/bounded/out" \
+  # The driver sets a 3 s bound (WAIT_MS 500 // 1000 + WAIT_MARGIN_S 3) against a stub that sleeps 12 s;
+  # 6 s keeps three seconds of scheduler slack while a 4 to 9 s bound regression fails.
+  [ "$(cat "$WORK/bounded/secs")" -lt 6 ] && grep -Eq '^inbox-monitor: orca wait timed out' "$WORK/bounded/out" \
     && ! grep -q Traceback "$WORK/bounded/out" || { show bounded; return 1; }
 }
 row row_wait_is_bounded row_bounded
@@ -370,7 +372,8 @@ row_once_exit() {
   run_seq once_rc1 '--once' rc1_msg
   run_seq once_clean '--once' ok_empty
   [ "$(cat "$WORK/once_unavail/rc")" = 1 ] && grep -Fq 'runtime_unavailable' "$WORK/once_unavail/out" || { show once_unavail; ok=1; }
-  [ "$(cat "$WORK/once_rc1/rc")" = 1 ] && grep -Fq 'inbox: msg_1 worker_done term_seq s' "$WORK/once_rc1/out" || { show once_rc1; ok=1; }
+  [ "$(cat "$WORK/once_rc1/rc")" = 1 ] && grep -Fq 'inbox: msg_1 worker_done term_seq s' "$WORK/once_rc1/out" \
+    && ! grep -q Traceback "$WORK/once_rc1/out" || { show once_rc1; ok=1; }
   [ "$(cat "$WORK/once_clean/rc")" = 0 ] || { show once_clean; ok=1; }
   return $ok
 }

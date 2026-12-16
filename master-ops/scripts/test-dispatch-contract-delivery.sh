@@ -52,12 +52,9 @@ run_block() {
 
 SRC="$(mktemp)"
 printf '# Contract\n\nBody line one.\nBody line two.\n' > "$SRC"
-# Deliberately not forty hex characters. The code only slices this, so a value that
-# cannot be mistaken for a credential works and keeps a secret scanner quiet. An
-# annotated hex fixture stayed flagged, and this test is meant for promotion.
+# A fixture sha: the delivery block only slices it, so any string long enough works.
 SHA="notasha-0123456789abcdef-fixture-only"
-# Named to avoid a secret scanner keyword. The rule matched the variable name,
-# not the value, which is why annotating the sha line above changed nothing.
+# The token the block derives from SHA.
 EXPECT_ACK="ack-0123456789ab"
 
 H="$(mktemp -d)"
@@ -119,12 +116,28 @@ rm -f "$H3/.mogui"; rm -rf "$H3"
 
 rm -rf "$H"
 
-# Failability: the delivery block with its copy line removed must leave no delivered file.
+# Failability: the same delivery assertions (exit 0, a delivered file, a body equal to
+# the source) must hold for the real block and fail for the block without its copy line.
+delivery_holds() { # $1: the block text to run
+  local h out dest rc
+  h="$(mktemp -d)"
+  out="$(BLOCK="$1" run_block "$SRC" "$SHA" "$h" 2>/dev/null)"; rc=$?
+  dest="$(printf '%s\n' "$out" | sed -n 's/^DEST=//p')"
+  [ "$rc" -eq 0 ] && [ -n "$dest" ] && [ -f "$dest" ] && head -n 4 "$dest" | cmp -s - "$SRC"
+  rc=$?
+  rm -rf "$h"
+  return "$rc"
+}
 MBLOCK="$(printf '%s\n' "$BLOCK" | grep -v 'cp "\$CONTRACT" "\$CONTRACT_STAGE"')"
-H2="$(mktemp -d)"; MOUT="$(BLOCK="$MBLOCK" run_block "$SRC" "$SHA" "$H2" 2>/dev/null)" || true
-MDEST="$(printf '%s\n' "$MOUT" | sed -n 's/^DEST=//p')"
-if [ -n "$MDEST" ] && [ -f "$MDEST" ]; then fail "failability: mutant block without cp still delivered a file"; else ok "failability: mutant block without cp delivers nothing, so the delivery check would fail"; fi
-rm -rf "$H2"
+if [ "$MBLOCK" = "$BLOCK" ]; then
+  fail "failability: the copy line was not found, so the mutant equals the real block"
+elif ! delivery_holds "$BLOCK"; then
+  fail "failability: the delivery assertions do not hold for the real block"
+elif delivery_holds "$MBLOCK"; then
+  fail "failability: the delivery assertions still hold with the copy line removed"
+else
+  ok "failability: the delivery assertions hold for the real block and fail without the copy line"
+fi
 
 rm -f "$SRC"
 if [ "$FAILED" = 0 ]; then

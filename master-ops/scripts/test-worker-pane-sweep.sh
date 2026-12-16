@@ -318,4 +318,44 @@ if cmp -s "$SWEEP" "$JSON_REVERT_MUTANT"; then fail "failability: json-revert mu
 [ "$mjson" = "$GOLDEN_TEXT" ] && ok "failability: json-revert mutant prints the text rows, so the --json rows above fail" || fail "failability: json-revert mutant did not print the text rows: $mjson"
 fi
 
+# Codex's own advisory line ("Tip: When signed in with ChatGPT, use /usage to check your
+# account usage and access available usage limit resets.") shares words with Codex's real
+# limit-stop message. A working pane with no bare prompt row yet rendered carries that tip in the
+# text the limit check matches against.
+CODEX_TIP_FRAME='• Refining git diff merge strategies (25m 58s · esc to interrupt)
+  └ Tip: When signed in with ChatGPT, use /usage to check your account usage and access available usage limit resets.'
+expect "working Codex pane behind its own usage tip" "$CODEX_TIP_FRAME" working 0
+
+# The tip's words must not hide a genuine limit message sitting alongside it.
+CODEX_TIP_PLUS_REAL_LIMIT_FRAME='Tip: When signed in with ChatGPT, use /usage to check your account usage and access available usage limit resets.
+You have hit your usage limit on this plan. It resets in 2h 15m.'
+expect "genuine Codex limit message still classifies as limit next to the tip" "$CODEX_TIP_PLUS_REAL_LIMIT_FRAME" limit 1
+
+# Failability (row 1): a copy with the tip-stripping change undone (the lower_no_tip line
+# dropped, its if-condition back on plain $lower) misreads the working pane.
+TIP_REVERT_MUTANT="$T/worker-pane-sweep-tip-revert-mutant"
+sed -e '/^  lower_no_tip=/d' -e 's/"\$lower_no_tip"/"$lower"/' "$SWEEP" > "$TIP_REVERT_MUTANT"
+chmod +x "$TIP_REVERT_MUTANT"
+if [ ! -f "$TIP_REVERT_MUTANT" ] || cmp -s "$SWEEP" "$TIP_REVERT_MUTANT"; then
+  fail "failability: tip-revert mutant not generated"
+else
+  out=$(SWEEP="$TIP_REVERT_MUTANT" run "$CODEX_TIP_FRAME")
+  line=$(printf '%s\n' "$out" | grep -E '^[A-Za-z]+ +limit ' || true)
+  [ -n "$line" ] && ok "failability: tip-revert mutant misreads the working pane: $line" || fail "failability: tip-revert mutant did not reproduce the bug: $(printf '%s' "$out" | head -1)"
+fi
+
+# Failability (row 2): a naive fix that disables the whole limit check whenever any "Tip:" line
+# is present, instead of dropping only that line's text, loses a real limit message that sits next
+# to a tip.
+TIP_BLANKET_MUTANT="$T/worker-pane-sweep-tip-blanket-mutant"
+sed -e 's/if printf '"'"'%s'"'"' "\$lower_no_tip" | grep -qE/if ! printf '"'"'%s'"'"' "$lower" | grep -qiE "tip:" \&\& printf '"'"'%s'"'"' "$lower" | grep -qE/' "$SWEEP" > "$TIP_BLANKET_MUTANT"
+chmod +x "$TIP_BLANKET_MUTANT"
+if [ ! -f "$TIP_BLANKET_MUTANT" ] || cmp -s "$SWEEP" "$TIP_BLANKET_MUTANT"; then
+  fail "failability: tip-blanket mutant not generated"
+else
+  out=$(SWEEP="$TIP_BLANKET_MUTANT" run "$CODEX_TIP_PLUS_REAL_LIMIT_FRAME")
+  line=$(printf '%s\n' "$out" | grep -E '^[A-Za-z]+ +limit ' || true)
+  [ -z "$line" ] && ok "failability: tip-blanket mutant loses the real limit message: $(printf '%s' "$out" | head -1)" || fail "failability: tip-blanket mutant unexpectedly kept the limit verdict: $line"
+fi
+
 [ "$FAILED" -eq 0 ] && echo "worker-pane-sweep: all checks passed" || { echo "worker-pane-sweep: FAILED"; exit 1; }

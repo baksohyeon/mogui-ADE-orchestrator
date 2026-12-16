@@ -53,6 +53,29 @@ MAX_READ_PAGES = 50
 PS_TIMEOUT_SECONDS = 5
 _PANE_GLYPHS = re.compile(r"^[\s⏺●•]+")
 
+_HALT = (
+    "stop here: report to the owner and wait. The succession boot card halts the boot "
+    "on a seat or duplicate failure; do not go on to retire"
+)
+_AFTER_SEND = (
+    "read the pane with `orca terminal read --terminal {handle} --screen`; do not send the "
+    "request again and do not rerun boot --execute. Close only after its FIN line and a quiet "
+    "pane, with `master-succeed retire --self-handle <own> --target-handle {handle} "
+    "--target-pid {pid} --target-tty <tty>` (dry run first, then --execute)"
+)
+BY_HAND = {
+    1: _HALT,
+    2: _HALT,
+    3: "read `orca orchestration run-current --from <own>`, bind with `orca orchestration "
+       "run-use --id {run} --from <own>`, then follow the card's handshake",
+    4: "measure the predecessor again (`ps -o pid,tty,comm -p {pid}`, `orca terminal list`); "
+       "send nothing and close nothing until handle {handle} and pid {pid} are one live agent",
+    5: _AFTER_SEND,
+    6: _AFTER_SEND,
+    7: "measure the three disappearances by hand: handle {handle} in `orca terminal list`, "
+       "`ps -p {pid}`, `ps -t <tty>`; anything still present goes to the owner",
+}
+
 
 @dataclass(frozen=True)
 class BootRequest:
@@ -113,6 +136,8 @@ def retirement_request(nonce: str) -> Tuple[str, str]:
 def boot(request: BootRequest, deps: BootDeps) -> None:
     """Run the seven steps. Raises ``BootStepError`` at the first that fails."""
 
+    if request.quiet <= 0 or request.fin_timeout <= 0:
+        raise SuccessionError("--quiet and --fin-timeout must be positive")
     done: list[str] = []
     started = deps.clock()
 
@@ -129,9 +154,7 @@ def boot(request: BootRequest, deps: BootDeps) -> None:
 
     own = step(1, "own-handle-and-seat", EXIT_SEAT, lambda: _measure_seat(request, deps))
     step(2, "duplicates", EXIT_DUPLICATES, lambda: _check_duplicates(request, deps, own))
-    step(3, "run", EXIT_RUN, lambda: _bind_run(request, deps, own))
-    if request.execute:
-        done.append("bound this terminal to Run " + request.run_id)
+    step(3, "run", EXIT_RUN, lambda: _bind_run(request, deps, own, done))
     target = step(4, "predecessor", EXIT_PREDECESSOR, lambda: _measure_predecessor(request, deps, own))
     if not request.execute:
         _emit_plan(request, deps)
@@ -165,12 +188,8 @@ def _emit_plan(request: BootRequest, deps: BootDeps) -> None:
 def _failure_text(
     request: BootRequest, number: int, name: str, reason: str, done: Sequence[str]
 ) -> str:
-    by_hand = (
-        'follow "Retirement Is A Handshake" in docs/runbooks/succession-boot-card.md from here; '
-        "read the pane with `orca terminal read --terminal {0} --screen`; close only after its "
-        "FIN line, with `master-succeed retire --self-handle <own> --target-handle {0} "
-        "--target-pid {1} --target-tty <tty>` (dry run first, then --execute)"
-    ).format(request.predecessor_handle, request.predecessor_pid)
+    by_hand = BY_HAND[number].format(
+        handle=request.predecessor_handle, pid=request.predecessor_pid, run=request.run_id)
     return "boot stopped at step {0} ({1}): {2}\ndone so far: {3}\nby hand: {4}".format(
         number, name, reason, "; ".join(done) or "nothing changed", by_hand
     )
@@ -263,9 +282,10 @@ def _current_run(deps: BootDeps, own: str) -> str:
     return str(result.get("runId") or "")
 
 
-def _bind_run(request: BootRequest, deps: BootDeps, own: str):
+def _bind_run(request: BootRequest, deps: BootDeps, own: str, done: list):
     if not request.execute:
         return None, "run-current={0} (not rebound)".format(_current_run(deps, own) or "none")
+    done.append("called run-use to bind this terminal to Run " + request.run_id)
     _orca_result(deps, "orchestration", "run-use", "--id", request.run_id, "--from", own)
     current = _current_run(deps, own)
     if current != request.run_id:
@@ -393,6 +413,7 @@ def _close(request: BootRequest, deps: BootDeps, own: str, target: ProcessInfo, 
     current, _measured = _measure_predecessor(request, deps, own)
     if current != target:
         raise SuccessionError("predecessor process changed since step 4")
+    done.append("called retire with --execute on " + request.predecessor_handle)
     report = retire_predecessor(
         predecessor_selector="",
         self_handle=own,
@@ -405,7 +426,6 @@ def _close(request: BootRequest, deps: BootDeps, own: str, target: ProcessInfo, 
         tty_probe=_after_grace(deps.tty_probe, deps),
     )
     if report.status != STATUS_CLOSED:
-        done.append("called retire with --execute on " + request.predecessor_handle)
         raise SuccessionError("retire answered {0}: {1}".format(report.status, report.reason))
     measured = ", ".join("{0}={1}".format(k, v) for k, v in report.disappearances.items())
     return None, measured

@@ -189,7 +189,93 @@ def test_bad_case_makes_no_close_call(name):
     assert "terminal close" not in host.calls
 
 
-def test_marker_only_inside_our_own_request_is_not_consent(monkeypatch):
+def _deps_with(host, **changes):
+    return sb.BootDeps(**{**host.deps().__dict__, **changes})
+
+
+def test_own_pane_not_listed_never_falls_back_to_the_env_handle():
+    host = Host(extra_rows=[{"handle": "term-stale", "worktreeId": WORKSPACE, "connected": True}])
+    environ = {**host.deps().environ, "ORCA_PANE_KEY": "tab-gone:leaf-gone"}
+
+    with pytest.raises(sb.BootStepError) as caught:
+        sb.boot(request(), _deps_with(host, environ=environ))
+
+    assert caught.value.exit_code == sb.EXIT_SEAT and "0 listed" in str(caught.value)
+    assert "report to the owner" in str(caught.value) and host.calls == ["terminal list"]
+
+
+def test_session_in_another_workspace_stops_at_step_one():
+    host = Host()
+    environ = {**host.deps().environ, "ORCA_WORKSPACE_ID": "folder:zzzz"}
+
+    with pytest.raises(sb.BootStepError) as caught:
+        sb.boot(request(), _deps_with(host, environ=environ))
+
+    assert caught.value.exit_code == sb.EXIT_SEAT and host.calls == []
+
+
+def test_predecessor_in_another_worktree_is_not_closed():
+    host = Host(pane_listed=False, extra_rows=[{
+        "handle": PRED, "tabId": "tab-p", "leafId": "leaf-p", "worktreeId": "folder:zzzz",
+        "connected": True, "agentIdentity": "claude", "lastOutputAt": 1}])
+
+    assert "outside" in stopped(host, sb.EXIT_PREDECESSOR)
+    assert "terminal close" not in host.calls
+
+
+def test_predecessor_without_a_tty_is_not_closed():
+    host = Host(process=sb.ProcessInfo("??", "claude", "tab-p:leaf-p"))
+
+    assert "no tty" in stopped(host, sb.EXIT_PREDECESSOR)
+    assert "terminal close" not in host.calls
+
+
+def test_failure_after_run_use_says_so():
+    message = stopped(Host(run_answer="run-2"), sb.EXIT_RUN)
+
+    assert "done so far: called run-use" in message
+
+
+def test_failure_after_the_close_call_says_so():
+    host = Host()
+    real = host.orca
+
+    def orca(command):
+        if host.closed:
+            return 1, "", "list broke"
+        return real(command)
+
+    with pytest.raises(sb.BootStepError) as caught:
+        sb.boot(request(), _deps_with(host, orca=orca))
+
+    assert "called retire with --execute" in str(caught.value)
+    assert "three disappearances" in str(caught.value)
+
+
+def test_dry_run_on_an_unbound_terminal_reports_none():
+    # Measured answer of an unbound terminal: {"ok":true,"result":{"runId":null}}
+    host = Host()
+    real = host.orca
+
+    def orca(command):
+        if command[2] == "run-current":
+            return 0, '{"ok":true,"result":{"runId":null}}', ""
+        return real(command)
+
+    sb.boot(request(execute=False), _deps_with(host, orca=orca))
+
+    assert "run-current=none" in host.events[2]["measured"]
+
+
+@pytest.mark.parametrize("changes", [dict(quiet=0.0), dict(fin_timeout=0.0)])
+def test_non_positive_windows_are_refused(changes):
+    host = Host()
+    with pytest.raises(sb.SuccessionError):
+        sb.boot(request(**changes), host.deps())
+    assert host.calls == []
+
+
+def test_marker_only_inside_our_own_request_is_not_consent():
     # The pane echoes our request and nothing else.
     host = Host(answers=False)
     stopped(host, sb.EXIT_CONSENT)

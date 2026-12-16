@@ -52,16 +52,22 @@ READ_LIMIT = 1000
 MAX_READ_PAGES = 50
 PS_TIMEOUT_SECONDS = 5
 _PANE_GLYPHS = re.compile(r"^[\s⏺●•]+")
+_TURN_SUMMARY = re.compile(r"^✻ \w+ for (\d+[hms] ?)+(·.*)?$")
 
 _HALT = (
     "stop here: report to the owner and wait. The succession boot card halts the boot "
     "on a seat or duplicate failure; do not go on to retire"
 )
 _AFTER_SEND = (
-    "read the pane with `orca terminal read --terminal {handle} --screen`; do not send the "
-    "request again and do not rerun boot --execute. Close only after its FIN line and a quiet "
-    "pane, with `master-succeed retire --self-handle <own> --target-handle {handle} "
-    "--target-pid {pid} --target-tty <tty>` (dry run first, then --execute)"
+    "this terminal is already bound to Run {run} and the predecessor is still alive, so both "
+    "reach the same mailbox and only one of them may drain it. The succession boot card gives "
+    "the drain to this successor and has the predecessor send no --ack; until the pane shows "
+    "it took the request, run no `orca orchestration check --ack` here. Read the pane with "
+    "`orca terminal read --terminal {handle} --screen`; do not send the request again and do "
+    "not rerun boot --execute. Close "
+    "only when its FIN line is the last line of its latest answer and the pane is quiet, with "
+    "`master-succeed retire --self-handle <own> --target-handle {handle} --target-pid {pid} "
+    "--target-tty <tty>` (dry run first, then --execute)"
 )
 BY_HAND = {
     1: _HALT,
@@ -71,9 +77,11 @@ BY_HAND = {
     4: "measure the predecessor again (`ps -o pid,tty,comm -p {pid}`, `orca terminal list`); "
        "send nothing and close nothing until handle {handle} and pid {pid} are one live agent",
     5: _AFTER_SEND,
-    6: _AFTER_SEND,
-    7: "measure the three disappearances by hand: handle {handle} in `orca terminal list`, "
-       "`ps -p {pid}`, `ps -t <tty>`; anything still present goes to the owner",
+    6: _AFTER_SEND + ". Many panes answer lastOutputAt as null, and boot never closes on a "
+       "null: judge quiet by two --screen reads at least {quiet:g}s apart that are identical",
+    7: "if the reason says the close call was not made: " + _AFTER_SEND + ". Otherwise measure "
+       "the three disappearances: handle {handle} in `orca terminal list`, `ps -p {pid}`, "
+       "`ps -t <tty>`; anything still present goes to the owner",
 }
 
 
@@ -155,13 +163,15 @@ def boot(request: BootRequest, deps: BootDeps) -> None:
     own = step(1, "own-handle-and-seat", EXIT_SEAT, lambda: _measure_seat(request, deps))
     step(2, "duplicates", EXIT_DUPLICATES, lambda: _check_duplicates(request, deps, own))
     step(3, "run", EXIT_RUN, lambda: _bind_run(request, deps, own, done))
-    target = step(4, "predecessor", EXIT_PREDECESSOR, lambda: _measure_predecessor(request, deps, own))
+    target = step(4, "predecessor", EXIT_PREDECESSOR, lambda: _measure_predecessor(request, deps))
     if not request.execute:
         _emit_plan(request, deps)
         return
-    step(5, "retirement-request", EXIT_CONSENT, lambda: _ask_to_retire(request, deps, done))
-    step(6, "quiet-window", EXIT_QUIET, lambda: _wait_quiet(request, deps))
-    step(7, "close", EXIT_CLOSE, lambda: _close(request, deps, own, target, done))
+    marker, cursor = step(
+        5, "retirement-request", EXIT_CONSENT, lambda: _ask_to_retire(request, deps, done))
+    quiet = step(
+        6, "quiet-window", EXIT_QUIET, lambda: _wait_quiet(request, deps, marker, cursor))
+    step(7, "close", EXIT_CLOSE, lambda: _close(request, deps, own, target, quiet, done))
     _emit(deps, 0, "boot", "ok", "predecessor closed", deps.clock() - started)
 
 
@@ -177,7 +187,8 @@ def _emit_plan(request: BootRequest, deps: BootDeps) -> None:
     plan = (
         (3, "run", "would run run-use --id " + request.run_id + " and read run-current back"),
         (5, "retirement-request", "would send to {0}: {1}".format(request.predecessor_handle, text)),
-        (6, "quiet-window", "would require {0:g}s without pane or lastOutputAt change".format(request.quiet)),
+        (6, "quiet-window", "would require the marker as the last answer line and {0:g}s without "
+                            "pane or lastOutputAt change".format(request.quiet)),
         (7, "close", "would close {0} and measure pane, pid {1}, tty".format(
             request.predecessor_handle, request.predecessor_pid)),
     )
@@ -189,7 +200,8 @@ def _failure_text(
     request: BootRequest, number: int, name: str, reason: str, done: Sequence[str]
 ) -> str:
     by_hand = BY_HAND[number].format(
-        handle=request.predecessor_handle, pid=request.predecessor_pid, run=request.run_id)
+        handle=request.predecessor_handle, pid=request.predecessor_pid, run=request.run_id,
+        quiet=request.quiet)
     return "boot stopped at step {0} ({1}): {2}\ndone so far: {3}\nby hand: {4}".format(
         number, name, reason, "; ".join(done) or "nothing changed", by_hand
     )
@@ -294,10 +306,8 @@ def _bind_run(request: BootRequest, deps: BootDeps, own: str, done: list):
     return None, "run-current=" + current
 
 
-def _measure_predecessor(request: BootRequest, deps: BootDeps, own: str):
+def _measure_predecessor(request: BootRequest, deps: BootDeps):
     handle = request.predecessor_handle
-    if handle == own:
-        raise SuccessionError("predecessor handle is this terminal")
     row = _row(_rows(deps), handle)
     if not row.get("connected"):
         raise SuccessionError("predecessor terminal is not connected")
@@ -325,7 +335,11 @@ def _read(deps: BootDeps, handle: str, *extra: str) -> Mapping[str, object]:
 
 
 def _screen(deps: BootDeps, handle: str) -> Tuple[str, ...]:
-    return tuple(str(line) for line in _read(deps, handle, "--screen")["tail"])
+    terminal = _read(deps, handle, "--screen")
+    # "screen-unavailable" returns accumulated output, where an old marker can sit last.
+    if terminal.get("source") != "screen":
+        raise SuccessionError("terminal read could not render the screen")
+    return tuple(str(line) for line in terminal["tail"])
 
 
 def _output_since(deps: BootDeps, handle: str, cursor: object) -> str:
@@ -344,8 +358,29 @@ def _output_since(deps: BootDeps, handle: str, cursor: object) -> str:
     return "\n".join(lines)
 
 
-def _has_marker_line(lines: Sequence[str], marker: str) -> bool:
-    return any(_PANE_GLYPHS.sub("", line).rstrip() == marker for line in lines)
+def _marker_is_last(lines: Sequence[str], marker: str) -> bool:
+    """True when the marker is the last answer line on the screen.
+
+    Only blank lines, a finished-turn summary and the composer box (a rule line,
+    the prompt, and what is under it) may follow. Anything else counts as more
+    answer, so a pane drawn in another way is never closed.
+    """
+
+    end = len(lines)
+    for index in range(len(lines) - 1, 0, -1):
+        if lines[index].startswith("❯") and set(lines[index - 1].strip()) == {"─"}:
+            end = index - 1
+            break
+    for line in reversed(lines[:end]):
+        if line.strip() and not _TURN_SUMMARY.match(line.strip()):
+            return _PANE_GLYPHS.sub("", line).rstrip() == marker
+    return False
+
+
+def _emit_answer(
+    deps: BootDeps, handle: str, cursor: object, screen: Sequence[str]
+) -> None:
+    deps.emit({"answer": _output_since(deps, handle, cursor), "screen": "\n".join(screen)})
 
 
 def _ask_to_retire(request: BootRequest, deps: BootDeps, done: list):
@@ -358,15 +393,14 @@ def _ask_to_retire(request: BootRequest, deps: BootDeps, done: list):
     _orca_result(deps, "terminal", "send", "--terminal", handle, "--text", text, "--enter")
     deadline = deps.clock() + request.fin_timeout
     screen = _screen(deps, handle)
-    while not _has_marker_line(screen, marker) and deps.clock() < deadline:
+    while not _marker_is_last(screen, marker) and deps.clock() < deadline:
         deps.sleep(POLL_SECONDS)
         screen = _screen(deps, handle)
-    answer = _output_since(deps, handle, cursor) or "\n".join(screen)
-    deps.emit({"answer": answer, "screen": "\n".join(screen)})
-    if not _has_marker_line(screen, marker):
-        raise SuccessionError(
-            "no line reading {0} within {1:g}s".format(marker, request.fin_timeout))
-    return None, "marker {0} seen".format(marker)
+    _emit_answer(deps, handle, cursor, screen)
+    if not _marker_is_last(screen, marker):
+        raise SuccessionError("no answer ending in the line {0} within {1:g}s".format(
+            marker, request.fin_timeout))
+    return (marker, cursor), "marker {0} seen".format(marker)
 
 
 def _snapshot(deps: BootDeps, handle: str) -> Tuple[Tuple[str, ...], object]:
@@ -376,21 +410,30 @@ def _snapshot(deps: BootDeps, handle: str) -> Tuple[Tuple[str, ...], object]:
     return _screen(deps, handle), last_output
 
 
-def _wait_quiet(request: BootRequest, deps: BootDeps):
+def _wait_quiet(request: BootRequest, deps: BootDeps, marker: str, cursor: object):
+    """Return the snapshot that stayed unchanged, marker last, for ``quiet`` seconds."""
+
     handle = request.predecessor_handle
-    # The window restarts on change; --fin-timeout also bounds the restarts.
+    # A change drops the window until the marker is last again; one limit bounds it all.
     deadline = deps.clock() + request.fin_timeout + request.quiet
-    previous = _snapshot(deps, handle)
-    since = deps.clock()
+    held = since = None
     restarts = 0
-    while deps.clock() - since < request.quiet:
-        if deps.clock() >= deadline:
-            raise SuccessionError("pane never stayed quiet ({0} restarts)".format(restarts))
-        deps.sleep(min(POLL_SECONDS, request.quiet))
+    while True:
         current = _snapshot(deps, handle)
-        if current != previous:
-            previous, since, restarts = current, deps.clock(), restarts + 1
-    return None, "quiet for {0:g}s, restarts={1}".format(request.quiet, restarts)
+        if since is not None and current != held:
+            since, restarts = None, restarts + 1
+        if since is None and _marker_is_last(current[0], marker):
+            held, since = current, deps.clock()
+        if since is not None and deps.clock() - since >= request.quiet:
+            break
+        if deps.clock() >= deadline:
+            raise SuccessionError(
+                "pane never stayed quiet with {0} as its last answer line ({1} restarts)".format(
+                    marker, restarts))
+        deps.sleep(min(POLL_SECONDS, request.quiet))
+    if restarts:
+        _emit_answer(deps, handle, cursor, held[0])
+    return held, "quiet for {0:g}s, restarts={1}".format(request.quiet, restarts)
 
 
 def _after_grace(probe: Callable, deps: BootDeps) -> Callable:
@@ -407,20 +450,34 @@ def _after_grace(probe: Callable, deps: BootDeps) -> Callable:
     return wait
 
 
-def _close(request: BootRequest, deps: BootDeps, own: str, target: ProcessInfo, done: list):
+def _close(
+    request: BootRequest, deps: BootDeps, own: str, target: ProcessInfo,
+    quiet: Tuple[Tuple[str, ...], object], done: list,
+):
     # The wait was long: the pid and both handles are measured again.
     _measure_seat(request, deps)
-    current, _measured = _measure_predecessor(request, deps, own)
+    current, _measured = _measure_predecessor(request, deps)
     if current != target:
         raise SuccessionError("predecessor process changed since step 4")
     done.append("called retire with --execute on " + request.predecessor_handle)
+
+    def orca(command: Sequence[str]):
+        # Measured after retire has resolved its target, with nothing left but the close.
+        if tuple(command[1:3]) == ("terminal", "close"):
+            try:
+                if _snapshot(deps, request.predecessor_handle) != quiet:
+                    raise SuccessionError("the pane changed after the quiet window")
+            except (SuccessionError, OSError, ValueError) as exc:
+                raise SuccessionError("{0}; the close call was not made".format(exc)) from exc
+        return deps.orca(command)
+
     report = retire_predecessor(
         predecessor_selector="",
         self_handle=own,
         target_handle=request.predecessor_handle,
         target_pid=request.predecessor_pid,
         target_tty=target.tty,
-        orca_runner=deps.orca,
+        orca_runner=orca,
         execute=True,
         process_probe=_after_grace(deps.process_probe, deps),
         tty_probe=_after_grace(deps.tty_probe, deps),
@@ -489,9 +546,11 @@ def default_deps(emit: Callable[[Mapping[str, object]], None]) -> BootDeps:
 
 
 def format_event(event: Mapping[str, object]) -> str:
-    """One human line per step; the predecessor's answer is printed in full."""
+    """One human line per step; the predecessor's pane is printed as it was read."""
 
     if "answer" in event:
-        return "--- predecessor answer ---\n{0}\n--- predecessor screen ---\n{1}\n--- end ---".format(
-            event["answer"], event["screen"])
+        return (
+            "--- predecessor screen (current frame; a long answer is cut at the top) ---\n{0}\n"
+            "--- output since the request (stream, may hold repaint fragments) ---\n{1}\n"
+            "--- end ---").format(event["screen"], event["answer"] or "(none; a full-screen pane adds no stream lines)")
     return "step {step} {name}: {status} {measured} ({seconds}s)".format(**event)

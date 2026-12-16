@@ -18,6 +18,21 @@ OWN = "term-own"
 PRED = "term-pred"
 PID = 4242
 MARKER = "SUCCESSOR-FIN-c0de"
+# The bottom of a real Claude Code pane, from `orca terminal read --screen` (rules shortened).
+COMPOSER = [
+    "",
+    "─" * 40,
+    "❯",
+    "─" * 40,
+    "  ⬆ /gsd-update │ Sonnet 5.5 │ t-succession-boot █░░░░░░░░░ 14%",
+    "  ⏵⏵ bypass permissions on (shift+tab to cycle) · PR #542",
+]
+# A cursor read is the accumulated stream, paged by line. On a real Claude Code pane it held
+# one line, the launch command, and nothing after it: the full screen adds no stream lines.
+STREAM = ["➜  t-succession-boot claude --model claude-sonnet-5-5"]
+# A pane that draws inline adds stacked repaint fragments (`orca terminal read --help`).
+REPAINTS = ["cclclecleaclear", "⏺ SUCC⏺ SUCCESSOR-F⏺ " + MARKER]
+ANSWER = ["⏺ workers: none; unfinished tracks: none", "⏺ " + MARKER]
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "master-succeed"
 
 
@@ -36,6 +51,10 @@ class Host:
         self.process_survives = False
         self.send_fails = False
         self.last_output = 100
+        self.source = "screen"
+        self.repaints = []  # stream lines the pane emits after the send
+        self.frames = None  # seconds after the send -> answer lines
+        self.sent_at = 0.0
         for name, value in options.items():
             setattr(self, name, value)
         self.now = 0.0
@@ -58,10 +77,12 @@ class Host:
         return rows
 
     def screen(self):
-        lines = ["> " + (self.sent or "")]
-        if self.sent and self.answers:
-            lines += ["⏺ workers: none; unfinished tracks: none", "⏺ " + MARKER]
-        return lines
+        lines = ["❯ " + (self.sent or "")]
+        if self.sent and self.frames:
+            lines += self.frames(self.now - self.sent_at)
+        elif self.sent and self.answers:
+            lines += ANSWER + ["", "✻ Baked for 3s"]
+        return lines + COMPOSER
 
     def orca(self, command):
         verb = " ".join(command[1:3])
@@ -78,8 +99,20 @@ class Host:
             if self.send_fails:
                 return 1, "", "send refused"
             self.sent = command[command.index("--text") + 1]
+            self.sent_at = self.now
         elif verb == "terminal read":
-            result = {"terminal": {"tail": self.screen(), "latestCursor": "7"}}
+            if "--screen" in command and "--cursor" in command:
+                return 1, "", "--screen and --cursor are mutually exclusive"
+            stream = STREAM + (self.repaints if self.sent else [])
+            if "--cursor" in command:
+                tail = stream[int(command[command.index("--cursor") + 1]):]
+                source = "stream"
+            else:
+                tail, source = self.screen(), self.source
+            end = str(len(stream))
+            result = {"terminal": {
+                "tail": tail, "source": source, "latestCursor": end, "nextCursor": end,
+                "limited": False}}
         elif verb == "terminal close":
             self.closed = True
             result = {"close": {"ptyKilled": True}}
@@ -132,13 +165,14 @@ def test_good_path_call_order_and_step_lines():
         read, "terminal send", read, read,  # 5 cursor, send, marker, answer
         *[listed, read] * 4,  # 6 first snapshot and three polls
         listed, listed,  # 7 seat and predecessor again
-        listed, "terminal close", listed,  # 7 retire
+        listed,  # 7 retire resolves its target
+        listed, read, "terminal close", listed,  # 7 last measurement, close, disappearance
     ]
     lines = [sb.format_event(e) for e in host.events if "step" in e]
     assert [e["step"] for e in host.events if "step" in e] == [1, 2, 3, 4, 5, 6, 7, 0]
     assert all(line.endswith("s)") for line in lines)
-    answer = next(e["answer"] for e in host.events if "answer" in e)
-    assert "unfinished tracks: none" in answer
+    printed = next(sb.format_event(e) for e in host.events if "screen" in e)
+    assert "unfinished tracks: none" in printed and "(none; a full-screen pane" in printed
     assert host.closed
 
 
@@ -172,7 +206,7 @@ BAD_CASES = {
         sb.EXIT_PREDECESSOR, "not an agent"),
     "pid is dead": (dict(process=None), sb.EXIT_PREDECESSOR, "not alive"),
     "send fails": (dict(send_fails=True), sb.EXIT_CONSENT, "send refused"),
-    "predecessor never answers": (dict(answers=False), sb.EXIT_CONSENT, "no line reading"),
+    "predecessor never answers": (dict(answers=False), sb.EXIT_CONSENT, "no answer ending"),
     "output never stops": (dict(restarts=10**6), sb.EXIT_QUIET, "never stayed quiet"),
     "lastOutputAt unreadable": (dict(last_output=None), sb.EXIT_QUIET, "unreadable"),
 }
@@ -285,7 +319,7 @@ def test_marker_only_inside_our_own_request_is_not_consent():
 
 def test_marker_quoted_mid_sentence_is_not_consent():
     host = Host(answers=False)
-    host.screen = lambda: ["⏺ I will end with " + MARKER + " when flushed"]
+    host.screen = lambda: ["⏺ I will end with " + MARKER + " when flushed"] + COMPOSER
     stopped(host, sb.EXIT_CONSENT)
     assert "terminal close" not in host.calls
 
@@ -297,6 +331,101 @@ def test_output_resuming_restarts_the_quiet_window():
 
     assert resumed.now >= steady.now + 4
     assert any("restarts=2" in e.get("measured", "") for e in resumed.events)
+
+
+MORE = ANSWER + ["", "⏺ Stop hook asked for a rewrite. Writing the answer again."]
+
+
+def test_inline_pane_repaints_are_printed_and_do_not_count_as_consent():
+    host = Host(repaints=REPAINTS, frames=lambda seconds: MORE)
+
+    stopped(host, sb.EXIT_CONSENT)
+
+    printed = next(sb.format_event(e) for e in host.events if "screen" in e)
+    assert REPAINTS[0] in printed and STREAM[0] not in printed
+
+
+def test_unreadable_measure_before_the_close_call_says_it_was_not_made():
+    host = Host()
+    real = host.orca
+
+    def orca(command):
+        if command[2] == "read" and any(e.get("step") == 6 for e in host.events):
+            return 1, "", "read broke"
+        return real(command)
+
+    with pytest.raises(sb.BootStepError) as caught:
+        sb.boot(request(), _deps_with(host, orca=orca))
+
+    assert "read broke; the close call was not made" in str(caught.value)
+    assert "terminal close" not in host.calls
+
+
+def test_marker_followed_by_more_output_then_silence_is_not_closed():
+    host = Host(frames=lambda seconds: ANSWER if seconds < 2 else MORE)
+
+    assert "last answer line" in stopped(host, sb.EXIT_QUIET)
+    assert "terminal close" not in host.calls
+
+
+def test_marker_again_after_more_output_closes_after_a_full_quiet_window():
+    closed_at = []
+    host = Host(frames=lambda s: ANSWER if s < 2 else MORE if s < 10 else MORE + ANSWER)
+    real = host.orca
+
+    def orca(command):
+        if command[2] == "close":
+            closed_at.append(host.now - host.sent_at)
+        return real(command)
+
+    sb.boot(request(), _deps_with(host, orca=orca))
+
+    assert closed_at == [16.0]  # marker back at 10s, then the whole 6s window
+    assert len([e for e in host.events if "screen" in e]) == 2
+
+
+def test_marker_only_above_a_newer_answer_is_not_consent():
+    host = Host(frames=lambda seconds: MORE)
+
+    stopped(host, sb.EXIT_CONSENT)
+    assert "terminal close" not in host.calls
+
+
+def test_change_between_the_window_and_the_close_call_is_not_closed():
+    host = Host()
+    real = host.orca
+    lists = []
+
+    def orca(command):
+        # The third list after the window is the one right before the close call.
+        if command[2] == "list" and any(e.get("step") == 6 for e in host.events):
+            lists.append(command)
+            if len(lists) == 3:
+                host.frames = lambda seconds: MORE
+        return real(command)
+
+    with pytest.raises(sb.BootStepError) as caught:
+        sb.boot(request(), _deps_with(host, orca=orca))
+
+    assert caught.value.exit_code == sb.EXIT_CLOSE
+    assert "close call was not made" in str(caught.value)
+    assert "terminal close" not in host.calls
+
+
+def test_screen_that_cannot_be_rendered_is_not_consent():
+    host = Host(source="screen-unavailable")
+
+    assert "could not render" in stopped(host, sb.EXIT_CONSENT)
+    assert "terminal close" not in host.calls
+
+
+@pytest.mark.parametrize("options,code", [
+    (dict(answers=False), sb.EXIT_CONSENT), (dict(last_output=None), sb.EXIT_QUIET)])
+def test_by_hand_text_after_the_send_names_the_shared_mailbox(options, code):
+    message = stopped(Host(**options), code)
+
+    assert "already bound to Run " + RUN in message and "only one of them may drain" in message
+    assert ("lastOutputAt as null" in message) == (code == sb.EXIT_QUIET)
 
 
 def test_process_alive_after_close_is_not_success():

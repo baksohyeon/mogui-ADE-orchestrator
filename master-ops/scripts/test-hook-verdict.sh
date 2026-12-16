@@ -95,30 +95,50 @@ out=$(printf '%s' '{"tool_input":{"command":"rg pattern"}}' | MOGUI_PYTHON=/none
 printf '%s' "$out" | grep -q 'MOGUI_PYTHON' && ok "trim-warn interpreter failure warns" || fail "trim-warn interpreter failure missing warning"
 assert_verdict warn "trim-warn interpreter failure"
 
-# orch-inbox-warn: pass/warn/skip using a fake orca.
+# orch-inbox-warn: pass/warn/skip using a fake orca. run-current answers
+# bound by default (FAKE_RUN_JSON overrides it); check answers via
+# FAKE_ORCA_JSON. card mgm-7oj: silence must mean one thing only (a
+# successful check with zero unread), so every other row below now warns
+# instead of the old silent skip.
 mkdir -p "$T/bin"
 cat > "$T/bin/orca" <<'EOF'
 #!/usr/bin/env bash
-if [ "$*" = "orchestration check --peek --json" ]; then
+if [ "$*" = "orchestration run-current --json" ]; then
+  printf '%s\n' "${FAKE_RUN_JSON:-{\"ok\":true,\"result\":{\"runId\":\"run-test\"}}}"
+  exit 0
+elif [ "$*" = "orchestration check --peek --json" ]; then
   printf '%s\n' "$FAKE_ORCA_JSON"
   exit 0
 fi
 exit 1
 EOF
 chmod +x "$T/bin/orca"
-FAKE_ORCA_JSON='{"result":{"messages":[]}}' PATH="$T/bin:$PATH" MOGUI_HOOK_FIRE_LOG="$LOG" bash "$INBOX" >/dev/null 2>&1
-assert_verdict pass "orch-inbox pass path"
-FAKE_ORCA_JSON='{"result":{"messages":[{"type":"worker_done","subject":"needs-review"}]}}' PATH="$T/bin:$PATH" MOGUI_HOOK_FIRE_LOG="$LOG" bash "$INBOX" >"$T/inbox.out" 2>&1
-grep -q '\[orch-inbox\] unacked=1' "$T/inbox.out" && ok "orch-inbox warn path prints warning" || fail "orch-inbox warn path missing warning output"
-assert_verdict warn "orch-inbox warn path"
+unset FAKE_RUN_JSON
+FAKE_ORCA_JSON='{"ok":true,"result":{"messages":[]}}' PATH="$T/bin:$PATH" MOGUI_HOOK_FIRE_LOG="$LOG" bash "$INBOX" >"$T/inbox.out" 2>&1
+[ ! -s "$T/inbox.out" ] && ok "orch-inbox zero-unread path stays silent" || fail "orch-inbox zero-unread path printed: $(cat "$T/inbox.out")"
+assert_verdict pass "orch-inbox zero-unread path"
+FAKE_ORCA_JSON='{"ok":true,"result":{"messages":[{"type":"worker_done","subject":"needs-review"}]}}' PATH="$T/bin:$PATH" MOGUI_HOOK_FIRE_LOG="$LOG" bash "$INBOX" >"$T/inbox.out" 2>&1
+grep -q '\[orch-inbox\] unacked=1' "$T/inbox.out" && ok "orch-inbox unread-present path prints warning" || fail "orch-inbox unread-present path missing warning output"
+assert_verdict warn "orch-inbox unread-present path"
+FAKE_RUN_JSON='{"ok":true,"result":{"runId":null}}' FAKE_ORCA_JSON='{"ok":true,"result":{"messages":[]}}' PATH="$T/bin:$PATH" MOGUI_HOOK_FIRE_LOG="$LOG" bash "$INBOX" >"$T/inbox.out" 2>&1
+grep -q '\[orch-inbox\] no Run is bound to this terminal' "$T/inbox.out" && ok "orch-inbox no-run-bound path names the cause" || fail "orch-inbox no-run-bound path missing cause: $(cat "$T/inbox.out")"
+assert_verdict warn "orch-inbox no-run-bound path"
+unset FAKE_RUN_JSON
+FAKE_ORCA_JSON='{"ok":false,"error":{"code":"consumer_fenced","message":"fenced"}}' PATH="$T/bin:$PATH" MOGUI_HOOK_FIRE_LOG="$LOG" bash "$INBOX" >"$T/inbox.out" 2>&1
+grep -q '\[orch-inbox\] orchestration check failed (code=consumer_fenced)' "$T/inbox.out" && ok "orch-inbox check-fails path names the cause" || fail "orch-inbox check-fails path missing cause: $(cat "$T/inbox.out")"
+assert_verdict warn "orch-inbox check-fails path"
+FAKE_ORCA_JSON='not json' PATH="$T/bin:$PATH" MOGUI_HOOK_FIRE_LOG="$LOG" bash "$INBOX" >"$T/inbox.out" 2>&1
+grep -q '\[orch-inbox\] orchestration check failed (code=no_json)' "$T/inbox.out" && ok "orch-inbox non-json-response path names the cause" || fail "orch-inbox non-json-response path missing cause: $(cat "$T/inbox.out")"
+assert_verdict warn "orch-inbox non-json-response path"
 cat > "$T/bin/orca-fail" <<'EOF'
 #!/usr/bin/env bash
 exit 1
 EOF
 chmod +x "$T/bin/orca-fail"
 ln -sf "$T/bin/orca-fail" "$T/bin/orca"
-PATH="$T/bin:$PATH" MOGUI_HOOK_FIRE_LOG="$LOG" bash "$INBOX" >/dev/null 2>&1
-assert_verdict skip "orch-inbox skip path"
+PATH="$T/bin:$PATH" MOGUI_HOOK_FIRE_LOG="$LOG" bash "$INBOX" >"$T/inbox.out" 2>&1
+grep -q '\[orch-inbox\] run-current failed or returned unparsable output' "$T/inbox.out" && ok "orch-inbox orca-exec-fails path names the cause" || fail "orch-inbox orca-exec-fails path missing cause: $(cat "$T/inbox.out")"
+assert_verdict warn "orch-inbox orca-exec-fails path"
 
 # bd-gap-warn: one missing-card row warns with the active tracker count; a
 # card-bearing row stays silent.

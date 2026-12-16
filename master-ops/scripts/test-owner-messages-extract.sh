@@ -190,14 +190,17 @@ for want in '"kept": 1' '"duplicate": 1' '"no_cwd": 0'; do
   grep -qF "$want" <<<"$DUP" || fail "dup summary lacks $want: $DUP"
 done
 
-# Item 10: a run that keeps nothing (exit 3) leaves an earlier out directory's slices in place.
+# Item 10: a run that keeps nothing (exit 3) removes an earlier run's slices, so a caller that
+# ignores the exit code cannot mine the old run's private words as this run's output. Files
+# that are not slice-*.txt are not the extractor's and stay.
 STALE0_OUT="$TMP/stale0-out"; mkdir -p "$STALE0_OUT"
-echo "earlier slice" > "$STALE0_OUT/slice-1.txt"
+echo "earlier slice" > "$STALE0_OUT/slice-1.txt"; echo "keep me" > "$STALE0_OUT/notes.txt"
 set +e
 "$TOOL" --workspace /fixture/noise --config-dir "$CFG" --out "$STALE0_OUT" >/dev/null; rc=$?
 set -e
 [ "$rc" = 3 ] || fail "kept==0 stale-slice run exited $rc, want 3"
-[ "$(cat "$STALE0_OUT/slice-1.txt")" = "earlier slice" ] || fail "a kept==0 run wiped an earlier slice"
+[ ! -e "$STALE0_OUT/slice-1.txt" ] || fail "a kept==0 run left an earlier slice: $(ls "$STALE0_OUT" | tr '\n' ' ')"
+[ "$(cat "$STALE0_OUT/notes.txt")" = "keep me" ] || fail "a kept==0 run removed a file that is not slice-*.txt"
 
 # Item 11: an assistant row from another workspace just before an owner row must not supply
 # that owner row's [agent before] text.

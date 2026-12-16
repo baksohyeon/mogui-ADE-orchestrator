@@ -1,0 +1,3 @@
+# Remove earlier slices on an owner-messages-extract exit-3 run (ops #263)
+
+`scripts/owner-messages-extract` now removes earlier `slice-*.txt` files from `--out` on an exit-3 run (no owner message kept), not only on a run that writes slices, so a caller that ignores the exit code can no longer mine an earlier run's private words as this run's output. Files in `--out` that are not `slice-*.txt` are left alone, and exit 1 and exit 2 still return before `--out` is touched. The script header and `skills/owner-conventions/SKILL.md` say so, and `scripts/test-owner-messages-extract.sh` item 10 now asserts the removal.

@@ -3135,6 +3135,94 @@ expect_allowed "worker mode: echo sftp stays admitted" run_worker bash "echo sft
 expect_allowed "worker mode: cat sftp.txt stays admitted" run_worker bash "cat sftp.txt"
 expect_allowed "master mode: grouped sftp verdict is unchanged" run_bash "{ sftp 192.0.2.1; }" "$ops"
 expect_allowed "master mode: sftp verdict is unchanged" run_bash "sftp 192.0.2.1" "$ops"
+# pkill, killall, and kill fed by a pgrep name match are refused outright in
+# worker mode (contract 2026-12-10, card mgm-u0mf part B: a worker's own
+# `pkill -f` matched the master session's argv and killed it); master mode
+# does not move, and kill of a literal pid or recorded variable stays admitted.
+expect_blocked "worker mode: pkill -f is refused" run_worker bash "pkill -f foo"
+expect_blocked "worker mode: pkill without -f is refused" run_worker bash "pkill foo"
+expect_blocked "worker mode: killall is refused" run_worker bash "killall foo"
+expect_blocked "worker mode: sudo pkill is refused" run_worker bash "sudo pkill foo"
+expect_blocked "worker mode: env pkill is refused" run_worker bash "env pkill foo"
+expect_blocked "worker mode: command pkill is refused" run_worker bash "command pkill foo"
+expect_blocked "worker mode: exec pkill is refused" run_worker bash "exec pkill foo"
+expect_blocked "worker mode: piped xargs pkill is refused" run_worker bash "echo foo | xargs pkill"
+expect_blocked "worker mode: pkill after a semicolon is refused" run_worker bash "true; pkill foo"
+expect_blocked "worker mode: pkill after && is refused" run_worker bash "true && pkill foo"
+expect_blocked "worker mode: pkill after || is refused" run_worker bash "true || pkill foo"
+expect_blocked "worker mode: pkill on the read side of a pipe is refused" run_worker bash "echo x | pkill foo"
+expect_blocked "worker mode: pkill inside a command substitution is refused" run_worker bash 'echo $(pkill foo)'
+expect_blocked "worker mode: pkill inside backticks is refused" run_worker bash 'echo `pkill foo`'
+expect_blocked "worker mode: sh -c pkill is refused" run_worker bash "sh -c 'pkill -f foo'"
+expect_blocked "worker mode: bash -c killall is refused" run_worker bash "bash -c 'killall foo'"
+expect_blocked "worker mode: subshell pkill is refused" run_worker bash "(pkill foo)"
+expect_blocked "worker mode: grouped pkill is refused" run_worker bash "{ pkill foo; }"
+expect_blocked "worker mode: negated pkill is refused" run_worker bash "! pkill foo"
+expect_blocked "worker mode: upper-case PKILL is refused" run_worker bash "PKILL foo"
+expect_blocked "worker mode: pgrep piped into xargs kill is refused" run_worker bash "pgrep foo | xargs kill"
+expect_blocked "worker mode: pgrep -f piped into xargs -0 kill -9 is refused" run_worker bash "pgrep -f foo | xargs -0 kill -9"
+expect_blocked "worker mode: kill of a pgrep command substitution is refused" run_worker bash 'kill $(pgrep foo)'
+expect_blocked "worker mode: kill of a pgrep backtick substitution is refused" run_worker bash 'kill `pgrep foo`'
+# Quotes and backslashes are removed before both raw-text rules match.
+expect_blocked "worker mode: quoted pgrep in a kill pipeline is refused" run_worker bash 'pg""rep foo | xargs kill'
+expect_blocked "worker mode: backslash-split pgrep in a kill pipeline is refused" run_worker bash 'pgre\p foo | xargs kill'
+expect_blocked "worker mode: split pidof and kill in a pipeline are refused" run_worker bash 'pid""of x | xargs ki""ll'
+# A backslash-newline pair is a line continuation: bash joins the two lines, so
+# the stripped text drops the pair before dropping quotes and backslashes.
+expect_blocked "worker mode: backslash-newline inside pkill is refused" run_worker bash $'pk\\\nill foo'
+expect_blocked "worker mode: backslash-newline inside pgrep and kill is refused" run_worker bash $'pgr\\\nep foo | xargs ki\\\nll'
+expect_allowed "worker mode: kill of a literal pid stays admitted" run_worker bash "kill 1234"
+expect_allowed "worker mode: kill -9 of a literal pid stays admitted" run_worker bash "kill -9 1234"
+expect_allowed "worker mode: kill -- of a literal pgid stays admitted" run_worker bash "kill -- -1234"
+expect_allowed "worker mode: kill of a recorded pid variable stays admitted" run_worker bash 'PID=1234; kill $PID'
+expect_allowed "worker mode: pgrep on its own stays admitted" run_worker bash "pgrep foo"
+# Raw-text rule (contract 2026-12-10, card mgm-u0mf): worker mode refuses the
+# words pkill, killall and killall5 anywhere in the command text, quotes and
+# backslashes removed first, so no command position has to be located.
+expect_blocked "worker mode: coproc pkill is refused" run_worker bash "coproc pkill x"
+expect_blocked "worker mode: pkill in a case arm is refused" run_worker bash 'case a in a) pkill x;; esac'
+expect_blocked "worker mode: sudo pkill after then is refused" run_worker bash "if true; then sudo pkill foo; fi"
+expect_blocked "worker mode: bash -o pipefail -c pkill is refused" run_worker bash "bash -o pipefail -c 'pkill foo'"
+expect_blocked "worker mode: bash --noprofile -c pkill is refused" run_worker bash "bash --noprofile -c 'pkill foo'"
+expect_blocked "worker mode: pkill after a statement inside -c is refused" run_worker bash "bash -c 'true; pkill foo'"
+expect_blocked "worker mode: pkill held in a variable then run through a substitution is refused" run_worker bash 'X=pkill; echo $($X foo)'
+expect_blocked "worker mode: split-quoted pkill is refused" run_worker bash '"pk"ill foo'
+expect_blocked "worker mode: backslash inside pkill is refused" run_worker bash 'pk\ill foo'
+expect_blocked "worker mode: pkill inside a heredoc body is refused" run_worker bash $'cat <<EOF\npkill foo\nEOF'
+expect_blocked "worker mode: killall5 inside a -c body is refused" run_worker bash "bash -c 'killall5'"
+# Accepted false positives: the rule reads raw text, so a worker that only
+# prints or lists one of the words is refused too (documented in the runbook).
+expect_blocked "worker mode: accepted false positive, echo if pkill" run_worker bash "echo if pkill"
+expect_blocked "worker mode: accepted false positive, echo ';' pkill" run_worker bash "echo ';' pkill"
+expect_blocked "worker mode: accepted false positive, xargs echo killall" run_worker bash "echo x | xargs echo killall"
+expect_blocked "worker mode: accepted false positive, ls pkill; echo killall; cat pkill.txt" run_worker bash "ls pkill; echo killall; cat pkill.txt"
+expect_allowed "worker mode: kill 12345 stays admitted" run_worker bash "kill 12345"
+expect_allowed "worker mode: kill -- -4242 stays admitted" run_worker bash "kill -- -4242"
+expect_allowed "worker mode: a longer word containing pkill is not the word" run_worker bash "echo my_pkill_notes"
+expect_allowed "master mode: pkill verdict is unchanged" run_bash "pkill foo" "$ops"
+expect_allowed "master mode: kill of a pgrep command substitution is unchanged" run_bash 'kill $(pgrep foo)' "$ops"
+# These rows cover eval, a shell launcher's combined -c flag cluster, an xargs
+# placeholder that splits into bare { and } tokens, a pgrep/pidof pid reaching
+# kill through a loop or a variable, and killall5. The incident showed that a
+# worker process-name command or a name-based pid lookup can reach the master
+# session, so raw-text matching covers every shell shape in this set.
+expect_blocked "worker mode: eval of a pkill string is refused" run_worker bash 'eval "pkill -f x"'
+expect_blocked "worker mode: sh -lc with a combined flag cluster is refused" run_worker bash 'sh -lc "pkill -f x"'
+expect_blocked "worker mode: zsh -c is refused" run_worker bash 'zsh -c "pkill -f x"'
+expect_blocked "worker mode: xargs -I{} with a pkill placeholder is refused" run_worker bash 'xargs -I{} pkill {} <<<x'
+expect_blocked "worker mode: a pgrep result read into a for loop that kills it is refused" run_worker bash 'for p in $(pgrep -f x); do kill $p; done'
+expect_blocked "worker mode: a pgrep result held in a variable then killed is refused" run_worker bash 'pids=$(pgrep -f x); kill $pids'
+expect_blocked "worker mode: a pgrep result read into a while loop that kills it is refused" run_worker bash 'pgrep -f x | while read p; do kill $p; done'
+expect_blocked "worker mode: pgrep piped into xargs -n1 kill is refused" run_worker bash "pgrep -f x | xargs -n1 kill -9"
+expect_blocked "worker mode: a pidof result then killed is refused" run_worker bash 'pids=$(pidof x); kill $pids'
+expect_blocked "worker mode: killall5 is refused" run_worker bash "killall5"
+expect_blocked "worker mode: absolute-path pkill is refused" run_worker bash "/usr/bin/pkill foo"
+expect_blocked "worker mode: backslash pkill is refused" run_worker bash '\pkill foo'
+expect_blocked "worker mode: quoted pkill is refused" run_worker bash '"pkill" foo'
+expect_allowed "worker mode: pidof on its own stays admitted" run_worker bash "pidof foo"
+expect_allowed "worker mode: kill of a quoted variable without pgrep or pidof stays admitted" run_worker bash 'kill "$var"'
+expect_allowed "master mode: killall5 verdict is unchanged" run_bash "killall5" "$ops"
+expect_allowed "master mode: a pgrep result held in a variable then killed is unchanged" run_bash 'pids=$(pgrep -f x); kill $pids' "$ops"
 run_worker_with_default_hosts_file() {
   (unset MOGUI_PRODUCT_GUARD_HOSTS_FILE; run_worker "$@")
 }

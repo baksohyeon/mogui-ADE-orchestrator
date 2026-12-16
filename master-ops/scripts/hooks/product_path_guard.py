@@ -21,6 +21,43 @@ WRITABLE_DEVICES = {os.path.realpath(p) for p in ("/dev/null", "/dev/stdout", "/
 deny_cause=[]
 if WORKER_MODE:
     atexit.register(lambda: deny_cause and print("OUTSIDE\t" + deny_cause[-1]))
+# pkill/killall match and kill by process name across every process the
+# caller owns, not only one it started; a worker's own `pkill -f` matched
+# and killed the master session this way (card mgm-u0mf part B, RCA
+# 2026-12-10 06:10:02.901 KST). Worker mode refuses them outright, the same
+# way as the remote-shell tools below.
+PROCESS_KILL_REFUSED=("pkill", "killall", "killall5")
+PROCESS_KILL_REFUSED_MESSAGE=" is refused in worker mode: it kills by process name across every process the user owns, not only its own; kill a pid you started and recorded instead"
+KILL_BY_PGREP_MESSAGE="kill is refused in worker mode: this command holds both pgrep or pidof and kill, and the guard cannot tell whether the pid came from the name match; run kill in its own command on a pid you started and recorded"
+# The pgrep/pidof-plus-kill rule (spec 2026-12-10 round 2): the simplest
+# check that cannot be routed around by a variable or a loop is a plain
+# text scan of the whole command for both words, not a parse of any one
+# shape a pid could travel through (`for p in $(pgrep -f x); do kill $p;
+# done`, `pids=$(pgrep -f x); kill $pids`, `pgrep -f x | while read p; do
+# kill $p; done`, a pipe into `xargs kill`, a substitution). `pgrep`/`pidof`
+# alone and `kill` of a literal pid or a variable, without either in the
+# same command, stay admitted. Both words are matched in the same quote- and
+# backslash-stripped text as the rule below, after each backslash-newline pair
+# is removed, as bash joins those lines.
+# The pkill/killall rule is the same kind of check (contract 2026-12-10,
+# card mgm-u0mf): quotes and backslashes are removed from the raw text, then
+# the three names are matched as words, so a name inside a heredoc, a -c
+# body, a variable assignment or a quote split ("pk"ill, pk\ill) is caught
+# without locating any command position. A worker that only prints one of
+# these words is refused too; that false positive is accepted.
+PROCESS_KILL_WORD_RE=re.compile(r"\b(" + "|".join(PROCESS_KILL_REFUSED) + r")\b", re.IGNORECASE)
+PGREP_OR_PIDOF_RE=re.compile(r"\b(pgrep|pidof)\b", re.IGNORECASE)
+BARE_KILL_RE=re.compile(r"\bkill\b", re.IGNORECASE)
+STRIPPED_COMMAND=re.sub(r"[\"'\\]", "", command.replace("\\\n", ""))
+if WORKER_MODE:
+    refused_kill_word=PROCESS_KILL_WORD_RE.search(STRIPPED_COMMAND)
+    if refused_kill_word:
+        refused_kill_name=refused_kill_word.group(1).lower()
+        print("DENY\t" + refused_kill_name + "\t" + refused_kill_name + PROCESS_KILL_REFUSED_MESSAGE)
+        raise SystemExit
+if WORKER_MODE and PGREP_OR_PIDOF_RE.search(STRIPPED_COMMAND) and BARE_KILL_RE.search(STRIPPED_COMMAND):
+    print("DENY\tkill\t" + KILL_BY_PGREP_MESSAGE)
+    raise SystemExit
 def mentions_root(text):
     return not WORKER_MODE and any(root in text for root in roots)
 INTERPRETER_NAMES = {"bash", "sh", "dash", "ksh", "zsh", "python", "python3", "perl", "ruby", "node"}

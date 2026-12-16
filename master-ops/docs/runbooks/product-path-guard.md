@@ -214,10 +214,16 @@ mode refuses `sftp`, including `sftp -b` and commands piped to it, and
 letter case, and wherever the word stands in command position: after `{`, `(`,
 `!`, `if`, `then`, `else`, `elif`, `do`, `while` or `until`, and inside a
 function body. The message names the tool; sftp batch files are not parsed.
-Master-mode verdicts do not change. Interpreter-wrapped forms such as
+Worker mode also refuses `pkill`, `killall` and `killall5` by a raw-text word match (card mgm-u0mf part B, RCA 2026-12-10: a worker's own `pkill -f` matched and killed the master session's argv). Before matching, the guard removes each backslash-newline pair (bash joins those lines, so `pk\` plus a newline plus `ill` is `pkill`), then quotes and backslashes, from the whole command text, heredoc and `-c` bodies included, then looks for any of the three names as a case-insensitive word. No command position is located, so `coproc pkill x`, a `case` arm, `if true; then sudo pkill foo; fi`, `bash -o pipefail -c 'pkill foo'`, `bash --noprofile -c 'pkill foo'`, `bash -c 'true; pkill foo'`, `X=pkill; echo $($X foo)`, `"pk"ill` and `pk\ill` are all refused by the same rule. The guard exists to stop a worker's accidental kill-by-name, not to defeat an adversary. Accepted false positives: a command that only prints or lists one of the words is refused too (`echo if pkill`, `echo ';' pkill`, `echo x | xargs echo killall`, `cat pkill.txt`); a worker rarely needs to print them, and the message says which word matched. A worker that maintains this guard is refused for commands that only name the words too (`grep -rn pkill src/`, a commit message containing them, or a path containing them). Master-mode verdicts do not change.
+
+The `pgrep`/`pidof` plus `kill` rule below scans raw text in the same way.
+
+`kill` itself stays admitted for a literal pid or a pid held in a variable, including `kill -- -<pgid>`. It is refused only when the same command also uses `pgrep` or `pidof`: round 2 replaced the pipe/substitution-shaped check with a plain text match for both words anywhere in the command, since a pid can also reach `kill` through a `for`/`while` loop or an intermediate variable (`for p in $(pgrep -f x); do kill $p; done`, `pids=$(pgrep -f x); kill $pids`, `pgrep -f x | while read p; do kill $p; done`, `pgrep -f x | xargs -n1 kill -9`), and no per-shape check short of a shell interpreter reaches every one of those. `pgrep`/`pidof` alone, and `kill` of a literal pid or a variable without either word elsewhere in the same command, stay admitted. Master-mode verdicts do not move. Its denial text states what was matched: the command holds both words, and the guard cannot tell whether the pid came from the name match, so `kill` belongs in its own command on a pid the worker started and recorded.
+
+Interpreter-wrapped forms such as
 `bash -c 'ssh host true'`, and wrappers that run a command without parsing it
 (`setsid`, `caffeinate`, `watch`, `parallel`, `find -exec`, `env -S`, a name
-split across a variable such as `t=sft; $t"p"`), are not parsed by it either. In worker mode only, a segment whose command
+split across a variable such as `t=sft; $t"p"`), are outside this grammar as well. In worker mode only, a segment whose command
 word is exactly `ssh`, `scp`, or `rsync` (not a path such as `./ssh`) is read
 as whole shell words when every word fits a narrow grammar. The grammar
 trusts that name to run the installed

@@ -859,7 +859,8 @@ def curate_lock(memory_dir: Path) -> Iterator[None]:
 def apply(bodies: list[Body], bd: BdClient, host_dir: Path | None, memory_dir: Path, *, lock_held: bool = False) -> ApplyResult:
     """Regenerate mechanical views in the order specified by the design.
 
-    lock_held is for a caller that already holds curate_lock: a second flock on the same file blocks against the first.
+    lock_held is for a caller that already holds curate_lock: a second acquisition fails at once with
+    MeasureError ("curation lock is held by pid <own pid>") because curate_lock takes a non-blocking flock; it never waits.
     """
     changed: list[str] = []
     test_hooks = _test_hooks_enabled()

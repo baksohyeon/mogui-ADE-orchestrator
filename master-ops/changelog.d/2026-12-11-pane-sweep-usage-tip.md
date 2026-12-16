@@ -1,0 +1,3 @@
+# Ignore Codex's usage tip when matching worker pane limit patterns
+
+`scripts/worker-pane-sweep` no longer reads Codex's own advisory line ("Tip: When signed in with ChatGPT, use /usage to check your account usage and access available usage limit resets.") as a usage-limit stop. A line that starts with "Tip:" (after leading whitespace and box-drawing glyphs) is dropped before the limit patterns are matched, so the tip's words no longer stand in for a real limit message; Codex's actual limit message still classifies as `limit`. `scripts/test-worker-pane-sweep.sh` gains a row for the working tip-plus-spinner pane and a row for a genuine limit message sitting next to the tip, each with a mutant that reproduces the misread before the fix.

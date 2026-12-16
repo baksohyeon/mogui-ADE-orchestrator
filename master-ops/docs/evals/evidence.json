@@ -198,13 +198,6 @@
       "plan": "none (grandfathered)"
     },
     {
-      "key": "scripts/hooks/bash-output-trim-warn.sh",
-      "kind": "hook",
-      "loads": "every use",
-      "status": "untested",
-      "plan": "none (grandfathered)"
-    },
-    {
       "key": "scripts/hooks/time-mask-warn.sh",
       "kind": "hook",
       "loads": "every use",

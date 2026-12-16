@@ -25,7 +25,6 @@ Wire every shipped hook and skill this template documents, without offering an o
 - PreToolUse: supervised-dispatch bypass warning
 - PreToolUse: `{{OPS_REPO}}/scripts/hooks/bash-poll-warn.sh` runs before a polling command
 - PreToolUse: `{{OPS_REPO}}/scripts/hooks/bash-bare-cd-warn.sh` reports bare `cd` commands
-- PreToolUse: `{{OPS_REPO}}/scripts/hooks/bash-output-trim-warn.sh` reports unbounded large-output commands
 - PreToolUse(Bash|Write|Edit): `{{OPS_REPO}}/scripts/hooks/time-mask-warn.sh` warns on a minute-fuzzed time in newly written bd writes, orca message bodies, or memory/docs files (never blocks)
 - UserPromptSubmit: `{{OPS_REPO}}/scripts/hooks/worker-block-warn.sh` reports panes waiting for coordinator action
 - PostToolUse: `{{OPS_REPO}}/scripts/hooks/bash-output-size-warn.sh` runs when tool output exceeds the inline budget
@@ -78,7 +77,6 @@ script appears below or in the compact rehydration block that follows.
     {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/product-path-guard.sh\""}]},
     {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/bash-poll-warn.sh\""}]},
     {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/bash-bare-cd-warn.sh\""}]},
-    {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/bash-output-trim-warn.sh\""}]},
     {"matcher": "Bash|Write|Edit", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/time-mask-warn.sh\""}]}
   ],
   "UserPromptSubmit": [
@@ -258,7 +256,6 @@ When the owner asks to turn something off, explain the piece in one sentence, st
 | Product-path guard (PreToolUse) | Blocks master writes into product repositories; optionally enables measured fail-closed Bash decisions and records decisions in the event log | Remove the two PreToolUse hook entries for `{{OPS_REPO}}/scripts/hooks/product-path-guard.sh`; restore them to re-enable |
 | Bash poll hook (PreToolUse) | Runs before a polling command so bounded foreground checks remain visible | Remove the PreToolUse hook entry for `{{OPS_REPO}}/scripts/hooks/bash-poll-warn.sh`; restore it to re-enable |
 | Bash bare-cd hook (PreToolUse) | Reports bare `cd` commands whose shell state can persist between calls | Remove the PreToolUse hook entry for `{{OPS_REPO}}/scripts/hooks/bash-bare-cd-warn.sh`; restore it to re-enable |
-| Bash output-trim hook (PreToolUse) | Reports large-output commands without a bounded filter | Remove the PreToolUse hook entry for `{{OPS_REPO}}/scripts/hooks/bash-output-trim-warn.sh`; restore it to re-enable |
 | Time-mask warn hook (PreToolUse) | Warns and logs a minute-fuzzed time in newly written bd writes, orca message bodies, or memory/docs files; never blocks | Remove the PreToolUse hook entry for `{{OPS_REPO}}/scripts/hooks/time-mask-warn.sh`; restore it to re-enable |
 | Worker-block hook (UserPromptSubmit) | Reports panes waiting for coordinator action | Remove the UserPromptSubmit hook entry for `{{OPS_REPO}}/scripts/hooks/worker-block-warn.sh`; restore it to re-enable |
 | Bash output-size hook (PostToolUse) | Runs when a tool result exceeds the inline output budget | Remove the PostToolUse hook entry for `{{OPS_REPO}}/scripts/hooks/bash-output-size-warn.sh`; restore it to re-enable |

@@ -257,7 +257,7 @@ settings_json_deny() {
 # the allowlist; otherwise "pass". Anything it cannot tell is a deny.
 settings_json_unread_target_verdict() {
   "$PY" -I - "$1" "${SETTINGS_TARGET_ARRAY[@]}" <<'PY'
-import os, re, shlex, sys
+import fnmatch, io, os, re, shlex, sys, tokenize
 
 command, targets = sys.argv[1], sys.argv[2:]
 home = os.environ.get("HOME", "")
@@ -283,7 +283,30 @@ named = any(
 if os.environ.get("SETTINGS_JSON_NAME_ONLY") == "1" and "settings.json" in command:
     named = True
 
-READ_COMMANDS = {"cat", "head", "tail", "less", "grep", "rg", "jq", "diff", "cmp", "wc", "ls", "stat", "test", "["}
+def expand(word):
+    for token, value in (("${HOME}", home), ("$HOME", home), ("${CLAUDE_CONFIG_DIR}", config_dir), ("$CLAUDE_CONFIG_DIR", config_dir)):
+        if value:
+            word = word.replace(token, value)
+    return os.path.expanduser(word)
+
+profile_dirs = {os.path.dirname(target) for target in targets}
+words = [w for w in re.split(r"[\s;&|<>()=,:]+", unquoted) if w]
+GLOB_CHARS = re.compile(r"[*?\[]")
+# A cd into the profile directory (any spelling the guard resolves) makes the bare name, or a bare
+# glob that can match it, the profile settings.json.
+cd_into_profile = any(
+    os.path.realpath(expand(match.group(1))) in profile_dirs
+    for match in re.finditer(r"(?:^|[\s;&|(])(?:cd|pushd)\s+(?:-[LP]\s+|--\s+)?(\S+?)/*(?=[\s;&|)]|$)", unquoted)
+)
+bare_words = [w[2:] if w.startswith("./") else w for w in words]
+if cd_into_profile and any("/" not in w and fnmatch.fnmatchcase("settings.json", w) for w in bare_words):
+    named = True
+# A glob that can match the profile settings.json by path (echo x > ~/.claude/set*.json).
+candidates = {expand(spelling) for spelling in spellings} | set(targets)
+if any(GLOB_CHARS.search(w) and "/" in w and any(fnmatch.fnmatchcase(c, expand(w)) for c in candidates) for w in words):
+    named = True
+
+READ_COMMANDS = {"cd", "cat", "head", "tail", "less", "grep", "rg", "jq", "diff", "cmp", "wc", "ls", "stat", "test", "["}
 IN_PLACE_FLAG = re.compile(r"^(-[A-Za-z]*i[A-Za-z]*|--in-place.*)$")
 PYTHON_MODULES = {"json", "re", "sys", "pathlib", "collections", "itertools"}
 PYTHON_WRITE_WORDS = re.compile(
@@ -293,11 +316,22 @@ PYTHON_WRITE_WORDS = re.compile(
 )
 READ_ONLY_OPEN = re.compile(r"open\s*\(\s*[^,()]+(,\s*(?:'rb?'|\"rb?\"))?\s*\)")
 
-PYTHON_FSTRING = re.compile(r"(?<![\w])[rRbBuU]?[fF][rR]?['\"]")
+def has_fstring(body):
+    # Token-aware, so f' inside an ordinary string or a comment is not an f-string.
+    # A body that does not tokenize cannot be told apart, so it counts as one.
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(body).readline):
+            if token.type == tokenize.STRING and re.match(r"(?i)[rbu]*f", token.string):
+                return True
+            if tokenize.tok_name.get(token.type) == "FSTRING_START":
+                return True
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return True
+    return False
 
 def python_body_reads_only(body):
     # The braces of an f-string run code, so the literal-stripping below would hide a write inside one.
-    if PYTHON_FSTRING.search(body):
+    if has_fstring(body):
         return False
     # Words inside string literals (a path such as .../move/...) are data, not calls.
     if PYTHON_WRITE_WORDS.search(re.sub(r"'[^']*'|\"[^\"]*\"", "''", body)):
@@ -377,7 +411,8 @@ settings_json_bash_check() {
   # read allowlist. Listing write forms never converged (rsync, perl -pi,
   # node -e, an unexpanded $CLAUDE_CONFIG_DIR, a python heredoc each slipped
   # past), so the question asked here is "is it provably a read".
-  if [ "$(settings_json_unread_target_verdict "$command")" = deny ]; then
+  # Anything but an explicit pass (an empty answer after a crash) is a deny.
+  if [ "$(settings_json_unread_target_verdict "$command")" != pass ]; then
     settings_json_deny bash settings-json
   fi
   result=$(settings_json_parse "$SETTINGS_TARGETS") || return 0

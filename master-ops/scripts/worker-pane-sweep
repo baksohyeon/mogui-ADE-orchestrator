@@ -162,8 +162,16 @@ while IFS= read -r h; do
     # separator is where a live status line sits.
     recent=$(grep -vE '^[[:space:]]*$|^[[:space:]]*(─|━|=|_|~|-)+[[:space:]]*$' <<<"$frame_lines" | tail -1)
   fi
+  # Codex's own advisory line ("Tip: When signed in with ChatGPT, use /usage to check your
+  # account usage and access available usage limit resets.") carries the same words as Codex's
+  # real limit-stop message, so a working pane whose tail still shows that tip behind its spinner
+  # was misread as stopped on the limit. Drop any line that starts with "Tip:" (after leading
+  # whitespace and box-drawing glyphs) before testing for a limit; Codex's actual limit message
+  # never starts that way, so a real stop still matches below.
+  lower_no_tip=$(printf '%s\n' "$lower" | grep -viE '^[[:space:]]*[│┃┆┇┊┋║|⎿└─▶›❯•✳>]*[[:space:]]*tip:')
+
   verdict=unknown
-  if printf '%s' "$lower" | grep -qE "quota reached|resets in [0-9]|rate limit|usage limit|upgrade your subscription"; then
+  if printf '%s' "$lower_no_tip" | grep -qE "quota reached|resets in [0-9]|rate limit|usage limit|upgrade your subscription"; then
     verdict=limit
   elif printf '%s' "$lower" | grep -qE "please restart|update ran successfully|was successfully upgraded"; then
     verdict=update

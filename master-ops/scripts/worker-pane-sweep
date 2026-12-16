@@ -19,11 +19,58 @@
 # Deliberately a classifier and not an actor: it prints a verdict per pane and exits non-zero when
 # any pane needs a human or coordinator decision. Acting on a misread pane is how a start screen
 # gets text fired into it.
+#
+# --json prints one object instead of the text rows: {"exit": N, "panes": [{"mark", "verdict",
+# "handle", "worktree", "title"}], "notes": [...]}. The handle is whole (the text rows cut it to
+# 18 characters) and every pane has a row even when another pane needs a decision, so a caller can
+# read the panes it cares about instead of treating one blocked pane as "unmeasured" (BUG-10). The
+# exit status is the text mode's, repeated as "exit".
 set -uo pipefail
 
+json_mode=0
+[ "${1:-}" = "--json" ] && json_mode=1
+
 exit_code=0
+json_rows=""
+json_notes=""
+
+# Text mode prints the row now; JSON mode keeps it for finish().
+emit_row() { # mark verdict handle title
+  if [ "$json_mode" -eq 1 ]; then
+    json_rows+="$1"$'\t'"$2"$'\t'"$3"$'\n'
+  else
+    printf '%-6s %-13s %s  %s\n' "$1" "$2" "${3:0:18}" "$4"
+  fi
+}
+note() { if [ "$json_mode" -eq 1 ]; then json_notes+="$1"$'\n'; else echo "$1"; fi; }
+
+# Worktree path and full title come from `orca terminal list --json`; if that call fails the rows
+# still print, with both empty.
+finish() {
+  if [ "$json_mode" -eq 1 ]; then
+    JSON_ROWS="$json_rows" JSON_NOTES="$json_notes" EXIT_CODE="$exit_code" \
+      LIST_JSON="$(orca terminal list --json 2>/dev/null || true)" python3 -c '
+import json, os
+try:
+    terms = json.loads(os.environ["LIST_JSON"])["result"]["terminals"]
+except Exception:
+    terms = []
+by_handle = {t.get("handle"): t for t in terms}
+panes = []
+for line in os.environ["JSON_ROWS"].splitlines():
+    mark, verdict, handle = line.split("\t")
+    t = by_handle.get(handle, {})
+    panes.append({"mark": mark, "verdict": verdict, "handle": handle,
+                  "worktree": t.get("worktreePath") or "", "title": t.get("title") or ""})
+print(json.dumps({"exit": int(os.environ["EXIT_CODE"]), "panes": panes,
+                  "notes": os.environ["JSON_NOTES"].splitlines()}, ensure_ascii=False))
+'
+  fi
+  exit "$exit_code"
+}
+
 handles=$(orca terminal list 2>/dev/null | grep -oE '^term_[a-f0-9-]+' || true)
-[ -z "$handles" ] && { echo "sweep: no live terminals"; exit 0; }
+[ -z "$handles" ] && { note "sweep: no live terminals"; finish; }
 
 # Exclude this session's own pane. The coordinator discusses prompts, quotas, and restarts as
 # ordinary work, so its own frame matches every marker here. Measured 2026-08-06: the sweep
@@ -35,13 +82,14 @@ SELF_HANDLE="${ORCA_TERMINAL_HANDLE:-}"
 # Approval markers are shared with hooks/worker-block-warn.sh through one file; see its header.
 markers_file="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/approval-prompt-markers.txt"
 approval_re=$(grep -vE '^[[:space:]]*(#|$)' "$markers_file" 2>/dev/null | paste -sd'|' -)
-[ -z "$approval_re" ] && { echo "sweep: approval marker file unreadable or empty: $markers_file; approval verdicts are off"; exit_code=1; }
+[ -z "$approval_re" ] && { note "sweep: approval marker file unreadable or empty: $markers_file; approval verdicts are off"; exit_code=1; }
 
 while IFS= read -r h; do
   [ -z "$h" ] && continue
-  [ -n "$SELF_HANDLE" ] && [ "$h" = "$SELF_HANDLE" ] && { printf '%-6s %-13s %s  %s\n' "self" "coordinator" "${h:0:18}" "this session"; continue; }
+  [ -n "$SELF_HANDLE" ] && [ "$h" = "$SELF_HANDLE" ] && { emit_row "self" "coordinator" "$h" "this session"; continue; }
   frame=$(orca terminal read --terminal "$h" 2>/dev/null | tail -25)
-  title=$(orca terminal list 2>/dev/null | grep -F "$h" | head -1 | sed "s|^$h *||" | cut -c1-38)
+  title=""  # finish() reads titles itself in JSON mode
+  [ "$json_mode" -eq 1 ] || title=$(orca terminal list 2>/dev/null | grep -F "$h" | head -1 | sed "s|^$h *||" | cut -c1-38)
   # The foreground is everything from the pane's last prompt line onward; a marker above that
   # line is scrollback, already resolved. Measured 2026-09-30: a stale codex hook-trust modal
   # sitting above an idle shell prompt still read as a live approval prompt.
@@ -141,11 +189,11 @@ while IFS= read -r h; do
     working|idle)                                    mark="ok" ;;
     *)                                  exit_code=1; mark="UNREAD" ;;
   esac
-  printf '%-6s %-13s %s  %s\n' "$mark" "$verdict" "${h:0:18}" "$title"
+  emit_row "$mark" "$verdict" "$h" "$title"
   # On stderr: a reminder for the human or coordinator reading the sweep, not a verdict row.
   # worker-wait's _pane_sweep() parses stdout only, so this never reaches its verdict map.
   [ "$verdict" = approval ] && echo "       after answering, re-read with orca terminal read --terminal $h --screen before treating this as cleared (worker-wait.md)" >&2
 done <<< "$handles"
 
-[ "$exit_code" != 0 ] && echo "sweep: at least one pane needs a decision — read it before acting"
-exit "$exit_code"
+[ "$exit_code" != 0 ] && note "sweep: at least one pane needs a decision — read it before acting"
+finish

@@ -264,4 +264,58 @@ else
 ❯ " shell 0
 fi
 
+# --json (BUG-10): three panes, one blocked on approval. The text rows cut every handle to 18
+# characters and the whole sweep exits 1, which a caller reads as "nothing measured". --json lists
+# each pane with its full handle, verdict, worktree and title, plus the same exit status.
+MULTI="$T/multi"; mkdir -p "$MULTI"
+HA=term_aaaaaaaa-0000-4000-8000-000000000001; HB=term_bbbbbbbb-0000-4000-8000-000000000002; HC=term_cccccccc-0000-4000-8000-000000000003
+printf '%s\n' '❯ ' > "$MULTI/$HA.frame"
+printf '%s\n' 'Do you want to proceed?' > "$MULTI/$HB.frame"
+printf '%s\n' "$CODEX_LIVE_FRAME" > "$MULTI/$HC.frame"
+printf '%s  %s\n' "$HA" "idle worker" "$HB" "blocked worker" "$HC" "busy worker" > "$MULTI/list.txt"
+cat > "$MULTI/list.json" <<JSON
+{"ok": true, "result": {"terminals": [
+  {"handle": "$HA", "worktreePath": "/wt/alpha", "title": "idle worker"},
+  {"handle": "$HB", "worktreePath": "/wt/beta", "title": "blocked worker"},
+  {"handle": "$HC", "worktreePath": "/wt/gamma", "title": "busy worker"}]}}
+JSON
+cat > "$MULTI/orca" <<'FAKE'
+#!/usr/bin/env bash
+case "$1 $2 $3" in
+  "terminal list --json") cat "$FIXDIR/list.json";;
+  "terminal list ") cat "$FIXDIR/list.txt";;
+  "terminal read --terminal") cat "$FIXDIR/$4.frame";;
+esac
+FAKE
+chmod +x "$MULTI/orca"
+multi() { local s="${SWEEP_UNDER_TEST:-$SWEEP}"; env -u ORCA_TERMINAL_HANDLE FIXDIR="$MULTI" PATH="$MULTI:$PATH" "$s" "$@"; }
+GOLDEN_TEXT='ok     idle          term_aaaaaaaa-0000  idle worker
+ACTION approval      term_bbbbbbbb-0000  blocked worker
+ok     working       term_cccccccc-0000  busy worker
+sweep: at least one pane needs a decision — read it before acting'
+out=$(multi 2>/dev/null); rc=$?
+[ "$out" = "$GOLDEN_TEXT" ] && [ "$rc" -eq 1 ] && ok "text output for the multi-pane fixture is unchanged, exit 1" || fail "text output changed or exit != 1 (exit $rc): $out"
+json=$(multi --json 2>/dev/null); jrc=$?
+jq_py() { python3 -c 'import json,sys; d=json.loads(sys.stdin.read()); '"$1" <<<"$json"; }
+[ "$(jq_py 'print(" ".join(p["handle"] for p in d["panes"]))' 2>/dev/null)" = "$HA $HB $HC" ] && ok "--json lists the full 41-character handles" || fail "--json handles wrong or not JSON: $json"
+[ "$(jq_py 'print(" ".join(p["verdict"] for p in d["panes"]))' 2>/dev/null)" = "idle approval working" ] && ok "--json lists a verdict per pane, blocked pane included, others readable" || fail "--json verdicts wrong: $json"
+[ "$(jq_py 'print(" ".join(p["worktree"] for p in d["panes"]))' 2>/dev/null)" = "/wt/alpha /wt/beta /wt/gamma" ] && ok "--json carries the worktree path" || fail "--json worktree wrong: $json"
+[ "$(jq_py 'print(d["panes"][1]["title"])' 2>/dev/null)" = "blocked worker" ] && ok "--json carries the title" || fail "--json title wrong: $json"
+[ "$(jq_py 'print(d["exit"])' 2>/dev/null)" = 1 ] && [ "$jrc" -eq 1 ] && ok "--json repeats the overall status: exit 1 with one blocked pane" || fail "--json exit field/status wrong (exit $jrc): $json"
+[ "$(jq_py 'print(len(d["notes"]))' 2>/dev/null)" = 1 ] && ok "--json carries one note when a pane needs a decision" || fail "--json note count is not 1: $json"
+printf '%s\n' '❯ ' > "$MULTI/$HB.frame"
+json=$(multi --json 2>/dev/null); jrc=$?
+[ "$jrc" -eq 0 ] && [ "$(jq_py 'print(d["exit"])' 2>/dev/null)" = 0 ] && ok "--json: all panes fine gives exit 0" || fail "--json clean sweep status wrong (exit $jrc): $json"
+[ "$(jq_py 'print(len(d["notes"]))' 2>/dev/null)" = 0 ] && ok "--json: a clean sweep carries no notes" || fail "--json clean sweep has notes: $json"
+printf '%s\n' 'Do you want to proceed?' > "$MULTI/$HB.frame"
+
+# Failability: with the --json handling undone (the flag ignored, so the text rows print), the
+# same rows fail. A copy that drops the flag check stands in for the change undone.
+JSON_REVERT_MUTANT="$T/worker-pane-sweep-json-revert-mutant"
+sed -e 's/^\[ "\${1:-}" = "--json" \] && json_mode=1$/json_mode=0/' "$SWEEP" > "$JSON_REVERT_MUTANT"; chmod +x "$JSON_REVERT_MUTANT"
+if cmp -s "$SWEEP" "$JSON_REVERT_MUTANT"; then fail "failability: json-revert mutant not generated"; else
+  mjson=$(SWEEP_UNDER_TEST="$JSON_REVERT_MUTANT" multi --json 2>/dev/null)
+[ "$mjson" = "$GOLDEN_TEXT" ] && ok "failability: json-revert mutant prints the text rows, so the --json rows above fail" || fail "failability: json-revert mutant did not print the text rows: $mjson"
+fi
+
 [ "$FAILED" -eq 0 ] && echo "worker-pane-sweep: all checks passed" || { echo "worker-pane-sweep: FAILED"; exit 1; }

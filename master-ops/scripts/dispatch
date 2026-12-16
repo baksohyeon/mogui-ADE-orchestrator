@@ -4109,7 +4109,9 @@ if [ -n "$CONTRACT" ]; then
     printf 'that read this contract from one that only received a path.\n\n'
     printf '    %s\n' "$READ_TOKEN"
   } >> "$CONTRACT_STAGE" || fail_contract_stage "cannot append read token" 3
-  chmod 644 "$CONTRACT_STAGE" && mv -f "$CONTRACT_STAGE" "$CONTRACT_DEST" || fail_contract_stage "cannot place the delivered contract" 3
+  # mktemp made the copy 0600 and it stays so: the worker runs as the same user, and
+  # a delivered copy must not be readable where the source contract is not.
+  mv -f "$CONTRACT_STAGE" "$CONTRACT_DEST" || fail_contract_stage "cannot place the delivered contract" 3
   SPEC="$SPEC
 
 Read your contract before doing anything. It is at this absolute path and it is the

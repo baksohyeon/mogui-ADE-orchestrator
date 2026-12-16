@@ -135,10 +135,16 @@ grep -q '\[orch-inbox\] orchestration check reply carried no messages list' "$T/
 assert_verdict warn "orch-inbox ok-without-messages path"
 FAKE_RUN_JSON='not json' FAKE_ORCA_JSON='{"ok":true,"result":{"messages":[{"type":"worker_done","subject":"needs-review"}]}}' PATH="$T/bin:$PATH" MOGUI_HOOK_FIRE_LOG="$LOG" bash "$INBOX" >"$T/inbox.out" 2>&1
 grep -q '\[orch-inbox\] unacked=1.*run-current failed' "$T/inbox.out" && ok "orch-inbox failed run-current still reports the unread mail" || fail "orch-inbox failed run-current hid the unread mail: $(cat "$T/inbox.out")"
+assert_verdict warn "orch-inbox failed run-current still reports the unread mail"
 unset FAKE_RUN_JSON
 python3 -c 'import json; print(json.dumps({"ok": True, "result": {"messages": [{"type": "worker_done", "subject": "big", "body": "x" * 700000} for _ in range(3)]}}))' > "$T/big-check.json"
 FAKE_ORCA_FILE="$T/big-check.json" PATH="$T/bin:$PATH" MOGUI_HOOK_FIRE_LOG="$LOG" bash "$INBOX" >"$T/inbox.out" 2>&1
 grep -q '\[orch-inbox\] unacked=3' "$T/inbox.out" && ok "orch-inbox reads a check reply far past the argv limit" || fail "orch-inbox lost a large check reply: $(head -c 300 "$T/inbox.out")"
+assert_verdict warn "orch-inbox large check reply"
+mkdir -p "$T/nomktemp"; printf '#!/bin/sh\nexit 1\n' > "$T/nomktemp/mktemp"; chmod +x "$T/nomktemp/mktemp"
+FAKE_ORCA_JSON='{"ok":true,"result":{"messages":[]}}' PATH="$T/nomktemp:$T/bin:$PATH" MOGUI_HOOK_FIRE_LOG="$LOG" bash "$INBOX" >"$T/inbox.out" 2>&1
+grep -q '\[orch-inbox\] no temporary directory' "$T/inbox.out" && ok "orch-inbox without a temporary directory says so" || fail "orch-inbox without a temporary directory printed: $(cat "$T/inbox.out")"
+assert_verdict warn "orch-inbox without a temporary directory"
 cat > "$T/bin/orca-fail" <<'EOF'
 #!/usr/bin/env bash
 exit 1

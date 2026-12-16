@@ -810,7 +810,10 @@ def _acquire_lock(run_id: str):
             "use --once, which takes no lock"
         )
     lock_dir = _lock_dir()
-    lock_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        lock_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise LockUnavailableError(f"cannot create lock directory {lock_dir}: {exc.strerror}") from exc
     lock_path = lock_dir / f"{run_id}.lock"
     flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
     try:
@@ -823,9 +826,12 @@ def _acquire_lock(run_id: str):
     handle = os.fdopen(fd, "r+")
     try:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    except BlockingIOError:
         handle.close()
         return None
+    except OSError as exc:  # for example ENOLCK: not another waiter
+        handle.close()
+        raise LockUnavailableError(f"cannot lock {lock_path}: {exc.strerror}") from exc
     handle.truncate(0)
     handle.write(str(os.getpid()))
     handle.flush()

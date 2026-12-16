@@ -35,7 +35,7 @@ which CLI runs. The hook reads `orca orchestration run-current --json` first and
 location), and hands the two replies to its Python reader in temporary files, never on the command
 line, so a large inbox cannot exceed the argument-size limit.
 
-Silence means exactly one thing: `check` succeeded, its reply carried a `messages` list with no
+With `orca` on PATH, silence means exactly one thing: `check` succeeded, its reply carried a `messages` list with no
 actionable entry, and a Run is bound to the terminal. Every other state prints one line naming the
 cause and still exits 0:
 
@@ -48,7 +48,8 @@ cause and still exits 0:
   inbox.
 - The Python reader could not run (`MOGUI_PYTHON` failed to execute): one line on stderr says the
   inbox check was skipped for this call.
-- `orca` is not on PATH: the hook prints nothing and logs a `skip` verdict.
+- No temporary directory could be made for the replies: the line says so; nothing was read.
+- The exception, `orca` is not on PATH: the hook prints nothing and logs a `skip` verdict.
 
 When bound to the wrong Run and that Run has no actionable messages, it prints nothing; that
 silence must not be read as an all-clear signal.

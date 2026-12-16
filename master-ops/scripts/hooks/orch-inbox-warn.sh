@@ -44,11 +44,13 @@ command -v orca >/dev/null 2>&1 || { VERDICT="skip"; exit 0; }
 run_out=$(orca orchestration run-current --json 2>/dev/null)
 chk_out=$(orca orchestration check --peek --json 2>/dev/null)
 # Payloads travel in files, not argv: a large inbox must never hit the argument-size limit.
-PAYLOAD_DIR=$(mktemp -d 2>/dev/null) || PAYLOAD_DIR=""
-if [ -n "$PAYLOAD_DIR" ]; then
-  printf '%s' "$run_out" > "$PAYLOAD_DIR/run.json"
-  printf '%s' "$chk_out" > "$PAYLOAD_DIR/check.json"
+if ! PAYLOAD_DIR=$(mktemp -d 2>/dev/null); then
+  PAYLOAD_DIR=""; VERDICT="warn"
+  echo "[orch-inbox] no temporary directory for the inbox replies; silence here is not an empty inbox"
+  exit 0
 fi
+printf '%s' "$run_out" > "$PAYLOAD_DIR/run.json"
+printf '%s' "$chk_out" > "$PAYLOAD_DIR/check.json"
 if ! line=$("$PY" - "$LIB_DIR" "$PAYLOAD_DIR/run.json" "$PAYLOAD_DIR/check.json" <<'PY' 2>/dev/null
 import importlib.util
 import sys
@@ -72,14 +74,14 @@ def warn(*causes):
 
 try:
     orca_json = load_orca_json(sys.argv[1])
-    run_ok, run_result, _ = orca_json.parse_envelope(Path(sys.argv[2]).read_text())
+    run_ok, run_result, _ = orca_json.parse_envelope(Path(sys.argv[2]).read_text(encoding="utf-8"))
     # A run-current problem never hides what check found: it rides along with it.
     run_problem = None
     if not run_ok:
         run_problem = "run-current failed or returned unparsable output"
     elif not orca_json.run_id(run_result):
         run_problem = "no Run is bound to this terminal"
-    check_ok, check_result, check_error = orca_json.parse_envelope(Path(sys.argv[3]).read_text())
+    check_ok, check_result, check_error = orca_json.parse_envelope(Path(sys.argv[3]).read_text(encoding="utf-8"))
     if not check_ok:
         code = check_error.get("code", "unknown") if isinstance(check_error, dict) else (check_error or "unknown")
         warn(*(c for c in (run_problem, f"orchestration check failed (code={code})") if c))

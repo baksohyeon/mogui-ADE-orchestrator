@@ -69,6 +69,10 @@ SPECOUT="$(printf '%s\n' "$OUT" | sed -n '/^SPECSTART$/,/^SPECEND$/p')"
   || fail "token was '$TOKEN', expected '$EXPECT_ACK'"
 
 [ -f "$DEST" ] && ok "contract delivered to $DEST" || fail "no delivered file at '$DEST'"
+case "$(ls -l "$DEST" 2>/dev/null)" in
+  -rw-------*) ok "the delivered copy is readable by its owner only" ;;
+  *) fail "the delivered copy is open to other accounts: $(ls -l "$DEST" 2>&1)" ;;
+esac
 
 if [ -f "$DEST" ]; then
   head -n 4 "$DEST" | cmp -s - "$SRC" \

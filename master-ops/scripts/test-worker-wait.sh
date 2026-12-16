@@ -264,6 +264,26 @@ else
   fail "lock path that is not a regular file: want exit 2, got $dir_rc"
 fi
 
+# A lock directory that cannot be made, and a lock call that fails for another reason than
+# contention, both refuse by name (exit 2) and never blame a waiter that does not exist.
+mkdir -p "$work/badstate"; printf 'file' > "$work/badstate/worker-wait"
+bad_err=$(PATH="$work/alivebin:$PATH" HOME="$work/home" MOGUI_STATE_DIR="$work/badstate" "$SCRIPT" --run run_baddir 2>&1 >/dev/null); bad_rc=$?
+if [ "$bad_rc" -eq 2 ] && printf '%s' "$bad_err" | grep -q "cannot create lock directory"; then
+  ok "lock directory is a file: refused with exit 2"
+else
+  fail "lock directory is a file: want a named refusal, got rc=$bad_rc err=$bad_err"
+fi
+nolck_err=$(PATH="$work/alivebin:$PATH" HOME="$work/home" "$PINNED_PYTHON" -c 'import errno, fcntl, runpy, sys
+def no_locks(*_): raise OSError(errno.ENOLCK, "No locks available")
+fcntl.flock = no_locks
+sys.argv = [sys.argv[1], "--run", "run_nolck"]
+runpy.run_path(sys.argv[0], run_name="__main__")' "$SCRIPT" 2>&1 >/dev/null); nolck_rc=$?
+if [ "$nolck_rc" -eq 2 ] && printf '%s' "$nolck_err" | grep -q "cannot lock" && ! printf '%s' "$nolck_err" | grep -q "another waiter"; then
+  ok "flock fails without contention: named as its own cause"
+else
+  fail "flock fails without contention: got rc=$nolck_rc err=$nolck_err"
+fi
+
 # --- Case 2c3: without fcntl the file still loads and the lock refuses by name
 nofcntl_err=$(PATH="$work/alivebin:$PATH" HOME="$work/home" "$PINNED_PYTHON" -c 'import runpy, sys
 sys.modules["fcntl"] = None

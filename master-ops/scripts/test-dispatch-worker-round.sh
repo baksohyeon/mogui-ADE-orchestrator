@@ -391,6 +391,8 @@ if [ "${MUTANT_EXPECTED:-0}" != 1 ]; then
     '/^\[ "\$CHECK_ONLY" = 1 \] || record_main_checkout_baseline "\$DISP"/d'
   mutant_must_fail "a repeated worker_done is not recognised" \
     's/^  \[ -f "\$LEDGER" \] && grep -F/  false \&\& grep -F/'
+  mutant_must_fail "the already-recorded path keeps the baseline" \
+    '/^          drop_main_checkout_baseline "\$LEDGER_EVENT_DISPATCH_ID"$/d'
   mutant_must_fail "the worker_done guard reads outside the ledger lock" \
     's/^      if \[ -z "\${DISPATCH_LEDGER_LOCK_FD:-}" \]; then$/      if false; then/'
   mutant_must_fail "a failed settle is counted as recorded" \

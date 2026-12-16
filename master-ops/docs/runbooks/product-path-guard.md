@@ -493,8 +493,19 @@ that a hook `ask` still prompts there.
   forms (`rsync`, `perl -pi`, `node -e`, an unexpanded `$CLAUDE_CONFIG_DIR`, a
   python heredoc) kept appearing faster than they could be listed, and a read
   is the shorter list to get right.
+- The text check also counts four spellings as naming a target, so the same
+  read allowlist applies to them: the spellings above with their quotes removed
+  (`"$CLAUDE_CONFIG_DIR"/settings.json`); the bare name `settings.json`, or a
+  bare glob that matches it (`set*.json`), after a `cd` or `pushd` into the
+  profile directory in any spelling the guard resolves; and a path glob that can
+  match a target (`~/.claude/set*.json`). `cd` is on the read list, so
+  `cd ~/.claude && cat settings.json` still passes. A python body containing an
+  f-string is not read-only; the check tokenizes the body, so `f'` inside an
+  ordinary string or a comment does not count, and a body that does not tokenize
+  is treated as having one. A text check that returns nothing (a crash) is a
+  deny, not a pass.
 - The parser's resolved path tokens still run as a second layer for the spellings
-  the text check cannot see (`cd` into the profile directory, then a relative
+  the text check cannot see (a `cd` through a variable, then a relative
   path), with a control run against an unreachable root so denials that do not
   depend on the settings path are dropped.
 - The project `.claude/settings.json`, `settings.local.json` and lookalike

@@ -3415,6 +3415,37 @@ E"
  expect_settings_passes "master mode: redirect into a project .claude/settings.json still passes" bash "jq . x > $settings_project"
 ) || exit 1
 
+# Round 3: a cd into the profile directory plus the bare name, a glob that can match the profile
+# settings.json, a quoted config-dir spelling, and an f-string python body (template #535 round 2).
+# Each denied shape first passes on the guard without the settings rule, then is denied here.
+settings_r3_rows() {  # label command: baseline passes with the rule removed, then denied here; CLAUDE_CONFIG_DIR is set
+  local label="$1" command="$2"
+  (
+    export CLAUDE_CONFIG_DIR="$TMP/settings-config-dir"
+    SETTINGS_BASELINE_HOOK="$SETTINGS_R2_BASELINE_DIR/scripts/hooks/product-path-guard.sh"
+    expect_settings_baseline_passes "baseline: $label" bash "$command" || exit 1
+    expect_settings_denied "master mode: $label is denied" bash "$command" || exit 1
+  ) || exit 1
+}
+settings_r3_rows "cd into the profile dir then python3 -c open(w) on the bare name" "cd $TMP/home/.claude; python3 -c \"open('settings.json','w')\""
+settings_r3_rows "cd ~/.claude then perl -pi on the bare name" "cd ~/.claude && perl -pi -e s/a/b/ settings.json"
+settings_r3_rows "cd into CLAUDE_CONFIG_DIR then perl -pi on ./settings.json" "cd $TMP/settings-config-dir && perl -pi -e s/a/b/ ./settings.json"
+settings_r3_rows "cd into a quoted profile dir then perl -pi on the bare name" "cd \"$TMP/home/.claude\" && perl -pi -e s/a/b/ settings.json"
+settings_r3_rows "redirect into a path glob that can match the profile settings.json" "echo x > $TMP/home/.claude/set*.json"
+settings_r3_rows "redirect into a bare glob after cd into the profile dir" "cd $TMP/home/.claude && echo x > set*.json"
+settings_r3_rows "redirect into the quoted \"\$CLAUDE_CONFIG_DIR\"/settings.json" 'echo {} > "$CLAUDE_CONFIG_DIR"/settings.json'
+settings_r3_rows "python3 -c with an f-string beside settings.json" "python3 -c \"import json; print(f'{1}', json.load(open('$settings_config_target')))\""
+(export CLAUDE_CONFIG_DIR="$TMP/settings-config-dir"
+ expect_settings_passes "master mode: cd into the profile dir then cat of the bare name passes" bash "cd $TMP/home/.claude && cat settings.json"
+ expect_settings_passes "master mode: cd into the profile dir then grep piped to wc passes" bash "cd $TMP/home/.claude && grep hooks settings.json | wc -l"
+ expect_settings_passes "master mode: cd into the profile dir then ls of a glob passes" bash "cd $TMP/home/.claude && ls set*.json"
+ expect_settings_passes "master mode: ls of a path glob that matches settings.json passes" bash "ls $TMP/home/.claude/set*.json"
+ expect_settings_passes "master mode: cat of a profile transcript glob passes" bash "cat $TMP/home/.claude/projects/*.jsonl"
+ expect_settings_passes "master mode: a bare-name write after cd into another directory passes" bash "cd /tmp && perl -pi -e s/a/b/ settings.json"
+ expect_settings_passes "master mode: a read-only python body with f' only in a comment passes" bash "python3 -c \"import json; print(json.load(open('$settings_config_target')))  # f'x'\""
+ expect_settings_passes "master mode: a read-only python body with f inside a string passes" bash "python3 -c \"import json; print('f' + 'x', json.load(open('$settings_config_target')))\""
+) || exit 1
+
 # Profile directory is not the guarded thing: only the settings.json files are. A command that
 # merely mentions a path under the profile directory (the boot card's model-drift-audit step, a
 # transcript under projects/) passes; a write that can reach settings.json is still denied. The

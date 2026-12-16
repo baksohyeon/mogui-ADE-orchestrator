@@ -1,7 +1,8 @@
 # Harden scratch-home cleanup and path validation
 
 `scripts/with-scratch-home` stops and reaps the command's whole process group
-on INT and TERM, skips the mise fallback when `HOME` is unset, and refuses a
+on INT and TERM (when stdin is a terminal, job control is off and only the
+command's pid is signalled), skips the mise fallback when `HOME` is unset, and refuses a
 symlinked `.review` or `.review/scratch` with exit 2 before creating anything
 behind the link.
 

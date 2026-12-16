@@ -42,7 +42,10 @@ On Windows, use `python` in place of `python3`.
 terminal's process is the master, so `L02` remains an explicit honest gap until
 the host exposes independently verifiable role identity.
 
-Exit status is zero only when every row is PASS. A GAP is not a warning-shaped
+Row statuses are PASS, FAIL, GAP and SKIP. SKIP is used by `P05` alone, when no
+workspace descriptor exists because the template ships only the example; a
+descriptor path that is a dangling symlink is a FAIL, not a SKIP. Exit status is
+zero only when every row is PASS or SKIP and there is no GAP. A GAP is not a warning-shaped
 pass: it means the check was not performed or the available evidence cannot
 prove the postcondition. Use `--json` for CI or a later report generator; the
 `gaps` array is intentionally preserved in that output.

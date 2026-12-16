@@ -107,7 +107,7 @@ if [ "$*" = "orchestration run-current --json" ]; then
   printf '%s\n' "${FAKE_RUN_JSON:-{\"ok\":true,\"result\":{\"runId\":\"run-test\"}}}"
   exit 0
 elif [ "$*" = "orchestration check --peek --json" ]; then
-  printf '%s\n' "$FAKE_ORCA_JSON"
+  if [ -n "${FAKE_ORCA_FILE:-}" ]; then cat "$FAKE_ORCA_FILE"; else printf '%s\n' "$FAKE_ORCA_JSON"; fi
   exit 0
 fi
 exit 1
@@ -130,6 +130,15 @@ assert_verdict warn "orch-inbox check-fails path"
 FAKE_ORCA_JSON='not json' PATH="$T/bin:$PATH" MOGUI_HOOK_FIRE_LOG="$LOG" bash "$INBOX" >"$T/inbox.out" 2>&1
 grep -q '\[orch-inbox\] orchestration check failed (code=no_json)' "$T/inbox.out" && ok "orch-inbox non-json-response path names the cause" || fail "orch-inbox non-json-response path missing cause: $(cat "$T/inbox.out")"
 assert_verdict warn "orch-inbox non-json-response path"
+FAKE_ORCA_JSON='{"ok":true,"result":{}}' PATH="$T/bin:$PATH" MOGUI_HOOK_FIRE_LOG="$LOG" bash "$INBOX" >"$T/inbox.out" 2>&1
+grep -q '\[orch-inbox\] orchestration check reply carried no messages list' "$T/inbox.out" && ok "orch-inbox ok-without-messages path names the cause" || fail "orch-inbox ok-without-messages path read as an empty inbox: $(cat "$T/inbox.out")"
+assert_verdict warn "orch-inbox ok-without-messages path"
+FAKE_RUN_JSON='not json' FAKE_ORCA_JSON='{"ok":true,"result":{"messages":[{"type":"worker_done","subject":"needs-review"}]}}' PATH="$T/bin:$PATH" MOGUI_HOOK_FIRE_LOG="$LOG" bash "$INBOX" >"$T/inbox.out" 2>&1
+grep -q '\[orch-inbox\] unacked=1.*run-current failed' "$T/inbox.out" && ok "orch-inbox failed run-current still reports the unread mail" || fail "orch-inbox failed run-current hid the unread mail: $(cat "$T/inbox.out")"
+unset FAKE_RUN_JSON
+python3 -c 'import json; print(json.dumps({"ok": True, "result": {"messages": [{"type": "worker_done", "subject": "big", "body": "x" * 700000} for _ in range(3)]}}))' > "$T/big-check.json"
+FAKE_ORCA_FILE="$T/big-check.json" PATH="$T/bin:$PATH" MOGUI_HOOK_FIRE_LOG="$LOG" bash "$INBOX" >"$T/inbox.out" 2>&1
+grep -q '\[orch-inbox\] unacked=3' "$T/inbox.out" && ok "orch-inbox reads a check reply far past the argv limit" || fail "orch-inbox lost a large check reply: $(head -c 300 "$T/inbox.out")"
 cat > "$T/bin/orca-fail" <<'EOF'
 #!/usr/bin/env bash
 exit 1

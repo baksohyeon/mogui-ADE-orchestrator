@@ -28,7 +28,12 @@ log_fire() {
   printf '{"ts":%d,"hook":"orch-inbox-warn","event":"UserPromptSubmit","cwd":"%s","runtime_hint":"%s","session_kind":"%s","verdict":"%s"}\n' \
     "$(date +%s)" "$(json_str "$PWD")" "$(json_str "${MOGUI_RUNTIME_HINT:-unknown}")" "$(json_str "$session_kind")" "$(json_str "$VERDICT")" >> "$FIRE_LOG" 2>/dev/null || true
 }
-trap log_fire EXIT
+PAYLOAD_DIR=""
+cleanup() {
+  [ -n "$PAYLOAD_DIR" ] && rm -rf "$PAYLOAD_DIR"
+  log_fire
+}
+trap cleanup EXIT
 
 command -v orca >/dev/null 2>&1 || { VERDICT="skip"; exit 0; }
 # heartbeat is a liveness signal, not work: it is counted, never listed, and never wakes the master alone.
@@ -38,10 +43,18 @@ command -v orca >/dev/null 2>&1 || { VERDICT="skip"; exit 0; }
 # that cost is intended, do not collapse this back to one call.
 run_out=$(orca orchestration run-current --json 2>/dev/null)
 chk_out=$(orca orchestration check --peek --json 2>/dev/null)
-if ! line=$("$PY" - "$LIB_DIR" "$run_out" "$chk_out" <<'PY' 2>/dev/null
+# Payloads travel in files, not argv: a large inbox must never hit the argument-size limit.
+PAYLOAD_DIR=$(mktemp -d 2>/dev/null) || PAYLOAD_DIR=""
+if [ -n "$PAYLOAD_DIR" ]; then
+  printf '%s' "$run_out" > "$PAYLOAD_DIR/run.json"
+  printf '%s' "$chk_out" > "$PAYLOAD_DIR/check.json"
+fi
+if ! line=$("$PY" - "$LIB_DIR" "$PAYLOAD_DIR/run.json" "$PAYLOAD_DIR/check.json" <<'PY' 2>/dev/null
 import importlib.util
 import sys
 from pathlib import Path
+
+TAIL = "; silence here is not an empty inbox"
 
 
 def load_orca_json(lib_dir):
@@ -52,31 +65,44 @@ def load_orca_json(lib_dir):
     return module
 
 
-def warn(cause):
-    print(f"[orch-inbox] {cause}; silence here is not an empty inbox")
+def warn(*causes):
+    print("[orch-inbox] " + "; ".join(causes) + TAIL)
     raise SystemExit
 
 
 try:
     orca_json = load_orca_json(sys.argv[1])
-    run_ok, run_result, _ = orca_json.parse_envelope(sys.argv[2])
+    run_ok, run_result, _ = orca_json.parse_envelope(Path(sys.argv[2]).read_text())
+    # A run-current problem never hides what check found: it rides along with it.
+    run_problem = None
     if not run_ok:
-        warn("run-current failed or returned unparsable output")
-    if not orca_json.run_id(run_result):
-        warn("no Run is bound to this terminal")
-    check_ok, check_result, check_error = orca_json.parse_envelope(sys.argv[3])
+        run_problem = "run-current failed or returned unparsable output"
+    elif not orca_json.run_id(run_result):
+        run_problem = "no Run is bound to this terminal"
+    check_ok, check_result, check_error = orca_json.parse_envelope(Path(sys.argv[3]).read_text())
     if not check_ok:
         code = check_error.get("code", "unknown") if isinstance(check_error, dict) else (check_error or "unknown")
-        warn(f"orchestration check failed (code={code})")
-    ms = orca_json.messages(check_result)
-    act = [m for m in ms if isinstance(m, dict) and m.get("type") != "heartbeat"]
+        warn(*(c for c in (run_problem, f"orchestration check failed (code={code})") if c))
+    ms = check_result.get("messages") if isinstance(check_result, dict) else None
+    if not isinstance(ms, list):
+        warn(*(c for c in (run_problem, "orchestration check reply carried no messages list") if c))
+    if not all(isinstance(m, dict) for m in ms):
+        warn(*(c for c in (run_problem, "orchestration check reply carried a malformed message") if c))
+    act = [m for m in ms if m.get("type") != "heartbeat"]
     hb = len(ms) - len(act)
     if not act:
+        if run_problem:
+            warn(run_problem)
         print("__PASS__")
         raise SystemExit
     s = [" ".join(str(m.get("subject", "")).split())[:48] for m in act[:3]]
     s = [x for x in s if x]
-    print(f"[orch-inbox] unacked={len(act)}" + ((" | " + " ; ".join(s)) if s else "") + (f" | heartbeats={hb}" if hb else ""))
+    print(
+        f"[orch-inbox] unacked={len(act)}"
+        + ((" | " + " ; ".join(s)) if s else "")
+        + (f" | heartbeats={hb}" if hb else "")
+        + (f" | {run_problem}" if run_problem else "")
+    )
 except Exception:
     print("[orch-inbox] could not evaluate inbox status; silence here is not an empty inbox")
 PY

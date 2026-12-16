@@ -302,9 +302,11 @@ jq_py() { python3 -c 'import json,sys; d=json.loads(sys.stdin.read()); '"$1" <<<
 [ "$(jq_py 'print(" ".join(p["worktree"] for p in d["panes"]))' 2>/dev/null)" = "/wt/alpha /wt/beta /wt/gamma" ] && ok "--json carries the worktree path" || fail "--json worktree wrong: $json"
 [ "$(jq_py 'print(d["panes"][1]["title"])' 2>/dev/null)" = "blocked worker" ] && ok "--json carries the title" || fail "--json title wrong: $json"
 [ "$(jq_py 'print(d["exit"])' 2>/dev/null)" = 1 ] && [ "$jrc" -eq 1 ] && ok "--json repeats the overall status: exit 1 with one blocked pane" || fail "--json exit field/status wrong (exit $jrc): $json"
+[ "$(jq_py 'print(len(d["notes"]))' 2>/dev/null)" = 1 ] && ok "--json carries one note when a pane needs a decision" || fail "--json note count is not 1: $json"
 printf '%s\n' '❯ ' > "$MULTI/$HB.frame"
 json=$(multi --json 2>/dev/null); jrc=$?
 [ "$jrc" -eq 0 ] && [ "$(jq_py 'print(d["exit"])' 2>/dev/null)" = 0 ] && ok "--json: all panes fine gives exit 0" || fail "--json clean sweep status wrong (exit $jrc): $json"
+[ "$(jq_py 'print(len(d["notes"]))' 2>/dev/null)" = 0 ] && ok "--json: a clean sweep carries no notes" || fail "--json clean sweep has notes: $json"
 printf '%s\n' 'Do you want to proceed?' > "$MULTI/$HB.frame"
 
 # Failability: with the --json handling undone (the flag ignored, so the text rows print), the
@@ -313,7 +315,7 @@ JSON_REVERT_MUTANT="$T/worker-pane-sweep-json-revert-mutant"
 sed -e 's/^\[ "\${1:-}" = "--json" \] && json_mode=1$/json_mode=0/' "$SWEEP" > "$JSON_REVERT_MUTANT"; chmod +x "$JSON_REVERT_MUTANT"
 if cmp -s "$SWEEP" "$JSON_REVERT_MUTANT"; then fail "failability: json-revert mutant not generated"; else
   mjson=$(SWEEP_UNDER_TEST="$JSON_REVERT_MUTANT" multi --json 2>/dev/null)
-  python3 -c 'import json,sys; json.loads(sys.stdin.read())' <<<"$mjson" 2>/dev/null && fail "failability: json-revert mutant still prints JSON" || ok "failability: json-revert mutant prints text rows, so the --json rows above fail"
+[ "$mjson" = "$GOLDEN_TEXT" ] && ok "failability: json-revert mutant prints the text rows, so the --json rows above fail" || fail "failability: json-revert mutant did not print the text rows: $mjson"
 fi
 
 [ "$FAILED" -eq 0 ] && echo "worker-pane-sweep: all checks passed" || { echo "worker-pane-sweep: FAILED"; exit 1; }

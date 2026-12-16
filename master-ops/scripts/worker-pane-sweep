@@ -88,7 +88,8 @@ while IFS= read -r h; do
   [ -z "$h" ] && continue
   [ -n "$SELF_HANDLE" ] && [ "$h" = "$SELF_HANDLE" ] && { emit_row "self" "coordinator" "$h" "this session"; continue; }
   frame=$(orca terminal read --terminal "$h" 2>/dev/null | tail -25)
-  title=$(orca terminal list 2>/dev/null | grep -F "$h" | head -1 | sed "s|^$h *||" | cut -c1-38)
+  title=""  # finish() reads titles itself in JSON mode
+  [ "$json_mode" -eq 1 ] || title=$(orca terminal list 2>/dev/null | grep -F "$h" | head -1 | sed "s|^$h *||" | cut -c1-38)
   # The foreground is everything from the pane's last prompt line onward; a marker above that
   # line is scrollback, already resolved. Measured 2026-09-30: a stale codex hook-trust modal
   # sitting above an idle shell prompt still read as a live approval prompt.

@@ -273,14 +273,14 @@ chmod +x "$work/reapbin/orca"
 # checkout that carries its own scripts/worker-reap would shadow the stub. Run a
 # copy of the script from a private layout whose only reaper is the stub.
 reap_root="$work/reaproot"
-mkdir -p "$reap_root/master-ops/scripts/lib" "$reap_root/scripts"
-cp "$SCRIPT" "$reap_root/master-ops/scripts/worker-wait"
-cp "$ROOT/scripts/mogui_log.py" "$reap_root/master-ops/scripts/mogui_log.py"
-cp "$ROOT/scripts/lib/orca_json.py" "$reap_root/master-ops/scripts/lib/orca_json.py"
+mkdir -p "$reap_root/ops/scripts/lib" "$reap_root/scripts"
+cp "$SCRIPT" "$reap_root/ops/scripts/worker-wait"
+cp "$ROOT/scripts/mogui_log.py" "$reap_root/ops/scripts/mogui_log.py"
+cp "$ROOT/scripts/lib/orca_json.py" "$reap_root/ops/scripts/lib/orca_json.py"
 reap_with_actions() {
   printf '#!/usr/bin/env bash\necho '"'"'{"record":{"actions_taken":"%s"}}'"'"'\n' "$1" > "$reap_root/scripts/worker-reap"
   chmod +x "$reap_root/scripts/worker-reap"
-  PATH="$work/reapbin:$PATH" HOME="$work/home" "$reap_root/master-ops/scripts/worker-wait" --once --json --reap --run run_reap --ledger "$work/ledger.jsonl" 2>&1
+  PATH="$work/reapbin:$PATH" HOME="$work/home" "$reap_root/ops/scripts/worker-wait" --once --json --reap --run run_reap --ledger "$work/ledger.jsonl" 2>&1
 }
 for actions in "terminal_closed_by_worktree:term_open-pane;worktree_remove_requested:wt" "worktree_remove_requested:wt" "terminal_closed:term_open-pane" "worktree_removed:wt"; do
   reap_out=$(reap_with_actions "$actions")

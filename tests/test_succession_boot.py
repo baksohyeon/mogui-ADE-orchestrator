@@ -516,3 +516,50 @@ def test_cli_boot_exit_code_and_output(capsys, monkeypatch):
     out = capsys.readouterr()
     assert code == sb.EXIT_RUN
     assert "step 3 run: FAILED" in out.out and "done so far:" in out.err
+
+
+def test_cli_boot_refuses_fixture_json_before_any_call(capsys, monkeypatch):
+    loader = SourceFileLoader("master_succeed_boot_cli", str(SCRIPT))
+    cli = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(cli)
+    host = Host()
+    monkeypatch.setattr(cli, "default_deps", lambda emit: host.deps())
+    argv = [
+        "boot", "--seat-path", SEAT, "--seat-workspace", WORKSPACE, "--run", RUN,
+        "--predecessor-handle", PRED, "--predecessor-pid", str(PID), "--session-id", "s"]
+
+    for extra in (["--fixture-json", "{}"], ["--fixture-json="], ["--fixture-json", ""]):
+        with pytest.raises(SystemExit) as caught:
+            cli.main(argv + extra)
+        assert caught.value.code == 2 and "--fixture-json" in capsys.readouterr().err
+    assert host.calls == []
+
+
+def test_own_handle_changed_during_the_wait_is_not_closed():
+    host = Host()
+    real = host.rows
+
+    def rows():
+        listed = real()
+        if any(e.get("step") == 6 for e in host.events):
+            listed[0] = {**listed[0], "handle": "term-own-2"}
+        return listed
+
+    host.rows = rows
+
+    message = stopped(host, sb.EXIT_CLOSE)
+
+    assert "term-own-2" in message and "close call was not made" in message
+    assert "terminal close" not in host.calls
+
+
+def test_registry_that_is_not_an_object_stops_step_one(tmp_path, monkeypatch):
+    data = tmp_path / "orca-data.json"
+    data.write_text("[]", encoding="utf-8")
+    monkeypatch.setenv("ORCA_DATA_PATH", str(data))
+    monkeypatch.delenv("ORCA_STATE_DB_PATH", raising=False)
+
+    with pytest.raises(sb.BootStepError) as caught:
+        sb.boot(request(), _deps_with(Host(), registry=sb.default_registry))
+
+    assert caught.value.exit_code == sb.EXIT_SEAT and "not a JSON object" in str(caught.value)

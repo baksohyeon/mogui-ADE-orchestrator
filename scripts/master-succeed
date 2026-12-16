@@ -52,6 +52,11 @@ def main(argv=None) -> int:
     )
     parser = _build_parser()
     args = parser.parse_args(argv)
+    # boot reads the live host, so a fixture there would be silently ignored.
+    if args.command == "boot" and (
+        fixture_json is not None or getattr(args, "fixture_json", None) is not None
+    ):
+        parser.error("boot does not take --fixture-json")
     args.json = bool(getattr(args, "json", False) or json_requested)
     args.fixture_json = getattr(args, "fixture_json", None) or fixture_json
     if args.command == "boot":

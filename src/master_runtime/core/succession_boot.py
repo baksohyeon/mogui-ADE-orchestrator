@@ -457,7 +457,11 @@ def _close(
     quiet: Tuple[Tuple[str, ...], object], done: list,
 ):
     # The wait was long: the pid and both handles are measured again.
-    _measure_seat(request, deps)
+    again, _measured = _measure_seat(request, deps)
+    if again != own:
+        raise SuccessionError(
+            "own handle is now {0}, step 1 measured {1}; the close call was not made".format(
+                again, own))
     current, _measured = _measure_predecessor(request, deps)
     if current != target:
         raise SuccessionError("predecessor process changed since step 4")
@@ -531,7 +535,10 @@ def default_registry() -> Sequence[Mapping[str, object]]:
             raise SuccessionError("profile-state.db unreadable: " + str(exc)) from exc
         entries = json.loads(row[0]) if row else None
     else:
-        entries = json.loads(data_path.read_text(encoding="utf-8")).get("folderWorkspaces")
+        data = json.loads(data_path.read_text(encoding="utf-8"))
+        if not isinstance(data, Mapping):
+            raise SuccessionError("folder workspace registry is not a JSON object")
+        entries = data.get("folderWorkspaces")
     if not isinstance(entries, list):
         raise SuccessionError("folder workspace registry is missing")
     return tuple(entry for entry in entries if isinstance(entry, Mapping))

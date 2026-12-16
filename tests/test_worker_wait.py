@@ -26,6 +26,18 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 import mogui_log  # noqa: E402
 
+try:
+    import fcntl  # noqa: F401
+
+    _HAS_FLOCK = True
+except ImportError:
+    _HAS_FLOCK = False
+
+requires_flock = pytest.mark.skipif(
+    not _HAS_FLOCK,
+    reason="needs a real flock: this platform has no fcntl, so worker-wait refuses its lock by name",
+)
+
 
 @pytest.fixture(autouse=True)
 def _mogui_log_writes_to_tmp(tmp_path, monkeypatch):
@@ -211,7 +223,23 @@ def test_ledger_index_maps_job_id_to_pid_and_pane(tmp_path: Path) -> None:
 # --- lock ---------------------------------------------------------------------
 
 
+def test_wait_lock_refuses_by_name_when_fcntl_is_missing(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Runs on every platform: with `fcntl` blocked the script still loads, the lock
+    raises LockUnavailableError naming fcntl, and `main` exits 2 rather than waiting unlocked."""
+
+    monkeypatch.setitem(sys.modules, "fcntl", None)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("MOGUI_STATE_DIR", raising=False)
+    mod = _load()
+
+    with pytest.raises(mod["LockUnavailableError"], match="fcntl"):
+        mod["_acquire_lock"]("run_x")
+    assert mod["main"](["--run", "run_x"]) == 2
+    assert "fcntl" in capsys.readouterr().err
+
+
 @skip_windows_exec_surface
+@requires_flock
 def test_second_waiter_refuses_while_first_holds_the_flock(tmp_path: Path, monkeypatch) -> None:
     mod = _load()
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -230,6 +258,7 @@ def test_second_waiter_refuses_while_first_holds_the_flock(tmp_path: Path, monke
 
 
 @skip_windows_exec_surface
+@requires_flock
 def test_leftover_lockfile_with_dead_pid_does_not_block(tmp_path: Path, monkeypatch) -> None:
     mod = _load()
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -249,6 +278,7 @@ def test_leftover_lockfile_with_dead_pid_does_not_block(tmp_path: Path, monkeypa
 
 
 @skip_windows_exec_surface
+@requires_flock
 def test_main_exits_2_when_lock_is_held(tmp_path: Path, monkeypatch) -> None:
     mod = _load()
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -987,6 +1017,7 @@ def _wall_clock_guard(seconds: float = LOOP_TEST_WALL_CLOCK_GUARD_SECONDS):
 
 
 @skip_windows_exec_surface
+@requires_flock
 def test_run_loop_returns_immediately_after_a_real_delivery(tmp_path: Path, monkeypatch) -> None:
     """The historical bug: after printing a real (non-heartbeat) delivery, the
     loop re-entered `check --wait` with the same already-seen ack, which would
@@ -1067,6 +1098,7 @@ esac
 
 
 @skip_windows_exec_surface
+@requires_flock
 def test_run_loop_exits_without_waiting_when_already_settled(tmp_path: Path, monkeypatch) -> None:
     """An already-settled Run must not incur a full `check --wait` timeout
     before the first accounting pass even runs."""
@@ -1102,6 +1134,7 @@ esac
 
 
 @skip_windows_exec_surface
+@requires_flock
 def test_run_loop_flushes_a_heartbeats_ack_when_the_next_pass_wakes(
     tmp_path: Path, monkeypatch
 ) -> None:

@@ -56,6 +56,24 @@ A dispatched worker's cwd is a product-repo worktree, not this ops repo. `script
 rewrites the standing rule's relative script path to the installed `scripts/` directory before
 the brief ships.
 
+Nothing merges by running this command directly; `scripts/merge-pr --repo <owner/name> --pr <n>
+--verified-sha <sha>` runs this measurement first and only then calls `gh pr merge`. When `--repo`
+matches the repository named by the `MERGE_PR_REVIEW_REPO` environment variable (`owner/name`,
+compared case-insensitively; unset means no repository), it also requires a non-empty
+`.review/review-<pr>-<sha12>.md` record for the head oid in this checkout.
+
+After a successful merge it closes the PR's idle worker panes. It lists the terminals in the
+worktree on the PR's head branch (`orca terminal list --worktree branch:<head>`) and reads each
+with `scripts/worker-pane-sweep`. Orca's `branch:` selector matches every repository, so it keeps a
+terminal only when its `worktreePath` contains `/<repo name>/.orca/worktrees/`, the name taken from
+`--repo`; a terminal elsewhere is left with a `left, its worktree belongs to another repository`
+line. It closes only those the sweep calls `idle`, with `orca terminal close`. A pane counts as
+closed when the response has `ok` true and `result.close.ptyKilled` true. A working, waiting,
+unclassified or other-worktree pane, this session's own pane (`ORCA_TERMINAL_HANDLE`), and a PR
+whose head branch is `main` or `master` are left, and each pane gets one `closed` or
+`left, <why>` line. A failure in this step prints a `WARN panes:` line and never changes the exit
+code of a merge that succeeded. `--no-close-panes` skips the step.
+
 ## What it measures
 
 0. **The PR is open and not a draft.** `state` must be `OPEN` and `isDraft` must be false.

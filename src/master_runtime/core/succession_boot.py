@@ -7,6 +7,7 @@ own exit code. Nothing is closed after a failed step.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import secrets
@@ -144,8 +145,9 @@ def retirement_request(nonce: str) -> Tuple[str, str]:
 def boot(request: BootRequest, deps: BootDeps) -> None:
     """Run the seven steps. Raises ``BootStepError`` at the first that fails."""
 
-    if request.quiet <= 0 or request.fin_timeout <= 0:
-        raise SuccessionError("--quiet and --fin-timeout must be positive")
+    # nan and inf compare so that a window never ends or a time limit never comes.
+    if not all(math.isfinite(v) and v > 0 for v in (request.quiet, request.fin_timeout)):
+        raise SuccessionError("--quiet and --fin-timeout must be positive finite numbers")
     done: list[str] = []
     started = deps.clock()
 

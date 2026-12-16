@@ -59,6 +59,7 @@ class Host:
             setattr(self, name, value)
         self.now = 0.0
         self.calls = []
+        self.commands = []
         self.events = []
         self.sent = None
         self.closed = False
@@ -87,6 +88,7 @@ class Host:
     def orca(self, command):
         verb = " ".join(command[1:3])
         self.calls.append(verb)
+        self.commands.append(tuple(command))
         result = {}
         if verb == "terminal list":
             if self.sent and self.restarts > 0:
@@ -174,6 +176,11 @@ def test_good_path_call_order_and_step_lines():
     printed = next(sb.format_event(e) for e in host.events if "screen" in e)
     assert "unfinished tracks: none" in printed and "(none; a full-screen pane" in printed
     assert host.closed
+    targets = {(c[2], c[c.index("--terminal") + 1]) for c in host.commands if "--terminal" in c}
+    assert targets == {("read", PRED), ("send", PRED), ("close", PRED)}
+    run_use = next(c for c in host.commands if c[2] == "run-use")
+    assert run_use[3:7] == ("--id", RUN, "--from", OWN)
+    assert all(c[3:5] == ("--from", OWN) for c in host.commands if c[2] == "run-current")
 
 
 def test_dry_run_changes_nothing():
@@ -301,8 +308,10 @@ def test_dry_run_on_an_unbound_terminal_reports_none():
     assert "run-current=none" in host.events[2]["measured"]
 
 
-@pytest.mark.parametrize("changes", [dict(quiet=0.0), dict(fin_timeout=0.0)])
-def test_non_positive_windows_are_refused(changes):
+@pytest.mark.parametrize("changes", [
+    dict(quiet=0.0), dict(fin_timeout=0.0), dict(quiet=float("nan")),
+    dict(fin_timeout=float("nan")), dict(quiet=float("inf")), dict(fin_timeout=float("inf"))])
+def test_windows_that_are_not_positive_and_finite_are_refused(changes):
     host = Host()
     with pytest.raises(sb.SuccessionError):
         sb.boot(request(**changes), host.deps())

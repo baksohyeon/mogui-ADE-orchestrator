@@ -60,7 +60,9 @@ Nothing merges by running this command directly; `scripts/merge-pr --repo <owner
 --verified-sha <sha>` runs this measurement first and only then calls `gh pr merge`. When `--repo`
 matches the repository named by the `MERGE_PR_REVIEW_REPO` environment variable (`owner/name`,
 compared case-insensitively; unset means no repository), it also requires a non-empty
-`.review/review-<pr>-<sha12>.md` record for the head oid in this checkout.
+`.review/review-<pr>-<sha12>.md` record for the head oid in this checkout. The wrapper passes
+`--verified-sha` (and `--rate-limited` when given) on to this command, so it needs a
+`scripts/merge-ready` that accepts them; with one that does not, the wrapper refuses every merge.
 
 After a successful merge it closes the PR's idle worker panes. It lists the terminals in the
 worktree on the PR's head branch (`orca terminal list --worktree branch:<head>`) and reads each

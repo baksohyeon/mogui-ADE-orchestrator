@@ -56,4 +56,3 @@ docs/charter/03-execution-principles.md	../../../docs/runbooks/worker-reap.md	te
 onboarding/00-orientation.md	../../docs/public/orca-concepts.md	template-repository public doc, which does not ship into an install
 onboarding/04-seat.md	../../docs/public/orca-concepts.md	template-repository public doc, which does not ship into an install
 onboarding/02-workspace-facts.md	../../scripts/workspace-descriptor-check	template-repository tool, which does not ship into an install
-changelog.d/2026-12-11-retire-bash-output-trim-warn.md	scripts/hooks/bash-output-trim-warn.sh	release history names this as it stood at that release; it may since have been retired

@@ -3,6 +3,7 @@
 
 Exit codes: 0 loop exited cleanly (woke, timed out, or nothing left dispatched);
 2 usage error, no resolvable Run, another waiter already holds this Run's lock,
+the lock cannot be taken (no `fcntl`, or the lock path is a symlink or not a regular file),
 or `orca` could not produce an authoritative dispatch listing (never treated
 as an empty, all-settled Run — that would report success on a listing failure).
 
@@ -17,10 +18,16 @@ import importlib.util
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # Windows has no fcntl; the lock then refuses by name.
+    fcntl = None
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
@@ -96,14 +103,18 @@ def main(argv: list[str] | None = None) -> int:
         _print_table(rows, as_json=args.json)
         return 0
 
-    lock_path = _acquire_lock(run_id)
-    if lock_path is None:
+    try:
+        lock = _acquire_lock(run_id)
+    except LockUnavailableError as exc:
+        print(f"worker-wait: {exc}", file=sys.stderr)
+        return 2
+    if lock is None:
         print(f"worker-wait: another waiter holds the lock for {run_id}", file=sys.stderr)
         return 2
     try:
         return _run_loop(run_id, ledger_path, stall_seconds, args.json, args.reap)
     finally:
-        _release_lock(lock_path)
+        _release_lock(lock)
 
 
 def _run_loop(
@@ -465,6 +476,16 @@ def _reaper_script_path() -> Path | None:
     return Path(found) if found else None
 
 
+# worker-reap's direct path emits the first pair; its selector-backed path emits
+# the second. Each means an action was actually taken.
+_REAPED_ACTION_PREFIXES = (
+    "terminal_closed:",
+    "worktree_removed:",
+    "terminal_closed_by_worktree:",
+    "worktree_remove_requested:",
+)
+
+
 def _reap_open_pane(task_id: str | None) -> dict:
     """Call `scripts/worker-reap --task-id <id> --json` for one OPEN_PANE row.
 
@@ -504,7 +525,7 @@ def _reap_open_pane(task_id: str | None) -> dict:
     actions = str(record.get("actions_taken", "")) if isinstance(record, dict) else ""
     return {
         "reaped": any(
-            action.startswith(("terminal_closed:", "worktree_removed:"))
+            action.startswith(_REAPED_ACTION_PREFIXES)
             for action in actions.split(";")
         ),
         "record": record,
@@ -761,56 +782,66 @@ def _default_ledger_path() -> Path:
 
 
 def _lock_dir() -> Path:
-    return Path.home() / ".mogui" / "worker-wait"
+    return _state_dir() / "worker-wait"
 
 
-def _acquire_lock(run_id: str) -> Path | None:
-    """`O_CREAT|O_EXCL` makes the create atomic: an `exists()`-then-`write_text()`
-    check has a window where two waiters both see no live owner and both then
-    write their pid, which is the exact corruption this lock exists to
-    prevent. A stale lock is removed and the create retried exactly once; a
-    second waiter racing that same retry loses it and correctly refuses
-    rather than also winning.
+class LockUnavailableError(RuntimeError):
+    """The Run's wait lock cannot be taken safely; the waiter must not run unlocked."""
+
+
+def _acquire_lock(run_id: str):
+    """Take an exclusive `flock` on `<state dir>/worker-wait/<run>.lock`.
+
+    The kernel owns the lock: a crashed waiter releases it with its fd, an
+    empty or stale lockfile never locks anyone out, and there is no
+    unlink-and-retry window in which two waiters both win. Returns the open
+    file (hold it for the life of the wait; closing it releases the lock), or
+    None when another waiter holds the lock. The pid written inside is
+    informational only.
+
+    Raises LockUnavailableError, never a silent unlocked run, when the
+    platform has no `fcntl` or the lock path is a symlink or not a regular
+    file (the open uses O_NOFOLLOW so a planted link is never truncated).
     """
 
+    if fcntl is None:
+        raise LockUnavailableError(
+            "no fcntl on this platform, so the wait lock cannot be taken; "
+            "use --once, which takes no lock"
+        )
     lock_dir = _lock_dir()
-    lock_dir.mkdir(parents=True, exist_ok=True)
-    lock_path = lock_dir / f"{run_id}.lock"
-    pid_bytes = str(os.getpid()).encode("utf-8")
-
-    for attempt in range(2):
-        try:
-            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            if attempt == 1:
-                return None
-            try:
-                existing = lock_path.read_text(encoding="utf-8").strip()
-            except OSError:
-                existing = ""
-            # Only a *confirmed* dead pid is stale. An unreadable/empty lock
-            # or a liveness check that could not be measured is left alone —
-            # taking it over on a guess is the same corruption in a hat.
-            if not existing or _pid_alive(existing) is not False:
-                return None
-            try:
-                lock_path.unlink()
-            except OSError:
-                pass
-            continue
-        else:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(pid_bytes)
-            return lock_path
-    return None
-
-
-def _release_lock(lock_path: Path) -> None:
     try:
-        if lock_path.read_text(encoding="utf-8").strip() == str(os.getpid()):
-            lock_path.unlink()
-    except OSError:
-        pass
+        lock_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise LockUnavailableError(f"cannot create lock directory {lock_dir}: {exc.strerror}") from exc
+    lock_path = lock_dir / f"{run_id}.lock"
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(lock_path, flags, 0o666)
+    except OSError as exc:
+        raise LockUnavailableError(f"cannot open lock file {lock_path}: {exc.strerror}") from exc
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise LockUnavailableError(f"lock path is not a regular file: {lock_path}")
+    handle = os.fdopen(fd, "r+")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        return None
+    except OSError as exc:  # for example ENOLCK: not another waiter
+        handle.close()
+        raise LockUnavailableError(f"cannot lock {lock_path}: {exc.strerror}") from exc
+    handle.truncate(0)
+    handle.write(str(os.getpid()))
+    handle.flush()
+    return handle
+
+
+def _release_lock(handle) -> None:
+    # The file stays: unlinking it would let a waiter holding the old inode and
+    # one creating a new file both believe they own the lock.
+    handle.close()
 
 
 # --- output ------------------------------------------------------------------

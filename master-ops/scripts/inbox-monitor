@@ -13,7 +13,7 @@ measured 2026-11-30 on Orca 1.4.282):
 Never consumes or acks: the master reads its own mail with a consuming check.
 
 Usage: scripts/inbox-monitor --run <run_id> [--seen-file PATH] [--types T,...] [--once]
-Exit: 0 on --once after one wait, 2 on a usage or orca error that repeats.
+Exit: --once gives 0 after one wait that worked and 1 after one that failed; without it, 2 after three failed waits in a row. A usage error is 2.
 """
 
 from __future__ import annotations
@@ -235,9 +235,10 @@ def main(argv: list[str]) -> int:
     failures = 0
     warned: set[str] = set()  # in memory only: a restart may warn again
     while True:
-        failures = failures + 1 if one_wait(args.run, seen, args.types, warned) else 0
+        failed = one_wait(args.run, seen, args.types, warned)
+        failures = failures + 1 if failed else 0
         if args.once:
-            return 0
+            return 1 if failed else 0
         if failures >= 3:
             print("inbox-monitor: three failed waits in a row, stopping", flush=True)
             return 2

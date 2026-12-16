@@ -259,8 +259,10 @@ scripts/worker-wait --stall-minutes 5
 `~/.mogui/dispatch-ledger.jsonl`, the same file `scripts/dispatch-gate
 register` writes to via its `--worker-pid`/`--pane` flags).
 
-The lock lives at `~/.mogui/worker-wait/<run_id>.lock`, holding the waiter's
-pid; a lock whose pid is no longer alive is taken over rather than honored.
+The lock is an exclusive `flock` on `<state dir>/worker-wait/<run_id>.lock`
+(`~/.mogui` unless `MOGUI_STATE_DIR` is set). The kernel releases it when the
+waiter exits, so an empty or leftover lockfile never locks anyone out; the pid
+inside is informational only.
 
 ## Related docs
 

@@ -129,9 +129,9 @@ The check, the settle and the append run under one ledger lock hold, so
 simultaneous callers for one dispatch leave one row and one settle. A
 `worker_done` whose settle failed is recorded with `"settle_failed":true`,
 prints the gate's original exit status and the reported status 4, exits 4,
-and remains retryable: a retry settles and records again (the retry finds the
-baseline already spent, so
-its row says `skipped:` for the main checkout check). `scripts/inbox-drain`
+and remains retryable: a retry settles and records again, and the baseline is kept for it, so the retry's
+row carries the real main checkout check. A `worker_done` that finds its row already recorded
+drops any baseline still on disk, so a crash between the append and the drop strands nothing. `scripts/inbox-drain`
 gives each call 120 s (a healthy call takes a few seconds), stops the call's
 whole process group on a timeout, and prints one line. The drain exits 2 when
 any ledger call fails, times out or exits nonzero (exit 4 included) and when a
@@ -146,7 +146,7 @@ saved. Restore a stray file only after saving the patch.
 
 ## Unverified delivery
 
-When delivery reads `class=unknown`, `scripts/dispatch` reads `projection.stage.activity` once with `orca orchestration worker-show --dispatch <id> --json --full`. An activity of `working` or `done` keeps the `delivery UNVERIFIED` warning and exit 0. Any other activity, including `idle` after a short finished turn, exits 5 through the tracker claim release path with `reason=delivery-unverified-no-turn`; an unreadable activity uses `reason=delivery-stage-unreadable`. The delivery line and the `dispatch_launched` ledger finding carry the reason. The pane stays open: read it before any re-dispatch, because a second inject could deliver the brief twice if the first arrives late. Model identity warnings are separate from this delivery check.
+When delivery reads `class=unknown`, `scripts/dispatch` reads `projection.stage.activity` once with `orca orchestration worker-show --dispatch <id> --json --full`. An activity of `working` or `done` keeps the `delivery UNVERIFIED` warning and exit 0. Any other activity, including `idle` after a short finished turn, exits 5 through the report-and-keep path (the worker is live, so the tracker claim is kept and the pane stays open) with `reason=delivery-unverified-no-turn`; an unreadable activity uses `reason=delivery-stage-unreadable`. The delivery line and the `dispatch_launched` ledger finding carry the reason. The pane stays open: read it before any re-dispatch, because a second inject could deliver the brief twice if the first arrives late. Model identity warnings are separate from this delivery check.
 
 ## Resume before re-dispatch
 

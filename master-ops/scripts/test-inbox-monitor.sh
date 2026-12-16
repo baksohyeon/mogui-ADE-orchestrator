@@ -85,14 +85,15 @@ case "$mode" in
   garbage)    printf '%s\n' 'not json at all' ;;
   empty)      : ;;
   okfalse)    printf '%s\n' '{"ok":false,"error":"run_not_found"}' ;;
+  runtime_unavailable) printf '%s\n' '{"ok":false,"code":"runtime_unavailable","error":"Orca closed the connection before responding"}'; exit 1 ;;
   list)       printf '%s\n' '[1,2]' ;;
   nullresult) printf '%s\n' '{"ok":true,"result":null}' ;;
   noresult)   printf '%s\n' '{"ok":true}' ;;
   nook)       printf '%s\n' '{"result":{"messages":[]}}' ;;
   badmessages) printf '%s\n' '{"ok":true,"result":{"messages":"oops"}}' ;;
   badentry)   printf '%s\n' '{"ok":true,"result":{"messages":[7]}}' ;;
-  hang)       exec sleep 5 ;;
-  slow)       printf '%s\n' '{"ok":true,"result":{"messages":[]}}'; exec >&- 2>&-; sleep 1 ;;
+  hang)       exec sleep 12 ;;
+  slow)       printf '%s\n' '{"ok":true,"result":{"messages":[]}}'; exec >&- 2>&-; sleep 0.3 ;;
   one_msg)    printf '%s\n' '{"ok":true,"result":{"messages":['"$msg"']}}' ;;
   keepalive)  printf '%s\n' '{"_keepalive":true,"elapsedMs":15002}' '{"_keepalive":true,"elapsedMs":30004}' >&2
               printf '%s\n' '{"ok":true,"result":{"messages":['"$msg"']}}' ;;
@@ -120,7 +121,7 @@ mod = importlib.util.module_from_spec(spec)
 loader.exec_module(mod)
 mod.PAUSE_S = 0
 mod.WAIT_MS = 500
-mod.WAIT_MARGIN_S = 1
+mod.WAIT_MARGIN_S = 3  # roomy: a loaded host can take over a second to start the stub, and --once now reports that
 limit = int(os.environ.get("DRIVE_LIMIT", "10"))
 pauses = []
 
@@ -198,7 +199,9 @@ row row_nonzero_exit_counts row_exit_status
 # 3. The wait is bounded, and a missing orca is a failed read, not a traceback.
 row_bounded() {
   run_seq bounded '--once' hang
-  [ "$(cat "$WORK/bounded/secs")" -lt 4 ] && grep -Eq '^inbox-monitor: orca wait timed out' "$WORK/bounded/out" \
+  # The driver sets a 3 s bound (WAIT_MS 500 // 1000 + WAIT_MARGIN_S 3) against a stub that sleeps 12 s;
+  # 6 s keeps three seconds of scheduler slack while a 4 to 9 s bound regression fails.
+  [ "$(cat "$WORK/bounded/secs")" -lt 6 ] && grep -Eq '^inbox-monitor: orca wait timed out' "$WORK/bounded/out" \
     && ! grep -q Traceback "$WORK/bounded/out" || { show bounded; return 1; }
 }
 row row_wait_is_bounded row_bounded
@@ -360,6 +363,21 @@ row_utf8_seen() {
     || { echo "     rc1=$rc1 rc2=$rc2"; show utf8_seen; show utf8_seen2; return 1; }
 }
 row row_seen_file_is_utf8_under_the_c_locale row_utf8_seen
+
+# 14. `--once` reports a failed read in its exit status, so the master can tell an outage from "no message": exit 1
+# for an Orca runtime_unavailable error and for a nonzero exit that still delivered a message, exit 0 for a clean wait.
+row_once_exit() {
+  local ok=0
+  run_seq once_unavail '--once' runtime_unavailable
+  run_seq once_rc1 '--once' rc1_msg
+  run_seq once_clean '--once' ok_empty
+  [ "$(cat "$WORK/once_unavail/rc")" = 1 ] && grep -Fq 'runtime_unavailable' "$WORK/once_unavail/out" || { show once_unavail; ok=1; }
+  [ "$(cat "$WORK/once_rc1/rc")" = 1 ] && grep -Fq 'inbox: msg_1 worker_done term_seq s' "$WORK/once_rc1/out" \
+    && ! grep -q Traceback "$WORK/once_rc1/out" || { show once_rc1; ok=1; }
+  [ "$(cat "$WORK/once_clean/rc")" = 0 ] || { show once_clean; ok=1; }
+  return $ok
+}
+row row_once_exits_nonzero_on_a_failed_read row_once_exit
 
 [ "$FAILED" = 0 ] || { echo "inbox-monitor hardening rows failed"; exit 1; }
 echo "inbox-monitor regression tests passed"

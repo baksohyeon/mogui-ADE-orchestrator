@@ -1502,6 +1502,7 @@ BIN
       printf '%s\n' "$1"
       echo 'record_dispatch_launched() { echo "FIRELOG outcome=$1 source=$3"; }'
       echo 'fail_after_tracker_claim() { exit "${2:-3}"; }'
+      echo 'fail_post_inject() { exit "${2:-3}"; }'
       echo 'TERMINAL=term_fake TASK=task_fake DISP=ctx_fake RUNTIME=claude'
       printf 'PRE_INJECT_CLASS=%q\n' "${5:-prepared-prompt}"
       printf 'DISP_RAW=%q\n' "$2"
@@ -1832,6 +1833,7 @@ BIN
       printf 'WORKTREE=%q TERMINAL=%q FAKE_CALLS=%q\n' "path:$work/worktree" "$1" "$work/calls"
       echo 'export FAKE_CALLS'
       echo 'fail_after_tracker_claim() { exit "${2:-3}"; }'
+      echo 'fail_post_inject() { exit "${2:-3}"; }'
       printf '%s\n' "$step_fns"
       echo 'RESOLVED_WORKTREE_PATH=$(resolve_worktree_selector_path "$WORKTREE")'
       printf '%s\n' "$block"
@@ -2155,6 +2157,7 @@ BIN
       echo 'TERMINAL=term_fake'
       echo 'TASK=task_fake'
       echo 'fail_after_tracker_claim() { exit "${2:-3}"; }'
+      echo 'fail_post_inject() { exit "${2:-3}"; }'
       printf '%s\n' "$body"
       echo 'echo WIRING_SURVIVED'
     } > "$outfile"
@@ -2701,6 +2704,7 @@ BIN
       echo 'RESOLVED_WORKTREE_PATH=$(resolve_worktree_selector_path "$WORKTREE")'
       printf 'HOOKS_ANSWER_BIN=%s\n' "$hooks_answer_bin"
       echo 'fail_after_tracker_claim() { exit "${2:-3}"; }'
+      echo 'fail_post_inject() { exit "${2:-3}"; }'
       echo 'report_hooks_need_review() { echo "$1" >&2; exit 3; }'
       printf '%s\n' "$wiring_text"
       echo 'echo WIRING_SURVIVED'
@@ -3484,6 +3488,7 @@ RULES
       printf 'CHK=%s\n' "$(printf '%q' "$chat_json")"
       echo 'SPEC="original spec"'
       echo 'fail_after_tracker_claim() { echo "✗ $1"; exit "${2:-3}"; }'
+      echo 'fail_post_inject() { echo "✗ $1"; exit "${2:-3}"; }'
       printf '%s\n' "$append_block"
       echo 'printf "SPEC_TAIL::%s\n" "$SPEC"'
     } > "$outfile"
@@ -3676,6 +3681,7 @@ RULES
       printf 'CHK=%s\n' "$(printf '%q' "$chat_json")"
       echo 'SPEC="original spec"'
       echo 'fail_after_tracker_claim() { echo "✗ $1"; exit "${2:-3}"; }'
+      echo 'fail_post_inject() { echo "✗ $1"; exit "${2:-3}"; }'
       printf '%s\n' "$append_block"
       printf '%s\n' "$mbd_block"
       echo 'printf "SPEC_TAIL::%s\n" "$SPEC"'
@@ -3808,6 +3814,7 @@ RULES
     printf 'CHK=%s\n' "$(printf '%q' '{"allow": true, "front_matter": {}}')"
     echo 'SPEC="original spec"'
     echo 'fail_after_tracker_claim() { echo "✗ $1"; exit "${2:-3}"; }'
+    echo 'fail_post_inject() { echo "✗ $1"; exit "${2:-3}"; }'
     printf '%s\n' "$append_block"
     printf '%s\n' "$mutant_block"
     echo 'printf "SPEC_TAIL::%s\n" "$SPEC"'

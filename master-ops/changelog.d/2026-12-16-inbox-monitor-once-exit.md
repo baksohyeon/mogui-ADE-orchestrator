@@ -1,0 +1,3 @@
+# Exit non-zero from inbox-monitor --once after a failed read (ops #257)
+
+`scripts/inbox-monitor --once` now exits 1 when its one wait was a failed read (an Orca `runtime_unavailable` reply, a nonzero `orca` exit, a timeout, a missing `orca`, or an unreadable seen file), so the master can tell an outage from "no message"; it exits 0 only after a clean wait. Messages that parsed are still printed first. `scripts/test-inbox-monitor.sh` gains a row for the exit code, and its driver wait margin grows from 1 s to 3 s because a one-second bound timed out on a loaded host once `--once` reported timeouts.

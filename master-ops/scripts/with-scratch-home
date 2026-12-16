@@ -6,7 +6,7 @@
 # environment, else from the caller's real ~/.local/share/mise when that exists, so mise shims keep resolving to what is
 # installed instead of downloading tools over GitHub's unauthenticated API. MOGUI_RUNTIME_ROOT uses the caller's value,
 # else the installed runtime root, and is exported when the selected directory exists.
-# The command runs in its own process group; INT and TERM stop that group and reap the command. Processes that leave the
+# The command runs in its own process group; INT, TERM and HUP stop that group and reap the command. Processes that leave the
 # group through setsid or their own job control can survive cleanup.
 # The command is dispatched through bash, so a shell builtin such as cd or : runs the same as a direct invocation,
 # and a command that cannot be exec'd exits 127 (not found) or 126 (not executable), bash's own conventions.
@@ -55,7 +55,7 @@ pid_alive() { kill -0 "$1" 2>/dev/null; }
 # "wait" returned but before "rc=$?" records the status, it waits on the already-exited child to retain its status.
 stop() {
   local pid=$child waited=0 code=$1 gone=""
-  trap '' INT TERM
+  trap '' INT TERM HUP
   if [ -z "$pid" ]; then set +u; pid=$!; set -u; fi
   if [ -n "$rc" ]; then
     code=$rc
@@ -113,6 +113,7 @@ stop() {
 trap cleanup EXIT
 trap 'stop 130' INT
 trap 'stop 143' TERM
+trap 'stop 129' HUP
 
 scratch_tmp="$scratch/tmp"
 mkdir "$scratch_tmp" || exit 2

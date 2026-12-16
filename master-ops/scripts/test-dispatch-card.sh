@@ -1097,7 +1097,16 @@ EOF
   else
     expected=5
   fi
-  if [ "$status" -eq "$expected" ] \
+  if [ "$mode" != task-failure ]; then
+    # The worker was injected: its card stays claimed (the split-brain fix).
+    if [ "$status" -eq "$expected" ] \
+        && printf '%s\n' "$out" | grep -q 'tracker claim kept (the worker is live) · card=tk-auto1' \
+        && ! grep -Fq 'unclaim' "$work/bd.log"; then
+      ok "$mode keeps the claimed tracker card while the worker is live"
+    else
+      fail "$mode keep case: rc=$status out=$out calls=$(tr '\n' ';' < "$work/bd.log")"
+    fi
+  elif [ "$status" -eq "$expected" ] \
       && printf '%s\n' "$out" | grep -q 'tracker claim released · card=tk-auto1' \
       && grep -Fxq 'unclaim tk-auto1 --actor dispatch' "$work/bd.log"; then
     ok "$mode releases the claimed tracker card"

@@ -35,7 +35,7 @@ mkdir -p "$state"
 
 helpers=$(
   for fn in valid_dispatch_id resolve_main_checkout main_checkout_status record_main_checkout_baseline \
-            main_checkout_round_changes check_main_checkout_after_round; do
+            main_checkout_round_changes check_main_checkout_after_round drop_main_checkout_baseline; do
     extract_fn "$dispatch" "$fn"
   done
   grep -E '^MAIN_CHECKOUT_(BASELINE_SUBDIR|CHANGES|CHECK|UNREADABLE_LINE|PATH_CAP)=' "$dispatch"
@@ -49,7 +49,7 @@ round() { # $1: shell run between baseline and round end; prints the round-end s
     printf '%s\n' "$helpers"
     printf 'record_main_checkout_baseline disp-round %q\n' "$wt"
     printf '%s\n' "$1"
-    echo 'check_main_checkout_after_round disp-round'
+    echo 'check_main_checkout_after_round disp-round'; echo 'drop_main_checkout_baseline disp-round'
   } > "$work/round.sh"
   bash "$work/round.sh" 2>&1
 }
@@ -198,6 +198,12 @@ run_event worker_done disp-twice >/dev/null
 twice_out=$(run_event worker_done disp-twice)
 printf '%s\n' "$twice_out" | grep -Fq 'worker_done for dispatch disp-twice was already recorded; nothing appended' || fail "a repeated worker_done was not reported: $twice_out"
 [ "$(ledger_rows disp-twice worker_done)" -eq 1 ] || fail "a repeated worker_done appended a second row"
+# A crash after the row was written but before the drop leaves a baseline; the
+# already-recorded path must drop it too.
+mkdir -p "$e2e_state/$baseline_subdir"
+printf '%s\n' "$main" > "$e2e_state/$baseline_subdir/disp-twice"
+run_event worker_done disp-twice >/dev/null
+[ ! -e "$e2e_state/$baseline_subdir/disp-twice" ] || fail "the already-recorded worker_done path left its baseline on disk"
 ok "a second worker_done for one dispatch appends nothing and says it was already recorded"
 reap_out=$(run_event reap disp-twice)
 printf '%s\n' "$reap_out" | grep -Fq 'main checkout check already ran for dispatch disp-twice' || fail "a reap after worker_done did not say the check already ran: $reap_out"
@@ -385,6 +391,8 @@ if [ "${MUTANT_EXPECTED:-0}" != 1 ]; then
     '/^\[ "\$CHECK_ONLY" = 1 \] || record_main_checkout_baseline "\$DISP"/d'
   mutant_must_fail "a repeated worker_done is not recognised" \
     's/^  \[ -f "\$LEDGER" \] && grep -F/  false \&\& grep -F/'
+  mutant_must_fail "the already-recorded path keeps the baseline" \
+    '/^          drop_main_checkout_baseline "\$LEDGER_EVENT_DISPATCH_ID"$/d'
   mutant_must_fail "the worker_done guard reads outside the ledger lock" \
     's/^      if \[ -z "\${DISPATCH_LEDGER_LOCK_FD:-}" \]; then$/      if false; then/'
   mutant_must_fail "a failed settle is counted as recorded" \

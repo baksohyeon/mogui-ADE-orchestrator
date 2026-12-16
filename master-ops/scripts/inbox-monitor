@@ -235,9 +235,10 @@ def main(argv: list[str]) -> int:
     failures = 0
     warned: set[str] = set()  # in memory only: a restart may warn again
     while True:
-        failures = failures + 1 if one_wait(args.run, seen, args.types, warned) else 0
+        failed = one_wait(args.run, seen, args.types, warned)
+        failures = failures + 1 if failed else 0
         if args.once:
-            return 0
+            return 1 if failed else 0
         if failures >= 3:
             print("inbox-monitor: three failed waits in a row, stopping", flush=True)
             return 2

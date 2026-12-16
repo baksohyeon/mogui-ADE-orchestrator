@@ -3,7 +3,6 @@
 set -u
 
 S="$(cd "$(dirname "$0")" && pwd)"
-TRIM="$S/hooks/bash-output-trim-warn.sh"
 INBOX="$S/hooks/orch-inbox-warn.sh"
 BD_GAP="$S/hooks/bd-gap-warn.sh"
 ROLE="$S/hooks/role-state-inject.sh"
@@ -46,54 +45,6 @@ PY
   chmod +x "$out"
 }
 
-# bash-output-trim-warn: pass/warn
-out=$(printf '{"tool_input":{"command":"git log | head -20"}}' | MOGUI_HOOK_FIRE_LOG="$LOG" bash "$TRIM" 2>&1)
-[ -z "$out" ] && ok "trim-warn pass path stays silent" || fail "trim-warn pass path printed: $out"
-assert_verdict pass "trim-warn pass path"
-out=$(printf '{"tool_input":{"command":"git diff"}}' | MOGUI_HOOK_FIRE_LOG="$LOG" bash "$TRIM" 2>&1)
-printf '%s' "$out" | grep -q '\[trim-warn\]' && ok "trim-warn warn path prints warning" || fail "trim-warn warn path missing warning"
-assert_verdict warn "trim-warn warn path"
-out=$(printf '{"tool_input":{"command":"git diff | cut -c1-200"}}' | MOGUI_HOOK_FIRE_LOG="$LOG" bash "$TRIM" 2>&1)
-printf '%s' "$out" | grep -q '\[trim-warn\]' && ok "trim-warn cut path warns" || fail "trim-warn cut path stayed silent"
-assert_verdict warn "trim-warn cut path"
-out=$(printf '{"tool_input":{"command":"git diff | rg -m 20 pattern"}}' | MOGUI_HOOK_FIRE_LOG="$LOG" bash "$TRIM" 2>&1)
-[ -z "$out" ] && ok "trim-warn bounded rg path stays silent" || fail "trim-warn bounded rg path printed: $out"
-assert_verdict pass "trim-warn bounded rg path"
-out=$(printf '{"tool_input":{"command":"git diff | rg pattern"}}' | MOGUI_HOOK_FIRE_LOG="$LOG" bash "$TRIM" 2>&1)
-printf '%s' "$out" | grep -q '\[trim-warn\]' && ok "trim-warn unbounded rg path warns" || fail "trim-warn unbounded rg path stayed silent"
-assert_verdict warn "trim-warn unbounded rg path"
-out=$(printf '{"tool_input":{"command":"git diff | grep x"}}' | MOGUI_HOOK_FIRE_LOG="$LOG" bash "$TRIM" 2>&1)
-printf '%s' "$out" | grep -q '\[trim-warn\]' && ok "trim-warn plain grep path warns" || fail "trim-warn plain grep path stayed silent"
-assert_verdict warn "trim-warn plain grep path"
-out=$(printf '{"tool_input":{"command":"git diff; grep -q x"}}' | MOGUI_HOOK_FIRE_LOG="$LOG" bash "$TRIM" 2>&1)
-printf '%s' "$out" | grep -q '\[trim-warn\]' && ok "trim-warn compound path warns" || fail "trim-warn compound path stayed silent"
-assert_verdict warn "trim-warn compound path"
-out=$(printf '{"tool_input":{"command":"git log --author head"}}' | MOGUI_HOOK_FIRE_LOG="$LOG" bash "$TRIM" 2>&1)
-printf '%s' "$out" | grep -q '\[trim-warn\]' && ok "trim-warn argument word path warns" || fail "trim-warn argument word path stayed silent"
-assert_verdict warn "trim-warn argument word path"
-for rg_command in \
-  "git diff | rg -m20 pattern" \
-  "git diff | rg -m 20 pattern" \
-  "git diff | rg --max-count=20 pattern" \
-  "git diff | rg -i --max-count 20 pattern"; do
-  out=$(printf '{"tool_input":{"command":"%s"}}' "$rg_command" | MOGUI_HOOK_FIRE_LOG="$LOG" bash "$TRIM" 2>&1)
-  [ -z "$out" ] && ok "trim-warn rg max-count form stays silent: $rg_command" || fail "trim-warn rg max-count form printed: $rg_command: $out"
-  assert_verdict pass "trim-warn rg max-count form: $rg_command"
-done
-for grep_command in \
-  "git diff | grep -cq x" \
-  "git diff | grep --count x" \
-  "git diff | grep --quiet x"; do
-  out=$(printf '{"tool_input":{"command":"%s"}}' "$grep_command" | MOGUI_HOOK_FIRE_LOG="$LOG" bash "$TRIM" 2>&1)
-  [ -z "$out" ] && ok "trim-warn grep bounded form stays silent: $grep_command" || fail "trim-warn grep bounded form printed: $grep_command: $out"
-  assert_verdict pass "trim-warn grep bounded form: $grep_command"
-done
-out=$(printf 'not json' | MOGUI_HOOK_FIRE_LOG="$LOG" bash "$TRIM" 2>&1)
-printf '%s' "$out" | grep -q '\[trim-warn\]' && ok "trim-warn malformed input warns" || fail "trim-warn malformed input missing warning"
-assert_verdict warn "trim-warn malformed input"
-out=$(printf '%s' '{"tool_input":{"command":"rg pattern"}}' | MOGUI_PYTHON=/nonexistent MOGUI_HOOK_FIRE_LOG="$LOG" bash "$TRIM" 2>&1)
-printf '%s' "$out" | grep -q 'MOGUI_PYTHON' && ok "trim-warn interpreter failure warns" || fail "trim-warn interpreter failure missing warning"
-assert_verdict warn "trim-warn interpreter failure"
 
 # orch-inbox-warn: pass/warn/skip using a fake orca.
 mkdir -p "$T/bin"
@@ -290,31 +241,6 @@ if [ -f "$POLL" ]; then
   assert_verdict skip "poll-warn skip path"
 else
   echo "skip: bash-poll-warn.sh absent, poll-warn cases not exercised"
-fi
-
-# Failability: a trim-warn mutant that downgrades warn to pass should break verdict expectations.
-python3 - "$TRIM" > "$T/trim.mut.sh" <<'PY'
-import sys
-s = open(sys.argv[1]).read()
-sys.stdout.write(s.replace('VERDICT="warn"', 'VERDICT="pass"', 1))
-PY
-if [ ! -f "$T/trim.mut.sh" ] || cmp -s "$TRIM" "$T/trim.mut.sh"; then
-  echo "FAIL: mutant not generated" >&2
-  exit 1
-fi
-chmod +x "$T/trim.mut.sh"
-printf 'not json' | MOGUI_HOOK_FIRE_LOG="$LOG" bash "$T/trim.mut.sh" >/dev/null 2>&1
-assert_warn_expectation_fails() {
-  expected="$1"; label="$2"
-  got="$(last_verdict 2>/dev/null || true)"
-  [ "$got" = "$expected" ] && return 0
-  echo "mutant caught: $label expected=$expected got=${got:-<none>}" >&2
-  return 1
-}
-if assert_warn_expectation_fails warn "trim mutant"; then
-  fail "failability: trim mutant unexpectedly passed the warn assertion"
-else
-  ok "failability: trim mutant fails the real warn assertion"
 fi
 
 [ "$F" -eq 0 ] && echo "test-hook-verdict: OK" || { echo "test-hook-verdict: FAILED"; exit 1; }

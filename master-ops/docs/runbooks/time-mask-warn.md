@@ -62,8 +62,7 @@ stdout); the one exception is a one-line diagnostic to stderr, not silence.
 This hook is for installers, so it is wired the way the other `PreToolUse` warn hooks in
 `scripts/hooks/` are: through the `PreToolUse` fragment in
 `onboarding/08-settings-and-skills.md`, which onboarding merges into a fresh install's
-host settings alongside `bash-bare-cd-warn.sh`, `bash-poll-warn.sh`, and
-`bash-output-trim-warn.sh`:
+host settings alongside `bash-bare-cd-warn.sh` and `bash-poll-warn.sh`:
 
 ```json
 {"matcher": "Bash|Write|Edit", "hooks": [{"type": "command", "command": "bash \"<ops-repo>/scripts/hooks/time-mask-warn.sh\""}]}

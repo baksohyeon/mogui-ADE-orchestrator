@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # PostToolUse(Bash): measure what actually came back, warn once when it is large.
 #
-# bash-output-trim-warn.sh looks at the command string before it runs and goes quiet the moment
-# any filter token appears, so it never fired while one session spent 24% of its context on Bash
+# A retired command-text hook looked at the command string before it ran and went quiet the moment
+# any filter token appeared, so it never fired while one session spent 24% of its context on Bash
 # results (measured on a seat). This hook reads the tool result after the fact and speaks only about size.
 # It never blocks (exit 0 always) and prints one line, because the line itself costs context.
 #

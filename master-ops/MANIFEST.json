@@ -106,7 +106,6 @@
     "scripts/hook-coverage-report",
     "scripts/hooks/bash-bare-cd-warn.sh",
     "scripts/hooks/bash-output-size-warn.sh",
-    "scripts/hooks/bash-output-trim-warn.sh",
     "scripts/hooks/bash-poll-warn.sh",
     "scripts/hooks/bd-gap-warn.sh",
     "scripts/hooks/compact-rehydration-constants.inc",

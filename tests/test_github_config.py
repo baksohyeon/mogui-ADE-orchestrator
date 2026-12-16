@@ -88,6 +88,17 @@ def test_gates_yml_has_top_level_permissions():
     assert re.search(r"^permissions:", text, re.MULTILINE)
 
 
+def test_gates_yml_cancels_only_superseded_pull_request_runs():
+    text = (GITHUB_DIR / "workflows" / "gates.yml").read_text(encoding="utf-8")
+    block = re.search(
+        r"^concurrency:\n  group: (.+)\n  cancel-in-progress: (.+)$", text, re.MULTILINE
+    )
+    assert block, "no top-level concurrency block in gates.yml"
+    # A push has no pull request number, so run_id gives each push to main its own group.
+    assert block.group(1) == "gates-${{ github.event.pull_request.number || github.run_id }}"
+    assert block.group(2) == "${{ github.event_name == 'pull_request' }}"
+
+
 def test_gitleaks_downloads_retry_transient_release_failures():
     text = (GITHUB_DIR / "workflows" / "gates.yml").read_text(encoding="utf-8")
     curl_lines = [

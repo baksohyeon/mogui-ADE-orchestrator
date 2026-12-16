@@ -25,6 +25,11 @@ on:
   push:
     branches: [main]
 
+# A newer push replaces the older run of the same pull request; each push to main has its own group and finishes.
+concurrency:
+  group: gates-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   tests:
     # Windows is measurement-only for now; promote to blocking after three

@@ -217,6 +217,33 @@ must_fail run_done_and_skip_case "$(make_drain_copy no-type-check 's/if message.
 must_fail run_done_and_skip_case "$(make_drain_copy no-call 's/if not _record_worker_done(message):/if False:/')"
 must_fail run_done_and_skip_case "$(make_drain_copy mutant-silent-skip 's/if not dispatch_id:/if not dispatch_id:\n        return True\n    if False:/')"
 
+# BUG-15: a null or empty top-level dispatchId must not hide the payload's id;
+# either level may carry it, and a non-empty top-level id still wins.
+NULLID_BIN=$WORK/nullid-bin
+mkdir -p "$NULLID_BIN"
+cat >"$NULLID_BIN/orca" <<'ORCA'
+#!/usr/bin/env bash
+printf '%s\n' '{"ok":true,"result":{"messages":[{"id":"n1","type":"worker_done","from":"t","subject":"null top","dispatchId":null,"payload":{"dispatchId":"ctx_null_top"}},{"id":"n2","type":"worker_done","from":"t","subject":"empty top","dispatchId":"","payload":{"dispatchId":"ctx_empty_top"}},{"id":"n3","type":"worker_done","from":"t","subject":"snake top","dispatch_id":"","payload":{"dispatch_id":"ctx_snake"}},{"id":"n4","type":"worker_done","from":"t","subject":"top wins","dispatchId":"ctx_top","payload":{"dispatchId":"ctx_payload"}}]}}'
+ORCA
+chmod +x "$NULLID_BIN/orca"
+
+run_null_dispatch_case() { # $1: a copy of inbox-drain
+  local drain_copy=$1 dispatch_calls=$WORK/nullid-calls err=$WORK/nullid.err rc=0
+  rm -f "$dispatch_calls"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>%q\nexit 0\n' "$dispatch_calls" >"$(dirname "$drain_copy")/dispatch"
+  chmod +x "$(dirname "$drain_copy")/dispatch"
+  PATH="$NULLID_BIN:$PATH" "$drain_copy" --run run_test --dir "$RAW_DIR" >/dev/null 2>"$err" || rc=$?
+  [ "$rc" -eq 0 ] || return 1
+  [ ! -s "$err" ] || return 1
+  [ "$(cat "$dispatch_calls" 2>/dev/null)" = "$(printf '%s\n' \
+    '--ledger-event worker_done --dispatch-id ctx_null_top' \
+    '--ledger-event worker_done --dispatch-id ctx_empty_top' \
+    '--ledger-event worker_done --dispatch-id ctx_snake' \
+    '--ledger-event worker_done --dispatch-id ctx_top')" ]
+}
+run_null_dispatch_case "$(make_drain_copy real-null-dispatch)"
+must_fail run_null_dispatch_case "$(make_drain_copy mutant-null-overwrite 's/^    levels = (message, payload if isinstance(payload, dict) else {})$/    levels = ({**(payload if isinstance(payload, dict) else {}), **message},)/')"
+
 # Fix 4: a failing dispatch --ledger-event call prints its cause on stderr,
 # still prints every consumed message in the batch, and exits 2 (never 0).
 run_failed_ledger_case() { # $1: a copy of inbox-drain, $2: stub exit code or "missing"

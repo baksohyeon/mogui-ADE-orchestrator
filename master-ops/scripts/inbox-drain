@@ -295,9 +295,10 @@ def _one_line(value: object, fallback: str) -> str:
 def _dispatch_id(message: dict[str, object]) -> str:
     payload = message.get("payload")
     levels = (message, payload if isinstance(payload, dict) else {})
+    # Message level first, then the payload; both aliases are read at each level.
     # A null or empty id at one level must not hide a real one at the other.
-    for key in ("dispatchId", "dispatch_id"):
-        for level in levels:
+    for level in levels:
+        for key in ("dispatchId", "dispatch_id"):
             value = level.get(key)
             if isinstance(value, str) and value:
                 return value

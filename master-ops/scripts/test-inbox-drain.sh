@@ -218,12 +218,13 @@ must_fail run_done_and_skip_case "$(make_drain_copy no-call 's/if not _record_wo
 must_fail run_done_and_skip_case "$(make_drain_copy mutant-silent-skip 's/if not dispatch_id:/if not dispatch_id:\n        return True\n    if False:/')"
 
 # BUG-15: a null or empty top-level dispatchId must not hide the payload's id;
-# either level may carry it, and a non-empty top-level id still wins.
+# either level may carry it, and a non-empty top-level id still wins, under
+# either alias (a top-level dispatch_id beats a payload dispatchId).
 NULLID_BIN=$WORK/nullid-bin
 mkdir -p "$NULLID_BIN"
 cat >"$NULLID_BIN/orca" <<'ORCA'
 #!/usr/bin/env bash
-printf '%s\n' '{"ok":true,"result":{"messages":[{"id":"n1","type":"worker_done","from":"t","subject":"null top","dispatchId":null,"payload":{"dispatchId":"ctx_null_top"}},{"id":"n2","type":"worker_done","from":"t","subject":"empty top","dispatchId":"","payload":{"dispatchId":"ctx_empty_top"}},{"id":"n3","type":"worker_done","from":"t","subject":"snake top","dispatch_id":"","payload":{"dispatch_id":"ctx_snake"}},{"id":"n4","type":"worker_done","from":"t","subject":"top wins","dispatchId":"ctx_top","payload":{"dispatchId":"ctx_payload"}}]}}'
+printf '%s\n' '{"ok":true,"result":{"messages":[{"id":"n1","type":"worker_done","from":"t","subject":"null top","dispatchId":null,"payload":{"dispatchId":"ctx_null_top"}},{"id":"n2","type":"worker_done","from":"t","subject":"empty top","dispatchId":"","payload":{"dispatchId":"ctx_empty_top"}},{"id":"n3","type":"worker_done","from":"t","subject":"snake top","dispatch_id":"","payload":{"dispatch_id":"ctx_snake"}},{"id":"n4","type":"worker_done","from":"t","subject":"top wins","dispatchId":"ctx_top","payload":{"dispatchId":"ctx_payload"}},{"id":"n5","type":"worker_done","from":"t","subject":"top snake wins","dispatch_id":"ctx_top_snake","payload":{"dispatchId":"ctx_payload_camel"}}]}}'
 ORCA
 chmod +x "$NULLID_BIN/orca"
 
@@ -239,7 +240,8 @@ run_null_dispatch_case() { # $1: a copy of inbox-drain
     '--ledger-event worker_done --dispatch-id ctx_null_top' \
     '--ledger-event worker_done --dispatch-id ctx_empty_top' \
     '--ledger-event worker_done --dispatch-id ctx_snake' \
-    '--ledger-event worker_done --dispatch-id ctx_top')" ]
+    '--ledger-event worker_done --dispatch-id ctx_top' \
+    '--ledger-event worker_done --dispatch-id ctx_top_snake')" ]
 }
 run_null_dispatch_case "$(make_drain_copy real-null-dispatch)"
 must_fail run_null_dispatch_case "$(make_drain_copy mutant-null-overwrite 's/^    levels = (message, payload if isinstance(payload, dict) else {})$/    levels = ({**(payload if isinstance(payload, dict) else {}), **message},)/')"

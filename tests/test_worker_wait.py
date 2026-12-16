@@ -212,35 +212,28 @@ def test_ledger_index_maps_job_id_to_pid_and_pane(tmp_path: Path) -> None:
 
 
 @skip_windows_exec_surface
-def test_second_waiter_refuses_while_first_holds_a_live_lock(tmp_path: Path, monkeypatch) -> None:
+def test_second_waiter_refuses_while_first_holds_the_flock(tmp_path: Path, monkeypatch) -> None:
     mod = _load()
     monkeypatch.setenv("HOME", str(tmp_path))
-    fake_bin = tmp_path / "bin"
-    fake_bin.mkdir()
-    _write_executable(
-        fake_bin / "ps",
-        "#!/usr/bin/env bash\n[ \"$2\" = 4242 ] && exit 0 || exit 1\n",
-    )
-    monkeypatch.setenv("PATH", f"{fake_bin}:{os.environ['PATH']}")
+    monkeypatch.delenv("MOGUI_STATE_DIR", raising=False)
 
-    lock_dir = tmp_path / ".mogui" / "worker-wait"
-    lock_dir.mkdir(parents=True)
-    (lock_dir / "run_x.lock").write_text("4242", encoding="utf-8")
-
-    assert mod["_acquire_lock"]("run_x") is None
+    first = mod["_acquire_lock"]("run_x")
+    try:
+        assert first is not None
+        assert mod["_acquire_lock"]("run_x") is None
+    finally:
+        mod["_release_lock"](first)
+    # Releasing frees the lock: nothing stale is left to lock the next waiter out.
+    again = mod["_acquire_lock"]("run_x")
+    assert again is not None
+    mod["_release_lock"](again)
 
 
 @skip_windows_exec_surface
-def test_stale_lock_with_dead_pid_is_taken_over(tmp_path: Path, monkeypatch) -> None:
+def test_leftover_lockfile_with_dead_pid_does_not_block(tmp_path: Path, monkeypatch) -> None:
     mod = _load()
     monkeypatch.setenv("HOME", str(tmp_path))
-    fake_bin = tmp_path / "bin"
-    fake_bin.mkdir()
-    _write_executable(
-        fake_bin / "ps",
-        "#!/usr/bin/env bash\nexit 1\n",  # every pid reports dead
-    )
-    monkeypatch.setenv("PATH", f"{fake_bin}:{os.environ['PATH']}")
+    monkeypatch.delenv("MOGUI_STATE_DIR", raising=False)
 
     lock_dir = tmp_path / ".mogui" / "worker-wait"
     lock_dir.mkdir(parents=True)
@@ -248,26 +241,25 @@ def test_stale_lock_with_dead_pid_is_taken_over(tmp_path: Path, monkeypatch) -> 
     lock_path.write_text("99999", encoding="utf-8")
 
     acquired = mod["_acquire_lock"]("run_x")
-    assert acquired == lock_path
-    assert lock_path.read_text(encoding="utf-8").strip() == str(os.getpid())
+    try:
+        assert acquired is not None
+        assert lock_path.read_text(encoding="utf-8").strip() == str(os.getpid())
+    finally:
+        mod["_release_lock"](acquired)
 
 
 @skip_windows_exec_surface
 def test_main_exits_2_when_lock_is_held(tmp_path: Path, monkeypatch) -> None:
     mod = _load()
     monkeypatch.setenv("HOME", str(tmp_path))
-    fake_bin = tmp_path / "bin"
-    fake_bin.mkdir()
-    _write_executable(
-        fake_bin / "ps",
-        "#!/usr/bin/env bash\n[ \"$2\" = 4242 ] && exit 0 || exit 1\n",
-    )
-    monkeypatch.setenv("PATH", f"{fake_bin}:{os.environ['PATH']}")
-    lock_dir = tmp_path / ".mogui" / "worker-wait"
-    lock_dir.mkdir(parents=True)
-    (lock_dir / "run_x.lock").write_text("4242", encoding="utf-8")
+    monkeypatch.delenv("MOGUI_STATE_DIR", raising=False)
 
-    assert mod["main"](["--run", "run_x"]) == 2
+    held = mod["_acquire_lock"]("run_x")
+    try:
+        assert held is not None
+        assert mod["main"](["--run", "run_x"]) == 2
+    finally:
+        mod["_release_lock"](held)
 
 
 # --- messaging: heartbeat ack-chain vs a real wake --------------------------

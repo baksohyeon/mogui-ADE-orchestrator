@@ -13,6 +13,7 @@ no src/ tree, so this cannot import master_runtime like the ops repo's own scrip
 from __future__ import annotations
 
 import argparse
+import fcntl
 import importlib.util
 import json
 import os
@@ -96,14 +97,14 @@ def main(argv: list[str] | None = None) -> int:
         _print_table(rows, as_json=args.json)
         return 0
 
-    lock_path = _acquire_lock(run_id)
-    if lock_path is None:
+    lock = _acquire_lock(run_id)
+    if lock is None:
         print(f"worker-wait: another waiter holds the lock for {run_id}", file=sys.stderr)
         return 2
     try:
         return _run_loop(run_id, ledger_path, stall_seconds, args.json, args.reap)
     finally:
-        _release_lock(lock_path)
+        _release_lock(lock)
 
 
 def _run_loop(
@@ -465,6 +466,16 @@ def _reaper_script_path() -> Path | None:
     return Path(found) if found else None
 
 
+# worker-reap's direct path emits the first pair; its selector-backed path emits
+# the second. Each means an action was actually taken.
+_REAPED_ACTION_PREFIXES = (
+    "terminal_closed:",
+    "worktree_removed:",
+    "terminal_closed_by_worktree:",
+    "worktree_remove_requested:",
+)
+
+
 def _reap_open_pane(task_id: str | None) -> dict:
     """Call `scripts/worker-reap --task-id <id> --json` for one OPEN_PANE row.
 
@@ -504,7 +515,7 @@ def _reap_open_pane(task_id: str | None) -> dict:
     actions = str(record.get("actions_taken", "")) if isinstance(record, dict) else ""
     return {
         "reaped": any(
-            action.startswith(("terminal_closed:", "worktree_removed:"))
+            action.startswith(_REAPED_ACTION_PREFIXES)
             for action in actions.split(";")
         ),
         "record": record,
@@ -761,56 +772,39 @@ def _default_ledger_path() -> Path:
 
 
 def _lock_dir() -> Path:
-    return Path.home() / ".mogui" / "worker-wait"
+    return _state_dir() / "worker-wait"
 
 
-def _acquire_lock(run_id: str) -> Path | None:
-    """`O_CREAT|O_EXCL` makes the create atomic: an `exists()`-then-`write_text()`
-    check has a window where two waiters both see no live owner and both then
-    write their pid, which is the exact corruption this lock exists to
-    prevent. A stale lock is removed and the create retried exactly once; a
-    second waiter racing that same retry loses it and correctly refuses
-    rather than also winning.
+def _acquire_lock(run_id: str):
+    """Take an exclusive `flock` on `<state dir>/worker-wait/<run>.lock`.
+
+    The kernel owns the lock: a crashed waiter releases it with its fd, an
+    empty or stale lockfile never locks anyone out, and there is no
+    unlink-and-retry window in which two waiters both win. Returns the open
+    file (hold it for the life of the wait; closing it releases the lock), or
+    None when another waiter holds the lock. The pid written inside is
+    informational only.
     """
 
     lock_dir = _lock_dir()
     lock_dir.mkdir(parents=True, exist_ok=True)
-    lock_path = lock_dir / f"{run_id}.lock"
-    pid_bytes = str(os.getpid()).encode("utf-8")
-
-    for attempt in range(2):
-        try:
-            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            if attempt == 1:
-                return None
-            try:
-                existing = lock_path.read_text(encoding="utf-8").strip()
-            except OSError:
-                existing = ""
-            # Only a *confirmed* dead pid is stale. An unreadable/empty lock
-            # or a liveness check that could not be measured is left alone —
-            # taking it over on a guess is the same corruption in a hat.
-            if not existing or _pid_alive(existing) is not False:
-                return None
-            try:
-                lock_path.unlink()
-            except OSError:
-                pass
-            continue
-        else:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(pid_bytes)
-            return lock_path
-    return None
-
-
-def _release_lock(lock_path: Path) -> None:
+    handle = open(lock_dir / f"{run_id}.lock", "a+")
     try:
-        if lock_path.read_text(encoding="utf-8").strip() == str(os.getpid()):
-            lock_path.unlink()
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        pass
+        handle.close()
+        return None
+    handle.seek(0)
+    handle.truncate()
+    handle.write(str(os.getpid()))
+    handle.flush()
+    return handle
+
+
+def _release_lock(handle) -> None:
+    # The file stays: unlinking it would let a waiter holding the old inode and
+    # one creating a new file both believe they own the lock.
+    handle.close()
 
 
 # --- output ------------------------------------------------------------------

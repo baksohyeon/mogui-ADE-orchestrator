@@ -6,13 +6,31 @@
 # it passes again — mutating a temp copy, never the committed file.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SCRIPT="$ROOT/scripts/worker-wait"
+SCRIPT="${WORKER_WAIT_UNDER_TEST:-$ROOT/scripts/worker-wait}"
 FAILED=0
 fail() { echo "  FAIL: $*"; FAILED=1; }
 ok() { echo "  ok:   $*"; }
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+
+# The cases below move the state dir with HOME="$work/home" (the lock holder opens
+# $work/home/.mogui/worker-wait/*.lock). The CI job exports MOGUI_STATE_DIR, which
+# outranks HOME in worker-wait's state-dir lookup, so an inherited value sends the
+# waiter to a different lock path than the holder and the held-lock rows exit 0.
+# Case 2d sets MOGUI_STATE_DIR itself on each call that needs it.
+unset MOGUI_STATE_DIR
+
+# Pin the interpreter before any case overrides HOME. worker-wait starts with
+# `#!/usr/bin/env python3`; under a HOME override a mise shim looks for its install
+# there, prints "mise WARN GitHub rate limit" on stderr and breaks the JSON reads
+# (same pin as ops #163 in test-dispatch-card.sh).
+PINNED_PYTHON="$("${MOGUI_PYTHON:-python3}" -c 'import sys; print(sys.executable)')" \
+  || { echo "cannot resolve the interpreter to pin" >&2; exit 2; }
+mkdir -p "$work/pybin"
+printf '#!/bin/sh\nexec "%s" "$@"\n' "$PINNED_PYTHON" > "$work/pybin/python3"
+chmod +x "$work/pybin/python3"
+export PATH="$work/pybin:$PATH"
 
 # worker-wait resolves `lib/orca_json.py` and `mogui_log.py` relative to its
 # own file location (docs/runbooks/orca-json.md); every sed-mutated copy of
@@ -85,12 +103,30 @@ fi
 
 # --- Case 2: a held lock refuses a second waiter with exit 2 ----------------
 mkdir -p "$work/home/.mogui/worker-wait" "$work/alivebin"
-echo "4242" > "$work/home/.mogui/worker-wait/run_lock_test.lock"
-cat > "$work/alivebin/ps" <<'EOF'
-#!/usr/bin/env bash
-[ "$2" = 4242 ] && exit 0 || exit 1
-EOF
-chmod +x "$work/alivebin/ps"
+# The lock is a kernel flock, so "held" means a live process holding the lock
+# file open, not a pid written into it. Holder: takes the flock, announces it,
+# then sleeps until the test kills it.
+HOLDER_PID=""
+hold_lock() {
+  : > "$work/holder.out"
+  "$PINNED_PYTHON" -c 'import fcntl, sys, time
+f = open(sys.argv[1], "a+")
+fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+print("held", flush=True)
+time.sleep(120)' "$1" > "$work/holder.out" 2>&1 &
+  HOLDER_PID=$!
+  local i
+  for i in $(seq 1 50); do
+    grep -q held "$work/holder.out" 2>/dev/null && return 0
+    sleep 0.1
+  done
+  return 1
+}
+release_holder() {
+  [ -n "$HOLDER_PID" ] && { kill "$HOLDER_PID" 2>/dev/null; wait "$HOLDER_PID" 2>/dev/null; }
+  HOLDER_PID=""
+}
+hold_lock "$work/home/.mogui/worker-wait/run_lock_test.lock" || fail "lock holder did not start: $(cat "$work/holder.out")"
 # Empty accounting so a bypassed lock exits the loop after one pass instead of
 # spinning: the point of this fixture is the lock's exit code, not the table.
 cat > "$work/alivebin/orca" <<'EOF'
@@ -107,16 +143,16 @@ chmod +x "$work/alivebin/orca"
 lock_out=$(PATH="$work/alivebin:$PATH" HOME="$work/home" "$SCRIPT" --run run_lock_test 2>&1)
 lock_rc=$?
 if [ "$lock_rc" -eq 2 ] && [ -n "$lock_out" ]; then
-  ok "lock held by a live pid: second waiter exits 2 with a one-line message"
+  ok "lock held by a live process: second waiter exits 2 with a one-line message"
 else
-  fail "lock held by a live pid: expected exit 2, got exit $lock_rc: $lock_out"
+  fail "lock held by a live process: expected exit 2, got exit $lock_rc: $lock_out"
 fi
 
 mutant_lock="$work/worker-wait-mutant-lock"
-sed 's/if not existing or _pid_alive(existing) is not False:/if False:/' "$SCRIPT" > "$mutant_lock"
+sed 's/fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)/pass/' "$SCRIPT" > "$mutant_lock"
 chmod +x "$mutant_lock"
 if cmp -s "$SCRIPT" "$mutant_lock"; then
-  fail "failability: lock-alive-check sed pattern did not match the script"
+  fail "failability: flock sed pattern did not match the script"
 fi
 # No timeout wrapper needed: the empty-worker-list fixture above makes the
 # loop's own initial accounting pass exit before any check --wait call, on
@@ -127,20 +163,139 @@ fi
 # would all satisfy "not 2" without proving the lock check was ever reached.
 mutant_lock_rc=$(PATH="$work/alivebin:$PATH" HOME="$work/home" "$mutant_lock" --run run_lock_test >/dev/null 2>&1; echo $?)
 if [ "$mutant_lock_rc" -eq 0 ]; then
-  ok "failability: dropping the lock-alive check no longer exits 2 (lock bypassed)"
+  ok "failability: dropping the flock call no longer exits 2 (lock bypassed)"
 else
   fail "failability: lock mutant did not change the exit code (got $mutant_lock_rc, want 0)"
 fi
-# The bypassing mutant run above acquired the lock for real, overwriting the
-# file with its own (since-exited) pid; re-seed it before checking restore.
-echo "4242" > "$work/home/.mogui/worker-wait/run_lock_test.lock"
 restored_lock_rc=$(PATH="$work/alivebin:$PATH" HOME="$work/home" "$SCRIPT" --run run_lock_test >/dev/null 2>&1; echo $?)
 if [ "$restored_lock_rc" -eq 2 ]; then
   ok "restored: unmutated script still refuses the held lock with exit 2"
 else
   fail "restored: unmutated script should still exit 2 on a held lock"
 fi
-rm -f "$work/home/.mogui/worker-wait/run_lock_test.lock"
+# Releasing the lock (the holder dies) frees it: no stale file locks anyone out.
+release_holder
+freed_rc=$(PATH="$work/alivebin:$PATH" HOME="$work/home" "$SCRIPT" --run run_lock_test >/dev/null 2>&1; echo $?)
+if [ "$freed_rc" -eq 0 ]; then
+  ok "lock freed when its holder dies: next waiter runs (exit 0)"
+else
+  fail "lock freed when its holder dies: expected exit 0, got $freed_rc"
+fi
+
+# --- Case 2b (BUG-14): an empty 0-byte lockfile does not lock anyone out ------
+: > "$work/home/.mogui/worker-wait/run_empty.lock"
+empty_rc=$(PATH="$work/alivebin:$PATH" HOME="$work/home" "$SCRIPT" --run run_empty >/dev/null 2>&1; echo $?)
+if [ "$empty_rc" -eq 0 ]; then
+  ok "empty lockfile: waiter acquires the lock and runs (exit 0)"
+else
+  fail "empty lockfile: expected exit 0, got $empty_rc (locked out forever)"
+fi
+
+# --- Case 2c (BUG-14): two concurrent waiters on one Run, exactly one holds --
+# Real processes. The orca stub sleeps in worker-list so the winner is still
+# inside its loop, holding the lock, while the others try. The lockfile starts
+# stale (a dead pid in it), the shape that let the old unlink-and-retry admit
+# two waiters at once. Run three times (pass^3).
+mkdir -p "$work/slowbin"
+cat > "$work/slowbin/orca" <<'EOF'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "orchestration worker-list") sleep 3; echo '{"ok":true,"result":{"workers":[],"page":{"hasMore":false}}}' ;;
+  "terminal list")
+    if printf '%s\n' "$@" | grep -q -- '--json'; then echo '{"ok":true,"result":{"terminals":[]}}'; fi ;;
+  *) echo "{}" ;;
+esac
+EOF
+cat > "$work/slowbin/ps" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+chmod +x "$work/slowbin/orca" "$work/slowbin/ps"
+race_waiters=4
+race_pass=0
+for round in 1 2 3; do
+  run="run_race_$round"
+  echo "99999999" > "$work/home/.mogui/worker-wait/$run.lock"
+  for n in $(seq 1 "$race_waiters"); do
+    ( PATH="$work/slowbin:$PATH" HOME="$work/home" "$SCRIPT" --run "$run" >/dev/null 2>&1; echo $? > "$work/race_${round}_$n.rc" ) &
+  done
+  wait
+  winners=0; refused=0
+  for n in $(seq 1 "$race_waiters"); do
+    case "$(cat "$work/race_${round}_$n.rc")" in 0) winners=$((winners + 1)) ;; 2) refused=$((refused + 1)) ;; esac
+  done
+  if [ "$winners" -eq 1 ] && [ "$refused" -eq $((race_waiters - 1)) ]; then
+    race_pass=$((race_pass + 1))
+  else
+    echo "  round $round: $winners waiters held the lock, $refused refused (want 1 and $((race_waiters - 1)))"
+  fi
+done
+if [ "$race_pass" -eq 3 ]; then
+  ok "concurrent waiters: exactly one holds the lock in 3 of 3 rounds"
+else
+  fail "concurrent waiters: exactly one holder in only $race_pass of 3 rounds"
+fi
+
+# --- Case 2d (BUG-14): MOGUI_STATE_DIR moves the lock -------------------------
+mkdir -p "$work/state/worker-wait"
+hold_lock "$work/state/worker-wait/run_sd.lock" || fail "state-dir lock holder did not start"
+sd_rc=$(MOGUI_STATE_DIR="$work/state" PATH="$work/alivebin:$PATH" HOME="$work/home" "$SCRIPT" --run run_sd >/dev/null 2>&1; echo $?)
+if [ "$sd_rc" -eq 2 ]; then
+  ok "MOGUI_STATE_DIR: a lock held under the state dir refuses the waiter (exit 2)"
+else
+  fail "MOGUI_STATE_DIR: expected exit 2 against a lock held under the state dir, got $sd_rc"
+fi
+release_holder
+MOGUI_STATE_DIR="$work/state" PATH="$work/alivebin:$PATH" HOME="$work/home" "$SCRIPT" --run run_sd2 >/dev/null 2>&1
+if [ -f "$work/state/worker-wait/run_sd2.lock" ] && [ ! -e "$work/home/.mogui/worker-wait/run_sd2.lock" ]; then
+  ok "MOGUI_STATE_DIR: the lockfile is created under the state dir, not under HOME"
+else
+  fail "MOGUI_STATE_DIR: lockfile not under the state dir (or leaked into HOME)"
+fi
+
+# --- Case 2e (BUG-13): --reap recognises the selector-backed reaper's actions --
+# The Run lists one finished worker whose pane is still open (OPEN_PANE); the
+# reaper stub emits the given actions_taken. The selector-backed path says
+# terminal_closed_by_worktree: / worktree_remove_requested:, the direct path
+# terminal_closed: / worktree_removed:, a safety refusal terminal_left:.
+mkdir -p "$work/reapbin"
+cat > "$work/reapbin/orca" <<'EOF'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "orchestration worker-list") echo '{"ok":true,"result":{"workers":[{"dispatchId":"ctx_done0001","taskId":"task_done","dispatchStatus":"completed","agentTerminalHandle":"term_open-pane"}],"page":{"hasMore":false}}}' ;;
+  "terminal list")
+    if printf '%s\n' "$@" | grep -q -- '--json'; then echo '{"ok":true,"result":{"terminals":[{"handle":"term_open-pane","lastOutputAt":1}]}}'; fi ;;
+  *) echo "{}" ;;
+esac
+EOF
+chmod +x "$work/reapbin/orca"
+# worker-wait looks for `<two levels up>/scripts/worker-reap` before PATH, and a
+# checkout that carries its own scripts/worker-reap would shadow the stub. Run a
+# copy of the script from a private layout whose only reaper is the stub.
+reap_root="$work/reaproot"
+mkdir -p "$reap_root/master-ops/scripts/lib" "$reap_root/scripts"
+cp "$SCRIPT" "$reap_root/master-ops/scripts/worker-wait"
+cp "$ROOT/scripts/mogui_log.py" "$reap_root/master-ops/scripts/mogui_log.py"
+cp "$ROOT/scripts/lib/orca_json.py" "$reap_root/master-ops/scripts/lib/orca_json.py"
+reap_with_actions() {
+  printf '#!/usr/bin/env bash\necho '"'"'{"record":{"actions_taken":"%s"}}'"'"'\n' "$1" > "$reap_root/scripts/worker-reap"
+  chmod +x "$reap_root/scripts/worker-reap"
+  PATH="$work/reapbin:$PATH" HOME="$work/home" "$reap_root/master-ops/scripts/worker-wait" --once --json --reap --run run_reap --ledger "$work/ledger.jsonl" 2>&1
+}
+for actions in "terminal_closed_by_worktree:term_open-pane;worktree_remove_requested:wt" "worktree_remove_requested:wt" "terminal_closed:term_open-pane" "worktree_removed:wt"; do
+  reap_out=$(reap_with_actions "$actions")
+  if printf '%s' "$reap_out" | grep -q '"reaped": true'; then
+    ok "reap: actions_taken '$actions' reports reaped=True"
+  else
+    fail "reap: actions_taken '$actions' should report reaped=True, got: $reap_out"
+  fi
+done
+reap_out=$(reap_with_actions "terminal_left:term_open-pane")
+if printf '%s' "$reap_out" | grep -q '"reaped": false'; then
+  ok "reap: a safety refusal (terminal_left:) still reports reaped=False"
+else
+  fail "reap: terminal_left: should report reaped=False, got: $reap_out"
+fi
 
 # --- Case 3: 1.4.246+ worker-list shape (outcome/terminal/nextCursor) -------
 # reads the same DEAD verdict as Case 1's old-shape fixture, routed through

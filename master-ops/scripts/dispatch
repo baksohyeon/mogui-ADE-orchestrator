@@ -742,6 +742,9 @@ if [ -n "$LEDGER_EVENT" ]; then
       if ledger_has_worker_done "$LEDGER_EVENT_DISPATCH_ID"; then
         if [ "$LEDGER_EVENT" = worker_done ]; then
           echo "worker_done for dispatch $LEDGER_EVENT_DISPATCH_ID was already recorded; nothing appended"
+          # A crash between the row append and the baseline drop strands the
+          # baseline; the recorded round is spent, so drop it here too.
+          drop_main_checkout_baseline "$LEDGER_EVENT_DISPATCH_ID"
           exit 0
         fi
         MAIN_CHECKOUT_CHECK=already-ran

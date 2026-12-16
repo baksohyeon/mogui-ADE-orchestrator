@@ -198,6 +198,12 @@ run_event worker_done disp-twice >/dev/null
 twice_out=$(run_event worker_done disp-twice)
 printf '%s\n' "$twice_out" | grep -Fq 'worker_done for dispatch disp-twice was already recorded; nothing appended' || fail "a repeated worker_done was not reported: $twice_out"
 [ "$(ledger_rows disp-twice worker_done)" -eq 1 ] || fail "a repeated worker_done appended a second row"
+# A crash after the row was written but before the drop leaves a baseline; the
+# already-recorded path must drop it too.
+mkdir -p "$e2e_state/$baseline_subdir"
+printf '%s\n' "$main" > "$e2e_state/$baseline_subdir/disp-twice"
+run_event worker_done disp-twice >/dev/null
+[ ! -e "$e2e_state/$baseline_subdir/disp-twice" ] || fail "the already-recorded worker_done path left its baseline on disk"
 ok "a second worker_done for one dispatch appends nothing and says it was already recorded"
 reap_out=$(run_event reap disp-twice)
 printf '%s\n' "$reap_out" | grep -Fq 'main checkout check already ran for dispatch disp-twice' || fail "a reap after worker_done did not say the check already ran: $reap_out"

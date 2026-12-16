@@ -35,6 +35,12 @@ from master_runtime.core.succession import (  # noqa: E402
     spawn_successor,
     verify_successor,
 )
+from master_runtime.core.succession_boot import (  # noqa: E402
+    BootRequest,
+    boot,
+    default_deps,
+    format_event,
+)
 
 
 RETIRE_REFUSED_EXIT = 3
@@ -48,6 +54,8 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     args.json = bool(getattr(args, "json", False) or json_requested)
     args.fixture_json = getattr(args, "fixture_json", None) or fixture_json
+    if args.command == "boot":
+        return _boot(args)
     runner = _fixture_runner(args.fixture_json) if getattr(args, "fixture_json", None) else None
     try:
         payload = _dispatch(args, runner)
@@ -71,6 +79,30 @@ def main(argv=None) -> int:
         and payload.get("status") == "REFUSED"
     ):
         return RETIRE_REFUSED_EXIT
+    return 0
+
+
+def _boot(args) -> int:
+    def emit(event):
+        line = json.dumps(event, ensure_ascii=False) if args.json else format_event(event)
+        print(line, flush=True)
+
+    request = BootRequest(
+        seat_path=args.seat_path,
+        seat_workspace=args.seat_workspace,
+        run_id=args.run,
+        predecessor_handle=args.predecessor_handle,
+        predecessor_pid=args.predecessor_pid,
+        session_id=args.session_id,
+        fin_timeout=args.fin_timeout,
+        quiet=args.quiet,
+        execute=args.execute,
+    )
+    try:
+        boot(request, default_deps(emit))
+    except SuccessionError as exc:
+        print(str(exc), file=sys.stderr)
+        return exc.exit_code
     return 0
 
 
@@ -180,6 +212,17 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     retire.add_argument("--execute", action="store_true")
+
+    boot_parser = subparsers.add_parser("boot", parents=[common])
+    boot_parser.add_argument("--seat-path", required=True)
+    boot_parser.add_argument("--seat-workspace", required=True, help="folder:<uuid>")
+    boot_parser.add_argument("--run", required=True)
+    boot_parser.add_argument("--predecessor-handle", required=True)
+    boot_parser.add_argument("--predecessor-pid", required=True, type=int)
+    boot_parser.add_argument("--session-id", required=True, help="this session's own id")
+    boot_parser.add_argument("--fin-timeout", type=float, default=180.0)
+    boot_parser.add_argument("--quiet", type=float, default=15.0)
+    boot_parser.add_argument("--execute", action="store_true")
 
     spawn = subparsers.add_parser("spawn", parents=[common])
     spawn.add_argument(

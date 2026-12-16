@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Serialize one heavy command (a pre-push hook, a test sweep) across every workspace on this machine.
+# Usage: scripts/heavy-lock <command...>
+# Takes an exclusive lock on one directory under ${MOGUI_STATE_DIR:-$HOME/.mogui}/locks/heavy.lock: mkdir is the
+# only atomic primitive macOS ships without a flock(1) binary. The lock directory holds one file, pid, naming the
+# holder; a holder whose pid is no longer alive is a stale lock and gets taken over. Prints one line to stderr
+# naming the pid it waits for, then runs the command and passes its exit code through. The lock releases on exit
+# for any reason, including INT or TERM, each of which also exits with the conventional 128+signal code.
+# ponytail: the moment between mkdir succeeding and the pid file being written is an unlocked window; a waiter
+# that samples it empty removes the lock it just lost the race for. Narrow enough on one machine's local disk
+# that it has not been observed; move the pid into the mkdir itself (a lock-named-by-pid directory) if it is.
+set -u
+[ "$#" -ge 1 ] || { echo "usage: heavy-lock <command...>" >&2; exit 2; }
+
+state_dir="${MOGUI_STATE_DIR:-${HOME:-$(cd ~ && pwd)}/.mogui}"
+locks_dir="$state_dir/locks"
+lock_dir="$locks_dir/heavy.lock"
+mkdir -p "$locks_dir" || exit 2
+
+held=""
+release() { [ -z "$held" ] || rm -rf -- "$lock_dir"; }
+trap release EXIT
+trap 'release; exit 130' INT
+trap 'release; exit 143' TERM
+
+announced=""
+while :; do
+  if mkdir "$lock_dir" 2>/dev/null; then
+    held=1
+    echo "$$" >"$lock_dir/pid"
+    break
+  fi
+  holder=$(cat "$lock_dir/pid" 2>/dev/null)
+  if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+    [ -n "$announced" ] || { echo "heavy-lock: waiting for pid $holder to finish" >&2; announced=1; }
+    sleep 0.2
+  else
+    rm -rf -- "$lock_dir" 2>/dev/null
+  fi
+done
+
+"$@"
+exit $?

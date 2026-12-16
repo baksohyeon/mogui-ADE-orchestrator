@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Promoted shape: `--once --json` against a scratch ledger and a fake orca on PATH
 # prints the accounting table and exits 0; a held lock makes a second waiter
-# exit 2. Each case below also runs against a sed-mutated copy of the real
-# script to prove the case can fail, then against an unmutated copy to prove
+# exit 2. The cases below run against a sed-mutated copy of the real
+# script (the lock, the concurrent race, the state dir, the verdicts) to prove they can fail, then against an unmutated copy to prove
 # it passes again — mutating a temp copy, never the committed file.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -216,9 +216,19 @@ race_pass=0
 for round in 1 2 3; do
   run="run_race_$round"
   echo "99999999" > "$work/home/.mogui/worker-wait/$run.lock"
+  # Start barrier: every waiter reports ready, then all are released together,
+  # so a late waiter cannot reach flock after the winner's fixture has finished.
+  rm -f "$work/race_go_$round" "$work/race_ready_${round}_"*
   for n in $(seq 1 "$race_waiters"); do
-    ( PATH="$work/slowbin:$PATH" HOME="$work/home" "$SCRIPT" --run "$run" >/dev/null 2>&1; echo $? > "$work/race_${round}_$n.rc" ) &
+    ( : > "$work/race_ready_${round}_$n"
+      while [ ! -e "$work/race_go_$round" ]; do sleep 0.02; done
+      PATH="$work/slowbin:$PATH" HOME="$work/home" "$SCRIPT" --run "$run" >/dev/null 2>&1; echo $? > "$work/race_${round}_$n.rc" ) &
   done
+  for _ in $(seq 1 250); do
+    [ "$(ls "$work/race_ready_${round}_"* 2>/dev/null | wc -l)" -eq "$race_waiters" ] && break
+    sleep 0.02
+  done
+  : > "$work/race_go_$round"
   wait
   winners=0; refused=0
   for n in $(seq 1 "$race_waiters"); do
@@ -234,6 +244,35 @@ if [ "$race_pass" -eq 3 ]; then
   ok "concurrent waiters: exactly one holds the lock in 3 of 3 rounds"
 else
   fail "concurrent waiters: exactly one holder in only $race_pass of 3 rounds"
+fi
+
+# --- Case 2c2: the lock path is never followed or truncated -------------------
+# A symlink planted at <run>.lock must be refused (exit 2), and its target left intact.
+printf 'keep' > "$work/symlink_target"
+ln -s "$work/symlink_target" "$work/home/.mogui/worker-wait/run_link.lock"
+link_err=$(PATH="$work/alivebin:$PATH" HOME="$work/home" "$SCRIPT" --run run_link 2>&1 >/dev/null); link_rc=$?
+if [ "$link_rc" -eq 2 ] && [ "$(cat "$work/symlink_target")" = "keep" ] && ! printf '%s' "$link_err" | grep -q Traceback; then
+  ok "symlinked lockfile: refused with exit 2, target untouched"
+else
+  fail "symlinked lockfile: want exit 2 and an intact target, got rc=$link_rc target=$(cat "$work/symlink_target") err=$link_err"
+fi
+mkdir "$work/home/.mogui/worker-wait/run_dirlock.lock"
+dir_rc=$(PATH="$work/alivebin:$PATH" HOME="$work/home" "$SCRIPT" --run run_dirlock >/dev/null 2>&1; echo $?)
+if [ "$dir_rc" -eq 2 ]; then
+  ok "lock path that is not a regular file: refused with exit 2"
+else
+  fail "lock path that is not a regular file: want exit 2, got $dir_rc"
+fi
+
+# --- Case 2c3: without fcntl the file still loads and the lock refuses by name
+nofcntl_err=$(PATH="$work/alivebin:$PATH" HOME="$work/home" "$PINNED_PYTHON" -c 'import runpy, sys
+sys.modules["fcntl"] = None
+sys.argv = [sys.argv[1], "--run", "run_nofcntl"]
+runpy.run_path(sys.argv[0], run_name="__main__")' "$SCRIPT" 2>&1 >/dev/null); nofcntl_rc=$?
+if [ "$nofcntl_rc" -eq 2 ] && printf '%s' "$nofcntl_err" | grep -q "no fcntl" && ! printf '%s' "$nofcntl_err" | grep -q Traceback; then
+  ok "no fcntl: file loads and the wait lock refuses by name (exit 2)"
+else
+  fail "no fcntl: want exit 2 naming fcntl, got rc=$nofcntl_rc err=$nofcntl_err"
 fi
 
 # --- Case 2d (BUG-14): MOGUI_STATE_DIR moves the lock -------------------------
@@ -252,6 +291,39 @@ if [ -f "$work/state/worker-wait/run_sd2.lock" ] && [ ! -e "$work/home/.mogui/wo
 else
   fail "MOGUI_STATE_DIR: lockfile not under the state dir (or leaked into HOME)"
 fi
+
+# --- Failability for Cases 2c and 2d: the same rows against sed-mutated copies ---
+# Dropping the flock lets every concurrent waiter win; ignoring MOGUI_STATE_DIR sends the
+# waiter past a lock held under the state dir.
+mkdir -p "$work/state/worker-wait"
+race_mutant_run="run_race_mutant"
+for n in $(seq 1 "$race_waiters"); do
+  ( PATH="$work/slowbin:$PATH" HOME="$work/home" "$mutant_lock" --run "$race_mutant_run" >/dev/null 2>&1; echo $? > "$work/race_mutant_$n.rc" ) &
+done
+wait
+mutant_winners=0
+for n in $(seq 1 "$race_waiters"); do
+  [ "$(cat "$work/race_mutant_$n.rc")" = 0 ] && mutant_winners=$((mutant_winners + 1))
+done
+if [ "$mutant_winners" -gt 1 ]; then
+  ok "failability: without the flock $mutant_winners of $race_waiters concurrent waiters win, so the race row would fail"
+else
+  fail "failability: the no-flock mutant still left $mutant_winners winner(s), so the race row cannot fail"
+fi
+mutant_sd="$work/worker-wait-mutant-statedir"
+sed 's/os.environ.get("MOGUI_STATE_DIR")/None/' "$SCRIPT" > "$mutant_sd"
+chmod +x "$mutant_sd"
+if cmp -s "$SCRIPT" "$mutant_sd"; then
+  fail "failability: the MOGUI_STATE_DIR sed pattern did not match the script"
+fi
+hold_lock "$work/state/worker-wait/run_sd_mutant.lock" || fail "state-dir mutant lock holder did not start"
+mutant_sd_rc=$(MOGUI_STATE_DIR="$work/state" PATH="$work/alivebin:$PATH" HOME="$work/home" "$mutant_sd" --run run_sd_mutant >/dev/null 2>&1; echo $?)
+if [ "$mutant_sd_rc" -ne 2 ]; then
+  ok "failability: ignoring MOGUI_STATE_DIR no longer refuses against a lock held under it (exit $mutant_sd_rc)"
+else
+  fail "failability: the state-dir mutant still exits 2, so the state-dir row cannot fail"
+fi
+release_holder
 
 # --- Case 2e (BUG-13): --reap recognises the selector-backed reaper's actions --
 # The Run lists one finished worker whose pane is still open (OPEN_PANE); the

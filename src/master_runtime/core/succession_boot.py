@@ -1,0 +1,565 @@
+"""``master-succeed boot``: the successor's handshake with its predecessor, in one command.
+
+The first step that fails or cannot be measured raises ``BootStepError`` with its
+own exit code. Nothing is closed after a failed step.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import secrets
+import sqlite3
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Mapping, Optional, Sequence, Tuple
+
+from master_runtime.core.acceptance.process import run_process
+from master_runtime.core.succession import (
+    PROBE_PRESENT,
+    STATUS_CLOSED,
+    OrcaRunner,
+    ProbeResult,
+    SuccessionError,
+    _default_orca_runner,
+    _default_process_probe,
+    _default_tty_probe,
+    _paths_match,
+    _terminal_items,
+    _worktrees_match,
+    detect_duplicate_instances,
+    retire_predecessor,
+)
+
+EXIT_SEAT = 41
+EXIT_DUPLICATES = 42
+EXIT_RUN = 43
+EXIT_PREDECESSOR = 44
+EXIT_CONSENT = 45
+EXIT_QUIET = 46
+EXIT_CLOSE = 47
+
+# Process names accepted as a live agent. An agent that runs under `node` is
+# refused, which fails closed: close that pane by hand.
+AGENT_COMMANDS = frozenset({"claude", "codex", "grok", "cursor-agent", "agy", "opencode"})
+
+MARKER_PREFIX = "SUCCESSOR-FIN"
+POLL_SECONDS = 2.0
+EXIT_GRACE_SECONDS = 5.0
+READ_LIMIT = 1000
+MAX_READ_PAGES = 50
+PS_TIMEOUT_SECONDS = 5
+_PANE_GLYPHS = re.compile(r"^[\s⏺●•]+")
+_TURN_SUMMARY = re.compile(r"^✻ \w+ for (\d+[hms] ?)+(·.*)?$")
+
+_HALT = (
+    "stop here: report to the owner and wait. The succession boot card halts the boot "
+    "on a seat or duplicate failure; do not go on to retire"
+)
+_AFTER_SEND = (
+    "this terminal is already bound to Run {run} and the predecessor is still alive, so both "
+    "reach the same mailbox and only one of them may drain it. The succession boot card gives "
+    "the drain to this successor and has the predecessor send no --ack; until the pane shows "
+    "it took the request, run no `orca orchestration check --ack` here. Read the pane with "
+    "`orca terminal read --terminal {handle} --screen`; do not send the request again and do "
+    "not rerun boot --execute. Close "
+    "only when its FIN line is the last line of its latest answer and the pane is quiet, with "
+    "`master-succeed retire --self-handle <own> --target-handle {handle} --target-pid {pid} "
+    "--target-tty <tty>` (dry run first, then --execute)"
+)
+BY_HAND = {
+    1: _HALT,
+    2: _HALT,
+    3: "read `orca orchestration run-current --from <own>`, bind with `orca orchestration "
+       "run-use --id {run} --from <own>`, then follow the card's handshake",
+    4: "measure the predecessor again (`ps -o pid,tty,comm -p {pid}`, `orca terminal list`); "
+       "send nothing and close nothing until handle {handle} and pid {pid} are one live agent",
+    5: _AFTER_SEND,
+    6: _AFTER_SEND + ". Many panes answer lastOutputAt as null, and boot never closes on a "
+       "null: judge quiet by two --screen reads at least {quiet:g}s apart that are identical",
+    7: "if the reason says the close call was not made: " + _AFTER_SEND + ". Otherwise measure "
+       "the three disappearances: handle {handle} in `orca terminal list`, `ps -p {pid}`, "
+       "`ps -t <tty>`; anything still present goes to the owner",
+}
+
+
+@dataclass(frozen=True)
+class BootRequest:
+    seat_path: str
+    seat_workspace: str
+    run_id: str
+    predecessor_handle: str
+    predecessor_pid: int
+    session_id: str
+    fin_timeout: float = 180.0
+    quiet: float = 15.0
+    execute: bool = False
+
+
+@dataclass(frozen=True)
+class ProcessInfo:
+    tty: str
+    command: str
+    pane_key: str
+
+
+@dataclass(frozen=True)
+class BootDeps:
+    """Every outside effect of ``boot``, so tests can stand in for the host."""
+
+    orca: OrcaRunner
+    process_info: Callable[[int], Optional[ProcessInfo]]
+    registry: Callable[[], Sequence[Mapping[str, object]]]
+    emit: Callable[[Mapping[str, object]], None]
+    environ: Mapping[str, str]
+    clock: Callable[[], float] = time.monotonic
+    sleep: Callable[[float], None] = time.sleep
+    nonce: Callable[[], str] = lambda: secrets.token_hex(4)
+    process_probe: Callable[[int], ProbeResult] = _default_process_probe
+    tty_probe: Callable[[str], ProbeResult] = _default_tty_probe
+
+
+class BootStepError(SuccessionError):
+    pass
+
+
+def retirement_request(nonce: str) -> Tuple[str, str]:
+    """Return (request text, marker). The marker is not verbatim in the text."""
+
+    text = (
+        "Retirement handshake (FIN) from your successor. Enter CLOSE_WAIT now: "
+        "(1) no new dispatches; "
+        "(2) no --ack on the peer mailbox; "
+        "(3) send nothing further to orchestration; "
+        "(4) commit uncommitted state, or report its path and content when you cannot; "
+        "(5) list the live workers you own and every unfinished track by name; "
+        "(6) when flushed, end with one line made of the word {0}, a hyphen, and the "
+        "code {1}, with nothing else on that line and nothing after it."
+    ).format(MARKER_PREFIX, nonce)
+    return text, "{0}-{1}".format(MARKER_PREFIX, nonce)
+
+
+def boot(request: BootRequest, deps: BootDeps) -> None:
+    """Run the seven steps. Raises ``BootStepError`` at the first that fails."""
+
+    # nan and inf compare so that a window never ends or a time limit never comes.
+    if not all(math.isfinite(v) and v > 0 for v in (request.quiet, request.fin_timeout)):
+        raise SuccessionError("--quiet and --fin-timeout must be positive finite numbers")
+    done: list[str] = []
+    started = deps.clock()
+
+    def step(number: int, name: str, code: int, action: Callable):
+        began = deps.clock()
+        try:
+            value, measured = action()
+        except (SuccessionError, OSError, ValueError) as exc:
+            elapsed = deps.clock() - began
+            _emit(deps, number, name, "FAILED", str(exc), elapsed)
+            raise BootStepError(_failure_text(request, number, name, str(exc), done), code) from exc
+        _emit(deps, number, name, "ok", measured, deps.clock() - began)
+        return value
+
+    own = step(1, "own-handle-and-seat", EXIT_SEAT, lambda: _measure_seat(request, deps))
+    step(2, "duplicates", EXIT_DUPLICATES, lambda: _check_duplicates(request, deps, own))
+    step(3, "run", EXIT_RUN, lambda: _bind_run(request, deps, own, done))
+    target = step(4, "predecessor", EXIT_PREDECESSOR, lambda: _measure_predecessor(request, deps))
+    if not request.execute:
+        _emit_plan(request, deps)
+        return
+    marker, cursor = step(
+        5, "retirement-request", EXIT_CONSENT, lambda: _ask_to_retire(request, deps, done))
+    quiet = step(
+        6, "quiet-window", EXIT_QUIET, lambda: _wait_quiet(request, deps, marker, cursor))
+    step(7, "close", EXIT_CLOSE, lambda: _close(request, deps, own, target, quiet, done))
+    _emit(deps, 0, "boot", "ok", "predecessor closed", deps.clock() - started)
+
+
+def _emit(deps: BootDeps, number: int, name: str, status: str, measured: str, elapsed: float) -> None:
+    deps.emit(
+        {"step": number, "name": name, "status": status, "measured": measured,
+         "seconds": round(elapsed, 1)}
+    )
+
+
+def _emit_plan(request: BootRequest, deps: BootDeps) -> None:
+    text, _marker = retirement_request("<code>")
+    plan = (
+        (3, "run", "would run run-use --id " + request.run_id + " and read run-current back"),
+        (5, "retirement-request", "would send to {0}: {1}".format(request.predecessor_handle, text)),
+        (6, "quiet-window", "would require the marker as the last answer line and {0:g}s without "
+                            "pane or lastOutputAt change".format(request.quiet)),
+        (7, "close", "would close {0} and measure pane, pid {1}, tty".format(
+            request.predecessor_handle, request.predecessor_pid)),
+    )
+    for number, name, measured in plan:
+        _emit(deps, number, name, "dry-run", measured, 0.0)
+
+
+def _failure_text(
+    request: BootRequest, number: int, name: str, reason: str, done: Sequence[str]
+) -> str:
+    by_hand = BY_HAND[number].format(
+        handle=request.predecessor_handle, pid=request.predecessor_pid, run=request.run_id,
+        quiet=request.quiet)
+    return "boot stopped at step {0} ({1}): {2}\ndone so far: {3}\nby hand: {4}".format(
+        number, name, reason, "; ".join(done) or "nothing changed", by_hand
+    )
+
+
+def _orca_result(deps: BootDeps, *args: str) -> Mapping[str, object]:
+    code, stdout, stderr = deps.orca(("orca",) + args + ("--json",))
+    label = "orca " + " ".join(args[:2])
+    if code != 0:
+        raise SuccessionError("{0} failed: {1}".format(label, stderr.strip() or stdout.strip()))
+    payload = json.loads(stdout)
+    if not isinstance(payload, Mapping) or payload.get("ok") is not True:
+        raise SuccessionError(label + " did not answer ok")
+    result = payload.get("result")
+    return result if isinstance(result, Mapping) else {}
+
+
+def _rows(deps: BootDeps) -> Tuple[Mapping[str, object], ...]:
+    code, stdout, stderr = deps.orca(("orca", "terminal", "list", "--json"))
+    if code != 0:
+        raise SuccessionError("orca terminal list failed: " + (stderr.strip() or stdout.strip()))
+    return _terminal_items(stdout)
+
+
+def _row(rows: Sequence[Mapping[str, object]], handle: str) -> Mapping[str, object]:
+    matches = [row for row in rows if row.get("handle") == handle]
+    if len(matches) != 1:
+        raise SuccessionError("handle {0} is listed {1} times".format(handle, len(matches)))
+    return matches[0]
+
+
+def _pane_key(row: Mapping[str, object]) -> str:
+    if not row.get("tabId") or not row.get("leafId"):
+        return ""
+    return "{0}:{1}".format(row["tabId"], row["leafId"])
+
+
+def _measure_seat(request: BootRequest, deps: BootDeps):
+    pane_key = deps.environ.get("ORCA_PANE_KEY", "")
+    workspace = deps.environ.get("ORCA_WORKSPACE_ID", "")
+    if not pane_key or not workspace:
+        raise SuccessionError("ORCA_PANE_KEY or ORCA_WORKSPACE_ID is unset")
+    if not _worktrees_match(workspace, request.seat_workspace):
+        raise SuccessionError(
+            "this session is in {0}, not {1}".format(workspace, request.seat_workspace))
+    mine = [row for row in _rows(deps) if _pane_key(row) == pane_key]
+    if len(mine) != 1:
+        raise SuccessionError("{0} listed terminals carry this pane key".format(len(mine)))
+    if not mine[0].get("handle") or not mine[0].get("connected"):
+        raise SuccessionError("own terminal row has no handle or is not connected")
+    if not _worktrees_match(str(mine[0].get("worktreeId") or ""), request.seat_workspace):
+        raise SuccessionError("own terminal is listed outside " + request.seat_workspace)
+    _require_sole_owner(request, deps)
+    handle = str(mine[0]["handle"])
+    return handle, "handle={0}, sole owner of {1} is {2}".format(
+        handle, request.seat_path, request.seat_workspace)
+
+
+def _require_sole_owner(request: BootRequest, deps: BootDeps) -> None:
+    owners = [
+        "folder:" + str(entry.get("id"))
+        for entry in deps.registry()
+        if not entry.get("isArchived")
+        and _paths_match(str(entry.get("folderPath") or ""), request.seat_path)
+    ]
+    wanted = request.seat_workspace.removeprefix("id:")
+    if owners != [wanted]:
+        raise SuccessionError(
+            "seat path {0} is owned by {1}, expected only {2}".format(
+                request.seat_path, owners or "no live workspace", wanted))
+
+
+def _check_duplicates(request: BootRequest, deps: BootDeps, own: str):
+    result = detect_duplicate_instances(
+        request.session_id, own, deps.orca, expect_predecessor=request.predecessor_handle)
+    if result.duplicates:
+        found = ", ".join(
+            "{0} ({1})".format(match.session.handle, match.reason) for match in result.duplicates)
+        raise SuccessionError("unexpected duplicates: " + found)
+    if result.expected_predecessor is None:
+        raise SuccessionError("predecessor {0} is not listed".format(request.predecessor_handle))
+    return None, "duplicates=0, expected_predecessor=" + request.predecessor_handle
+
+
+def _current_run(deps: BootDeps, own: str) -> str:
+    result = _orca_result(deps, "orchestration", "run-current", "--from", own)
+    run = result.get("run")
+    if isinstance(run, Mapping) and run.get("id"):
+        return str(run["id"])
+    return str(result.get("runId") or "")
+
+
+def _bind_run(request: BootRequest, deps: BootDeps, own: str, done: list):
+    if not request.execute:
+        return None, "run-current={0} (not rebound)".format(_current_run(deps, own) or "none")
+    done.append("called run-use to bind this terminal to Run " + request.run_id)
+    _orca_result(deps, "orchestration", "run-use", "--id", request.run_id, "--from", own)
+    current = _current_run(deps, own)
+    if current != request.run_id:
+        raise SuccessionError(
+            "run-current answers {0}, expected {1}".format(current or "none", request.run_id))
+    return None, "run-current=" + current
+
+
+def _measure_predecessor(request: BootRequest, deps: BootDeps):
+    handle = request.predecessor_handle
+    row = _row(_rows(deps), handle)
+    if not row.get("connected"):
+        raise SuccessionError("predecessor terminal is not connected")
+    if not _worktrees_match(str(row.get("worktreeId") or ""), request.seat_workspace):
+        raise SuccessionError("predecessor is outside " + request.seat_workspace)
+    pid = request.predecessor_pid
+    info = deps.process_info(pid)
+    if info is None:
+        raise SuccessionError("pid {0} is not alive".format(pid))
+    if os.path.basename(info.command) not in AGENT_COMMANDS:
+        raise SuccessionError("pid {0} is {1!r}, not an agent".format(pid, info.command))
+    if not info.pane_key or info.pane_key != _pane_key(row):
+        raise SuccessionError("pid {0} does not belong to the pane of {1}".format(pid, handle))
+    if not info.tty or info.tty.startswith("?"):
+        raise SuccessionError("pid {0} has no tty".format(pid))
+    return info, "handle={0}, pid={1} ({2}), tty={3}".format(
+        handle, pid, os.path.basename(info.command), info.tty)
+
+
+def _read(deps: BootDeps, handle: str, *extra: str) -> Mapping[str, object]:
+    terminal = _orca_result(deps, "terminal", "read", "--terminal", handle, *extra).get("terminal")
+    if not isinstance(terminal, Mapping) or not isinstance(terminal.get("tail"), list):
+        raise SuccessionError("terminal read returned no pane lines")
+    return terminal
+
+
+def _screen(deps: BootDeps, handle: str) -> Tuple[str, ...]:
+    terminal = _read(deps, handle, "--screen")
+    # "screen-unavailable" returns accumulated output, where an old marker can sit last.
+    if terminal.get("source") != "screen":
+        raise SuccessionError("terminal read could not render the screen")
+    return tuple(str(line) for line in terminal["tail"])
+
+
+def _output_since(deps: BootDeps, handle: str, cursor: object) -> str:
+    """Everything the pane emitted after ``cursor``, or "" when it has no cursor."""
+
+    lines: list[str] = []
+    for _page in range(MAX_READ_PAGES):
+        if cursor is None:
+            break
+        terminal = _read(deps, handle, "--cursor", str(cursor), "--limit", str(READ_LIMIT))
+        lines.extend(str(line) for line in terminal["tail"])
+        following = terminal.get("nextCursor")
+        if not terminal.get("limited") or following in (None, cursor, terminal.get("latestCursor")):
+            break
+        cursor = following
+    return "\n".join(lines)
+
+
+def _marker_is_last(lines: Sequence[str], marker: str) -> bool:
+    """True when the marker is the last answer line on the screen.
+
+    Only blank lines, a finished-turn summary and the composer box (a rule line,
+    the prompt, and what is under it) may follow. Anything else counts as more
+    answer, so a pane drawn in another way is never closed.
+    """
+
+    end = len(lines)
+    for index in range(len(lines) - 1, 0, -1):
+        if lines[index].startswith("❯") and set(lines[index - 1].strip()) == {"─"}:
+            end = index - 1
+            break
+    for line in reversed(lines[:end]):
+        if line.strip() and not _TURN_SUMMARY.match(line.strip()):
+            return _PANE_GLYPHS.sub("", line).rstrip() == marker
+    return False
+
+
+def _emit_answer(
+    deps: BootDeps, handle: str, cursor: object, screen: Sequence[str]
+) -> None:
+    deps.emit({"answer": _output_since(deps, handle, cursor), "screen": "\n".join(screen)})
+
+
+def _ask_to_retire(request: BootRequest, deps: BootDeps, done: list):
+    handle = request.predecessor_handle
+    text, marker = retirement_request(deps.nonce())
+    cursor = _read(deps, handle).get("latestCursor")
+    # Recorded before the call: a failed send may still have reached the pane.
+    done.append("sent (or tried to send) the CLOSE_WAIT request to {0}, marker {1}".format(
+        handle, marker))
+    _orca_result(deps, "terminal", "send", "--terminal", handle, "--text", text, "--enter")
+    deadline = deps.clock() + request.fin_timeout
+    screen = _screen(deps, handle)
+    while not _marker_is_last(screen, marker) and deps.clock() < deadline:
+        deps.sleep(POLL_SECONDS)
+        screen = _screen(deps, handle)
+    _emit_answer(deps, handle, cursor, screen)
+    if not _marker_is_last(screen, marker):
+        raise SuccessionError("no answer ending in the line {0} within {1:g}s".format(
+            marker, request.fin_timeout))
+    return (marker, cursor), "marker {0} seen".format(marker)
+
+
+def _snapshot(deps: BootDeps, handle: str) -> Tuple[Tuple[str, ...], object]:
+    last_output = _row(_rows(deps), handle).get("lastOutputAt")
+    if last_output is None:
+        raise SuccessionError("lastOutputAt is unreadable, quiet cannot be measured")
+    return _screen(deps, handle), last_output
+
+
+def _wait_quiet(request: BootRequest, deps: BootDeps, marker: str, cursor: object):
+    """Return the snapshot that stayed unchanged, marker last, for ``quiet`` seconds."""
+
+    handle = request.predecessor_handle
+    # A change drops the window until the marker is last again; one limit bounds it all.
+    deadline = deps.clock() + request.fin_timeout + request.quiet
+    held = since = None
+    restarts = 0
+    while True:
+        current = _snapshot(deps, handle)
+        if since is not None and current != held:
+            since, restarts = None, restarts + 1
+        if since is None and _marker_is_last(current[0], marker):
+            held, since = current, deps.clock()
+        if since is not None and deps.clock() - since >= request.quiet:
+            break
+        if deps.clock() >= deadline:
+            raise SuccessionError(
+                "pane never stayed quiet with {0} as its last answer line ({1} restarts)".format(
+                    marker, restarts))
+        deps.sleep(min(POLL_SECONDS, request.quiet))
+    if restarts:
+        _emit_answer(deps, handle, cursor, held[0])
+    return held, "quiet for {0:g}s, restarts={1}".format(request.quiet, restarts)
+
+
+def _after_grace(probe: Callable, deps: BootDeps) -> Callable:
+    """A process exits shortly after its pane closes; give it that long."""
+
+    def wait(target):
+        deadline = deps.clock() + EXIT_GRACE_SECONDS
+        result = probe(target)
+        while result == PROBE_PRESENT and deps.clock() < deadline:
+            deps.sleep(0.5)
+            result = probe(target)
+        return result
+
+    return wait
+
+
+def _close(
+    request: BootRequest, deps: BootDeps, own: str, target: ProcessInfo,
+    quiet: Tuple[Tuple[str, ...], object], done: list,
+):
+    # The wait was long: the pid and both handles are measured again.
+    again, _measured = _measure_seat(request, deps)
+    if again != own:
+        raise SuccessionError(
+            "own handle is now {0}, step 1 measured {1}; the close call was not made".format(
+                again, own))
+    current, _measured = _measure_predecessor(request, deps)
+    if current != target:
+        raise SuccessionError("predecessor process changed since step 4")
+    done.append("called retire with --execute on " + request.predecessor_handle)
+
+    def orca(command: Sequence[str]):
+        # Measured after retire has resolved its target, with nothing left but the close.
+        if tuple(command[1:3]) == ("terminal", "close"):
+            try:
+                if _snapshot(deps, request.predecessor_handle) != quiet:
+                    raise SuccessionError("the pane changed after the quiet window")
+            except (SuccessionError, OSError, ValueError) as exc:
+                raise SuccessionError("{0}; the close call was not made".format(exc)) from exc
+        return deps.orca(command)
+
+    report = retire_predecessor(
+        predecessor_selector="",
+        self_handle=own,
+        target_handle=request.predecessor_handle,
+        target_pid=request.predecessor_pid,
+        target_tty=target.tty,
+        orca_runner=orca,
+        execute=True,
+        process_probe=_after_grace(deps.process_probe, deps),
+        tty_probe=_after_grace(deps.tty_probe, deps),
+    )
+    if report.status != STATUS_CLOSED:
+        raise SuccessionError("retire answered {0}: {1}".format(report.status, report.reason))
+    measured = ", ".join("{0}={1}".format(k, v) for k, v in report.disappearances.items())
+    return None, measured
+
+
+def default_process_info(pid: int) -> Optional[ProcessInfo]:
+    """Read one pid from the process table; only its pane key leaves the environment."""
+
+    def ps(*args: str) -> str:
+        done = run_process(
+            ("ps",) + args + ("-p", str(pid)), cwd=".",
+            timeout_seconds=PS_TIMEOUT_SECONDS, encoding="utf-8",
+        )
+        if done.returncode not in (0, 1) or done.stderr.strip():
+            raise SuccessionError("ps could not read pid {0}".format(pid))
+        return done.stdout.strip()
+
+    if pid <= 0:
+        raise SuccessionError("predecessor pid must be positive")
+    fields = ps("-o", "tty=,comm=").split(None, 1)
+    if len(fields) != 2:
+        return None
+    # The environment follows argv, so the last occurrence is the real variable.
+    keys = re.findall(r"(?:^|\s)ORCA_PANE_KEY=(\S+)", ps("eww", "-o", "command="))
+    return ProcessInfo(fields[0], fields[1], keys[-1] if keys else "")
+
+
+def default_registry() -> Sequence[Mapping[str, object]]:
+    """Orca's folder workspace registry, read-only (the json file is the old store)."""
+
+    data_path = Path(os.environ.get("ORCA_DATA_PATH") or (
+        Path.home() / "Library/Application Support/orca/profiles/local-default/orca-data.json"))
+    db_path = Path(os.environ.get("ORCA_STATE_DB_PATH") or data_path.with_name("profile-state.db"))
+    if db_path.exists():
+        try:
+            connection = sqlite3.connect(db_path.absolute().as_uri() + "?mode=ro", uri=True, timeout=2)
+            try:
+                row = connection.execute(
+                    "select payload from profile_state_documents where domain = 'folderWorkspaces'"
+                ).fetchone()
+            finally:
+                connection.close()
+        except sqlite3.Error as exc:
+            raise SuccessionError("profile-state.db unreadable: " + str(exc)) from exc
+        entries = json.loads(row[0]) if row else None
+    else:
+        data = json.loads(data_path.read_text(encoding="utf-8"))
+        if not isinstance(data, Mapping):
+            raise SuccessionError("folder workspace registry is not a JSON object")
+        entries = data.get("folderWorkspaces")
+    if not isinstance(entries, list):
+        raise SuccessionError("folder workspace registry is missing")
+    return tuple(entry for entry in entries if isinstance(entry, Mapping))
+
+
+def default_deps(emit: Callable[[Mapping[str, object]], None]) -> BootDeps:
+    return BootDeps(
+        orca=_default_orca_runner,
+        process_info=default_process_info,
+        registry=default_registry,
+        emit=emit,
+        environ=os.environ,
+    )
+
+
+def format_event(event: Mapping[str, object]) -> str:
+    """One human line per step; the predecessor's pane is printed as it was read."""
+
+    if "answer" in event:
+        return (
+            "--- predecessor screen (current frame; a long answer is cut at the top) ---\n{0}\n"
+            "--- output since the request (stream, may hold repaint fragments) ---\n{1}\n"
+            "--- end ---").format(event["screen"], event["answer"] or "(none; a full-screen pane adds no stream lines)")
+    return "step {step} {name}: {status} {measured} ({seconds}s)".format(**event)

@@ -1,0 +1,565 @@
+from __future__ import annotations
+
+import importlib.util
+import json
+import sqlite3
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+
+import pytest
+
+from master_runtime.core import succession_boot as sb
+from master_runtime.core.acceptance.process import ProcessResult
+
+SEAT = "/seat"
+WORKSPACE = "folder:aaaa"
+RUN = "run-1"
+OWN = "term-own"
+PRED = "term-pred"
+PID = 4242
+MARKER = "SUCCESSOR-FIN-c0de"
+# The bottom of a real Claude Code pane, from `orca terminal read --screen` (rules shortened).
+COMPOSER = [
+    "",
+    "─" * 40,
+    "❯",
+    "─" * 40,
+    "  ⬆ /gsd-update │ Sonnet 5.5 │ t-succession-boot █░░░░░░░░░ 14%",
+    "  ⏵⏵ bypass permissions on (shift+tab to cycle) · PR #542",
+]
+# A cursor read is the accumulated stream, paged by line. On a real Claude Code pane it held
+# one line, the launch command, and nothing after it: the full screen adds no stream lines.
+STREAM = ["➜  t-succession-boot claude --model claude-sonnet-5-5"]
+# A pane that draws inline adds stacked repaint fragments (`orca terminal read --help`).
+REPAINTS = ["cclclecleaclear", "⏺ SUCC⏺ SUCCESSOR-F⏺ " + MARKER]
+ANSWER = ["⏺ workers: none; unfinished tracks: none", "⏺ " + MARKER]
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "master-succeed"
+
+
+class Host:
+    """A fake orca, process table and clock. Each flag breaks one measurement."""
+
+    def __init__(self, **options):
+        self.answers = True
+        self.marker_in_request = False
+        self.run_answer = RUN
+        self.owners = ["aaaa"]
+        self.extra_rows = []
+        self.restarts = 0
+        self.process = sb.ProcessInfo("ttys009", "claude", "tab-p:leaf-p")
+        self.pane_listed = True
+        self.process_survives = False
+        self.send_fails = False
+        self.last_output = 100
+        self.source = "screen"
+        self.repaints = []  # stream lines the pane emits after the send
+        self.frames = None  # seconds after the send -> answer lines
+        self.sent_at = 0.0
+        for name, value in options.items():
+            setattr(self, name, value)
+        self.now = 0.0
+        self.calls = []
+        self.commands = []
+        self.events = []
+        self.sent = None
+        self.closed = False
+
+    def rows(self):
+        def row(handle, pane, last_output=1):
+            return {
+                "handle": handle, "tabId": "tab-" + pane, "leafId": "leaf-" + pane,
+                "worktreeId": WORKSPACE, "connected": True, "agentIdentity": "claude",
+                "lastOutputAt": last_output,
+            }
+
+        rows = [row(OWN, "o")] + list(self.extra_rows)
+        if self.pane_listed and not self.closed:
+            rows.append(row(PRED, "p", self.last_output))
+        return rows
+
+    def screen(self):
+        lines = ["❯ " + (self.sent or "")]
+        if self.sent and self.frames:
+            lines += self.frames(self.now - self.sent_at)
+        elif self.sent and self.answers:
+            lines += ANSWER + ["", "✻ Baked for 3s"]
+        return lines + COMPOSER
+
+    def orca(self, command):
+        verb = " ".join(command[1:3])
+        self.calls.append(verb)
+        self.commands.append(tuple(command))
+        result = {}
+        if verb == "terminal list":
+            if self.sent and self.restarts > 0:
+                self.restarts -= 1
+                self.last_output += 1
+            result = {"terminals": self.rows()}
+        elif verb == "orchestration run-current":
+            result = {"run": {"id": self.run_answer}}
+        elif verb == "terminal send":
+            if self.send_fails:
+                return 1, "", "send refused"
+            self.sent = command[command.index("--text") + 1]
+            self.sent_at = self.now
+        elif verb == "terminal read":
+            if "--screen" in command and "--cursor" in command:
+                return 1, "", "--screen and --cursor are mutually exclusive"
+            stream = STREAM + (self.repaints if self.sent else [])
+            if "--cursor" in command:
+                tail = stream[int(command[command.index("--cursor") + 1]):]
+                source = "stream"
+            else:
+                tail, source = self.screen(), self.source
+            end = str(len(stream))
+            result = {"terminal": {
+                "tail": tail, "source": source, "latestCursor": end, "nextCursor": end,
+                "limited": False}}
+        elif verb == "terminal close":
+            self.closed = True
+            result = {"close": {"ptyKilled": True}}
+        return 0, json.dumps({"ok": True, "result": result}), ""
+
+    def deps(self):
+        def sleep(seconds):
+            self.now += seconds
+
+        return sb.BootDeps(
+            orca=self.orca,
+            process_info=lambda pid: self.process,
+            registry=lambda: [{"id": i, "folderPath": SEAT} for i in self.owners],
+            emit=self.events.append,
+            environ={"ORCA_PANE_KEY": "tab-o:leaf-o", "ORCA_WORKSPACE_ID": WORKSPACE,
+                     "ORCA_TERMINAL_HANDLE": "term-stale"},
+            clock=lambda: self.now,
+            sleep=sleep,
+            nonce=lambda: "c0de",
+            process_probe=lambda pid: "present" if self.process_survives else "absent",
+            tty_probe=lambda tty: "absent",
+        )
+
+
+def request(**changes):
+    values = dict(
+        seat_path=SEAT, seat_workspace=WORKSPACE, run_id=RUN, predecessor_handle=PRED,
+        predecessor_pid=PID, session_id="own-session", fin_timeout=30.0, quiet=6.0, execute=True,
+    )
+    return sb.BootRequest(**{**values, **changes})
+
+
+def stopped(host, code, **changes):
+    with pytest.raises(sb.BootStepError) as caught:
+        sb.boot(request(**changes), host.deps())
+    assert caught.value.exit_code == code, str(caught.value)
+    return str(caught.value)
+
+
+def test_good_path_call_order_and_step_lines():
+    host = Host()
+    sb.boot(request(), host.deps())
+
+    listed, read = "terminal list", "terminal read"
+    assert host.calls == [
+        listed,  # 1 own handle and seat
+        listed,  # 2 duplicates
+        "orchestration run-use", "orchestration run-current",  # 3
+        listed,  # 4 predecessor
+        read, "terminal send", read, read,  # 5 cursor, send, marker, answer
+        *[listed, read] * 4,  # 6 first snapshot and three polls
+        listed, listed,  # 7 seat and predecessor again
+        listed,  # 7 retire resolves its target
+        listed, read, "terminal close", listed,  # 7 last measurement, close, disappearance
+    ]
+    lines = [sb.format_event(e) for e in host.events if "step" in e]
+    assert [e["step"] for e in host.events if "step" in e] == [1, 2, 3, 4, 5, 6, 7, 0]
+    assert all(line.endswith("s)") for line in lines)
+    printed = next(sb.format_event(e) for e in host.events if "screen" in e)
+    assert "unfinished tracks: none" in printed and "(none; a full-screen pane" in printed
+    assert host.closed
+    targets = {(c[2], c[c.index("--terminal") + 1]) for c in host.commands if "--terminal" in c}
+    assert targets == {("read", PRED), ("send", PRED), ("close", PRED)}
+    run_use = next(c for c in host.commands if c[2] == "run-use")
+    assert run_use[3:7] == ("--id", RUN, "--from", OWN)
+    assert all(c[3:5] == ("--from", OWN) for c in host.commands if c[2] == "run-current")
+
+
+def test_dry_run_changes_nothing():
+    host = Host(run_answer="")
+    sb.boot(request(execute=False), host.deps())
+
+    assert not {"orchestration run-use", "terminal send", "terminal close"} & set(host.calls)
+    assert [e["step"] for e in host.events] == [1, 2, 3, 4, 3, 5, 6, 7]
+
+
+def test_request_does_not_contain_its_marker():
+    text, marker = sb.retirement_request("c0de")
+    assert marker == MARKER and marker not in text
+
+
+BAD_CASES = {
+    "seat owned by two workspaces": (dict(owners=["aaaa", "bbbb"]), sb.EXIT_SEAT, "bbbb"),
+    "unexpected duplicate": (
+        dict(extra_rows=[{"handle": "term-x", "worktreeId": WORKSPACE, "connected": True,
+                          "agentIdentity": "claude"}]),
+        sb.EXIT_DUPLICATES, "term-x"),
+    "run-current answers another Run": (dict(run_answer="run-2"), sb.EXIT_RUN, "run-2"),
+    "predecessor pane gone, process alive": (
+        dict(pane_listed=False), sb.EXIT_DUPLICATES, "not listed"),
+    "pid belongs to another process": (
+        dict(process=sb.ProcessInfo("ttys009", "claude", "tab-z:leaf-z")),
+        sb.EXIT_PREDECESSOR, "does not belong"),
+    "pid is not an agent": (
+        dict(process=sb.ProcessInfo("ttys009", "-/bin/zsh", "tab-p:leaf-p")),
+        sb.EXIT_PREDECESSOR, "not an agent"),
+    "pid is dead": (dict(process=None), sb.EXIT_PREDECESSOR, "not alive"),
+    "send fails": (dict(send_fails=True), sb.EXIT_CONSENT, "send refused"),
+    "predecessor never answers": (dict(answers=False), sb.EXIT_CONSENT, "no answer ending"),
+    "output never stops": (dict(restarts=10**6), sb.EXIT_QUIET, "never stayed quiet"),
+    "lastOutputAt unreadable": (dict(last_output=None), sb.EXIT_QUIET, "unreadable"),
+}
+
+
+@pytest.mark.parametrize("name", BAD_CASES)
+def test_bad_case_makes_no_close_call(name):
+    options, code, text = BAD_CASES[name]
+    host = Host(**options)
+
+    message = stopped(host, code)
+
+    assert text in message and "by hand:" in message
+    assert "terminal close" not in host.calls
+
+
+def _deps_with(host, **changes):
+    return sb.BootDeps(**{**host.deps().__dict__, **changes})
+
+
+def test_own_pane_not_listed_never_falls_back_to_the_env_handle():
+    host = Host(extra_rows=[{"handle": "term-stale", "worktreeId": WORKSPACE, "connected": True}])
+    environ = {**host.deps().environ, "ORCA_PANE_KEY": "tab-gone:leaf-gone"}
+
+    with pytest.raises(sb.BootStepError) as caught:
+        sb.boot(request(), _deps_with(host, environ=environ))
+
+    assert caught.value.exit_code == sb.EXIT_SEAT and "0 listed" in str(caught.value)
+    assert "report to the owner" in str(caught.value) and host.calls == ["terminal list"]
+
+
+def test_session_in_another_workspace_stops_at_step_one():
+    host = Host()
+    environ = {**host.deps().environ, "ORCA_WORKSPACE_ID": "folder:zzzz"}
+
+    with pytest.raises(sb.BootStepError) as caught:
+        sb.boot(request(), _deps_with(host, environ=environ))
+
+    assert caught.value.exit_code == sb.EXIT_SEAT and host.calls == []
+
+
+def test_predecessor_in_another_worktree_is_not_closed():
+    host = Host(pane_listed=False, extra_rows=[{
+        "handle": PRED, "tabId": "tab-p", "leafId": "leaf-p", "worktreeId": "folder:zzzz",
+        "connected": True, "agentIdentity": "claude", "lastOutputAt": 1}])
+
+    assert "outside" in stopped(host, sb.EXIT_PREDECESSOR)
+    assert "terminal close" not in host.calls
+
+
+def test_predecessor_without_a_tty_is_not_closed():
+    host = Host(process=sb.ProcessInfo("??", "claude", "tab-p:leaf-p"))
+
+    assert "no tty" in stopped(host, sb.EXIT_PREDECESSOR)
+    assert "terminal close" not in host.calls
+
+
+def test_failure_after_run_use_says_so():
+    message = stopped(Host(run_answer="run-2"), sb.EXIT_RUN)
+
+    assert "done so far: called run-use" in message
+
+
+def test_failure_after_the_close_call_says_so():
+    host = Host()
+    real = host.orca
+
+    def orca(command):
+        if host.closed:
+            return 1, "", "list broke"
+        return real(command)
+
+    with pytest.raises(sb.BootStepError) as caught:
+        sb.boot(request(), _deps_with(host, orca=orca))
+
+    assert "called retire with --execute" in str(caught.value)
+    assert "three disappearances" in str(caught.value)
+
+
+def test_dry_run_on_an_unbound_terminal_reports_none():
+    # Measured answer of an unbound terminal: {"ok":true,"result":{"runId":null}}
+    host = Host()
+    real = host.orca
+
+    def orca(command):
+        if command[2] == "run-current":
+            return 0, '{"ok":true,"result":{"runId":null}}', ""
+        return real(command)
+
+    sb.boot(request(execute=False), _deps_with(host, orca=orca))
+
+    assert "run-current=none" in host.events[2]["measured"]
+
+
+@pytest.mark.parametrize("changes", [
+    dict(quiet=0.0), dict(fin_timeout=0.0), dict(quiet=float("nan")),
+    dict(fin_timeout=float("nan")), dict(quiet=float("inf")), dict(fin_timeout=float("inf"))])
+def test_windows_that_are_not_positive_and_finite_are_refused(changes):
+    host = Host()
+    with pytest.raises(sb.SuccessionError):
+        sb.boot(request(**changes), host.deps())
+    assert host.calls == []
+
+
+def test_marker_only_inside_our_own_request_is_not_consent():
+    # The pane echoes our request and nothing else.
+    host = Host(answers=False)
+    stopped(host, sb.EXIT_CONSENT)
+    assert "SUCCESSOR-FIN" in host.screen()[0] and "c0de" in host.screen()[0]
+    assert "terminal close" not in host.calls
+
+
+def test_marker_quoted_mid_sentence_is_not_consent():
+    host = Host(answers=False)
+    host.screen = lambda: ["⏺ I will end with " + MARKER + " when flushed"] + COMPOSER
+    stopped(host, sb.EXIT_CONSENT)
+    assert "terminal close" not in host.calls
+
+
+def test_output_resuming_restarts_the_quiet_window():
+    steady, resumed = Host(), Host(restarts=3)
+    sb.boot(request(), steady.deps())
+    sb.boot(request(), resumed.deps())
+
+    assert resumed.now >= steady.now + 4
+    assert any("restarts=2" in e.get("measured", "") for e in resumed.events)
+
+
+MORE = ANSWER + ["", "⏺ Stop hook asked for a rewrite. Writing the answer again."]
+
+
+def test_inline_pane_repaints_are_printed_and_do_not_count_as_consent():
+    host = Host(repaints=REPAINTS, frames=lambda seconds: MORE)
+
+    stopped(host, sb.EXIT_CONSENT)
+
+    printed = next(sb.format_event(e) for e in host.events if "screen" in e)
+    assert REPAINTS[0] in printed and STREAM[0] not in printed
+
+
+def test_unreadable_measure_before_the_close_call_says_it_was_not_made():
+    host = Host()
+    real = host.orca
+
+    def orca(command):
+        if command[2] == "read" and any(e.get("step") == 6 for e in host.events):
+            return 1, "", "read broke"
+        return real(command)
+
+    with pytest.raises(sb.BootStepError) as caught:
+        sb.boot(request(), _deps_with(host, orca=orca))
+
+    assert "read broke; the close call was not made" in str(caught.value)
+    assert "terminal close" not in host.calls
+
+
+def test_marker_followed_by_more_output_then_silence_is_not_closed():
+    host = Host(frames=lambda seconds: ANSWER if seconds < 2 else MORE)
+
+    assert "last answer line" in stopped(host, sb.EXIT_QUIET)
+    assert "terminal close" not in host.calls
+
+
+def test_marker_again_after_more_output_closes_after_a_full_quiet_window():
+    closed_at = []
+    host = Host(frames=lambda s: ANSWER if s < 2 else MORE if s < 10 else MORE + ANSWER)
+    real = host.orca
+
+    def orca(command):
+        if command[2] == "close":
+            closed_at.append(host.now - host.sent_at)
+        return real(command)
+
+    sb.boot(request(), _deps_with(host, orca=orca))
+
+    assert closed_at == [16.0]  # marker back at 10s, then the whole 6s window
+    assert len([e for e in host.events if "screen" in e]) == 2
+
+
+def test_marker_only_above_a_newer_answer_is_not_consent():
+    host = Host(frames=lambda seconds: MORE)
+
+    stopped(host, sb.EXIT_CONSENT)
+    assert "terminal close" not in host.calls
+
+
+def test_change_between_the_window_and_the_close_call_is_not_closed():
+    host = Host()
+    real = host.orca
+    lists = []
+
+    def orca(command):
+        # The third list after the window is the one right before the close call.
+        if command[2] == "list" and any(e.get("step") == 6 for e in host.events):
+            lists.append(command)
+            if len(lists) == 3:
+                host.frames = lambda seconds: MORE
+        return real(command)
+
+    with pytest.raises(sb.BootStepError) as caught:
+        sb.boot(request(), _deps_with(host, orca=orca))
+
+    assert caught.value.exit_code == sb.EXIT_CLOSE
+    assert "close call was not made" in str(caught.value)
+    assert "terminal close" not in host.calls
+
+
+def test_screen_that_cannot_be_rendered_is_not_consent():
+    host = Host(source="screen-unavailable")
+
+    assert "could not render" in stopped(host, sb.EXIT_CONSENT)
+    assert "terminal close" not in host.calls
+
+
+@pytest.mark.parametrize("options,code", [
+    (dict(answers=False), sb.EXIT_CONSENT), (dict(last_output=None), sb.EXIT_QUIET)])
+def test_by_hand_text_after_the_send_names_the_shared_mailbox(options, code):
+    message = stopped(Host(**options), code)
+
+    assert "already bound to Run " + RUN in message and "only one of them may drain" in message
+    assert ("lastOutputAt as null" in message) == (code == sb.EXIT_QUIET)
+
+
+def test_process_alive_after_close_is_not_success():
+    host = Host(process_survives=True)
+
+    message = stopped(host, sb.EXIT_CLOSE)
+
+    assert "still present" in message and "called retire with --execute" in message
+    assert host.calls.count("terminal close") == 1
+
+
+def test_predecessor_handle_equal_to_own_never_closes():
+    host = Host()
+    stopped(host, sb.EXIT_DUPLICATES, predecessor_handle=OWN)
+    assert "terminal close" not in host.calls
+
+
+def test_process_replaced_during_the_wait_is_not_closed():
+    host = Host()
+    seen = []
+
+    def process_info(pid):
+        seen.append(pid)
+        return host.process if len(seen) == 1 else sb.ProcessInfo("ttys010", "claude", "tab-p:leaf-p")
+
+    deps = sb.BootDeps(**{**host.deps().__dict__, "process_info": process_info})
+    with pytest.raises(sb.BootStepError) as caught:
+        sb.boot(request(), deps)
+
+    assert caught.value.exit_code == sb.EXIT_CLOSE
+    assert "terminal close" not in host.calls
+
+
+def test_default_process_info_reads_the_last_pane_key(monkeypatch):
+    def run(command, **_kwargs):
+        out = "ttys009  claude\n" if "tty=,comm=" in command else (
+            "claude ORCA_PANE_KEY=quoted:in-argv HOME=/h ORCA_PANE_KEY=tab:leaf\n")
+        return ProcessResult(argv=tuple(command), returncode=0, stdout=out)
+
+    monkeypatch.setattr(sb, "run_process", run)
+
+    assert sb.default_process_info(PID) == sb.ProcessInfo("ttys009", "claude", "tab:leaf")
+
+
+def test_default_process_info_absent_pid_is_none(monkeypatch):
+    monkeypatch.setattr(
+        sb, "run_process",
+        lambda command, **_k: ProcessResult(argv=tuple(command), returncode=1))
+
+    assert sb.default_process_info(PID) is None
+
+
+def test_default_registry_reads_the_state_db(tmp_path, monkeypatch):
+    database = tmp_path / "profile-state.db"
+    with sqlite3.connect(database) as connection:
+        connection.execute("create table profile_state_documents (domain text, payload text)")
+        connection.execute(
+            "insert into profile_state_documents values ('folderWorkspaces', ?)",
+            (json.dumps([{"id": "aaaa", "folderPath": SEAT}]),))
+    monkeypatch.setenv("ORCA_STATE_DB_PATH", str(database))
+
+    assert sb.default_registry() == ({"id": "aaaa", "folderPath": SEAT},)
+
+
+def test_cli_boot_exit_code_and_output(capsys, monkeypatch):
+    loader = SourceFileLoader("master_succeed_boot_cli", str(SCRIPT))
+    cli = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(cli)
+    host = Host(run_answer="run-2")
+    monkeypatch.setattr(
+        cli, "default_deps",
+        lambda emit: sb.BootDeps(**{**host.deps().__dict__, "emit": emit}))
+
+    code = cli.main([
+        "boot", "--seat-path", SEAT, "--seat-workspace", WORKSPACE, "--run", RUN,
+        "--predecessor-handle", PRED, "--predecessor-pid", str(PID), "--session-id", "s",
+        "--execute"])
+
+    out = capsys.readouterr()
+    assert code == sb.EXIT_RUN
+    assert "step 3 run: FAILED" in out.out and "done so far:" in out.err
+
+
+def test_cli_boot_refuses_fixture_json_before_any_call(capsys, monkeypatch):
+    loader = SourceFileLoader("master_succeed_boot_cli", str(SCRIPT))
+    cli = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(cli)
+    host = Host()
+    monkeypatch.setattr(cli, "default_deps", lambda emit: host.deps())
+    argv = [
+        "boot", "--seat-path", SEAT, "--seat-workspace", WORKSPACE, "--run", RUN,
+        "--predecessor-handle", PRED, "--predecessor-pid", str(PID), "--session-id", "s"]
+
+    for extra in (["--fixture-json", "{}"], ["--fixture-json="], ["--fixture-json", ""]):
+        with pytest.raises(SystemExit) as caught:
+            cli.main(argv + extra)
+        assert caught.value.code == 2 and "--fixture-json" in capsys.readouterr().err
+    assert host.calls == []
+
+
+def test_own_handle_changed_during_the_wait_is_not_closed():
+    host = Host()
+    real = host.rows
+
+    def rows():
+        listed = real()
+        if any(e.get("step") == 6 for e in host.events):
+            listed[0] = {**listed[0], "handle": "term-own-2"}
+        return listed
+
+    host.rows = rows
+
+    message = stopped(host, sb.EXIT_CLOSE)
+
+    assert "term-own-2" in message and "close call was not made" in message
+    assert "terminal close" not in host.calls
+
+
+def test_registry_that_is_not_an_object_stops_step_one(tmp_path, monkeypatch):
+    data = tmp_path / "orca-data.json"
+    data.write_text("[]", encoding="utf-8")
+    monkeypatch.setenv("ORCA_DATA_PATH", str(data))
+    monkeypatch.delenv("ORCA_STATE_DB_PATH", raising=False)
+
+    with pytest.raises(sb.BootStepError) as caught:
+        sb.boot(request(), _deps_with(Host(), registry=sb.default_registry))
+
+    assert caught.value.exit_code == sb.EXIT_SEAT and "not a JSON object" in str(caught.value)

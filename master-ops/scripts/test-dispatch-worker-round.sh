@@ -35,7 +35,7 @@ mkdir -p "$state"
 
 helpers=$(
   for fn in valid_dispatch_id resolve_main_checkout main_checkout_status record_main_checkout_baseline \
-            main_checkout_round_changes check_main_checkout_after_round; do
+            main_checkout_round_changes check_main_checkout_after_round drop_main_checkout_baseline; do
     extract_fn "$dispatch" "$fn"
   done
   grep -E '^MAIN_CHECKOUT_(BASELINE_SUBDIR|CHANGES|CHECK|UNREADABLE_LINE|PATH_CAP)=' "$dispatch"
@@ -49,7 +49,7 @@ round() { # $1: shell run between baseline and round end; prints the round-end s
     printf '%s\n' "$helpers"
     printf 'record_main_checkout_baseline disp-round %q\n' "$wt"
     printf '%s\n' "$1"
-    echo 'check_main_checkout_after_round disp-round'
+    echo 'check_main_checkout_after_round disp-round'; echo 'drop_main_checkout_baseline disp-round'
   } > "$work/round.sh"
   bash "$work/round.sh" 2>&1
 }

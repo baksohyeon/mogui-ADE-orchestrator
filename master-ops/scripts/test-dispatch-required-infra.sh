@@ -63,6 +63,7 @@ RULES
       printf 'CHK=%s\n' "$(printf '%q' "$chat_json")"
       echo 'SPEC="original spec"'
       echo 'fail_after_tracker_claim() { echo "✗ $1"; exit "${2:-3}"; }'
+      echo 'fail_post_inject() { echo "✗ $1"; exit "${2:-3}"; }'
       printf '%s\n' "$append_block"
       printf '%s\n' "$rif_block"
       echo 'printf "SPEC_TAIL::%s\n" "$SPEC"'
@@ -157,6 +158,7 @@ RULES
     printf 'CHK=%s\n' "$(printf '%q' '{"allow": true, "front_matter": {}}')"
     echo 'SPEC="original spec"'
     echo 'fail_after_tracker_claim() { echo "✗ $1"; exit "${2:-3}"; }'
+    echo 'fail_post_inject() { echo "✗ $1"; exit "${2:-3}"; }'
     printf '%s\n' "$append_block"
     printf '%s\n' "$mutant_block"
     echo 'printf "SPEC_TAIL::%s\n" "$SPEC"'

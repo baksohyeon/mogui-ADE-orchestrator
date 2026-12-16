@@ -69,6 +69,7 @@ run_row() {
     echo 'DISPATCH_FROM_ARGS=()'
     echo 'record_dispatch_launched() { echo "FIRELOG outcome=$1 reason=$2"; }'
     echo 'fail_after_tracker_claim() { echo "FAILED: $1"; exit "${2:-3}"; }'
+    echo 'fail_post_inject() { echo "FAILED: $1"; exit "${2:-3}"; }'
     echo 'TERMINAL=term_fake TASK=task_fake DISP=ctx_fake RUNTIME=claude PRE_INJECT_CLASS=unknown'
     echo 'DISP_RAW=$("$ORCA_BIN" orchestration dispatch --task "$TASK" --to "$TERMINAL" --inject --json)'
     printf '%s\n' "$BLOCK"
@@ -140,7 +141,7 @@ for row in a b c d; do
 done
 
 # The failure exit lives in the block: remove it and rows a, b and d must fail.
-BLOCK_MUTANT=${BLOCK/'fail_after_tracker_claim "delivery FAILED · reason='/': "delivery FAILED · reason='}
+BLOCK_MUTANT=${BLOCK/'fail_post_inject "delivery FAILED · reason='/': "delivery FAILED · reason='}
 [ "$BLOCK_MUTANT" != "$BLOCK" ] || { echo "FAIL: block mutant did not change the source" >&2; exit 1; }
 BLOCK_SAVED=$BLOCK; BLOCK=$BLOCK_MUTANT
 for row in a b d; do

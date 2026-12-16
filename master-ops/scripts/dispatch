@@ -632,8 +632,10 @@ main_checkout_round_changes() {
   } | cut -f1 | LC_ALL=C sort -u
 }
 
-# Round end: set MAIN_CHECKOUT_CHANGES and MAIN_CHECKOUT_CHECK, warn, and drop
-# the spent baseline.
+# Round end: set MAIN_CHECKOUT_CHANGES and MAIN_CHECKOUT_CHECK and warn. The
+# baseline stays on disk: a settle that fails is retried by the same event and the
+# retry needs it. The caller drops it with drop_main_checkout_baseline once the
+# settle and the ledger row both succeeded.
 check_main_checkout_after_round() {
   local baseline="$STATE_DIR/$MAIN_CHECKOUT_BASELINE_SUBDIR/$1" marker
   MAIN_CHECKOUT_CHANGES=
@@ -646,7 +648,6 @@ check_main_checkout_after_round() {
   if [ "${marker#\#skipped:}" != "$marker" ]; then
     MAIN_CHECKOUT_CHECK="${marker#\#}"
     echo "WARNING: main checkout check skipped for dispatch $1: ${MAIN_CHECKOUT_CHECK#skipped:}" >&2
-    rm -f "$baseline"
     return 0
   fi
   MAIN_CHECKOUT_CHECK=ok
@@ -655,14 +656,18 @@ check_main_checkout_after_round() {
     MAIN_CHECKOUT_CHECK="skipped:$MAIN_CHECKOUT_CHANGES paths over cap $MAIN_CHECKOUT_PATH_CAP"
     MAIN_CHECKOUT_CHANGES=
     echo "WARNING: main checkout check skipped for dispatch $1: ${MAIN_CHECKOUT_CHECK#skipped:}" >&2
-    rm -f "$baseline"
     return 0
   fi
   if [ -n "$MAIN_CHECKOUT_CHANGES" ]; then
     echo "WARNING: main checkout changed during dispatch $1:" >&2
     printf '%s\n' "$MAIN_CHECKOUT_CHANGES" | head -n 10 | sed 's/^/  /' >&2
   fi
-  rm -f "$baseline"
+}
+
+# $1: a dispatch id. Drops the spent baseline.
+drop_main_checkout_baseline() {
+  valid_dispatch_id "$1" || return 0
+  rm -f "$STATE_DIR/$MAIN_CHECKOUT_BASELINE_SUBDIR/$1"
 }
 
 # Wrapper-owned ledger writers share this lock. The child gate also writes the
@@ -808,6 +813,7 @@ if [ -n "$LEDGER_EVENT" ]; then
   # status (the row is marked settle_failed, so the same call retries the settle).
   [ "$RECORD_STATUS" -ne 0 ] && exit "$RECORD_STATUS"
   [ "$SETTLE_STATUS" -ne 0 ] && exit "$LEDGER_SETTLE_FAILED_STATUS"
+  case "$LEDGER_EVENT" in worker_done|reap) drop_main_checkout_baseline "$LEDGER_EVENT_DISPATCH_ID";; esac
   exit 0
 fi
 
@@ -1569,6 +1575,20 @@ fail_after_tracker_claim() {
     else
       echo "✗ $message · tracker claim release failed · card=$CARD" >&2
     fi
+  else
+    echo "✗ $message" >&2
+  fi
+  exit "$code"
+}
+
+# After `dispatch --inject` returned an id the worker is live in its pane. A later
+# failure (register, model facts, delivery gate, effort) must report and exit, but
+# never release the tracker claim or close the pane: the card stays held by the
+# live worker and the operator resolves the dispatch by hand.
+fail_post_inject() {
+  local message="$1" code="${2:-3}"
+  if [ "${CARD_CLAIMED:-0}" = 1 ]; then
+    echo "✗ $message · tracker claim kept (the worker is live) · card=$CARD" >&2
   else
     echo "✗ $message" >&2
   fi
@@ -4068,19 +4088,25 @@ if [ -n "$CONTRACT" ]; then
     fail_after_tracker_claim "cannot create contract delivery directory: $CONTRACT_DIR" 3
   fi
   CONTRACT_DEST="$CONTRACT_DIR/${SHA:0:8}-$(basename "$CONTRACT")"
-  cp "$CONTRACT" "$CONTRACT_DEST" || fail_after_tracker_claim "contract copy failed" 3
+  # Two dispatches of one contract share CONTRACT_DEST. Each builds a private copy and
+  # renames it into place, so neither sees the other's half-written file and the token
+  # block is appended once.
+  CONTRACT_STAGE=$(mktemp "$CONTRACT_DIR/.stage-XXXXXX") || fail_after_tracker_claim "cannot stage the contract delivery copy" 3
+  fail_contract_stage() { rm -f "$CONTRACT_STAGE"; fail_after_tracker_claim "$@"; }
+  cp "$CONTRACT" "$CONTRACT_STAGE" || fail_contract_stage "contract copy failed" 3
   # A copy that truncated silently is worse than no copy.
-  cmp -s "$CONTRACT" "$CONTRACT_DEST" || fail_after_tracker_claim "delivered contract differs from source" 3
+  cmp -s "$CONTRACT" "$CONTRACT_STAGE" || fail_contract_stage "delivered contract differs from source" 3
   READ_TOKEN="ack-${SHA:8:12}"
   if [ -z "${SHA:8:12}" ]; then
-    fail_after_tracker_claim "contract sha too short to derive a read token" 3
+    fail_contract_stage "contract sha too short to derive a read token" 3
   fi
   {
     printf '\n---\n\n## Acknowledgement token\n\n'
     printf 'Quote this token in your report. It exists so the coordinator can tell a worker\n'
     printf 'that read this contract from one that only received a path.\n\n'
     printf '    %s\n' "$READ_TOKEN"
-  } >> "$CONTRACT_DEST" || fail_after_tracker_claim "cannot append read token" 3
+  } >> "$CONTRACT_STAGE" || fail_contract_stage "cannot append read token" 3
+  chmod 644 "$CONTRACT_STAGE" && mv -f "$CONTRACT_STAGE" "$CONTRACT_DEST" || fail_contract_stage "cannot place the delivered contract" 3
   SPEC="$SPEC
 
 Read your contract before doing anything. It is at this absolute path and it is the
@@ -4229,7 +4255,7 @@ $REPORT_BODY_RULE"
 echo "📎 report bodies · --body-file for worker_done, escalation and long messages (always)"
 
 validate_reused_worktree_alignment
-append_codex_authorized_egress
+append_codex_authorized_egress || fail_after_tracker_claim "codex authorized egress could not be appended" 1
 
 # Keep this line in the prepared worker prompt so the card survives a later
 # context compaction. `none` is deliberate for an explicit or measured gap.
@@ -4809,16 +4835,16 @@ if [ "$(echo "$REG" | jqf "d['allow']")" != "True" ]; then
   if ! record_dispatch_placement; then
     echo "⚠ dispatch placement could not be recorded after register denial · dispatch=$DISP" >&2
   fi
-  fail_after_tracker_claim "register $(echo "$REG" | jqf "d['reason']") · dispatch=$DISP (worker IS running — resolve register manually)" 4
+  fail_post_inject "register $(echo "$REG" | jqf "d['reason']") · dispatch=$DISP (worker IS running — resolve register manually)" 4
 fi
 if ! record_model_facts; then
-  fail_after_tracker_claim "model facts could not be recorded · dispatch=$DISP" 4
+  fail_post_inject "model facts could not be recorded · dispatch=$DISP" 4
 fi
 if ! record_claim_failure_reason; then
-  fail_after_tracker_claim "claim-failure reason could not be recorded · dispatch=$DISP" 4
+  fail_post_inject "claim-failure reason could not be recorded · dispatch=$DISP" 4
 fi
 if ! record_dispatch_placement; then
-  fail_after_tracker_claim "dispatch placement could not be recorded · dispatch=$DISP (worker IS running; resolve placement manually)" 4
+  fail_post_inject "dispatch placement could not be recorded · dispatch=$DISP (worker IS running; resolve placement manually)" 4
 fi
 record_host_diversity_audit
 WARN=$(echo "$REG" | jqf "','.join(d.get('warnings',[]))")
@@ -4922,16 +4948,16 @@ case "$DELIVERY_CLASS" in
       echo "✗ delivery FAILED · hook/trust gate is still present; the spec was NOT consumed"
       echo "  Dismiss or pre-trust the gate before dispatching another task."
     fi
-    fail_after_tracker_claim "delivery FAILED · hook/trust gate is still present; the spec was NOT consumed" 5;;
+    fail_post_inject "delivery FAILED · hook/trust gate is still present; the spec was NOT consumed" 5;;
   limit)
     echo "✗ delivery FAILED · provider limit is present; the spec was NOT consumed"
     echo "  Wait for the provider limit to clear or use an available runtime."
-    fail_after_tracker_claim "delivery FAILED · provider limit is present; the spec was NOT consumed" 5;;
+    fail_post_inject "delivery FAILED · provider limit is present; the spec was NOT consumed" 5;;
   approval)
     echo "✗ delivery BLOCKED · the pane is waiting on an approval prompt; the worker cannot continue until it is cleared"
     echo "  pane: $TERMINAL"
     echo "  Classify and clear it in scope (charter 04): $SCRIPTS_DIR/worker-pane-sweep, then orca terminal read --terminal $TERMINAL --limit 40"
-    fail_after_tracker_claim "delivery BLOCKED · the pane is waiting on an approval prompt; the worker cannot continue until it is cleared" 5;;
+    fail_post_inject "delivery BLOCKED · the pane is waiting on an approval prompt; the worker cannot continue until it is cleared" 5;;
   done)
     echo "✓ delivery ✓ worker completed inside the window (dispatch completed)"
     DELIVERY_SUCCEEDED=1;;
@@ -4947,7 +4973,7 @@ case "$DELIVERY_CLASS" in
     if [ -n "$UNVERIFIED_REASON" ]; then
       echo "✗ delivery FAILED · reason=$UNVERIFIED_REASON · delivery stayed unverified and Orca does not show a turn started"
       echo "  The pane is left open and the brief may still arrive late: read it before any re-dispatch: orca terminal read --terminal $TERMINAL --limit 40"
-      fail_after_tracker_claim "delivery FAILED · reason=$UNVERIFIED_REASON · the worker did not show a turn started" 5
+      fail_post_inject "delivery FAILED · reason=$UNVERIFIED_REASON · the worker did not show a turn started" 5
     fi
     echo "⚠ delivery UNVERIFIED · pane is not a recognized prepared prompt"
     echo "  Verify before trusting the dispatch: orca terminal read --terminal $TERMINAL --limit 40";;
@@ -4969,22 +4995,22 @@ if [ "${DELIVERY_SUCCEEDED:-0}" = 1 ] && [ "$RUNTIME" = codex ]; then
     case "$CODEX_EFFORT_RECHECK_RC" in
       0)
         record_codex_effort measured || {
-          fail_after_tracker_claim "codex effort outcome could not be recorded" 3
+          fail_post_inject "codex effort outcome could not be recorded" 3
         }
         echo "effort ✓ codex · measured";;
       1|2)
         record_codex_effort unverified || {
-          fail_after_tracker_claim "codex effort outcome could not be recorded" 3
+          fail_post_inject "codex effort outcome could not be recorded" 3
         }
         echo "⚠ codex effort unverified · $CODEX_EFFORT_RECHECK_PROBLEM" >&2;;
       3)
-        fail_after_tracker_claim "codex effort re-check · $CODEX_EFFORT_RECHECK_PROBLEM" 3;;
+        fail_post_inject "codex effort re-check · $CODEX_EFFORT_RECHECK_PROBLEM" 3;;
       *)
-        fail_after_tracker_claim "codex effort re-check · $CODEX_EFFORT_RECHECK_PROBLEM" 3;;
+        fail_post_inject "codex effort re-check · $CODEX_EFFORT_RECHECK_PROBLEM" 3;;
     esac
   else
     record_codex_effort measured || {
-      fail_after_tracker_claim "codex effort outcome could not be recorded" 3
+      fail_post_inject "codex effort outcome could not be recorded" 3
     }
     echo "effort ✓ codex · measured"
   fi

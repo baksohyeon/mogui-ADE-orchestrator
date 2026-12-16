@@ -20,7 +20,7 @@ resolve_reused_fn=$(awk '$0=="resolve_reused_terminal_worktree() {"{f=1} f{print
 call_site=$(awk '
   $0=="validate_reused_worktree_alignment"{f=1}
   f{print}
-  $0=="append_codex_authorized_egress"{exit}
+  f && $0 ~ /^append_codex_authorized_egress/{exit}
 ' "$dispatch")
 [ -n "$call_site" ] || { echo "FAIL: could not extract reused-terminal alignment call site" >&2; exit 1; }
 reused_guard=$(awk '

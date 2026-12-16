@@ -839,28 +839,31 @@ def curate_lock(memory_dir: Path) -> Iterator[None]:
         yield
     finally:
         try:
-            if not locked:
-                pass
-            elif fcntl is not None:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-            elif msvcrt is not None:
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            # Clear the pid while the lock is still held: once it is released the next holder may already have
+            # written its own pid, and a later truncate would wipe it.
             if locked:
                 handle.seek(0)
                 handle.truncate()
                 handle.flush()
+                if fcntl is not None:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                elif msvcrt is not None:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
         finally:
             handle.close()
             if locked and ready_path:
                 Path(ready_path).unlink(missing_ok=True)
 
 
-def apply(bodies: list[Body], bd: BdClient, host_dir: Path | None, memory_dir: Path) -> ApplyResult:
-    """Regenerate mechanical views in the order specified by the design."""
+def apply(bodies: list[Body], bd: BdClient, host_dir: Path | None, memory_dir: Path, *, lock_held: bool = False) -> ApplyResult:
+    """Regenerate mechanical views in the order specified by the design.
+
+    lock_held is for a caller that already holds curate_lock: a second flock on the same file blocks against the first.
+    """
     changed: list[str] = []
     test_hooks = _test_hooks_enabled()
-    with curate_lock(memory_dir):
+    with contextlib.nullcontext() if lock_held else curate_lock(memory_dir):
         bodies = load_bodies(memory_dir)
         invalid = [body for body in bodies if body.parse_error]
         if invalid:
@@ -1149,7 +1152,8 @@ def apply_proposal(proposal_id: str, answer: str | None, answered_on: str | None
         except BodyParseError as exc:
             raise ValueError(f"proposal patch produces invalid front matter: {exc}") from exc
         _atomic_write(target, render_body(updated))
-    return apply(load_bodies(memory_dir), bd, host_dir, memory_dir)
+        # Same acquisition: releasing between the body write and the view regeneration lets another curator in.
+        return apply(load_bodies(memory_dir), bd, host_dir, memory_dir, lock_held=True)
 
 
 def _safe_name(raw: str) -> str:

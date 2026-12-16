@@ -143,6 +143,8 @@ signal_row() {
 }
 signal_row TERM 143
 signal_row INT 130
+# SIGHUP (a closed terminal or a dying parent) must stop the command like TERM, not run only the EXIT cleanup.
+signal_row HUP 129
 
 # A descendant that ignores TERM must be gone (KILL after the grace period) by the time the helper exits and scratch goes.
 descendant_row() {

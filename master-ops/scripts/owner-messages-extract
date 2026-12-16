@@ -18,8 +18,11 @@ characters of the agent text before it. Output: slice-1.txt .. slice-N.txt in
 --out, and one JSON summary line on stdout (counts per drop class, config roots
 read). The extractor owns slice-*.txt in --out: it removes the old ones before
 writing, so a run with fewer slices never leaves an earlier run's files behind. A run
-that keeps nothing (exit 3) removes them too and writes none. Exit 1 and exit 2 happen
-before --out is touched and leave it as it was.
+that keeps nothing (exit 3) removes them too and writes none. A directory named like a slice
+is not the extractor's to delete: the run refuses it (exit 1) before touching --out.
+Usage errors, a non-POSIX platform (exit 1) and a missing transcript directory (exit 2)
+also happen before --out is touched and leave it as it was. An I/O error while writing the
+output can still exit 1 afterwards, with --out already created, tightened or cleared.
 The slices hold private words: --out is created with mode 0700 and each slice
 with 0600 (an existing --out or slice is tightened).
 
@@ -267,6 +270,9 @@ def main(argv: list[str]) -> int:
     drops["duplicate"] = len(kept) - len(unique)
     kept = sorted(unique.values(), key=lambda it: it["ts"])
     out = Path(args.out)
+    blockers = sorted(p.name for p in out.glob(SLICE_GLOB) if p.is_dir() and not p.is_symlink())
+    if blockers:
+        return die(1, f"--out holds a directory named like a slice ({', '.join(blockers)}); remove or rename it")
     out.mkdir(parents=True, exist_ok=True)
     out.chmod(PRIVATE_DIR_MODE)
     slices = split_slices(kept, args.slices)

@@ -202,6 +202,18 @@ set -e
 [ ! -e "$STALE0_OUT/slice-1.txt" ] || fail "a kept==0 run left an earlier slice: $(ls "$STALE0_OUT" | tr '\n' ' ')"
 [ "$(cat "$STALE0_OUT/notes.txt")" = "keep me" ] || fail "a kept==0 run removed a file that is not slice-*.txt"
 
+# A directory named like a slice is refused by name before --out is touched: no traceback,
+# and the earlier slice beside it stays.
+DIRSLICE_OUT="$TMP/dirslice-out"; mkdir -p "$DIRSLICE_OUT/slice-9.txt"
+echo "earlier slice" > "$DIRSLICE_OUT/slice-1.txt"
+set +e
+"$TOOL" --workspace "$WS" --config-dir "$CFG" --out "$DIRSLICE_OUT" >/dev/null 2>"$TMP/dirslice.err"; rc=$?
+set -e
+[ "$rc" = 1 ] || fail "slice-named directory run exited $rc, want 1"
+grep -q Traceback "$TMP/dirslice.err" && fail "slice-named directory run crashed: $(cat "$TMP/dirslice.err")"
+grep -qF 'slice-9.txt' "$TMP/dirslice.err" || fail "slice-named directory run did not name the directory: $(cat "$TMP/dirslice.err")"
+[ -f "$DIRSLICE_OUT/slice-1.txt" ] || fail "slice-named directory run touched --out before refusing"
+
 # Item 11: an assistant row from another workspace just before an owner row must not supply
 # that owner row's [agent before] text.
 XWS_DIR="$PROJECTS/-fixture-xws"; mkdir -p "$XWS_DIR"

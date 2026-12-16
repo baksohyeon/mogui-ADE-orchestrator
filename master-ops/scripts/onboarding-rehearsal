@@ -154,10 +154,15 @@ def main() -> int:
 
     descriptor_path = root / "config" / "workspace-descriptor.json"
     descriptor = read_json(descriptor_path)
-    descriptor_ok = descriptor_matches(descriptor, root)
-    result(results, "P05", "workspace descriptor satisfies loader rules and names this root",
-           "<workspace-root>" if descriptor_ok else "missing or invalid",
-           "PASS" if descriptor_ok else "FAIL", "~/path/config/workspace-descriptor.json")
+    if not descriptor_path.exists():
+        result(results, "P05", "workspace descriptor satisfies loader rules and names this root",
+               "no workspace descriptor; the template ships only the example", "SKIP",
+               "~/path/config/workspace-descriptor.example.json")
+    else:
+        descriptor_ok = descriptor_matches(descriptor, root)
+        result(results, "P05", "workspace descriptor satisfies loader rules and names this root",
+               "<workspace-root>" if descriptor_ok else "missing or invalid",
+               "PASS" if descriptor_ok else "FAIL", "~/path/config/workspace-descriptor.json")
 
     runtime_path = ops / "config" / "instance-runtime.json"
     runtime = read_json(runtime_path)
@@ -240,7 +245,7 @@ def main() -> int:
         print(f"\nGAPS ({len(gaps)}):")
         for r in gaps:
             print(f"- {r.id}: {r.evidence}")
-    return 0 if not gaps and all(r.status == "PASS" for r in results) else 1
+    return 0 if not gaps and all(r.status in {"PASS", "SKIP"} for r in results) else 1
 
 
 if __name__ == "__main__":

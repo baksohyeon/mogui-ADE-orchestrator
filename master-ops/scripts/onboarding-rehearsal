@@ -4,6 +4,12 @@
 The rehearsal deliberately reports GAP when a postcondition cannot be measured;
 absence of evidence is not a pass.  It never creates, overwrites, or repairs an
 installation.  Use ``--live`` to add the optional Orca seat check.
+
+Row statuses: PASS, FAIL, GAP (could not be measured) and SKIP.  SKIP is used by
+P05 only, when ``config/workspace-descriptor.json`` is absent (the template ships
+only the example).  A descriptor that is present in any form, a dangling symlink
+included, is validated and FAILs when it is broken.  The exit status is 0 only when
+every row is PASS or SKIP and there is no GAP; otherwise 1.
 """
 
 from __future__ import annotations
@@ -154,7 +160,7 @@ def main() -> int:
 
     descriptor_path = root / "config" / "workspace-descriptor.json"
     descriptor = read_json(descriptor_path)
-    if not descriptor_path.exists():
+    if not (descriptor_path.exists() or descriptor_path.is_symlink()):
         result(results, "P05", "workspace descriptor satisfies loader rules and names this root",
                "no workspace descriptor; the template ships only the example", "SKIP",
                "~/path/config/workspace-descriptor.example.json")

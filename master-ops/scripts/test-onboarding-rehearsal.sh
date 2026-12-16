@@ -1,5 +1,6 @@
 #!/bin/bash
-# P05 rows: absent descriptor -> SKIP, present and valid -> PASS, present and invalid -> FAIL.
+# P05 rows: absent descriptor -> SKIP, present and valid -> PASS, present and invalid,
+# unparsable or dangling symlink -> FAIL.
 # Runs the rehearsal against a scratch workspace root, so no real install is read for P05.
 set -u
 
@@ -40,5 +41,9 @@ row "present and invalid" FAIL
 
 echo "not json" > "$DESC"
 row "present and unparsable" FAIL
+
+rm -f "$DESC"
+ln -s "$TMP/no-such-descriptor.json" "$DESC"
+row "dangling symlink" FAIL
 
 exit "$failed"

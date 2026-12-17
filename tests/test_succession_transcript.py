@@ -416,3 +416,13 @@ def test_an_unreadable_newer_candidate_does_not_hide_the_predecessor_transcript(
     run(host, seat.deps(host))
 
     assert host.closed and "9f1c2d3e-resumed.jsonl" in step_lines(host)[5]
+
+
+def test_a_block_whose_type_is_not_a_string_does_not_abort_the_boot(tmp_path):
+    seat, host = Seat(tmp_path), scrolled_host()
+    odd = {"type": "assistant", "message": {"content": [{"type": []}, {"type": {"a": 1}}]}}
+    seat.write(ANSWER_WITH_MARKER, odd)
+
+    run(host, seat.deps(host))
+
+    assert host.closed

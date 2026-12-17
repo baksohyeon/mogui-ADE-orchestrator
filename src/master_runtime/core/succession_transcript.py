@@ -62,7 +62,8 @@ def _blocks(content: object) -> Tuple[str, bool, bool, bool]:
     kinds: set = set()
     for block in content if isinstance(content, list) else ():
         if isinstance(block, Mapping):
-            kinds.add(block.get("type"))
+            if isinstance(block.get("type"), str):
+                kinds.add(block["type"])
             if block.get("type") == "text":
                 parts.append(str(block.get("text") or ""))
     return (

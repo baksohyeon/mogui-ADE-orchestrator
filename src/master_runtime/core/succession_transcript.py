@@ -50,57 +50,68 @@ def searched_dirs(seat_path: str, dirs: Sequence[str]) -> str:
     return ", ".join(seat_dirs(seat_path, dirs)) or "none (no projects directory known)"
 
 
-def _text_blocks(content: object) -> Tuple[str, bool, bool]:
-    """(text, has_tool_use, has_tool_result) of one message's content."""
+UNFINISHED = "unfinished"
+
+
+def _blocks(content: object) -> Tuple[str, bool, bool, bool]:
+    """(text, has_tool_use, has_tool_result, has_thinking) of one message's content."""
 
     if isinstance(content, str):
-        return content, False, False
+        return content, False, False, False
     parts: list[str] = []
-    tool_use = tool_result = False
+    kinds: set = set()
     for block in content if isinstance(content, list) else ():
-        if not isinstance(block, Mapping):
-            continue
-        kind = block.get("type")
-        if kind == "text":
-            parts.append(str(block.get("text") or ""))
-        tool_use = tool_use or kind == "tool_use"
-        tool_result = tool_result or kind == "tool_result"
-    return "\n".join(parts), tool_use, tool_result
+        if isinstance(block, Mapping):
+            kinds.add(block.get("type"))
+            if block.get("type") == "text":
+                parts.append(str(block.get("text") or ""))
+    return (
+        "\n".join(parts), "tool_use" in kinds, "tool_result" in kinds,
+        bool(kinds & {"thinking", "redacted_thinking"}))
 
 
 def last_conversational(lines: Sequence[str]) -> Optional[Tuple[str, str]]:
-    """("human"|"assistant", text) of the last human prompt or assistant message.
+    """(kind, text) of the last human prompt or assistant message, or None when there is none.
 
-    Tool results, hook output, Stop hook feedback, system and attachment records, side
-    chains and thinking-only records are not conversational. A user record with no text
-    (an image-only prompt) is a human prompt. An assistant record that calls a tool counts
-    with empty text: the answer was not final.
+    ``lines`` come from splitting the file on ``\\n`` only: a record may hold U+2028 and the
+    like raw. The kind is ``human``, ``assistant`` or ``unfinished``. It is ``unfinished``
+    after the answer when the file ends in a line that does not parse (half written), when
+    Stop hook feedback follows (the predecessor is made to continue), when a thinking-only
+    record follows, and for an assistant record that calls a tool. Tool results, hook
+    output, system and attachment records and side chains are skipped. A user record with
+    no text (an image-only prompt) is a human prompt. A line that does not parse in the
+    middle of the file is skipped.
     """
 
+    records = [line for line in lines if line.strip()]
     last: Optional[Tuple[str, str]] = None
-    for raw in lines:
+    for number, raw in enumerate(records):
         try:
             record = json.loads(raw)
         except ValueError:
-            continue  # a half-written last line, or the cut start of a tail
+            if number == len(records) - 1:
+                return (UNFINISHED, "the last line does not parse")
+            continue  # the cut start of a tail, or a damaged line the writer moved past
         if not isinstance(record, Mapping) or record.get("isSidechain") or record.get("isMeta"):
             continue
         message = record.get("message")
         if record.get("type") not in ("user", "assistant") or not isinstance(message, Mapping):
             continue
-        text, tool_use, tool_result = _text_blocks(message.get("content"))
+        text, tool_use, tool_result, thinking = _blocks(message.get("content"))
         if record["type"] == "assistant":
-            if tool_use:
-                last = ("assistant", "")
+            if tool_use or (thinking and not text.strip()):
+                last = (UNFINISHED, "")
             elif text.strip():
                 last = ("assistant", text)
-        elif not tool_result and not text.lstrip().startswith(_HOOK_FEEDBACK):
+        elif text.lstrip().startswith(_HOOK_FEEDBACK):
+            last = (UNFINISHED, "")
+        elif not tool_result:
             last = ("human", text)
     return last
 
 
 def ends_with_marker(text: str, marker: str) -> bool:
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    lines = [line.strip() for line in text.split("\n") if line.strip()]
     return bool(lines) and lines[-1] == marker
 
 
@@ -143,11 +154,11 @@ def _last_in_tail(path: str, size: int) -> Optional[Tuple[str, str]]:
         if size > TAIL_BYTES:
             handle.seek(size - TAIL_BYTES)
             handle.readline()  # the first line of a tail is cut
-        lines = handle.read().decode("utf-8", errors="replace").splitlines()
+        lines = handle.read().decode("utf-8", errors="replace").split("\n")
     last = last_conversational(lines)
     if last is None and size > TAIL_BYTES:
         text = Path(path).read_text(encoding="utf-8", errors="replace")
-        last = last_conversational(text.splitlines())
+        last = last_conversational(text.split("\n"))
     return last
 
 

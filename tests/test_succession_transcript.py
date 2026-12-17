@@ -53,7 +53,7 @@ class Seat:
         self.file = self.folder / name
 
     def write(self, *records, mtime=2000):
-        self.file.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+        self.file.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records), encoding="utf-8")
         os.utime(self.file, (mtime, mtime))
 
     def append(self, record, mtime):
@@ -255,9 +255,62 @@ def test_wrapped_composer_text_is_joined():
     assert sb.composer_text(lines) == "first part second part"
 
 
-def test_stop_hook_feedback_alone_after_the_answer_is_not_a_human_prompt(tmp_path):
+def test_stop_hook_feedback_after_the_answer_means_the_predecessor_is_made_to_continue(tmp_path):
     seat, host = Seat(tmp_path), scrolled_host()
     seat.write(ANSWER_WITH_MARKER, hook_feedback())
+
+    refused(host, seat.deps(host), fin_timeout=6.0)
+
+
+def test_thinking_only_record_after_the_answer_is_unfinished(tmp_path):
+    seat, host = Seat(tmp_path), scrolled_host()
+    thinking = {"type": "assistant", "message": {"content": [
+        {"type": "thinking", "thinking": "one more check"}]}}
+    seat.write(ANSWER_WITH_MARKER, thinking)
+
+    refused(host, seat.deps(host), fin_timeout=6.0)
+
+
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\u0085"])
+def test_separators_inside_a_later_user_prompt_do_not_hide_it(tmp_path, separator):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(ANSWER_WITH_MARKER, human("hi" + separator + "there"))
+
+    refused(host, seat.deps(host), fin_timeout=6.0)
+
+
+def test_separator_inside_a_later_tool_call_does_not_hide_it(tmp_path):
+    seat, host = Seat(tmp_path), scrolled_host()
+    call = {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": "t1", "input": {"command": "a\u2029b"}}]}}
+    seat.write(ANSWER_WITH_MARKER, call)
+
+    refused(host, seat.deps(host), fin_timeout=6.0)
+
+
+def test_separator_inside_the_answer_does_not_fake_a_marker_line(tmp_path):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(assistant("still working\u2028" + MARKER))
+
+    refused(host, seat.deps(host), fin_timeout=6.0)
+
+
+def test_half_written_last_line_is_unfinished_until_it_parses(tmp_path):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(ANSWER_WITH_MARKER)
+    with seat.file.open("a", encoding="utf-8") as handle:
+        handle.write('{"type": "user", "message": {"role": "user", "content": "hal')
+    os.utime(seat.file, (2000, 2000))
+
+    refused(host, seat.deps(host), fin_timeout=6.0)
+
+
+def test_a_bad_line_in_the_middle_is_still_skipped(tmp_path):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(assistant("early"))
+    with seat.file.open("a", encoding="utf-8") as handle:
+        handle.write("not json\n" + json.dumps(ANSWER_WITH_MARKER) + "\n")
+    os.utime(seat.file, (2000, 2000))
 
     run(host, seat.deps(host))
 

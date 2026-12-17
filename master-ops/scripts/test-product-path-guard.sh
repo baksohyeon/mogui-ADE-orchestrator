@@ -14,6 +14,9 @@ if [ -z "${MOGUI_PYTHON:-}" ]; then
   MOGUI_PYTHON=$(python3 -c 'import sys; print(sys.executable)')
   export MOGUI_PYTHON
 fi
+# Bookkeeping starts use the resolved interpreter too: a version-manager shim
+# costs about three times as much per start.
+python3() { command "$MOGUI_PYTHON" "$@"; }
 
 python3 "$ROOT/scripts/guard-probes/host-resolution.py" "$PARSER" || exit 1
 
@@ -33,16 +36,11 @@ if re.search(r'\$PY"\s+(?!-I(?:\s|$))', source):
     raise SystemExit("FAIL: every embedded Python step must use isolated mode -I")
 print(f"PASS: hook -c program size maximum {maximum} bytes")
 PY
-TMP=$(mktemp -d) || {
-  echo "FAIL: could not create test temporary directory" >&2
-  exit 1
-}
+# The rows run in groups, several at once (see "Scheduler" at the bottom). Each
+# group gets its own TMP with these fixtures. Rows that read what an earlier row
+# left behind (stderr, the last fire-log line, a file) belong in the same group.
+setup_fixtures() {
 PRIVATE_FOLDED_SEPARATE=""
-trap 'if [ -n "${TMP:-}" ]; then rm -rf "$TMP"; fi' EXIT
-# Hook fixtures must keep default event-log writes inside this test's home.
-export MISE_DATA_DIR="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
-export HOME="$TMP/test-home"
-mkdir -p "$HOME"
 TMP_CANONICAL=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$TMP") || {
   echo "FAIL: could not canonicalize test temporary directory" >&2
   exit 1
@@ -83,6 +81,22 @@ printf '{"master_host_runtime":"claude","product_repositories":["%s","%s","%s","
 # array fixture above exercises only product_repositories, and the only
 # other product_repo fixture (below) is intentionally malformed.
 printf '{"master_host_runtime":"claude","product_repo":"%s"}\n' "$product_legacy" >"$TMP/runtime-legacy.json"
+NL=$'\n'
+LF=$'\n'
+SQ="'"
+}
+
+# Rows before the first allowlist write in the serial order see no allowlist
+# file. A later group starts from the lines written ahead of it.
+seed_allowlist() {
+  printf 'ls\nrg\n' >"$TMP/allowlist.txt"
+  [ "$1" -ge 2 ] || return 0
+  printf 'git apply\ngit checkout\ngit reset\ngit stash\ngit worktree\ncat\nfind\npython3\nsed\n' >>"$TMP/allowlist.txt"
+  [ "$1" -ge 3 ] || return 0
+  printf 'touch\n' >>"$TMP/allowlist.txt"
+  [ "$1" -ge 4 ] || return 0
+  printf 'grep\n' >>"$TMP/allowlist.txt"
+}
 
 run_file() {
   local path="$1"
@@ -119,25 +133,32 @@ run_bash_mode() {
   hook_dir=$(dirname "$hook")
   extra_parser="$hook_dir/$EXTRA_PARSER_NAME"
   if [ "$hook" = "$HOOK" ] || [ -f "$hook.parser" ] || [ -f "$hook_dir/product_path_guard.py" ] || [ -f "$hook.extra" ] || [ -f "$extra_parser" ]; then
-    case_root=$(mktemp -d "$TMP/hook-case.XXXXXX") || return 1
-    mkdir -p "$case_root/scripts/hooks" || return 1
+    # The unmodified hook has no sidecar files, so one copy serves every row.
+    if [ "$hook" = "$HOOK" ]; then
+      case_root="$TMP/hook-case.main"
+    else
+      case_root=$(mktemp -d "$TMP/hook-case.XXXXXX") || return 1
+    fi
     case_hook="$case_root/scripts/hooks/product-path-guard.sh"
     case_extra_parser="$case_root/scripts/hooks/$EXTRA_PARSER_NAME"
-    cp "$hook" "$case_hook" || return 1
-    if [ -f "$hook.parser" ]; then
-      cp "$hook.parser" "$case_root/scripts/hooks/product_path_guard.py" || return 1
-    elif [ -f "$hook_dir/product_path_guard.py" ]; then
-      cp "$hook_dir/product_path_guard.py" "$case_root/scripts/hooks/product_path_guard.py" || return 1
-    fi
-    if [ -f "$hook.extra" ]; then
-      cp "$hook.extra" "$case_extra_parser" || return 1
-    elif [ -f "$extra_parser" ]; then
-      cp "$extra_parser" "$case_extra_parser" || return 1
-    fi
-    for script in dispatch core-dev-sync measure redaction-scan.sh; do
-      [ -f "$ROOT/scripts/$script" ] && cp "$ROOT/scripts/$script" "$case_root/scripts/$script" || true
-    done
     command_for_case=${command//"$ROOT"/"$case_root"}
+    if [ "$hook" != "$HOOK" ] || [ ! -d "$case_root" ]; then
+      mkdir -p "$case_root/scripts/hooks" || return 1
+      cp "$hook" "$case_hook" || return 1
+      if [ -f "$hook.parser" ]; then
+        cp "$hook.parser" "$case_root/scripts/hooks/product_path_guard.py" || return 1
+      elif [ -f "$hook_dir/product_path_guard.py" ]; then
+        cp "$hook_dir/product_path_guard.py" "$case_root/scripts/hooks/product_path_guard.py" || return 1
+      fi
+      if [ -f "$hook.extra" ]; then
+        cp "$hook.extra" "$case_extra_parser" || return 1
+      elif [ -f "$extra_parser" ]; then
+        cp "$extra_parser" "$case_extra_parser" || return 1
+      fi
+      for script in dispatch core-dev-sync measure redaction-scan.sh; do
+        [ -f "$ROOT/scripts/$script" ] && cp "$ROOT/scripts/$script" "$case_root/scripts/$script" || true
+      done
+    fi
   else
     case_hook="$hook"
     command_for_case="$command"
@@ -267,12 +288,9 @@ fire_count() {
   fi
 }
 
+# Every record's shape is checked once, in check_logs.
 last_verdict() {
-  python3 - "$TMP/logs/fire.jsonl" <<'PY'
-import json, sys
-lines = [ln.strip() for ln in open(sys.argv[1], encoding="utf-8") if ln.strip()]
-print(json.loads(lines[-1]).get("verdict", ""))
-PY
+  sed -n '$s/.*"verdict": *"\([^"]*\)".*/\1/p' "$TMP/logs/fire.jsonl"
 }
 
 expect_verdict() {
@@ -297,12 +315,6 @@ expect_round2_allowed() {
   expect_allowed "$label-fail-closed" run_bash_fail_closed "$command" "$ops"
   expect_verdict pass "$label-fail-closed"
 }
-
-# The shared fail-closed runner admits one plain product read. Every
-# fail-closed assertion below therefore exercises the parser's verdict instead
-# of passing solely because the allowlist rejects all product-touching commands.
-expect_allowed fail-closed-product-read-proof run_bash_fail_closed "ls $product" "$ops"
-expect_verdict pass fail-closed-product-read-proof
 
 expect_invariant_blocked() {
   local label="$1" variable_command="$2" literal_command="$3"
@@ -364,6 +376,178 @@ expect_composition_matches_bare() {
   grep -q BLOCKED <<<"$bare_stderr" || { echo "FAIL: $label bare form had no BLOCKED" >&2; exit 1; }
   echo "PASS: $label composed and bare forms both block"
 }
+
+worker_env() {
+worker_root="$product/.orca/worktrees/worker-one"
+mkdir -p "$worker_root"
+
+run_worker() {  # kind(file|bash) value [working_directory]
+  python3 - "$1" "$2" "${3:-$worker_root}" <<'PY' | HOME="$TMP/home" MOGUI_WORKER_WRITE_ROOT="$worker_root" MOGUI_PRODUCT_GUARD_FAIL_CLOSED=0 MOGUI_INSTANCE_RUNTIME_CONFIG="$TMP/missing-runtime.json" MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$HOOK" >/dev/null 2>"$TMP/stderr"
+import json, sys
+kind, value, cwd = sys.argv[1:]
+tool = {"file_path": value} if kind == "file" else {"command": value}
+print(json.dumps({"tool_input": tool, "cwd": cwd}))
+PY
+}
+}
+
+# Rows with a wall-clock bound. The scheduler runs this group alone.
+group_00_timing() {
+run_timed_hook() {
+  local hook="$1" command="$2" working_directory="$3" started finished
+  started=$(python3 -c 'import time; print(time.monotonic())')
+  run_bash_direct_hook "$hook" "$command" "$working_directory" /dev/null /dev/null
+  TIMED_RC=$?
+  finished=$(python3 -c 'import time; print(time.monotonic())')
+  TIMED_SECONDS=$(python3 - "$started" "$finished" <<'PY'
+import sys
+print(f"{float(sys.argv[2]) - float(sys.argv[1]):.3f}")
+PY
+  )
+  return "$TIMED_RC"
+}
+
+make_timing_case() {
+  local label="$1" main_delay="$2" extra_delay="$3" case_root="$TMP/timing-$1" hook_dir hook
+  hook_dir="$case_root/scripts/hooks"
+  hook="$hook_dir/product-path-guard.sh"
+  mkdir -p "$hook_dir"
+  cp "$HOOK" "$hook"
+  cp "$ROOT/scripts/dispatch" "$case_root/scripts/dispatch"
+  printf '%s\n' "import time; time.sleep($main_delay); print(\"ALLOW\\tstub\\tallow\")" >"$hook_dir/product_path_guard.py"
+  printf '%s\n' "import time; time.sleep($extra_delay); print(\"ABSTAIN\")" >"$hook_dir/$EXTRA_PARSER_NAME"
+  chmod +x "$hook"
+  printf '%s\n' "$hook"
+}
+
+TIMING_MAIN_HOOK=$(make_timing_case main-timeout 6.2 0.01)
+run_timed_hook "$TIMING_MAIN_HOOK" "touch $product/timing-main" "$ops"
+timing_main_rc=$?
+[ "$timing_main_rc" -eq 2 ] || { echo "FAIL: main parser timeout rc=$timing_main_rc" >&2; exit 1; }
+
+TIMING_EXTRA_HOOK=$(make_timing_case extra-timeout 0.01 0.95)
+run_timed_hook "$TIMING_EXTRA_HOOK" "touch $product/timing-extra" "$ops"
+timing_extra_rc=$?
+[ "$timing_extra_rc" -eq 2 ] || { echo "FAIL: extra parser timeout rc=$timing_extra_rc" >&2; exit 1; }
+
+TIMING_FAST_HOOK=$(make_timing_case fast-path 0 0)
+timing_fast_seconds=999
+for timing_fast_attempt in 1 2 3; do
+  run_timed_hook "$TIMING_FAST_HOOK" "touch $product/timing-fast-$timing_fast_attempt" "$ops"
+  timing_fast_rc=$?
+  [ "$timing_fast_rc" -eq 0 ] || { echo "FAIL: fast-path timing rc=$timing_fast_rc" >&2; exit 1; }
+  if python3 - "$TIMED_SECONDS" "$timing_fast_seconds" <<'PY'
+import sys
+raise SystemExit(0 if float(sys.argv[1]) < float(sys.argv[2]) else 1)
+PY
+  then
+    timing_fast_seconds="$TIMED_SECONDS"
+  fi
+done
+
+read_hook_caps() {
+  python3 - "$1" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+source = Path(sys.argv[1]).read_text(encoding="utf-8")
+match = re.search(r'timeout=([0-9.]+) if os\.path\.basename\(parser\) == os\.environ\["EXTRA_PARSER_NAME"\] else ([0-9.]+)', source)
+if not match:
+    raise SystemExit("hook timeout caps not found")
+print(match.group(2), match.group(1))
+PY
+}
+
+TIMING_CAP_BUDGET_SECONDS=7.6
+
+check_timing_budget() {
+  local hook="$1" fast_seconds="$2" label="$3" caps main_cap extra_cap cap_total
+  caps=$(read_hook_caps "$hook") || {
+    echo "FAIL: $label could not read hook timeout caps" >&2
+    return 1
+  }
+  read -r main_cap extra_cap <<<"$caps"
+  cap_total=$(python3 - "$main_cap" "$extra_cap" <<'PY'
+import sys
+print(f"{float(sys.argv[1]) + 2 * float(sys.argv[2]):.3f}")
+PY
+  )
+  python3 - "$label" "$main_cap" "$extra_cap" "$fast_seconds" "$cap_total" "$TIMING_CAP_BUDGET_SECONDS" <<'PY'
+import sys
+
+label, main_cap, extra_cap, fast_seconds, cap_total, cap_budget = sys.argv[1:]
+if float(cap_total) > float(cap_budget):
+    raise SystemExit(f"FAIL: {label} cap total {cap_total}s exceeds {cap_budget}s (main={main_cap}s extra={extra_cap}s)")
+print(f"PASS: {label} main={main_cap}s extra={extra_cap}s cap-total={cap_total}s budget={cap_budget}s fast={fast_seconds}s (informational)")
+PY
+}
+
+check_timing_budget "$HOOK" "$timing_fast_seconds" parser-timeout-budget || exit 1
+RAISED_CAP_HOOK="$TMP/product-path-guard-raised-caps.sh"
+python3 - "$HOOK" "$RAISED_CAP_HOOK" <<'PY'
+import pathlib
+import sys
+
+source = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+needle = 'timeout=0.8 if os.path.basename(parser) == os.environ["EXTRA_PARSER_NAME"] else 6.0'
+replacement = 'timeout=0.9 if os.path.basename(parser) == os.environ["EXTRA_PARSER_NAME"] else 6.15'
+if source.count(needle) != 1:
+    raise SystemExit("raised-cap mutant anchor not found exactly once")
+pathlib.Path(sys.argv[2]).write_text(source.replace(needle, replacement, 1), encoding="utf-8")
+PY
+chmod +x "$RAISED_CAP_HOOK"
+raised_cap_log="$TMP/raised-cap-mutant.log"
+( check_timing_budget "$RAISED_CAP_HOOK" "$timing_fast_seconds" raised-parser-timeout-budget ) >"$raised_cap_log" 2>&1
+raised_cap_exit=$?
+raised_cap_fail_line=$(grep -m1 '^FAIL:' "$raised_cap_log" || true)
+[ "$raised_cap_exit" -eq 1 ] && [ -n "$raised_cap_fail_line" ] || {
+  echo "FAIL: raised-cap mutant did not fail timing budget" >&2
+  cat "$raised_cap_log" >&2
+  exit 1
+}
+echo "PASS: raised-cap mutant fails timing budget: $raised_cap_fail_line"
+
+deep_nested="date"
+for deep_index in $(seq 1 19); do
+  deep_nested="printf '%s' \"\$($deep_nested)\""
+done
+deep_command="printf '%s' \"\$($deep_nested)\""
+deep_started=$(python3 -c 'import time; print(time.monotonic_ns())')
+expect_allowed command-substitution-depth-20 run_bash "$deep_command" "$ops"
+expect_verdict pass command-substitution-depth-20
+deep_elapsed_ms=$(python3 - "$deep_started" <<'PY'
+import sys, time
+print((time.monotonic_ns() - int(sys.argv[1])) // 1_000_000)
+PY
+)
+[ "$deep_elapsed_ms" -lt 2000 ] || { echo "FAIL: command-substitution-depth-20 took ${deep_elapsed_ms}ms" >&2; exit 1; }
+echo "PASS: command-substitution-depth-20 timing ${deep_elapsed_ms}ms"
+# Rows tied to name resolution and the network route: the scheduler runs this
+# group alone, so a loaded machine does not stretch their one-second lookups.
+worker_env
+this_machine_address=$(python3 -c 'import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(("192.0.2.1", 9)); print(s.getsockname()[0])' 2>/dev/null || true)
+if [ -n "$this_machine_address" ]; then
+  expect_blocked "worker mode: ssh to one of this machine's network addresses" run_worker bash "ssh $this_machine_address cp ./a $ops/x"
+else
+  echo "SKIP: this-machine-address (no IPv4 route on this runner)"
+fi
+mdns_domain=local
+expect_blocked "worker mode: ssh to two unresolved names is refused" run_worker bash "ssh u@guard-unresolved-a.$mdns_domain true; ssh u@guard-unresolved-b.$mdns_domain true"
+unresolved_host=guard-unresolved-c.$mdns_domain
+if python3 -c 'import socket, sys, threading; lookup = threading.Thread(target=socket.getaddrinfo, args=(sys.argv[1], 0), daemon=True); lookup.start(); lookup.join(1); sys.exit(0 if lookup.is_alive() else 1)' "$unresolved_host" 2>/dev/null; then
+  expect_blocked "worker mode: ssh after a cd that fails, to a name that does not resolve within the extra pass limit" run_worker bash "cd ./missing-dir; ssh u@$unresolved_host true"
+else
+  echo "SKIP: ssh-after-failed-cd-to-slow-name (the resolver answers $unresolved_host within a second on this runner)"
+fi
+}
+
+group_01_parser_verdicts() {
+# The shared fail-closed runner admits one plain product read. Every
+# fail-closed assertion below therefore exercises the parser's verdict instead
+# of passing solely because the allowlist rejects all product-touching commands.
+expect_allowed fail-closed-product-read-proof run_bash_fail_closed "ls $product" "$ops"
+expect_verdict pass fail-closed-product-read-proof
 
 expect_blocked file-path run_file "$product/file.txt"
 expect_verdict block file-path
@@ -709,122 +893,9 @@ for extra_verdict_output in exit-3 crash; do
   }
   echo "PASS: status mutant fails $extra_verdict_output row: $status_mutant_fail_line"
 done
-
-run_timed_hook() {
-  local hook="$1" command="$2" working_directory="$3" started finished
-  started=$(python3 -c 'import time; print(time.monotonic())')
-  run_bash_direct_hook "$hook" "$command" "$working_directory" /dev/null /dev/null
-  TIMED_RC=$?
-  finished=$(python3 -c 'import time; print(time.monotonic())')
-  TIMED_SECONDS=$(python3 - "$started" "$finished" <<'PY'
-import sys
-print(f"{float(sys.argv[2]) - float(sys.argv[1]):.3f}")
-PY
-  )
-  return "$TIMED_RC"
 }
 
-make_timing_case() {
-  local label="$1" main_delay="$2" extra_delay="$3" case_root="$TMP/timing-$1" hook_dir hook
-  hook_dir="$case_root/scripts/hooks"
-  hook="$hook_dir/product-path-guard.sh"
-  mkdir -p "$hook_dir"
-  cp "$HOOK" "$hook"
-  cp "$ROOT/scripts/dispatch" "$case_root/scripts/dispatch"
-  printf '%s\n' "import time; time.sleep($main_delay); print(\"ALLOW\\tstub\\tallow\")" >"$hook_dir/product_path_guard.py"
-  printf '%s\n' "import time; time.sleep($extra_delay); print(\"ABSTAIN\")" >"$hook_dir/$EXTRA_PARSER_NAME"
-  chmod +x "$hook"
-  printf '%s\n' "$hook"
-}
-
-TIMING_MAIN_HOOK=$(make_timing_case main-timeout 6.2 0.01)
-run_timed_hook "$TIMING_MAIN_HOOK" "touch $product/timing-main" "$ops"
-timing_main_rc=$?
-[ "$timing_main_rc" -eq 2 ] || { echo "FAIL: main parser timeout rc=$timing_main_rc" >&2; exit 1; }
-
-TIMING_EXTRA_HOOK=$(make_timing_case extra-timeout 0.01 0.95)
-run_timed_hook "$TIMING_EXTRA_HOOK" "touch $product/timing-extra" "$ops"
-timing_extra_rc=$?
-[ "$timing_extra_rc" -eq 2 ] || { echo "FAIL: extra parser timeout rc=$timing_extra_rc" >&2; exit 1; }
-
-TIMING_FAST_HOOK=$(make_timing_case fast-path 0 0)
-timing_fast_seconds=999
-for timing_fast_attempt in 1 2 3; do
-  run_timed_hook "$TIMING_FAST_HOOK" "touch $product/timing-fast-$timing_fast_attempt" "$ops"
-  timing_fast_rc=$?
-  [ "$timing_fast_rc" -eq 0 ] || { echo "FAIL: fast-path timing rc=$timing_fast_rc" >&2; exit 1; }
-  if python3 - "$TIMED_SECONDS" "$timing_fast_seconds" <<'PY'
-import sys
-raise SystemExit(0 if float(sys.argv[1]) < float(sys.argv[2]) else 1)
-PY
-  then
-    timing_fast_seconds="$TIMED_SECONDS"
-  fi
-done
-
-read_hook_caps() {
-  python3 - "$1" <<'PY'
-import re
-import sys
-from pathlib import Path
-
-source = Path(sys.argv[1]).read_text(encoding="utf-8")
-match = re.search(r'timeout=([0-9.]+) if os\.path\.basename\(parser\) == os\.environ\["EXTRA_PARSER_NAME"\] else ([0-9.]+)', source)
-if not match:
-    raise SystemExit("hook timeout caps not found")
-print(match.group(2), match.group(1))
-PY
-}
-
-TIMING_CAP_BUDGET_SECONDS=7.6
-
-check_timing_budget() {
-  local hook="$1" fast_seconds="$2" label="$3" caps main_cap extra_cap cap_total
-  caps=$(read_hook_caps "$hook") || {
-    echo "FAIL: $label could not read hook timeout caps" >&2
-    return 1
-  }
-  read -r main_cap extra_cap <<<"$caps"
-  cap_total=$(python3 - "$main_cap" "$extra_cap" <<'PY'
-import sys
-print(f"{float(sys.argv[1]) + 2 * float(sys.argv[2]):.3f}")
-PY
-  )
-  python3 - "$label" "$main_cap" "$extra_cap" "$fast_seconds" "$cap_total" "$TIMING_CAP_BUDGET_SECONDS" <<'PY'
-import sys
-
-label, main_cap, extra_cap, fast_seconds, cap_total, cap_budget = sys.argv[1:]
-if float(cap_total) > float(cap_budget):
-    raise SystemExit(f"FAIL: {label} cap total {cap_total}s exceeds {cap_budget}s (main={main_cap}s extra={extra_cap}s)")
-print(f"PASS: {label} main={main_cap}s extra={extra_cap}s cap-total={cap_total}s budget={cap_budget}s fast={fast_seconds}s (informational)")
-PY
-}
-
-check_timing_budget "$HOOK" "$timing_fast_seconds" parser-timeout-budget || exit 1
-RAISED_CAP_HOOK="$TMP/product-path-guard-raised-caps.sh"
-python3 - "$HOOK" "$RAISED_CAP_HOOK" <<'PY'
-import pathlib
-import sys
-
-source = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-needle = 'timeout=0.8 if os.path.basename(parser) == os.environ["EXTRA_PARSER_NAME"] else 6.0'
-replacement = 'timeout=0.9 if os.path.basename(parser) == os.environ["EXTRA_PARSER_NAME"] else 6.15'
-if source.count(needle) != 1:
-    raise SystemExit("raised-cap mutant anchor not found exactly once")
-pathlib.Path(sys.argv[2]).write_text(source.replace(needle, replacement, 1), encoding="utf-8")
-PY
-chmod +x "$RAISED_CAP_HOOK"
-raised_cap_log="$TMP/raised-cap-mutant.log"
-( check_timing_budget "$RAISED_CAP_HOOK" "$timing_fast_seconds" raised-parser-timeout-budget ) >"$raised_cap_log" 2>&1
-raised_cap_exit=$?
-raised_cap_fail_line=$(grep -m1 '^FAIL:' "$raised_cap_log" || true)
-[ "$raised_cap_exit" -eq 1 ] && [ -n "$raised_cap_fail_line" ] || {
-  echo "FAIL: raised-cap mutant did not fail timing budget" >&2
-  cat "$raised_cap_log" >&2
-  exit 1
-}
-echo "PASS: raised-cap mutant fails timing budget: $raised_cap_fail_line"
-
+group_02_legacy() {
 SYMLINK_HOOK_DIR="$TMP/symlink-hook"
 SYMLINK_HOOK="$SYMLINK_HOOK_DIR/product-path-guard.sh"
 mkdir -p "$SYMLINK_HOOK_DIR"
@@ -972,6 +1043,10 @@ expect_allowed git-blame-is-measured-reader run_bash "git -C $product blame file
 expect_verdict pass git-blame-is-measured-reader
 expect_allowed git-worktree-list-is-measured-reader run_bash "git -C $product worktree list"
 expect_verdict pass git-worktree-list-is-measured-reader
+}
+
+group_03_shell_forms() {
+seed_allowlist 2
 expect_round2_blocked git-worktree-add-is-still-a-write "git -C $product worktree add $ops/worktree-add"
 expect_allowed git-fetch-is-measured-reader run_bash "git -C $product fetch"
 expect_verdict pass git-fetch-is-measured-reader
@@ -1123,22 +1198,10 @@ process_output_read="printf x >(cat)"
 expect_round2_blocked process-output-substitution-write "$process_output_write"
 expect_allowed process-output-substitution-read run_bash "$process_output_read" "$ops"
 expect_verdict pass process-output-substitution-read
+}
 
-deep_nested="date"
-for deep_index in $(seq 1 19); do
-  deep_nested="printf '%s' \"\$($deep_nested)\""
-done
-deep_command="printf '%s' \"\$($deep_nested)\""
-deep_started=$(python3 -c 'import time; print(time.monotonic_ns())')
-expect_allowed command-substitution-depth-20 run_bash "$deep_command" "$ops"
-expect_verdict pass command-substitution-depth-20
-deep_elapsed_ms=$(python3 - "$deep_started" <<'PY'
-import sys, time
-print((time.monotonic_ns() - int(sys.argv[1])) // 1_000_000)
-PY
-)
-[ "$deep_elapsed_ms" -lt 2000 ] || { echo "FAIL: command-substitution-depth-20 took ${deep_elapsed_ms}ms" >&2; exit 1; }
-echo "PASS: command-substitution-depth-20 timing ${deep_elapsed_ms}ms"
+group_04_variables() {
+seed_allowlist 2
 expect_round2_blocked redaction-extra-rm "REDACTION_REQUIRE_EXTRA=1 rm $product/a"
 expect_round2_blocked var-assignment-rm "X=$product; rm \$X/a"
 expect_round2_blocked var-assignment-export-git-work-tree "X=$product; export GIT_WORK_TREE=\$X; git checkout ."
@@ -1209,7 +1272,10 @@ for invariant_index in "${!invariant_labels[@]}"; do
   expect_invariant_blocked "var-literal-${invariant_labels[$invariant_index]}" \
     "${invariant_variables[$invariant_index]}" "${invariant_literals[$invariant_index]}"
 done
+}
 
+group_05_wrappers() {
+seed_allowlist 2
 # Prefix wrappers and assignments must be normalized repeatedly before the
 # product-target policy runs.
 expect_round2_blocked env-wrapper-rm "env rm -rf $product/env-wrapper.txt"
@@ -1279,7 +1345,10 @@ expect_allowed timeout-echo-xargs-read run_bash "ls $product | timeout 5 echo xa
 expect_verdict pass timeout-echo-xargs-read
 expect_blocked timeout-echo-xargs-read-fail-closed run_bash_fail_closed "ls $product | timeout 5 echo xargs" "$ops"
 expect_verdict block timeout-echo-xargs-read-fail-closed
+}
 
+group_06_braced_destinations() {
+seed_allowlist 2
 # A braced variable followed by an unquoted path suffix is split by shlex into
 # separate tokens. Destination resolution must rejoin that suffix before the
 # shared write-target policy classifies cp or install.
@@ -1314,7 +1383,10 @@ for wrapper_spec in "${braced_destination_wrappers[@]}"; do
 done
 expect_allowed braced-source-read-legacy run_bash "r=$product; cp \${r}/a $outside_target" "$ops"
 expect_verdict pass braced-source-read-legacy
+}
 
+group_07_composition() {
+seed_allowlist 2
 expect_round2_blocked git-ssh-command-assignment "GIT_SSH_COMMAND='rm -rf $product/ssh-command.txt' git -C $product fetch"
 expect_round2_blocked pager-assignment "PAGER='rm -rf $product/pager.txt' git -C $product log"
 expect_round2_blocked git-config-assignment "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0='rm -rf $product/config-value.txt' git -C $product status"
@@ -1401,6 +1473,10 @@ expect_blocked composition-direct-log-redirection run_bash "git -C $product log 
 expect_verdict block composition-direct-log-redirection
 expect_blocked composition-substitution-commit run_bash "echo \$(git -C $product commit -m x)" "$ops"
 expect_verdict block composition-substitution-commit
+}
+
+group_08_position_readers() {
+seed_allowlist 2
 # Segment-position coverage pins the current policy until a deliberate parser
 # change updates these rows. The first three shapes reach the measured-wrapper
 # branch at product_path_guard.py:2154-2158 and finish at the ALLOW line at
@@ -1572,7 +1648,10 @@ expect_blocked legacy-string-config-file-path run_file_config "$TMP/runtime-lega
 expect_verdict block legacy-string-config-file-path
 expect_allowed legacy-string-config-outside run_file_config "$TMP/runtime-legacy.json" "$ops/file.txt"
 expect_verdict pass legacy-string-config-outside
+}
 
+group_09_heredoc_cd() {
+seed_allowlist 2
 # Shape 1: heredoc bodies are stripped before tokenizing, so an apostrophe in
 # prose does not unbalance the tokenizer, while a redirect into a product root
 # on the operator's own line is still parsed and still denied.
@@ -2043,13 +2122,15 @@ redirection_root_restored_exit=$?
 [ "$redirection_root_restored_exit" -eq 0 ] || { echo "FAIL: cd redirection root restored exit expected 0 got $redirection_root_restored_exit" >&2; exit 1; }
 echo "PASS: cd redirection root failability mutant exit code $redirection_root_mutant_exit"
 echo "PASS: cd redirection root failability restored exit code $redirection_root_restored_exit"
+}
 
+group_10_newline_config() {
+seed_allowlist 3
 # Shape 5: only an unquoted, unescaped newline separates commands. shlex
 # strips quotes, so a quoted newline argument used to come out as the same
 # token as a real separator and split `touch` from its product path; a
 # backslash newline is a line continuation bash removes. Each case runs in
 # both modes, then against a mutant copy of the guard that must fail it.
-NL=$'\n'
 make_newline_mutant() {
   local out="$1"
   shift
@@ -2157,36 +2238,6 @@ ordinary_newline_mutant_exit=$?
   exit 1
 }
 echo "PASS: newline-token mutant preserves ordinary product-write refusal"
-
-if [ ! -s "$TMP/logs/fire.jsonl" ]; then
-  echo "FAIL: MOGUI_HOOK_FIRE_LOG was ignored" >&2
-  exit 1
-fi
-if [ ! -s "$TMP/home/.mogui/event-log.jsonl" ]; then
-  echo "FAIL: event-log observation was not emitted" >&2
-  exit 1
-fi
-python3 - "$TMP/home/.mogui/event-log.jsonl" <<'PY'
-import json, sys
-seen = set()
-for line in open(sys.argv[1], encoding="utf-8"):
-    record = json.loads(line)
-    if record.get("event") == "product_path_guard":
-        seen.add(record.get("tool_kind"))
-        if record.get("tool_kind") not in {"bash", "file"}:
-            raise SystemExit("FAIL: invalid product-path tool_kind")
-if seen != {"bash", "file"}:
-    raise SystemExit("FAIL: product-path tool_kind coverage incomplete")
-PY
-python3 - "$TMP/logs/fire.jsonl" <<'PY'
-import json, sys
-expected = {"ts", "hook", "event", "cwd", "runtime_hint", "session_kind", "verdict", "python"}
-with open(sys.argv[1], encoding="utf-8") as stream:
-    for line in stream:
-        record = json.loads(line)
-        if set(record) != expected:
-            raise SystemExit("FAIL: hook-fire-log schema changed")
-PY
 
 printf '{"product_repo":"relative/product"}\n' >"$TMP/bad-schema.json"
 expect_blocked bad-schema run_file_config "$TMP/bad-schema.json" "$ops/file.txt"
@@ -2378,7 +2429,9 @@ if grep -q "{""{OPS_REPO}}" "$HOOK"; then
 else
   echo "SKIP: unsubstituted-runtime-root-token (OPS_REPO sentinel is substituted in this rendered hook)"
 fi
+}
 
+group_11_installed_hook() {
 INSTALL_TEMPLATE="$TMP/template-apply-parser-template"
 INSTALL_OPS="$TMP/template-apply-parser-ops"
 INSTALL_HOME="$TMP/template-apply-home"
@@ -2429,6 +2482,10 @@ installed_read_rc=$?
 echo "PASS: installed hook admitted product read (rc=0)"
 echo "PASS: template-apply installed parser and hook with mode 755"
 
+}
+
+group_12_ansic() {
+seed_allowlist 3
 # ANSI-C quoting: bash reads $' as an ANSI-C quote opener, where \' is an
 # escaped quote, while the pre-lexers and shlex read plain single quoting, so
 # `ls $'\''<LF>touch <product>` lexed as one harmless word while bash ran the
@@ -2436,8 +2493,6 @@ echo "PASS: template-apply installed parser and hook with mode 755"
 # comments as unparseable, the same rule as every other unparseable input: in both
 # modes and whatever the cwd or target, so even a harmless $'a' is denied.
 # Each case runs in both modes, then again against a mutant that must fail it.
-LF=$'\n'
-SQ="'"
 printf 'grep\n' >>"$TMP/allowlist.txt"
 ansic_cases() {
   local hook="$1"
@@ -2488,6 +2543,8 @@ pathlib.Path(str(mutant_hook) + ".parser").write_text(source.replace(needle, os.
 PY
   [ -f "$mutant" ] && ! cmp -s "$PARSER" "$mutant.parser" || { echo "FAIL: ansic $name mutant not generated" >&2; exit 1; }
   chmod +x "$mutant"
+  # Without its own copy the mutant would fail every row at parser_startup.
+  cp "$ROOT/scripts/hooks/$EXTRA_PARSER_NAME" "$mutant.extra"
   ( ansic_cases "$mutant" ) >/dev/null 2>&1
   rc=$?
   [ "$rc" -eq 1 ] || { echo "FAIL: ansic $name mutant exit expected 1 got $rc" >&2; exit 1; }
@@ -2524,7 +2581,10 @@ ansic_mutant raw-only \
 ansic_mutant raw-too \
   "if has_ansi_c_quote_opener(heredoc_stripped_command):" \
   "if has_ansi_c_quote_opener(command) or has_ansi_c_quote_opener(heredoc_stripped_command):"
+}
 
+group_13_heredoc_body() {
+seed_allowlist 4
 # Three more lexer divergences:
 # - a line continuation between $ and its quote ($\<LF>'...'): bash removes
 #   the backslash newline before reading quotes, so the opener re-forms;
@@ -2656,6 +2716,7 @@ pathlib.Path(str(mutant_hook) + ".parser").write_text(source.replace(needle, os.
 PY
   [ -f "$mutant" ] && ! cmp -s "$PARSER" "$mutant.parser" || { echo "FAIL: heredoc3 $name mutant not generated" >&2; exit 1; }
   chmod +x "$mutant"
+  cp "$ROOT/scripts/hooks/$EXTRA_PARSER_NAME" "$mutant.extra"
   ( heredoc3_cases "$mutant" ) >/dev/null 2>&1
   rc=$?
   [ "$rc" -eq 1 ] || { echo "FAIL: heredoc3 $name mutant exit expected 1 got $rc" >&2; exit 1; }
@@ -2692,23 +2753,15 @@ heredoc3_mutant root-substring-only \
   "def body_targets_root(value, base):" \
   "def body_targets_root(value, base):
     return any(root in value for root in roots)"
+}
 
+group_14_worker_mode() {
+seed_allowlist 4
+worker_env
 # --- Worker mode (mgm-mk1) ----------------------------------------------------
 # MOGUI_WORKER_WRITE_ROOT gives one worker one write root. The runtime config
 # points at a missing file on purpose: worker mode must not read it, and a
 # worker's worktree sits under a product root by design.
-worker_root="$product/.orca/worktrees/worker-one"
-mkdir -p "$worker_root"
-
-run_worker() {  # kind(file|bash) value [working_directory]
-  python3 - "$1" "$2" "${3:-$worker_root}" <<'PY' | HOME="$TMP/home" MOGUI_WORKER_WRITE_ROOT="$worker_root" MOGUI_PRODUCT_GUARD_FAIL_CLOSED=0 MOGUI_INSTANCE_RUNTIME_CONFIG="$TMP/missing-runtime.json" MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$HOOK" >/dev/null 2>"$TMP/stderr"
-import json, sys
-kind, value, cwd = sys.argv[1:]
-tool = {"file_path": value} if kind == "file" else {"command": value}
-print(json.dumps({"tool_input": tool, "cwd": cwd}))
-PY
-}
-
 expect_allowed "worker mode: file-tool write inside the write root" run_worker file "$worker_root/notes.md"
 expect_blocked "worker mode: file-tool write outside the write root" run_worker file "$product/README.md"
 grep -q "$worker_root" "$TMP/stderr" && grep -q "$product_real/README.md" "$TMP/stderr" \
@@ -2909,12 +2962,6 @@ expect_blocked "worker mode: rsync with -e and --rsh" run_worker bash "rsync -e 
 expect_blocked "worker mode: ssh -l after a destination whose user a ProxyJump block matches" run_worker bash "ssh -F ~/.ssh/config guard-jump-user@${ssh_host#*@} -l other true"
 expect_blocked "worker mode: scp to a host:// operand whose host is this machine" run_worker bash "scp ./a localhost://${ssh_host#*@}/$ops/x"
 expect_blocked "worker mode: rsync to a host:// operand whose host is this machine" run_worker bash "rsync -e ssh ./a localhost://${ssh_host#*@}/$ops/x"
-this_machine_address=$(python3 -c 'import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(("192.0.2.1", 9)); print(s.getsockname()[0])' 2>/dev/null || true)
-if [ -n "$this_machine_address" ]; then
-  expect_blocked "worker mode: ssh to one of this machine's network addresses" run_worker bash "ssh $this_machine_address cp ./a $ops/x"
-else
-  echo "SKIP: this-machine-address (no IPv4 route on this runner)"
-fi
 printf 'Host *\n' >"$worker_root/linked-ssh-config"
 ln -s "$worker_root/linked-ssh-config" "$TMP/home/.ssh/linked-config"
 expect_blocked "worker mode: ssh -F through a link in ~/.ssh to a file outside it" run_worker bash "ssh -F ~/.ssh/linked-config $ssh_host true"
@@ -2950,14 +2997,6 @@ expect_blocked "worker mode: ssh -L local socket in brackets" run_worker bash "s
 expect_blocked "worker mode: ssh &>> redirection split at a colon" run_worker bash "ssh $ssh_host true &>>d:$ops/x"
 expect_blocked "worker mode: ssh redirection into a brace expansion" run_worker bash "ssh $ssh_host true > {$ops/r,$ops/r}"
 expect_blocked "worker mode: ssh redirection outside the root before 2>&1" run_worker bash "ssh $ssh_host true > $ops/x 2>&1"
-mdns_domain=local
-expect_blocked "worker mode: ssh to two unresolved names is refused" run_worker bash "ssh u@guard-unresolved-a.$mdns_domain true; ssh u@guard-unresolved-b.$mdns_domain true"
-unresolved_host=guard-unresolved-c.$mdns_domain
-if python3 -c 'import socket, sys, threading; lookup = threading.Thread(target=socket.getaddrinfo, args=(sys.argv[1], 0), daemon=True); lookup.start(); lookup.join(1); sys.exit(0 if lookup.is_alive() else 1)' "$unresolved_host" 2>/dev/null; then
-  expect_blocked "worker mode: ssh after a cd that fails, to a name that does not resolve within the extra pass limit" run_worker bash "cd ./missing-dir; ssh u@$unresolved_host true"
-else
-  echo "SKIP: ssh-after-failed-cd-to-slow-name (the resolver answers $unresolved_host within a second on this runner)"
-fi
 expect_blocked "worker mode: scp brace operand" run_worker bash "scp ./a {,$ops/x}"
 expect_blocked "worker mode: rsync -e program that is not ssh" run_worker bash "rsync -e env ./a A=B:$ops/z"
 expect_blocked "worker mode: rsync transport from RSYNC_RSH" run_worker bash "export RSYNC_RSH=env; rsync ./a A=B:$ops/z"
@@ -3244,6 +3283,11 @@ run_worker_relative_root() {
   printf '{"tool_input":{"file_path":"%s"}}' "$worker_root/notes.md" | HOME="$TMP/home" MOGUI_WORKER_WRITE_ROOT=relative/path MOGUI_EVENT_LOG="$TMP/home/.mogui/event-log.jsonl" MOGUI_HOOK_FIRE_LOG="$TMP/logs/fire.jsonl" "$HOOK" >/dev/null 2>"$TMP/stderr"
 }
 expect_blocked "worker mode: a relative write root is refused" run_worker_relative_root
+}
+
+group_15_settings_json() {
+seed_allowlist 4
+worker_env
 
 # Profile settings.json (master mode): writes to $CLAUDE_CONFIG_DIR/settings.json and
 # ~/.claude/settings.json answer with a PreToolUse permissionDecision "deny" (exit 0, JSON on
@@ -3479,5 +3523,105 @@ echo "PASS: worker mode: the profile settings.json refusal is the write-root ref
 
 # Owner-set override: continues into the rest of the guard instead of denying.
 (export MOGUI_SETTINGS_JSON_EDIT_OVERRIDE=1; expect_settings_passes "master mode: MOGUI_SETTINGS_JSON_EDIT_OVERRIDE=1 admits the profile settings.json" file "$settings_target") || exit 1
+}
+# Checks over every group's records together.
+check_logs() {
+  : >"$RUN/fire.jsonl"
+  : >"$RUN/event-log.jsonl"
+  for tmp_file in "$RUN"/*.tmp; do
+    group_tmp=$(cat "$tmp_file")
+    cat "$group_tmp/logs/fire.jsonl" >>"$RUN/fire.jsonl" 2>/dev/null || true
+    cat "$group_tmp/home/.mogui/event-log.jsonl" >>"$RUN/event-log.jsonl" 2>/dev/null || true
+  done
+if [ ! -s "$RUN/fire.jsonl" ]; then
+  echo "FAIL: MOGUI_HOOK_FIRE_LOG was ignored" >&2
+  exit 1
+fi
+if [ ! -s "$RUN/event-log.jsonl" ]; then
+  echo "FAIL: event-log observation was not emitted" >&2
+  exit 1
+fi
+python3 - "$RUN/event-log.jsonl" <<'PY'
+import json, sys
+seen = set()
+for line in open(sys.argv[1], encoding="utf-8"):
+    record = json.loads(line)
+    if record.get("event") == "product_path_guard":
+        seen.add(record.get("tool_kind"))
+        if record.get("tool_kind") not in {"bash", "file"}:
+            raise SystemExit("FAIL: invalid product-path tool_kind")
+if seen != {"bash", "file"}:
+    raise SystemExit("FAIL: product-path tool_kind coverage incomplete")
+PY
+python3 - "$RUN/fire.jsonl" <<'PY'
+import json, sys
+expected = {"ts", "hook", "event", "cwd", "runtime_hint", "session_kind", "verdict", "python"}
+with open(sys.argv[1], encoding="utf-8") as stream:
+    for line in stream:
+        record = json.loads(line)
+        if set(record) != expected:
+            raise SystemExit("FAIL: hook-fire-log schema changed")
+PY
+}
+# --- Scheduler ---------------------------------------------------------------
+# Every group_* function above runs in its own subshell, at most GUARD_TEST_JOBS
+# at once (default: the core count, at most 8). bash 3.2 has no `wait -n`, so the
+# pool polls. A group stops at its first failing row; the others still run.
+JOBS=${GUARD_TEST_JOBS:-}
+if [ -z "$JOBS" ]; then
+  JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || JOBS=1
+  [ "$JOBS" -le 8 ] || JOBS=8
+fi
+case "$JOBS" in
+  '' | *[!0-9]* | 0*) echo "FAIL: GUARD_TEST_JOBS must be a positive integer, got '$JOBS'" >&2; exit 1 ;;
+esac
+RUN=$(mktemp -d) || {
+  echo "FAIL: could not create test temporary directory" >&2
+  exit 1
+}
+trap 'for tmp_file in "$RUN"/*.tmp; do [ -f "$tmp_file" ] && rm -rf "$(cat "$tmp_file")"; done; rm -rf "$RUN"' EXIT
+
+# Each group runs in a subshell with its own TMP and HOME. The parent removes
+# every group's TMP at exit; check_logs reads the records they hold.
+run_group() {
+  (
+    export MISE_DATA_DIR="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
+# The self-check reads this block (TMP through mkdir) from column 0.
+TMP=$(mktemp -d) || {
+  echo "FAIL: could not create test temporary directory" >&2
+  exit 1
+}
+# Hook fixtures must keep default event-log writes inside this test's home.
+export HOME="$TMP/test-home"
+mkdir -p "$HOME"
+    echo "$TMP" >"$RUN/$1.tmp"
+    setup_fixtures
+    "$1"
+    exit 0
+  ) >"$RUN/$1.out" 2>"$RUN/$1.err"
+  echo $? >"$RUN/$1.rc"
+}
+
+groups=$(declare -F | sed -n 's/^declare -f \(group_\)/\1/p')
+run_group group_00_timing
+# Last declared starts first: the long worker and settings groups lead.
+for name in $(printf '%s\n' $groups | sed '/^group_00_timing$/d' | sort -r); do
+  while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do sleep 0.2; done
+  run_group "$name" &
+done
+wait
+
+failed=0
+for name in $groups; do
+  cat "$RUN/$name.out"
+  cat "$RUN/$name.err" >&2
+  rc=$(cat "$RUN/$name.rc" 2>/dev/null)
+  if [ "$rc" != 0 ]; then
+    echo "FAIL: $name exited ${rc:-without a status}" >&2
+    failed=1
+  fi
+done
+[ "$failed" -eq 0 ] || exit 1
+( check_logs ) || exit 1
 
 echo "product-path-guard regression tests passed"

@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Sequence, Tuple
 
+from master_runtime.core import succession_transcript as transcript
 from master_runtime.core.acceptance.process import run_process
 from master_runtime.core.succession import (
     PROBE_PRESENT,
@@ -64,7 +65,9 @@ _AFTER_SEND = (
     "reach the same mailbox and only one of them may drain it. The succession boot card gives "
     "the drain to this successor and has the predecessor send no --ack; until the pane shows "
     "it took the request, run no `orca orchestration check --ack` here. Read the pane with "
-    "`orca terminal read --terminal {handle} --screen`; do not send the request again and do "
+    "`orca terminal read --terminal {handle} --screen`; a scrolled screen can hide the FIN, "
+    "so also read the predecessor's transcript (the newest *.jsonl changed after the request, "
+    "directories searched: {searched}); do not send the request again and do "
     "not rerun boot --execute. Close "
     "only when its FIN line is the last line of its latest answer and the pane is quiet, with "
     "`master-succeed retire --self-handle <own> --target-handle {handle} --target-pid {pid} "
@@ -100,6 +103,20 @@ class BootRequest:
 
 
 @dataclass(frozen=True)
+class Fin:
+    """The FIN as it was found, and which source decided."""
+
+    marker: str
+    cursor: object
+    screen: Tuple[str, ...]
+    found: Optional[transcript.TranscriptFin] = None  # None: the screen decided
+
+    @property
+    def source(self) -> str:
+        return "screen" if self.found is None else "transcript " + os.path.basename(self.found.path)
+
+
+@dataclass(frozen=True)
 class ProcessInfo:
     tty: str
     command: str
@@ -120,6 +137,10 @@ class BootDeps:
     nonce: Callable[[], str] = lambda: secrets.token_hex(4)
     process_probe: Callable[[int], ProbeResult] = _default_process_probe
     tty_probe: Callable[[str], ProbeResult] = _default_tty_probe
+    # Where a Claude predecessor's transcripts can be; empty means the screen only.
+    projects: Sequence[str] = ()
+    locate_transcript: Optional[transcript.Locator] = None
+    wall: Callable[[], float] = time.time
 
 
 class BootStepError(SuccessionError):
@@ -158,7 +179,8 @@ def boot(request: BootRequest, deps: BootDeps) -> None:
         except (SuccessionError, OSError, ValueError) as exc:
             elapsed = deps.clock() - began
             _emit(deps, number, name, "FAILED", str(exc), elapsed)
-            raise BootStepError(_failure_text(request, number, name, str(exc), done), code) from exc
+            raise BootStepError(
+                _failure_text(request, deps, number, name, str(exc), done), code) from exc
         _emit(deps, number, name, "ok", measured, deps.clock() - began)
         return value
 
@@ -169,10 +191,9 @@ def boot(request: BootRequest, deps: BootDeps) -> None:
     if not request.execute:
         _emit_plan(request, deps)
         return
-    marker, cursor = step(
-        5, "retirement-request", EXIT_CONSENT, lambda: _ask_to_retire(request, deps, done))
-    quiet = step(
-        6, "quiet-window", EXIT_QUIET, lambda: _wait_quiet(request, deps, marker, cursor))
+    fin = step(
+        5, "retirement-request", EXIT_CONSENT, lambda: _ask_to_retire(request, deps, done, target))
+    quiet = step(6, "quiet-window", EXIT_QUIET, lambda: _wait_quiet(request, deps, fin))
     step(7, "close", EXIT_CLOSE, lambda: _close(request, deps, own, target, quiet, done))
     _emit(deps, 0, "boot", "ok", "predecessor closed", deps.clock() - started)
 
@@ -189,8 +210,9 @@ def _emit_plan(request: BootRequest, deps: BootDeps) -> None:
     plan = (
         (3, "run", "would run run-use --id " + request.run_id + " and read run-current back"),
         (5, "retirement-request", "would send to {0}: {1}".format(request.predecessor_handle, text)),
-        (6, "quiet-window", "would require the marker as the last answer line and {0:g}s without "
-                            "pane or lastOutputAt change".format(request.quiet)),
+        (6, "quiet-window", "would require the marker as the last answer line (screen, or a "
+                            "Claude predecessor's transcript) and {0:g}s without pane or "
+                            "transcript and lastOutputAt change".format(request.quiet)),
         (7, "close", "would close {0} and measure pane, pid {1}, tty".format(
             request.predecessor_handle, request.predecessor_pid)),
     )
@@ -199,11 +221,12 @@ def _emit_plan(request: BootRequest, deps: BootDeps) -> None:
 
 
 def _failure_text(
-    request: BootRequest, number: int, name: str, reason: str, done: Sequence[str]
+    request: BootRequest, deps: BootDeps, number: int, name: str, reason: str,
+    done: Sequence[str],
 ) -> str:
     by_hand = BY_HAND[number].format(
         handle=request.predecessor_handle, pid=request.predecessor_pid, run=request.run_id,
-        quiet=request.quiet)
+        quiet=request.quiet, searched=transcript.searched_dirs(request.seat_path, deps.projects))
     return "boot stopped at step {0} ({1}): {2}\ndone so far: {3}\nby hand: {4}".format(
         number, name, reason, "; ".join(done) or "nothing changed", by_hand
     )
@@ -360,6 +383,36 @@ def _output_since(deps: BootDeps, handle: str, cursor: object) -> str:
     return "\n".join(lines)
 
 
+def _is_rule(line: str) -> bool:
+    """A bare rule, or one that carries a title and ends in a rule glyph."""
+
+    text = line.strip()
+    return bool(text) and (set(text) == {"─"} or text.endswith("─"))
+
+
+def _composer_start(lines: Sequence[str]) -> Optional[int]:
+    """Index of the last prompt line that has a rule right above it."""
+
+    for index in range(len(lines) - 1, 0, -1):
+        if lines[index].startswith("❯") and _is_rule(lines[index - 1]):
+            return index
+    return None
+
+
+def composer_text(lines: Sequence[str]) -> str:
+    """What is typed after the prompt glyph, wrapped lines joined, up to the bottom rule."""
+
+    start = _composer_start(lines)
+    if start is None:
+        return ""
+    parts = [lines[start][1:].strip()]
+    for line in lines[start + 1:]:
+        if _is_rule(line):
+            break
+        parts.append(line.strip())
+    return " ".join(part for part in parts if part)
+
+
 def _marker_is_last(lines: Sequence[str], marker: str) -> bool:
     """True when the marker is the last answer line on the screen.
 
@@ -368,11 +421,8 @@ def _marker_is_last(lines: Sequence[str], marker: str) -> bool:
     answer, so a pane drawn in another way is never closed.
     """
 
-    end = len(lines)
-    for index in range(len(lines) - 1, 0, -1):
-        if lines[index].startswith("❯") and set(lines[index - 1].strip()) == {"─"}:
-            end = index - 1
-            break
+    composer = _composer_start(lines)
+    end = len(lines) if composer is None else composer - 1
     for line in reversed(lines[:end]):
         if line.strip() and not _TURN_SUMMARY.match(line.strip()):
             return _PANE_GLYPHS.sub("", line).rstrip() == marker
@@ -380,62 +430,144 @@ def _marker_is_last(lines: Sequence[str], marker: str) -> bool:
 
 
 def _emit_answer(
-    deps: BootDeps, handle: str, cursor: object, screen: Sequence[str]
+    deps: BootDeps, handle: str, cursor: object, screen: Sequence[str],
+    found: Optional[transcript.TranscriptFin] = None,
 ) -> None:
-    deps.emit({"answer": _output_since(deps, handle, cursor), "screen": "\n".join(screen)})
+    deps.emit({
+        "answer": found.answer if found else _output_since(deps, handle, cursor),
+        "screen": "\n".join(screen),
+        "from_transcript": found is not None,
+    })
 
 
-def _ask_to_retire(request: BootRequest, deps: BootDeps, done: list):
+def _reads_transcript(deps: BootDeps, target: ProcessInfo) -> bool:
+    """Only a Claude Code predecessor writes the JSONL transcript this reads."""
+
+    return os.path.basename(target.command) == "claude" and deps.locate_transcript is not None
+
+
+def _find_transcript_fin(
+    request: BootRequest, deps: BootDeps, marker: str, sent_at: float
+) -> Optional[transcript.TranscriptFin]:
+    try:
+        return transcript.find_fin(
+            deps.locate_transcript, deps.projects, request.seat_path, marker, sent_at)
+    except OSError:
+        return None  # a file that vanished or is half written; the next poll reads it again
+
+
+def _no_answer_text(request: BootRequest, deps: BootDeps, target: ProcessInfo, marker: str) -> str:
+    head = "no answer ending in the line {0} within {1:g}s".format(marker, request.fin_timeout)
+    if not _reads_transcript(deps, target):
+        return "{0} (screen only: no transcript is read for a {1} predecessor)".format(
+            head, os.path.basename(target.command))
+    return "{0} (screen, or a transcript changed since the request; searched: {1})".format(
+        head, transcript.searched_dirs(request.seat_path, deps.projects))
+
+
+def _ask_to_retire(request: BootRequest, deps: BootDeps, done: list, target: ProcessInfo):
     handle = request.predecessor_handle
     text, marker = retirement_request(deps.nonce())
     cursor = _read(deps, handle).get("latestCursor")
     # Recorded before the call: a failed send may still have reached the pane.
     done.append("sent (or tried to send) the CLOSE_WAIT request to {0}, marker {1}".format(
         handle, marker))
+    sent_at = deps.wall()
     _orca_result(deps, "terminal", "send", "--terminal", handle, "--text", text, "--enter")
     deadline = deps.clock() + request.fin_timeout
+    reads = _reads_transcript(deps, target)
+
+    def decide(frame: Tuple[str, ...]) -> Optional[Fin]:
+        if _marker_is_last(frame, marker):
+            return Fin(marker, cursor, frame)
+        found = _find_transcript_fin(request, deps, marker, sent_at) if reads else None
+        return Fin(marker, cursor, frame, found) if found else None
+
     screen = _screen(deps, handle)
-    while not _marker_is_last(screen, marker) and deps.clock() < deadline:
+    fin = decide(screen)
+    while fin is None and deps.clock() < deadline:
         deps.sleep(POLL_SECONDS)
         screen = _screen(deps, handle)
-    _emit_answer(deps, handle, cursor, screen)
-    if not _marker_is_last(screen, marker):
-        raise SuccessionError("no answer ending in the line {0} within {1:g}s".format(
-            marker, request.fin_timeout))
-    return (marker, cursor), "marker {0} seen".format(marker)
+        fin = decide(screen)
+    _emit_answer(deps, handle, cursor, screen, fin.found if fin else None)
+    if fin is None:
+        raise SuccessionError(_no_answer_text(request, deps, target, marker))
+    source = fin.source if reads else "screen; no transcript is read for a {0} predecessor".format(
+        os.path.basename(target.command))
+    return fin, "marker {0} seen ({1})".format(marker, source)
 
 
-def _snapshot(deps: BootDeps, handle: str) -> Tuple[Tuple[str, ...], object]:
+def _last_output(deps: BootDeps, handle: str) -> object:
     last_output = _row(_rows(deps), handle).get("lastOutputAt")
     if last_output is None:
         raise SuccessionError("lastOutputAt is unreadable, quiet cannot be measured")
+    return last_output
+
+
+def _snapshot(deps: BootDeps, handle: str) -> Tuple[Tuple[str, ...], object]:
+    last_output = _last_output(deps, handle)
     return _screen(deps, handle), last_output
 
 
-def _wait_quiet(request: BootRequest, deps: BootDeps, marker: str, cursor: object):
-    """Return the snapshot that stayed unchanged, marker last, for ``quiet`` seconds."""
+def _measurer(deps: BootDeps, handle: str, fin: Fin) -> Callable[[], tuple]:
+    """What must stay unchanged: the screen, or the transcript's size and mtime."""
 
-    handle = request.predecessor_handle
+    if fin.found is None:
+        return lambda: _snapshot(deps, handle)
+    path = fin.found.path
+    return lambda: (transcript.stamp(path), _last_output(deps, handle))
+
+
+def _report_composer(deps: BootDeps, handle: str, screen: Optional[Sequence[str]]) -> None:
+    """Print unsent composer text. It never blocks or delays the close."""
+
+    try:
+        frame = screen if screen is not None else _screen(deps, handle)
+    except (SuccessionError, OSError, ValueError):
+        return
+    text = composer_text(frame)
+    if text:
+        deps.emit({"note": "predecessor composer holds unsent text: " + text})
+
+
+def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
+    """Return (measure, state) of the state that stayed unchanged for ``quiet`` seconds.
+
+    On a screen FIN the marker must stay last on the screen. On a transcript FIN the
+    transcript must still end in the marker and its size and mtime, with the pane's
+    lastOutputAt, must not change; the screen may be scrolled and is not judged.
+    """
+
+    handle, marker = request.predecessor_handle, fin.marker
+    measure = _measurer(deps, handle, fin)
+    if fin.found is None:
+        settled = lambda current: _marker_is_last(current[0], marker)  # noqa: E731
+    else:
+        settled = lambda current: transcript.still_holds(fin.found, marker)  # noqa: E731
     # A change drops the window until the marker is last again; one limit bounds it all.
     deadline = deps.clock() + request.fin_timeout + request.quiet
     held = since = None
     restarts = 0
     while True:
-        current = _snapshot(deps, handle)
+        current = measure()
         if since is not None and current != held:
             since, restarts = None, restarts + 1
-        if since is None and _marker_is_last(current[0], marker):
+        if since is None and settled(current):
             held, since = current, deps.clock()
         if since is not None and deps.clock() - since >= request.quiet:
             break
         if deps.clock() >= deadline:
             raise SuccessionError(
-                "pane never stayed quiet with {0} as its last answer line ({1} restarts)".format(
-                    marker, restarts))
+                "{0} never stayed quiet with {1} as its last answer line ({2} restarts)".format(
+                    "pane" if fin.found is None else "transcript or pane", marker, restarts))
         deps.sleep(min(POLL_SECONDS, request.quiet))
+    frame = held[0] if fin.found is None else None
     if restarts:
-        _emit_answer(deps, handle, cursor, held[0])
-    return held, "quiet for {0:g}s, restarts={1}".format(request.quiet, restarts)
+        found = transcript.read_fin(fin.found.path, marker, 0.0) if fin.found else None
+        _emit_answer(deps, handle, fin.cursor, frame or fin.screen, found)
+    _report_composer(deps, handle, frame)
+    return (measure, held), "quiet for {0:g}s, restarts={1} ({2})".format(
+        request.quiet, restarts, fin.source)
 
 
 def _after_grace(probe: Callable, deps: BootDeps) -> Callable:
@@ -454,8 +586,9 @@ def _after_grace(probe: Callable, deps: BootDeps) -> Callable:
 
 def _close(
     request: BootRequest, deps: BootDeps, own: str, target: ProcessInfo,
-    quiet: Tuple[Tuple[str, ...], object], done: list,
+    quiet: Tuple[Callable[[], tuple], tuple], done: list,
 ):
+    measure, held = quiet
     # The wait was long: the pid and both handles are measured again.
     again, _measured = _measure_seat(request, deps)
     if again != own:
@@ -471,8 +604,8 @@ def _close(
         # Measured after retire has resolved its target, with nothing left but the close.
         if tuple(command[1:3]) == ("terminal", "close"):
             try:
-                if _snapshot(deps, request.predecessor_handle) != quiet:
-                    raise SuccessionError("the pane changed after the quiet window")
+                if measure() != held:
+                    raise SuccessionError("the pane or transcript changed after the quiet window")
             except (SuccessionError, OSError, ValueError) as exc:
                 raise SuccessionError("{0}; the close call was not made".format(exc)) from exc
         return deps.orca(command)
@@ -551,15 +684,29 @@ def default_deps(emit: Callable[[Mapping[str, object]], None]) -> BootDeps:
         registry=default_registry,
         emit=emit,
         environ=os.environ,
+        projects=transcript.projects_dirs(os.environ, str(Path.home())),
+        locate_transcript=_default_locator_or_none(),
     )
+
+
+def _default_locator_or_none() -> Optional[transcript.Locator]:
+    # No locator (the audit script is missing) leaves the screen as the only source.
+    return transcript.default_locator() if transcript.AUDIT_SCRIPT.is_file() else None
 
 
 def format_event(event: Mapping[str, object]) -> str:
     """One human line per step; the predecessor's pane is printed as it was read."""
 
+    if "note" in event:
+        return str(event["note"])
     if "answer" in event:
+        label = (
+            "answer from the predecessor's transcript" if event.get("from_transcript")
+            else "output since the request (stream, may hold repaint fragments)")
         return (
             "--- predecessor screen (current frame; a long answer is cut at the top) ---\n{0}\n"
-            "--- output since the request (stream, may hold repaint fragments) ---\n{1}\n"
-            "--- end ---").format(event["screen"], event["answer"] or "(none; a full-screen pane adds no stream lines)")
+            "--- {1} ---\n{2}\n"
+            "--- end ---").format(
+                event["screen"], label,
+                event["answer"] or "(none; a full-screen pane adds no stream lines)")
     return "step {step} {name}: {status} {measured} ({seconds}s)".format(**event)

@@ -404,3 +404,15 @@ def test_by_hand_text_for_a_codex_predecessor_does_not_send_the_operator_to_a_tr
 
     by_hand = message.split("by hand:")[1]
     assert "transcript" not in by_hand and ".jsonl" not in by_hand and "screen" in by_hand
+
+
+def test_an_unreadable_newer_candidate_does_not_hide_the_predecessor_transcript(tmp_path):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(ANSWER_WITH_MARKER, mtime=2000)
+    broken = seat.folder / "zz-unreadable.jsonl"
+    broken.mkdir()
+    os.utime(broken, (3000, 3000))
+
+    run(host, seat.deps(host))
+
+    assert host.closed and "9f1c2d3e-resumed.jsonl" in step_lines(host)[5]

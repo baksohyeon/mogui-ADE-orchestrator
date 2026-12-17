@@ -141,7 +141,10 @@ def find_fin(
     """The newest candidate whose last conversational record is an answer ending in ``marker``."""
 
     for path in candidates(dirs, seat_path, sent_at):
-        fin = read_fin(path, marker)
+        try:
+            fin = read_fin(path, marker)
+        except OSError:
+            continue  # unreadable or vanished: a later candidate may hold the FIN
         if fin:
             return fin
     return None

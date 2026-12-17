@@ -52,6 +52,11 @@ POLL_SECONDS = 2.0
 EXIT_GRACE_SECONDS = 5.0
 READ_LIMIT = 1000
 MAX_STATUS_LINES = 4
+RULE_GLYPH = "─"
+PROMPT_GLYPH = "❯"
+EVENT_NOTE = "note"
+EVENT_FROM_TRANSCRIPT = "from_transcript"
+NO_TRANSCRIPT_TEXT = "no transcript is read for a {0} predecessor"
 MAX_READ_PAGES = 50
 PS_TIMEOUT_SECONDS = 5
 _PANE_GLYPHS = re.compile(r"^[\s⏺●•]+")
@@ -226,8 +231,8 @@ def _failure_text(
 ) -> str:
     hint = (
         "; a scrolled screen can hide the FIN, so also read the predecessor's transcript (the "
-        "*.jsonl files changed after the request, directories searched: {0})".format(
-            transcript.searched_dirs(request.seat_path, deps.projects))
+        "*{0} files changed after the request, directories searched: {1})".format(
+            transcript.JSONL_SUFFIX, transcript.searched_dirs(request.seat_path, deps.projects))
         if reads_transcript
         else "; this predecessor is not a Claude Code session, judge its FIN from the screen only"
     )
@@ -392,14 +397,14 @@ def _output_since(deps: BootDeps, handle: str, cursor: object) -> str:
 
 def _is_bare_rule(line: str) -> bool:
     text = line.strip()
-    return bool(text) and set(text) == {"─"}
+    return bool(text) and set(text) == {RULE_GLYPH}
 
 
 def _is_rule(line: str) -> bool:
     """A bare rule, or one that carries a title and ends in a rule glyph."""
 
     text = line.strip()
-    return bool(text) and (_is_bare_rule(text) or text.endswith("─"))
+    return bool(text) and (_is_bare_rule(text) or text.endswith(RULE_GLYPH))
 
 
 def _composer_start(lines: Sequence[str]) -> Optional[int]:
@@ -416,12 +421,12 @@ def _composer_start(lines: Sequence[str]) -> Optional[int]:
         if _is_bare_rule(lines[index]):
             bottom = index
             break
-        if lines[index].startswith("❯") or _is_rule(lines[index]):
+        if lines[index].startswith(PROMPT_GLYPH) or _is_rule(lines[index]):
             return None
     if bottom is None:
         return None
     prompt = bottom - 1
-    while prompt >= 0 and not lines[prompt].startswith("❯"):
+    while prompt >= 0 and not lines[prompt].startswith(PROMPT_GLYPH):
         if lines[prompt] and not lines[prompt].startswith(" "):
             return None
         prompt -= 1
@@ -467,7 +472,7 @@ def _emit_answer(
     deps.emit({
         "answer": found.answer if found else _output_since(deps, handle, cursor),
         "screen": "\n".join(screen),
-        "from_transcript": found is not None,
+        EVENT_FROM_TRANSCRIPT: found is not None,
     })
 
 
@@ -477,20 +482,11 @@ def _reads_transcript(deps: BootDeps, target: ProcessInfo) -> bool:
     return os.path.basename(target.command) == "claude" and bool(deps.projects)
 
 
-def _find_transcript_fin(
-    request: BootRequest, deps: BootDeps, marker: str, sent_at: float
-) -> Optional[transcript.TranscriptFin]:
-    try:
-        return transcript.find_fin(deps.projects, request.seat_path, marker, sent_at)
-    except OSError:
-        return None  # a file that vanished or is half written; the next poll reads it again
-
-
 def _no_answer_text(request: BootRequest, deps: BootDeps, target: ProcessInfo, marker: str) -> str:
     head = "no answer ending in the line {0} within {1:g}s".format(marker, request.fin_timeout)
     if not _reads_transcript(deps, target):
-        return "{0} (screen only: no transcript is read for a {1} predecessor)".format(
-            head, os.path.basename(target.command))
+        return "{0} (screen only: {1})".format(
+            head, NO_TRANSCRIPT_TEXT.format(os.path.basename(target.command)))
     return "{0} (screen, or a transcript changed since the request; searched: {1})".format(
         head, transcript.searched_dirs(request.seat_path, deps.projects))
 
@@ -510,7 +506,9 @@ def _ask_to_retire(request: BootRequest, deps: BootDeps, done: list, target: Pro
     def decide(frame: Tuple[str, ...]) -> Optional[Fin]:
         if _marker_is_last(frame, marker):
             return Fin(marker, cursor, frame)
-        found = _find_transcript_fin(request, deps, marker, sent_at) if reads else None
+        found = (
+            transcript.find_fin(deps.projects, request.seat_path, marker, sent_at)
+            if reads else None)
         return Fin(marker, cursor, frame, found) if found else None
 
     screen = _screen(deps, handle)
@@ -522,7 +520,7 @@ def _ask_to_retire(request: BootRequest, deps: BootDeps, done: list, target: Pro
     _emit_answer(deps, handle, cursor, screen, fin.found if fin else None)
     if fin is None:
         raise SuccessionError(_no_answer_text(request, deps, target, marker))
-    source = fin.source if reads else "screen; no transcript is read for a {0} predecessor".format(
+    source = fin.source if reads else "screen; " + NO_TRANSCRIPT_TEXT.format(
         os.path.basename(target.command))
     return fin, "marker {0} seen ({1})".format(marker, source)
 
@@ -557,7 +555,7 @@ def _report_composer(deps: BootDeps, handle: str, screen: Optional[Sequence[str]
         return
     text = composer_text(frame)
     if text:
-        deps.emit({"note": "predecessor composer holds unsent text: " + text})
+        deps.emit({EVENT_NOTE: "predecessor composer holds unsent text: " + text})
 
 
 def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
@@ -721,11 +719,11 @@ def default_deps(emit: Callable[[Mapping[str, object]], None]) -> BootDeps:
 def format_event(event: Mapping[str, object]) -> str:
     """One human line per step; the predecessor's pane is printed as it was read."""
 
-    if "note" in event:
-        return str(event["note"])
+    if EVENT_NOTE in event:
+        return str(event[EVENT_NOTE])
     if "answer" in event:
         label = (
-            "answer from the predecessor's transcript" if event.get("from_transcript")
+            "answer from the predecessor's transcript" if event.get(EVENT_FROM_TRANSCRIPT)
             else "output since the request (stream, may hold repaint fragments)")
         return (
             "--- predecessor screen (current frame; a long answer is cut at the top) ---\n{0}\n"

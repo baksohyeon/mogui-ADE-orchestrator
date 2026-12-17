@@ -16,14 +16,17 @@ from typing import Mapping, Optional, Sequence, Tuple
 
 _HOOK_FEEDBACK = "Stop hook feedback"
 TAIL_BYTES = 1024 * 1024  # a real seat transcript is about 14 MB; the answer is at its end
+JSONL_SUFFIX = ".jsonl"
+PROJECTS_DIR = "projects"
+ASSISTANT = "assistant"
+HUMAN = "human"
+UNFINISHED = "unfinished"
 
 
 @dataclass(frozen=True)
 class TranscriptFin:
     path: str
     answer: str
-    size: int
-    mtime_ns: int
 
 
 def workspace_dir_name(seat_path: str) -> str:
@@ -36,8 +39,8 @@ def projects_dirs(environ: Mapping[str, str], home: str) -> Tuple[str, ...]:
     """The projects directories a seat's transcripts can be in, one per resolved path."""
 
     config = environ.get("CLAUDE_CONFIG_DIR", "")
-    found = [os.path.join(config, "projects")] if config else []
-    found.append(os.path.join(home, ".claude", "projects"))
+    found = [os.path.join(config, PROJECTS_DIR)] if config else []
+    found.append(os.path.join(home, ".claude", PROJECTS_DIR))
     return tuple({os.path.realpath(path): path for path in found}.values())
 
 
@@ -47,10 +50,7 @@ def seat_dirs(seat_path: str, dirs: Sequence[str]) -> Tuple[str, ...]:
 
 
 def searched_dirs(seat_path: str, dirs: Sequence[str]) -> str:
-    return ", ".join(seat_dirs(seat_path, dirs)) or "none (no projects directory known)"
-
-
-UNFINISHED = "unfinished"
+    return ", ".join(seat_dirs(seat_path, dirs))
 
 
 def _blocks(content: object) -> Tuple[str, bool, bool, bool]:
@@ -93,21 +93,25 @@ def last_conversational(lines: Sequence[str]) -> Optional[Tuple[str, str]]:
             if number == len(records) - 1:
                 return (UNFINISHED, "the last line does not parse")
             continue  # the cut start of a tail, or a damaged line the writer moved past
-        if not isinstance(record, Mapping) or record.get("isSidechain") or record.get("isMeta"):
+        if not isinstance(record, Mapping):
             continue
         message = record.get("message")
-        if record.get("type") not in ("user", "assistant") or not isinstance(message, Mapping):
+        if record.get("type") not in ("user", ASSISTANT) or not isinstance(message, Mapping):
             continue
         text, tool_use, tool_result, thinking = _blocks(message.get("content"))
-        if record["type"] == "assistant":
+        is_assistant = record["type"] == ASSISTANT
+        # Real Stop hook feedback records carry isMeta, so this comes before the meta skip.
+        if not is_assistant and text.lstrip().startswith(_HOOK_FEEDBACK):
+            last = (UNFINISHED, "")
+        elif record.get("isSidechain") or record.get("isMeta"):
+            continue
+        elif is_assistant:
             if tool_use or (thinking and not text.strip()):
                 last = (UNFINISHED, "")
             elif text.strip():
-                last = ("assistant", text)
-        elif text.lstrip().startswith(_HOOK_FEEDBACK):
-            last = (UNFINISHED, "")
+                last = (ASSISTANT, text)
         elif not tool_result:
-            last = ("human", text)
+            last = (HUMAN, text)
     return last
 
 
@@ -131,7 +135,7 @@ def candidates(dirs: Sequence[str], seat_path: str, sent_at: float) -> Tuple[str
                 stat = os.stat(path)
             except OSError:
                 continue  # vanished between the listing and the stat
-            if name.endswith(".jsonl") and stat.st_mtime >= sent_at:
+            if name.endswith(JSONL_SUFFIX) and stat.st_mtime >= sent_at:
                 found.append((stat.st_mtime_ns, path))
     return tuple(path for _mtime, path in sorted(set(found), reverse=True))
 
@@ -169,9 +173,9 @@ def _last_in_tail(path: str, size: int) -> Optional[Tuple[str, str]]:
 def read_fin(path: str, marker: str) -> Optional[TranscriptFin]:
     stat = os.stat(path)
     last = _last_in_tail(path, stat.st_size)
-    if last is None or last[0] != "assistant" or not ends_with_marker(last[1], marker):
+    if last is None or last[0] != ASSISTANT or not ends_with_marker(last[1], marker):
         return None
-    return TranscriptFin(path, last[1], stat.st_size, stat.st_mtime_ns)
+    return TranscriptFin(path, last[1])
 
 
 def still_holds(fin: TranscriptFin, marker: str) -> bool:

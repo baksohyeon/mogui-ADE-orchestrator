@@ -20,6 +20,10 @@ from master_runtime.core import succession_boot as sb  # noqa: E402
 from master_runtime.core import succession_transcript as st  # noqa: E402
 
 SCROLLED = lambda seconds: [str(n) for n in range(30)]  # noqa: E731
+RESUMED = "9f1c2d3e-resumed.jsonl"
+CODEX_PROCESS = sb.ProcessInfo("ttys009", "codex", "tab-p:leaf-p")
+SMALL_TAIL = 300
+SHORT_FIN_TIMEOUT = 6.0
 
 
 def assistant(text):
@@ -37,7 +41,9 @@ def tool_result(text):
 
 
 def hook_feedback():
-    return human("Stop hook feedback:\n- rewrite the answer without a long dash")
+    # Real feedback records carry isMeta; a fixture without it is a shape that does not occur.
+    return {**human("Stop hook feedback:\n- rewrite the answer without a long dash"),
+            "isMeta": True}
 
 
 ANSWER_WITH_MARKER = assistant("workers: none\n" + MARKER)
@@ -46,7 +52,7 @@ ANSWER_WITH_MARKER = assistant("workers: none\n" + MARKER)
 class Seat:
     """A projects directory with the seat's folder, and the deps that point at it."""
 
-    def __init__(self, tmp_path, name="9f1c2d3e-resumed.jsonl"):
+    def __init__(self, tmp_path, name=RESUMED):
         self.projects = tmp_path / "projects"
         self.folder = self.projects / st.workspace_dir_name(SEAT)
         self.folder.mkdir(parents=True)
@@ -77,6 +83,7 @@ def run(host, deps, **changes):
 
 
 def refused(host, deps, code=sb.EXIT_CONSENT, **changes):
+    changes = {"fin_timeout": SHORT_FIN_TIMEOUT, **changes}
     with pytest.raises(sb.BootStepError) as caught:
         sb.boot(request(**changes), deps)
     assert caught.value.exit_code == code
@@ -95,8 +102,8 @@ def test_scrolled_screen_with_marker_in_transcript_is_accepted_and_closed(tmp_pa
     run(host, seat.deps(host))
 
     lines = step_lines(host)
-    assert host.closed and "transcript 9f1c2d3e-resumed.jsonl" in lines[5]
-    assert "quiet for 6s" in lines[6] and "transcript 9f1c2d3e-resumed.jsonl" in lines[6]
+    assert host.closed and "transcript " + RESUMED in lines[5]
+    assert "quiet for 6s" in lines[6] and "transcript " + RESUMED in lines[6]
     shown = next(sb.format_event(e) for e in host.events if "answer" in e)
     assert "answer from the predecessor's transcript" in shown and MARKER in shown
 
@@ -123,14 +130,14 @@ def test_marker_only_in_the_request_is_refused(tmp_path):
     seat, host = Seat(tmp_path), scrolled_host()
     seat.write(human("end with " + MARKER))
 
-    refused(host, seat.deps(host), fin_timeout=6.0)
+    refused(host, seat.deps(host))
 
 
 def test_assistant_answer_followed_by_a_human_prompt_is_refused(tmp_path):
     seat, host = Seat(tmp_path), scrolled_host()
     seat.write(ANSWER_WITH_MARKER, human("one more thing"))
 
-    refused(host, seat.deps(host), fin_timeout=6.0)
+    refused(host, seat.deps(host))
 
 
 def test_assistant_answer_followed_by_a_tool_call_is_refused(tmp_path):
@@ -138,7 +145,7 @@ def test_assistant_answer_followed_by_a_tool_call_is_refused(tmp_path):
     call = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1"}]}}
     seat.write(ANSWER_WITH_MARKER, call)
 
-    refused(host, seat.deps(host), fin_timeout=6.0)
+    refused(host, seat.deps(host))
 
 
 def test_tool_results_and_system_records_do_not_replace_the_answer(tmp_path):
@@ -164,7 +171,7 @@ def test_stop_hook_feedback_then_a_rewrite_without_the_marker_is_refused(tmp_pat
     seat, host = Seat(tmp_path), scrolled_host()
     seat.write(ANSWER_WITH_MARKER, hook_feedback(), assistant("rewritten, no marker"))
 
-    refused(host, seat.deps(host), fin_timeout=6.0)
+    refused(host, seat.deps(host))
 
 
 def test_transcript_named_differently_from_the_session_id_is_found(tmp_path):
@@ -180,7 +187,7 @@ def test_transcript_older_than_the_request_is_not_a_candidate(tmp_path):
     seat, host = Seat(tmp_path), scrolled_host()
     seat.write(ANSWER_WITH_MARKER, mtime=500)
 
-    refused(host, seat.deps(host), fin_timeout=6.0)
+    refused(host, seat.deps(host))
 
 
 def test_transcript_growing_during_quiet_restarts_the_window(tmp_path):
@@ -212,7 +219,7 @@ def test_pane_output_during_transcript_quiet_restarts_the_window(tmp_path):
 def test_no_transcript_and_a_scrolled_screen_fails_naming_the_searched_directories(tmp_path):
     seat, host = Seat(tmp_path), scrolled_host()
 
-    message = refused(host, seat.deps(host), fin_timeout=6.0)
+    message = refused(host, seat.deps(host))
 
     assert "no answer ending" in message and str(seat.folder) in message
     assert message.count(str(seat.folder)) == 2  # the reason and the by-hand text
@@ -220,10 +227,10 @@ def test_no_transcript_and_a_scrolled_screen_fails_naming_the_searched_directori
 
 def test_codex_predecessor_keeps_the_screen_path_and_says_so(tmp_path):
     seat = Seat(tmp_path)
-    host = scrolled_host(process=sb.ProcessInfo("ttys009", "codex", "tab-p:leaf-p"))
+    host = scrolled_host(process=CODEX_PROCESS)
     seat.write(ANSWER_WITH_MARKER)
 
-    message = refused(host, seat.deps(host), fin_timeout=6.0)
+    message = refused(host, seat.deps(host))
 
     assert "no transcript is read for a codex predecessor" in message
 
@@ -259,7 +266,7 @@ def test_stop_hook_feedback_after_the_answer_means_the_predecessor_is_made_to_co
     seat, host = Seat(tmp_path), scrolled_host()
     seat.write(ANSWER_WITH_MARKER, hook_feedback())
 
-    refused(host, seat.deps(host), fin_timeout=6.0)
+    refused(host, seat.deps(host))
 
 
 def test_thinking_only_record_after_the_answer_is_unfinished(tmp_path):
@@ -268,7 +275,7 @@ def test_thinking_only_record_after_the_answer_is_unfinished(tmp_path):
         {"type": "thinking", "thinking": "one more check"}]}}
     seat.write(ANSWER_WITH_MARKER, thinking)
 
-    refused(host, seat.deps(host), fin_timeout=6.0)
+    refused(host, seat.deps(host))
 
 
 @pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\u0085"])
@@ -276,7 +283,7 @@ def test_separators_inside_a_later_user_prompt_do_not_hide_it(tmp_path, separato
     seat, host = Seat(tmp_path), scrolled_host()
     seat.write(ANSWER_WITH_MARKER, human("hi" + separator + "there"))
 
-    refused(host, seat.deps(host), fin_timeout=6.0)
+    refused(host, seat.deps(host))
 
 
 def test_separator_inside_a_later_tool_call_does_not_hide_it(tmp_path):
@@ -285,14 +292,14 @@ def test_separator_inside_a_later_tool_call_does_not_hide_it(tmp_path):
         {"type": "tool_use", "id": "t1", "input": {"command": "a\u2029b"}}]}}
     seat.write(ANSWER_WITH_MARKER, call)
 
-    refused(host, seat.deps(host), fin_timeout=6.0)
+    refused(host, seat.deps(host))
 
 
 def test_separator_inside_the_answer_does_not_fake_a_marker_line(tmp_path):
     seat, host = Seat(tmp_path), scrolled_host()
     seat.write(assistant("still working\u2028" + MARKER))
 
-    refused(host, seat.deps(host), fin_timeout=6.0)
+    refused(host, seat.deps(host))
 
 
 def test_half_written_last_line_is_unfinished_until_it_parses(tmp_path):
@@ -302,7 +309,7 @@ def test_half_written_last_line_is_unfinished_until_it_parses(tmp_path):
         handle.write('{"type": "user", "message": {"role": "user", "content": "hal')
     os.utime(seat.file, (2000, 2000))
 
-    refused(host, seat.deps(host), fin_timeout=6.0)
+    refused(host, seat.deps(host))
 
 
 def test_a_bad_line_in_the_middle_is_still_skipped(tmp_path):
@@ -326,7 +333,7 @@ def test_newer_session_without_the_marker_does_not_hide_the_predecessor_transcri
 
     run(host, seat.deps(host))
 
-    assert host.closed and "9f1c2d3e-resumed.jsonl" in step_lines(host)[5]
+    assert host.closed and RESUMED in step_lines(host)[5]
 
 
 def test_answer_line_ending_in_a_rule_glyph_is_not_a_composer_box():
@@ -349,7 +356,7 @@ def test_image_only_prompt_after_the_answer_is_a_human_prompt(tmp_path):
         {"type": "image", "source": {"type": "base64", "data": "AAAA"}}]}}
     seat.write(ANSWER_WITH_MARKER, image)
 
-    refused(host, seat.deps(host), fin_timeout=6.0)
+    refused(host, seat.deps(host))
 
 
 def test_seat_path_is_normalized_like_the_predecessors_working_directory(tmp_path):
@@ -376,7 +383,7 @@ def test_projects_directories_are_deduplicated_by_resolved_path(tmp_path):
 
 
 def test_a_tail_read_finds_the_answer_in_a_large_transcript(tmp_path, monkeypatch):
-    monkeypatch.setattr(st, "TAIL_BYTES", 300)
+    monkeypatch.setattr(st, "TAIL_BYTES", SMALL_TAIL)
     seat, host = Seat(tmp_path), scrolled_host()
     filler = [assistant("x" * 80) for _ in range(40)]
     seat.write(*filler, ANSWER_WITH_MARKER)
@@ -387,7 +394,7 @@ def test_a_tail_read_finds_the_answer_in_a_large_transcript(tmp_path, monkeypatc
 
 
 def test_a_tail_without_a_conversational_record_falls_back_to_the_whole_file(tmp_path, monkeypatch):
-    monkeypatch.setattr(st, "TAIL_BYTES", 300)
+    monkeypatch.setattr(st, "TAIL_BYTES", SMALL_TAIL)
     seat, host = Seat(tmp_path), scrolled_host()
     seat.write(ANSWER_WITH_MARKER, {"type": "system", "subtype": "x", "pad": "p" * 900})
 
@@ -398,9 +405,9 @@ def test_a_tail_without_a_conversational_record_falls_back_to_the_whole_file(tmp
 
 def test_by_hand_text_for_a_codex_predecessor_does_not_send_the_operator_to_a_transcript(tmp_path):
     seat = Seat(tmp_path)
-    host = scrolled_host(process=sb.ProcessInfo("ttys009", "codex", "tab-p:leaf-p"))
+    host = scrolled_host(process=CODEX_PROCESS)
 
-    message = refused(host, seat.deps(host), fin_timeout=6.0)
+    message = refused(host, seat.deps(host))
 
     by_hand = message.split("by hand:")[1]
     assert "transcript" not in by_hand and ".jsonl" not in by_hand and "screen" in by_hand
@@ -415,7 +422,7 @@ def test_an_unreadable_newer_candidate_does_not_hide_the_predecessor_transcript(
 
     run(host, seat.deps(host))
 
-    assert host.closed and "9f1c2d3e-resumed.jsonl" in step_lines(host)[5]
+    assert host.closed and RESUMED in step_lines(host)[5]
 
 
 def test_a_block_whose_type_is_not_a_string_does_not_abort_the_boot(tmp_path):
@@ -426,3 +433,26 @@ def test_a_block_whose_type_is_not_a_string_does_not_abort_the_boot(tmp_path):
     run(host, seat.deps(host))
 
     assert host.closed
+
+
+def test_transcript_growing_between_the_window_and_the_close_call_is_not_closed(tmp_path):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(ANSWER_WITH_MARKER)
+    real = host.orca
+    lists = []
+
+    def orca(command):
+        # The third list after the window is the one right before the close call.
+        if command[2] == "list" and any(e.get("step") == 6 for e in host.events):
+            lists.append(command)
+            if len(lists) == 3:
+                seat.append(assistant("one more thing\n" + MARKER), mtime=3000)
+        return real(command)
+
+    deps = seat.deps(host, orca=orca)
+    with pytest.raises(sb.BootStepError) as caught:
+        sb.boot(request(), deps)
+
+    assert caught.value.exit_code == sb.EXIT_CLOSE
+    assert "close call was not made" in str(caught.value)
+    assert "terminal close" not in host.calls

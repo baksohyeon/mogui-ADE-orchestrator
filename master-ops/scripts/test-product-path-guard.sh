@@ -7,6 +7,12 @@ HOOK="$ROOT/scripts/hooks/product-path-guard.sh"
 PARSER="$ROOT/scripts/hooks/product_path_guard.py"
 EXTRA_PARSER="$ROOT/scripts/hooks/product_path_guard_extra.py"
 EXTRA_PARSER_NAME=product_path_guard_extra.py
+TIMING_GROUP=group_00_timing
+DEFAULT_MAX_JOBS=8
+TMP_CREATE_FAILED="FAIL: could not create test temporary directory"
+# Paths of a group's records, relative to the group's TMP.
+FIRE_LOG_REL=logs/fire.jsonl
+EVENT_LOG_REL=home/.mogui/event-log.jsonl
 # Keep hook subprocesses on the interpreter selected by the caller. Resolving
 # the executable before the fixture changes HOME avoids version-manager shims
 # trying to install a runtime for each temporary test home.
@@ -68,6 +74,7 @@ outside_source="$TMP/source"
 outside_target="$TMP/outside"
 link="$TMP/workspace/product-link"
 mkdir -p "$product" "$product2" "$product_digit" "$product_legacy" "$product_space" "$product_s" "$ops" "$TMP/home" "$TMP/logs"
+ALLOWLIST_FILE="$TMP/allowlist.txt"
 FAIL_CLOSED_ALLOWLIST="$TMP/fail-closed-allowlist.txt"
 printf 'ls\n' >"$FAIL_CLOSED_ALLOWLIST"
 ln -s "$product" "$link"
@@ -88,14 +95,23 @@ SQ="'"
 
 # Rows before the first allowlist write in the serial order see no allowlist
 # file. A later group starts from the lines written ahead of it.
+# Step 1 starts the file; each later step appends. Rows call the step they
+# write in the serial order, and seed_allowlist replays the steps before a group.
+allowlist_step() {
+  case "$1" in
+    1) printf 'ls\nrg\n' >"$ALLOWLIST_FILE" ;;
+    2) printf 'git apply\ngit checkout\ngit reset\ngit stash\ngit worktree\ncat\nfind\npython3\nsed\n' >>"$ALLOWLIST_FILE" ;;
+    3) printf 'touch\n' >>"$ALLOWLIST_FILE" ;;
+    4) printf 'grep\n' >>"$ALLOWLIST_FILE" ;;
+  esac
+}
+
 seed_allowlist() {
-  printf 'ls\nrg\n' >"$TMP/allowlist.txt"
-  [ "$1" -ge 2 ] || return 0
-  printf 'git apply\ngit checkout\ngit reset\ngit stash\ngit worktree\ncat\nfind\npython3\nsed\n' >>"$TMP/allowlist.txt"
-  [ "$1" -ge 3 ] || return 0
-  printf 'touch\n' >>"$TMP/allowlist.txt"
-  [ "$1" -ge 4 ] || return 0
-  printf 'grep\n' >>"$TMP/allowlist.txt"
+  local step=1
+  while [ "$step" -le "$1" ]; do
+    allowlist_step "$step"
+    step=$((step + 1))
+  done
 }
 
 run_file() {
@@ -214,11 +230,11 @@ run_bash_hook_strict() {
   local hook="$1"
   local command="$2"
   local working_directory="${3:-.}"
-  run_bash_mode "$hook" 1 "$TMP/allowlist.txt" "$command" "$working_directory"
+  run_bash_mode "$hook" 1 "$ALLOWLIST_FILE" "$command" "$working_directory"
 }
 
 run_bash_strict() {
-  run_bash_mode "$HOOK" 1 "$TMP/allowlist.txt" "$@"
+  run_bash_mode "$HOOK" 1 "$ALLOWLIST_FILE" "$@"
 }
 
 run_bash_event_failure() {
@@ -290,7 +306,7 @@ fire_count() {
 
 # Every record's shape is checked once, in check_logs.
 last_verdict() {
-  sed -n '$s/.*"verdict": *"\([^"]*\)".*/\1/p' "$TMP/logs/fire.jsonl"
+  sed -n '$s/.*"verdict": *"\([^"]*\)".*/\1/p' "$TMP/$FIRE_LOG_REL"
 }
 
 expect_verdict() {
@@ -992,7 +1008,7 @@ expect_allowed legacy-python3-c-redirection-outside-root run_bash "python3 -c 'p
 expect_verdict pass legacy-python3-c-redirection-outside-root
 expect_allowed legacy-read-only run_bash "ls" "$product"
 expect_verdict pass legacy-read-only
-printf 'ls\nrg\n' >"$TMP/allowlist.txt"
+allowlist_step 1
 expect_allowed measured-read-only run_bash_strict "ls" "$product"
 expect_verdict pass measured-read-only
 expect_blocked strict-unmeasured-read-only run_bash_strict "cat" "$product"
@@ -1001,8 +1017,7 @@ expect_blocked strict-write-capable-argument run_bash_strict "find . -exec touch
 expect_verdict block strict-write-capable-argument
 expect_allowed strict-read-search-flag run_bash_strict "rg -i needle" "$product"
 expect_verdict pass strict-read-search-flag
-printf 'git apply\ngit checkout\ngit reset\ngit stash\ngit worktree\n' >>"$TMP/allowlist.txt"
-printf 'cat\nfind\npython3\nsed\n' >>"$TMP/allowlist.txt"
+allowlist_step 2
 expect_allowed strict-allowlisted-git-apply-check run_bash_strict "git -C $product apply --check patch.diff"
 expect_verdict pass strict-allowlisted-git-apply-check
 expect_blocked strict-apply-double-dash-check-bypass run_bash_strict "git -C $product apply -- --check"
@@ -2069,7 +2084,7 @@ echo "PASS: cd fd-adjacency failability restored exit code $digit_restored_exit"
 # write right after then resolved against the stale (outside) simulated cwd
 # instead of the real (inside) one. The new check denies that shape in every
 # mode, right where target_cwd is computed.
-printf 'touch\n' >>"$TMP/allowlist.txt"
+allowlist_step 3
 expect_blocked strict-cd-redirection-into-root-blocked run_bash_strict "cd $product >/dev/null ; touch pwned.txt" "$ops"
 expect_verdict block strict-cd-redirection-into-root-blocked
 grep -q "redirection-bearing cd into a product root cannot be modeled" "$TMP/stderr" || { echo "FAIL: strict-cd-redirection-into-root-blocked missing new denial message" >&2; cat "$TMP/stderr" >&2; exit 1; }
@@ -2493,7 +2508,7 @@ seed_allowlist 3
 # comments as unparseable, the same rule as every other unparseable input: in both
 # modes and whatever the cwd or target, so even a harmless $'a' is denied.
 # Each case runs in both modes, then again against a mutant that must fail it.
-printf 'grep\n' >>"$TMP/allowlist.txt"
+allowlist_step 4
 ansic_cases() {
   local hook="$1"
   local repro="ls \$${SQ}\\${SQ}${SQ}${LF}touch $product/ansic.txt${LF}#${SQ}"
@@ -3524,24 +3539,31 @@ echo "PASS: worker mode: the profile settings.json refusal is the write-root ref
 # Owner-set override: continues into the rest of the guard instead of denying.
 (export MOGUI_SETTINGS_JSON_EDIT_OVERRIDE=1; expect_settings_passes "master mode: MOGUI_SETTINGS_JSON_EDIT_OVERRIDE=1 admits the profile settings.json" file "$settings_target") || exit 1
 }
+# The TMP directory of every group that started, one per line.
+started_tmp_dirs() {
+  local tmp_file
+  for tmp_file in "$RUN"/*.tmp; do
+    [ -f "$tmp_file" ] && cat "$tmp_file"
+  done
+}
 # Checks over every group's records together.
 check_logs() {
-  : >"$RUN/fire.jsonl"
-  : >"$RUN/event-log.jsonl"
-  for tmp_file in "$RUN"/*.tmp; do
-    group_tmp=$(cat "$tmp_file")
-    cat "$group_tmp/logs/fire.jsonl" >>"$RUN/fire.jsonl" 2>/dev/null || true
-    cat "$group_tmp/home/.mogui/event-log.jsonl" >>"$RUN/event-log.jsonl" 2>/dev/null || true
-  done
-if [ ! -s "$RUN/fire.jsonl" ]; then
+  local group_tmp
+  : >"$RUN_FIRE_LOG"
+  : >"$RUN_EVENT_LOG"
+  while IFS= read -r group_tmp; do
+    cat "$group_tmp/$FIRE_LOG_REL" >>"$RUN_FIRE_LOG" 2>/dev/null || true
+    cat "$group_tmp/$EVENT_LOG_REL" >>"$RUN_EVENT_LOG" 2>/dev/null || true
+  done < <(started_tmp_dirs)
+if [ ! -s "$RUN_FIRE_LOG" ]; then
   echo "FAIL: MOGUI_HOOK_FIRE_LOG was ignored" >&2
   exit 1
 fi
-if [ ! -s "$RUN/event-log.jsonl" ]; then
+if [ ! -s "$RUN_EVENT_LOG" ]; then
   echo "FAIL: event-log observation was not emitted" >&2
   exit 1
 fi
-python3 - "$RUN/event-log.jsonl" <<'PY' || exit 1
+python3 - "$RUN_EVENT_LOG" <<'PY' || exit 1
 import json, sys
 seen = set()
 for line in open(sys.argv[1], encoding="utf-8"):
@@ -3553,7 +3575,7 @@ for line in open(sys.argv[1], encoding="utf-8"):
 if seen != {"bash", "file"}:
     raise SystemExit("FAIL: product-path tool_kind coverage incomplete")
 PY
-python3 - "$RUN/fire.jsonl" <<'PY' || exit 1
+python3 - "$RUN_FIRE_LOG" <<'PY' || exit 1
 import json, sys
 expected = {"ts", "hook", "event", "cwd", "runtime_hint", "session_kind", "verdict", "python"}
 with open(sys.argv[1], encoding="utf-8") as stream:
@@ -3570,16 +3592,27 @@ PY
 JOBS=${GUARD_TEST_JOBS:-}
 if [ -z "$JOBS" ]; then
   JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || JOBS=1
-  [ "$JOBS" -le 8 ] || JOBS=8
+  [ "$JOBS" -le "$DEFAULT_MAX_JOBS" ] || JOBS=$DEFAULT_MAX_JOBS
 fi
 case "$JOBS" in
   '' | *[!0-9]* | 0*) echo "FAIL: GUARD_TEST_JOBS must be a positive integer, got '$JOBS'" >&2; exit 1 ;;
 esac
 RUN=$(mktemp -d) || {
-  echo "FAIL: could not create test temporary directory" >&2
+  echo "$TMP_CREATE_FAILED" >&2
   exit 1
 }
-trap 'for tmp_file in "$RUN"/*.tmp; do [ -f "$tmp_file" ] && rm -rf "$(cat "$tmp_file")"; done; rm -rf "$RUN"' EXIT
+RUN_FIRE_LOG="$RUN/fire.jsonl"
+RUN_EVENT_LOG="$RUN/event-log.jsonl"
+# The files of one group: kind is tmp, out, err or rc.
+record_file() { echo "$RUN/$1.$2"; }
+remove_run() {
+  local group_tmp
+  while IFS= read -r group_tmp; do
+    [ -n "$group_tmp" ] && rm -rf "$group_tmp"
+  done < <(started_tmp_dirs)
+  rm -rf "$RUN"
+}
+trap remove_run EXIT
 
 # Each group runs in a subshell with its own TMP and HOME. The parent removes
 # every group's TMP at exit; check_logs reads the records they hold.
@@ -3588,24 +3621,24 @@ run_group() {
     export MISE_DATA_DIR="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
 # The self-check reads this block (TMP through mkdir) from column 0.
 TMP=$(mktemp -d) || {
-  echo "FAIL: could not create test temporary directory" >&2
+  echo "$TMP_CREATE_FAILED" >&2
   exit 1
 }
 # Hook fixtures must keep default event-log writes inside this test's home.
 export HOME="$TMP/test-home"
 mkdir -p "$HOME"
-    echo "$TMP" >"$RUN/$1.tmp"
+    echo "$TMP" >"$(record_file "$1" tmp)"
     setup_fixtures
     "$1"
     exit 0
-  ) >"$RUN/$1.out" 2>"$RUN/$1.err"
-  echo $? >"$RUN/$1.rc"
+  ) >"$(record_file "$1" out)" 2>"$(record_file "$1" err)"
+  echo $? >"$(record_file "$1" rc)"
 }
 
 groups=$(declare -F | sed -n 's/^declare -f \(group_\)/\1/p')
-run_group group_00_timing
+run_group "$TIMING_GROUP"
 # Last declared starts first: the long worker and settings groups lead.
-for name in $(printf '%s\n' $groups | sed '/^group_00_timing$/d' | sort -r); do
+for name in $(printf '%s\n' $groups | sed "/^$TIMING_GROUP\$/d" | sort -r); do
   while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do sleep 0.2; done
   run_group "$name" &
 done
@@ -3613,9 +3646,9 @@ wait
 
 failed=0
 for name in $groups; do
-  cat "$RUN/$name.out"
-  cat "$RUN/$name.err" >&2
-  rc=$(cat "$RUN/$name.rc" 2>/dev/null)
+  cat "$(record_file "$name" out)"
+  cat "$(record_file "$name" err)" >&2
+  rc=$(cat "$(record_file "$name" rc)" 2>/dev/null)
   if [ "$rc" != 0 ]; then
     echo "FAIL: $name exited ${rc:-without a status}" >&2
     failed=1

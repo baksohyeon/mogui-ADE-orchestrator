@@ -51,6 +51,7 @@ MARKER_PREFIX = "SUCCESSOR-FIN"
 POLL_SECONDS = 2.0
 EXIT_GRACE_SECONDS = 5.0
 READ_LIMIT = 1000
+MAX_STATUS_LINES = 4
 MAX_READ_PAGES = 50
 PS_TIMEOUT_SECONDS = 5
 _PANE_GLYPHS = re.compile(r"^[\s⏺●•]+")
@@ -65,10 +66,8 @@ _AFTER_SEND = (
     "reach the same mailbox and only one of them may drain it. The succession boot card gives "
     "the drain to this successor and has the predecessor send no --ack; until the pane shows "
     "it took the request, run no `orca orchestration check --ack` here. Read the pane with "
-    "`orca terminal read --terminal {handle} --screen`; a scrolled screen can hide the FIN, "
-    "so also read the predecessor's transcript (the newest *.jsonl changed after the request, "
-    "directories searched: {searched}); do not send the request again and do "
-    "not rerun boot --execute. Close "
+    "`orca terminal read --terminal {handle} --screen`{hint}; do not send the request again "
+    "and do not rerun boot --execute. Close "
     "only when its FIN line is the last line of its latest answer and the pane is quiet, with "
     "`master-succeed retire --self-handle <own> --target-handle {handle} --target-pid {pid} "
     "--target-tty <tty>` (dry run first, then --execute)"
@@ -139,7 +138,6 @@ class BootDeps:
     tty_probe: Callable[[str], ProbeResult] = _default_tty_probe
     # Where a Claude predecessor's transcripts can be; empty means the screen only.
     projects: Sequence[str] = ()
-    locate_transcript: Optional[transcript.Locator] = None
     wall: Callable[[], float] = time.time
 
 
@@ -171,6 +169,7 @@ def boot(request: BootRequest, deps: BootDeps) -> None:
         raise SuccessionError("--quiet and --fin-timeout must be positive finite numbers")
     done: list[str] = []
     started = deps.clock()
+    target: Optional[ProcessInfo] = None
 
     def step(number: int, name: str, code: int, action: Callable):
         began = deps.clock()
@@ -179,8 +178,9 @@ def boot(request: BootRequest, deps: BootDeps) -> None:
         except (SuccessionError, OSError, ValueError) as exc:
             elapsed = deps.clock() - began
             _emit(deps, number, name, "FAILED", str(exc), elapsed)
+            reads = target is not None and _reads_transcript(deps, target)
             raise BootStepError(
-                _failure_text(request, deps, number, name, str(exc), done), code) from exc
+                _failure_text(request, deps, number, name, str(exc), done, reads), code) from exc
         _emit(deps, number, name, "ok", measured, deps.clock() - began)
         return value
 
@@ -222,11 +222,18 @@ def _emit_plan(request: BootRequest, deps: BootDeps) -> None:
 
 def _failure_text(
     request: BootRequest, deps: BootDeps, number: int, name: str, reason: str,
-    done: Sequence[str],
+    done: Sequence[str], reads_transcript: bool,
 ) -> str:
+    hint = (
+        "; a scrolled screen can hide the FIN, so also read the predecessor's transcript (the "
+        "*.jsonl files changed after the request, directories searched: {0})".format(
+            transcript.searched_dirs(request.seat_path, deps.projects))
+        if reads_transcript
+        else "; this predecessor is not a Claude Code session, judge its FIN from the screen only"
+    )
     by_hand = BY_HAND[number].format(
         handle=request.predecessor_handle, pid=request.predecessor_pid, run=request.run_id,
-        quiet=request.quiet, searched=transcript.searched_dirs(request.seat_path, deps.projects))
+        quiet=request.quiet, hint=hint)
     return "boot stopped at step {0} ({1}): {2}\ndone so far: {3}\nby hand: {4}".format(
         number, name, reason, "; ".join(done) or "nothing changed", by_hand
     )
@@ -383,20 +390,44 @@ def _output_since(deps: BootDeps, handle: str, cursor: object) -> str:
     return "\n".join(lines)
 
 
+def _is_bare_rule(line: str) -> bool:
+    text = line.strip()
+    return bool(text) and set(text) == {"─"}
+
+
 def _is_rule(line: str) -> bool:
     """A bare rule, or one that carries a title and ends in a rule glyph."""
 
     text = line.strip()
-    return bool(text) and (set(text) == {"─"} or text.endswith("─"))
+    return bool(text) and (_is_bare_rule(text) or text.endswith("─"))
 
 
 def _composer_start(lines: Sequence[str]) -> Optional[int]:
-    """Index of the last prompt line that has a rule right above it."""
+    """Index of the prompt line of the composer box that closes the frame, else None.
 
-    for index in range(len(lines) - 1, 0, -1):
-        if lines[index].startswith("❯") and _is_rule(lines[index - 1]):
-            return index
-    return None
+    The box is a rule (bare, or titled and ending in a rule glyph), the prompt line, its
+    wrapped lines (indented), then a bare rule, and nothing after that but at most
+    ``MAX_STATUS_LINES`` status lines. Any other frame has no composer, so an answer line
+    that happens to end in a rule glyph is never taken for one.
+    """
+
+    bottom = None
+    for index in range(len(lines) - 1, max(len(lines) - 2 - MAX_STATUS_LINES, -1), -1):
+        if _is_bare_rule(lines[index]):
+            bottom = index
+            break
+        if lines[index].startswith("❯") or _is_rule(lines[index]):
+            return None
+    if bottom is None:
+        return None
+    prompt = bottom - 1
+    while prompt >= 0 and not lines[prompt].startswith("❯"):
+        if lines[prompt] and not lines[prompt].startswith(" "):
+            return None
+        prompt -= 1
+    if prompt < 1 or not _is_rule(lines[prompt - 1]):
+        return None
+    return prompt
 
 
 def composer_text(lines: Sequence[str]) -> str:
@@ -443,15 +474,14 @@ def _emit_answer(
 def _reads_transcript(deps: BootDeps, target: ProcessInfo) -> bool:
     """Only a Claude Code predecessor writes the JSONL transcript this reads."""
 
-    return os.path.basename(target.command) == "claude" and deps.locate_transcript is not None
+    return os.path.basename(target.command) == "claude" and bool(deps.projects)
 
 
 def _find_transcript_fin(
     request: BootRequest, deps: BootDeps, marker: str, sent_at: float
 ) -> Optional[transcript.TranscriptFin]:
     try:
-        return transcript.find_fin(
-            deps.locate_transcript, deps.projects, request.seat_path, marker, sent_at)
+        return transcript.find_fin(deps.projects, request.seat_path, marker, sent_at)
     except OSError:
         return None  # a file that vanished or is half written; the next poll reads it again
 
@@ -563,7 +593,7 @@ def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
         deps.sleep(min(POLL_SECONDS, request.quiet))
     frame = held[0] if fin.found is None else None
     if restarts:
-        found = transcript.read_fin(fin.found.path, marker, 0.0) if fin.found else None
+        found = transcript.read_fin(fin.found.path, marker) if fin.found else None
         _emit_answer(deps, handle, fin.cursor, frame or fin.screen, found)
     _report_composer(deps, handle, frame)
     return (measure, held), "quiet for {0:g}s, restarts={1} ({2})".format(
@@ -685,13 +715,7 @@ def default_deps(emit: Callable[[Mapping[str, object]], None]) -> BootDeps:
         emit=emit,
         environ=os.environ,
         projects=transcript.projects_dirs(os.environ, str(Path.home())),
-        locate_transcript=_default_locator_or_none(),
     )
-
-
-def _default_locator_or_none() -> Optional[transcript.Locator]:
-    # No locator (the audit script is missing) leaves the screen as the only source.
-    return transcript.default_locator() if transcript.AUDIT_SCRIPT.is_file() else None
 
 
 def format_event(event: Mapping[str, object]) -> str:

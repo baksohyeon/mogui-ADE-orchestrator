@@ -64,7 +64,7 @@ class Seat:
     def deps(self, host, **changes):
         base = host.deps()
         values = {**base.__dict__, "projects": (str(self.projects),),
-                  "locate_transcript": st.default_locator(), "wall": lambda: 1000.0, **changes}
+                  "wall": lambda: 1000.0, **changes}
         return sb.BootDeps(**values)
 
 
@@ -262,3 +262,92 @@ def test_stop_hook_feedback_alone_after_the_answer_is_not_a_human_prompt(tmp_pat
     run(host, seat.deps(host))
 
     assert host.closed
+
+
+def test_newer_session_without_the_marker_does_not_hide_the_predecessor_transcript(tmp_path):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(ANSWER_WITH_MARKER, mtime=2000)
+    other = seat.folder / "another-session.jsonl"
+    other.write_text(json.dumps(assistant("unrelated work")) + "\n", encoding="utf-8")
+    os.utime(other, (3000, 3000))
+
+    run(host, seat.deps(host))
+
+    assert host.closed and "9f1c2d3e-resumed.jsonl" in step_lines(host)[5]
+
+
+def test_answer_line_ending_in_a_rule_glyph_is_not_a_composer_box():
+    frame = ["⏺ " + MARKER, "table ─", "❯ quoted from the answer", "more answer after the marker"]
+
+    assert not sb._marker_is_last(frame, MARKER)
+    assert sb.composer_text(frame) == ""
+
+
+def test_composer_must_end_in_a_bare_rule_with_only_status_lines_after_it():
+    titled = ["⏺ " + MARKER, "", ' Read the kickoff ─', "❯ typed", "─" * 30, "  status one"]
+
+    assert sb._marker_is_last(titled, MARKER)
+    assert sb.composer_text(titled) == "typed"
+
+
+def test_image_only_prompt_after_the_answer_is_a_human_prompt(tmp_path):
+    seat, host = Seat(tmp_path), scrolled_host()
+    image = {"type": "user", "message": {"role": "user", "content": [
+        {"type": "image", "source": {"type": "base64", "data": "AAAA"}}]}}
+    seat.write(ANSWER_WITH_MARKER, image)
+
+    refused(host, seat.deps(host), fin_timeout=6.0)
+
+
+def test_seat_path_is_normalized_like_the_predecessors_working_directory(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+
+    expected = st.workspace_dir_name(str(real.resolve()))
+    assert st.workspace_dir_name(str(link)) == expected
+    assert st.workspace_dir_name(str(link) + "/") == expected
+
+
+def test_projects_directories_are_deduplicated_by_resolved_path(tmp_path):
+    shared = tmp_path / "home" / ".claude" / "projects"
+    shared.mkdir(parents=True)
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    (profile / "projects").symlink_to(shared)
+
+    found = st.projects_dirs({"CLAUDE_CONFIG_DIR": str(profile)}, str(tmp_path / "home"))
+
+    assert len(found) == 1
+
+
+def test_a_tail_read_finds_the_answer_in_a_large_transcript(tmp_path, monkeypatch):
+    monkeypatch.setattr(st, "TAIL_BYTES", 300)
+    seat, host = Seat(tmp_path), scrolled_host()
+    filler = [assistant("x" * 80) for _ in range(40)]
+    seat.write(*filler, ANSWER_WITH_MARKER)
+
+    run(host, seat.deps(host))
+
+    assert host.closed
+
+
+def test_a_tail_without_a_conversational_record_falls_back_to_the_whole_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(st, "TAIL_BYTES", 300)
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(ANSWER_WITH_MARKER, {"type": "system", "subtype": "x", "pad": "p" * 900})
+
+    run(host, seat.deps(host))
+
+    assert host.closed
+
+
+def test_by_hand_text_for_a_codex_predecessor_does_not_send_the_operator_to_a_transcript(tmp_path):
+    seat = Seat(tmp_path)
+    host = scrolled_host(process=sb.ProcessInfo("ttys009", "codex", "tab-p:leaf-p"))
+
+    message = refused(host, seat.deps(host), fin_timeout=6.0)
+
+    by_hand = message.split("by hand:")[1]
+    assert "transcript" not in by_hand and ".jsonl" not in by_hand and "screen" in by_hand

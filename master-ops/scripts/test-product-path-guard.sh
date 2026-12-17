@@ -3541,7 +3541,7 @@ if [ ! -s "$RUN/event-log.jsonl" ]; then
   echo "FAIL: event-log observation was not emitted" >&2
   exit 1
 fi
-python3 - "$RUN/event-log.jsonl" <<'PY'
+python3 - "$RUN/event-log.jsonl" <<'PY' || exit 1
 import json, sys
 seen = set()
 for line in open(sys.argv[1], encoding="utf-8"):
@@ -3553,7 +3553,7 @@ for line in open(sys.argv[1], encoding="utf-8"):
 if seen != {"bash", "file"}:
     raise SystemExit("FAIL: product-path tool_kind coverage incomplete")
 PY
-python3 - "$RUN/fire.jsonl" <<'PY'
+python3 - "$RUN/fire.jsonl" <<'PY' || exit 1
 import json, sys
 expected = {"ts", "hook", "event", "cwd", "runtime_hint", "session_kind", "verdict", "python"}
 with open(sys.argv[1], encoding="utf-8") as stream:

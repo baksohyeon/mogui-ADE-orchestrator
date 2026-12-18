@@ -91,6 +91,12 @@ FIRST ACTION (report these three, and no absolute path):
 
 The worktree is the worker's only write root. Never compose a path outside the worktree from a directory listing, regardless of the start-of-session verdict.
 
+For output files that are new, the contract names one folder inside the worktree for each
+task, and the worker creates it with `mkdir` (no `-p`) and writes those files only inside
+it, so a second run of the same task fails at folder creation instead of overwriting. A
+takeover or second round in the same worktree makes its own new folder; edits to tracked
+files stay within the contract's `writes` list.
+
 The placement report is a verdict, not a path. A worker's contract may name the exact
 workspace it must enter; the outward report uses the boolean above so a public record
 cannot disclose a machine path.
@@ -677,8 +683,6 @@ A preservation request such as "legacy unchanged" carries a table of the behavio
 the base: commands, refusal reasons, exit codes, and paths. A list of section names does not
 replace that table. Owner words and master proposals stay on separate lines, with proposals
 marked as proposals.
-
-Each branch of work creates one new folder with `mkdir` (no `-p`) and writes only inside it, so a second run of the same task fails at folder creation instead of overwriting.
 
 After two review rounds report Important findings on the same axis, the master asks about
 scope before sending another round. A changed scope gets a fresh worker in the same worktree;

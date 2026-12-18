@@ -146,9 +146,9 @@ saved. Restore a stray file only after saving the patch.
 
 ## Abandoning a dispatch, and accepting output outside git
 
-To abandon a dispatch, do three things as one step and record all three on the card: run `orca orchestration task-update --id <task> --status completed --result "Cancelled: <reason>"`, confirm `orca orchestration worker-show --dispatch <id>` reports liveness exited, then close the pane. Closing the pane ends only its process; the session file and the task stay, so a later session backfill can resume them. `task-update` has no cancelled status, so an abandoned task closes as `completed` with a result that starts with `Cancelled:`, and a result starts with `Finished:` only when the work finished; `failed` is not used for an abandoned task.
+To abandon a dispatch, do these steps in order as one step and record each on the card: run `orca orchestration task-update --id <task-id> --status completed --result "Cancelled: <reason>"`, fence the worker with `orca orchestration worker-abandon --dispatch <dispatch-id>`, close the pane, then confirm `orca orchestration worker-show --dispatch <dispatch-id>` reads `exited` (it reads `exited` only after the pane is closed; if it reads `unverifiable`, read the pane, as `worker-wait.md` says for a dead worker). Closing the pane alone ends only its process; the session file and the task stay, so a later session backfill can resume them. Orca's own help suggests `--status failed --result cancelled`; this template closes the task as `completed` with a result that starts with `Cancelled:` so a later reader does not mistake an abandoned task for an error, and a result starts with `Finished:` only when the work finished.
 
-When an accepted output lives outside git, record each file's byte size and sha256 (`shasum -a 256`) in the acceptance note.
+When an accepted output lives outside git, record each file's byte size and sha256 (`shasum -a 256`) on the card.
 
 ## Unverified delivery
 

@@ -1,0 +1,3 @@
+# Abandon a dispatch in one step
+
+The dispatch runbook now abandons a dispatch in order: fence the worker with `worker-abandon`, close the task as `completed` with a `Cancelled:` result, close the pane, confirm `worker-show` reads `exited`, then re-read the task to confirm it still reads `completed`; it also asks for byte size and sha256 of accepted outputs outside git on the card. Contract conventions clause 1 asks that new task outputs with no repository-prescribed location go in one new folder for each task inside the worktree, created with `mkdir` (no `-p`), so a second run of the same task fails at folder creation instead of overwriting.

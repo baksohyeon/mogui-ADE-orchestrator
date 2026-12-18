@@ -144,6 +144,12 @@ signal death see the signal itself (exit table in `worker-wait.md`). An
 120 s with one stderr line; the raw response is still
 saved. Restore a stray file only after saving the patch.
 
+## Abandoning a dispatch, and accepting output outside git
+
+To abandon a dispatch, do these steps in order as one step and record each on the card: fence the worker with `orca orchestration worker-abandon --dispatch <dispatch-id>`, run `orca orchestration task-update --id <task-id> --status completed --result "Cancelled: <reason>"`, close the pane, confirm `orca orchestration worker-show --dispatch <dispatch-id>` reads `exited` (it reads `exited` only after the pane is closed; if it reads `unverifiable`, read the pane, as [worker-wait](worker-wait.md) says for a dead worker), then re-read the task with `orca orchestration task-list --status completed` to confirm it still reads `completed`, because the fence can move a task back to `blocked`. Closing the pane alone ends only its process; the session file and the task stay, so a later session backfill can resume them. Orca's own help suggests `--status failed --result cancelled`; this template closes the task as `completed` with a result that starts with `Cancelled:` so a later reader does not mistake an abandoned task for an error, and a result starts with `Finished:` only when the work finished.
+
+When an accepted output lives outside git, record each file's byte size and sha256 (`shasum -a 256`) on the card.
+
 ## Unverified delivery
 
 When delivery reads `class=unknown`, `scripts/dispatch` reads `projection.stage.activity` once with `orca orchestration worker-show --dispatch <id> --json --full`. An activity of `working` or `done` keeps the `delivery UNVERIFIED` warning and exit 0. Any other activity, including `idle` after a short finished turn, exits 5 through the report-and-keep path (the worker is live, so the tracker claim is kept and the pane stays open) with `reason=delivery-unverified-no-turn`; an unreadable activity uses `reason=delivery-stage-unreadable`. The delivery line and the `dispatch_launched` ledger finding carry the reason. The pane stays open: read it before any re-dispatch, because a second inject could deliver the brief twice if the first arrives late. Model identity warnings are separate from this delivery check.

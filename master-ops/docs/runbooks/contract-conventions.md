@@ -91,11 +91,13 @@ FIRST ACTION (report these three, and no absolute path):
 
 The worktree is the worker's only write root. Never compose a path outside the worktree from a directory listing, regardless of the start-of-session verdict.
 
-For output files that are new, the contract names one folder inside the worktree for each
-task, and the worker creates it with `mkdir` (no `-p`) and writes those files only inside
-it, so a second run of the same task fails at folder creation instead of overwriting. A
-takeover or second round in the same worktree makes its own new folder; edits to tracked
-files stay within the contract's `writes` list.
+For new task outputs that have no location the repository prescribes, the contract names
+one folder inside the worktree for each task, and the worker creates it with `mkdir` (no
+`-p`) and writes those outputs only inside it, so a second run of the same task fails at
+folder creation instead of overwriting. A takeover or second round in the same worktree
+makes its own new folder. Files at a prescribed path (a changelog fragment under
+`changelog.d/`, for example) and edits to tracked files stay where the repository wants
+them, within the contract's `writes` list.
 
 The placement report is a verdict, not a path. A worker's contract may name the exact
 workspace it must enter; the outward report uses the boolean above so a public record

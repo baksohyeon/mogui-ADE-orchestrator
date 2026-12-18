@@ -678,6 +678,8 @@ the base: commands, refusal reasons, exit codes, and paths. A list of section na
 replace that table. Owner words and master proposals stay on separate lines, with proposals
 marked as proposals.
 
+Each branch of work creates one new folder with `mkdir` (no `-p`) and writes only inside it, so a second run of the same task fails at folder creation instead of overwriting.
+
 After two review rounds report Important findings on the same axis, the master asks about
 scope before sending another round. A changed scope gets a fresh worker in the same worktree;
 the new contract does not enter a session that still holds the earlier rounds.

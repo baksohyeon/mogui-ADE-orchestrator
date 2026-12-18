@@ -144,6 +144,12 @@ signal death see the signal itself (exit table in `worker-wait.md`). An
 120 s with one stderr line; the raw response is still
 saved. Restore a stray file only after saving the patch.
 
+## Abandoning a dispatch, and accepting output outside git
+
+To abandon a dispatch, do three things as one step and record all three on the card: run `orca orchestration task-update --id <task> --status completed --result "Cancelled: <reason>"`, confirm `orca orchestration worker-show --dispatch <id>` reports liveness exited, then close the pane. Closing the pane ends only its process; the session file and the task stay, so a later session backfill can resume them. `task-update` has no cancelled status, so an abandoned task closes as `completed` with a result that starts with `Cancelled:`, and a result starts with `Finished:` only when the work finished; `failed` is not used for an abandoned task.
+
+When an accepted output lives outside git, record each file's byte size and sha256 (`shasum -a 256`) in the acceptance note.
+
 ## Unverified delivery
 
 When delivery reads `class=unknown`, `scripts/dispatch` reads `projection.stage.activity` once with `orca orchestration worker-show --dispatch <id> --json --full`. An activity of `working` or `done` keeps the `delivery UNVERIFIED` warning and exit 0. Any other activity, including `idle` after a short finished turn, exits 5 through the report-and-keep path (the worker is live, so the tracker claim is kept and the pane stays open) with `reason=delivery-unverified-no-turn`; an unreadable activity uses `reason=delivery-stage-unreadable`. The delivery line and the `dispatch_launched` ledger finding carry the reason. The pane stays open: read it before any re-dispatch, because a second inject could deliver the brief twice if the first arrives late. Model identity warnings are separate from this delivery check.

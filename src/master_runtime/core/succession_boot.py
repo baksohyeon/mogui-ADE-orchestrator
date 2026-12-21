@@ -676,17 +676,26 @@ def _is_job_root(row: ProcessRow, claude: bool) -> bool:
     return _is_tool_shell(row) if claude else _command_name(row) in SHELL_COMMANDS
 
 
-def child_jobs(
+def job_roots(
     table: Sequence[ProcessRow], agent_pid: int, claude: bool = True,
 ) -> Tuple[ProcessRow, ...]:
-    """Descendants of the agent that closing its pane would kill; see SHELL_COMMANDS."""
+    """Direct children of the agent that start a job; see SHELL_COMMANDS."""
+
+    return tuple(
+        row for row in table if row.ppid == agent_pid and _is_job_root(row, claude))
+
+
+def with_subtrees(
+    table: Sequence[ProcessRow], roots: Sequence[ProcessRow],
+) -> Tuple[ProcessRow, ...]:
+    """The roots and every descendant of them in ``table``, sorted by pid."""
 
     children: dict = {}
     for row in table:
         children.setdefault(row.ppid, []).append(row)
     jobs: list = []
-    seen = {agent_pid}
-    pending = [row for row in children.get(agent_pid, ()) if _is_job_root(row, claude)]
+    seen: set = set()
+    pending = list(roots)
     while pending:
         row = pending.pop(0)
         if row.pid in seen:
@@ -697,33 +706,43 @@ def child_jobs(
     return tuple(sorted(jobs, key=lambda row: row.pid))
 
 
+def child_jobs(
+    table: Sequence[ProcessRow], agent_pid: int, claude: bool = True,
+) -> Tuple[ProcessRow, ...]:
+    """Descendants of the agent that closing its pane would kill; see SHELL_COMMANDS."""
+
+    return with_subtrees(table, job_roots(table, agent_pid, claude))
+
+
 def _is_claude(target: ProcessInfo) -> bool:
     return os.path.basename(target.command) == "claude"
 
 
-def _read_child_jobs(
-    request: BootRequest, deps: BootDeps, target: ProcessInfo,
-) -> Tuple[ProcessRow, ...]:
+def _read_table(request: BootRequest, deps: BootDeps) -> Sequence[ProcessRow]:
     table = deps.process_table()
     if not any(row.pid == request.predecessor_pid for row in table):
         raise SuccessionError(
             "the process table could not be read: it does not include predecessor pid {0}; "
             "the close call was not made".format(request.predecessor_pid))
-    return child_jobs(table, request.predecessor_pid, _is_claude(target))
+    return table
 
 
 def measure_child_jobs(
     request: BootRequest, deps: BootDeps, target: ProcessInfo,
 ) -> Tuple[ProcessRow, ...]:
-    """Job roots and their subtrees present in two reads, same pid and command in both."""
+    """Roots present in two reads (same pid and command), with their subtrees from the second."""
 
-    first = _read_child_jobs(request, deps, target)
+    claude = _is_claude(target)
+    first = job_roots(_read_table(request, deps), request.predecessor_pid, claude)
     if not first:
         return ()
     deps.sleep(CHILD_JOB_RECHECK_SECONDS)
+    second = _read_table(request, deps)
     held = {(row.pid, row.command) for row in first}
-    again = _read_child_jobs(request, deps, target)
-    return tuple(row for row in again if (row.pid, row.command) in held)
+    persisting = [
+        row for row in job_roots(second, request.predecessor_pid, claude)
+        if (row.pid, row.command) in held]
+    return with_subtrees(second, persisting)
 
 
 def _listing(jobs: Sequence[ProcessRow]) -> str:

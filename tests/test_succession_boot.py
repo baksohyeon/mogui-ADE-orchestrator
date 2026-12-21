@@ -725,3 +725,42 @@ def test_child_jobs_found_under_a_nested_agent():
     rows = (sb.ProcessRow(7001, PID, "claude --print"), sb.ProcessRow(7002, 7001, "make all"))
 
     assert [r.pid for r in sb.child_jobs(rows, PID)] == [7001, 7002]
+
+
+# Each half of the tool-shell signature on its own is not enough, and neither is a shell name.
+EVAL_NO_SNAPSHOT = sb.ProcessRow(6401, PID, "sh -c 'eval \"$x\"'")
+SNAPSHOT_NO_EVAL = sb.ProcessRow(
+    6402, PID, "/bin/zsh -c source '/p/shell-snapshots/snapshot-1.sh' && ls")
+BASH_SNAPSHOT = sb.ProcessRow(
+    6403, PID, "/bin/bash -c source '/p/shell-snapshots/snapshot-bash-1a2b.sh' && eval 'cp a b'")
+SPACE_IN_SNAPSHOT_PATH = sb.ProcessRow(
+    6404, PID,
+    "/bin/zsh -c source '/p/Application Support/x/shell-snapshots/snapshot-1.sh' && eval 'cp a b'")
+
+
+@pytest.mark.parametrize("row", [EVAL_NO_SNAPSHOT, SNAPSHOT_NO_EVAL], ids=["eval", "snapshot"])
+def test_a_shell_with_half_the_signature_is_not_a_job(row):
+    host = Host(table=MCP_ONLY + (row,))
+
+    sb.boot(request(), host.deps())
+
+    assert host.closed
+
+
+@pytest.mark.parametrize(
+    "row", [BASH_SNAPSHOT, SPACE_IN_SNAPSHOT_PATH], ids=["bash", "space-in-path"])
+def test_a_tool_shell_in_bash_or_with_a_space_in_its_path_is_a_job(row):
+    host = Host(table=MCP_ONLY + (row,))
+
+    message = stopped(host, sb.EXIT_CLOSE)
+
+    assert "pid {0}".format(row.pid) in message and not host.closed
+
+
+def test_a_child_a_persisting_root_spawns_between_the_reads_is_listed():
+    spawned = sb.ProcessRow(6203, 6201, "cp -R /big /backup")
+    host = Host(table_reads=(MCP_ONLY + MONITOR, MCP_ONLY + MONITOR + (spawned,)))
+
+    message = stopped(host, sb.EXIT_CLOSE)
+
+    assert "pid 6201" in message and "pid 6203: cp -R /big /backup" in message

@@ -217,7 +217,14 @@ resolve_gitleaks() {
   local -a path_dirs
   IFS=: read -r -a path_dirs <<< "${PATH}"
   for dir in "${path_dirs[@]}"; do
-    [[ "${dir}" == /* && "${dir}" != */mise/shims && "${dir}" != */mise/shims/* ]] || continue
+    # An empty entry means the current directory; a relative one resolves
+    # against it, as command -v did.
+    if [[ -z "${dir}" ]]; then
+      dir="${PWD}"
+    elif [[ "${dir}" != /* ]]; then
+      dir="$(cd -- "${dir}" 2>/dev/null && pwd -P)" || continue
+    fi
+    [[ "${dir}" != */mise/shims && "${dir}" != */mise/shims/* ]] || continue
     candidate="${dir}/gitleaks"
     if [[ -f "${candidate}" && -x "${candidate}" ]]; then
       printf '%s\n' "${candidate}"

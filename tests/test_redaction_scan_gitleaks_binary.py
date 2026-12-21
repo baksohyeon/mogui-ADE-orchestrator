@@ -10,18 +10,30 @@ non-zero, so the scan itself fails; what is pinned is which binary it chose.
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from test_redaction_scan_commit_messages import _repo_with_commits
 
 from windows_exec_surface import skip_windows_exec_surface
 
-pytestmark = skip_windows_exec_surface
-
 SYSTEM_PATH = "/usr/bin:/bin"
+
+# These tests need PATH to hold no other gitleaks or mise; a host that ships
+# one in the system directories would be picked first and hide the case.
+pytestmark = [
+    skip_windows_exec_surface,
+    pytest.mark.skipif(
+        shutil.which("gitleaks", path=SYSTEM_PATH) is not None
+        or shutil.which("mise", path=SYSTEM_PATH) is not None,
+        reason="the system directories already provide gitleaks or mise",
+    ),
+]
 
 
 def _executable(path: Path, body: str) -> Path:
@@ -67,6 +79,16 @@ def test_real_gitleaks_wins_over_an_earlier_mise_shim(tmp_path: Path) -> None:
 
     assert not marker.exists(), "the mise shim ran"
     assert log.exists() and log.read_text(encoding="utf-8").strip(), "the real binary never ran"
+
+
+def test_relative_path_entry_is_resolved_against_the_repository(tmp_path: Path) -> None:
+    repo = _repo_with_commits(tmp_path, ["plain change"])
+    log = tmp_path / "real.log"
+    _fake(tmp_path / "real-bin", log)
+
+    _scan(repo, [Path("../real-bin")])
+
+    assert log.exists() and log.read_text(encoding="utf-8").strip(), "the relative PATH entry was skipped"
 
 
 def test_mise_which_is_used_when_only_a_shim_is_on_path(tmp_path: Path) -> None:

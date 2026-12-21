@@ -169,8 +169,8 @@ def test_oversized_range_stops_before_starting_the_engine(tmp_path: Path) -> Non
 @pytest.mark.parametrize(
     ("platform", "expected_invocation"),
     (
-        ("Linux", "nice -n 19 ionice -c3 gitleaks git"),
-        ("Darwin", "taskpolicy -b gitleaks git"),
+        ("Linux", "nice -n 19 ionice -c3 {engine} git"),
+        ("Darwin", "taskpolicy -b {engine} git"),
     ),
 )
 def test_allow_large_runs_with_background_priority_wrapper(
@@ -201,7 +201,7 @@ def test_allow_large_runs_with_background_priority_wrapper(
     assert "bytes=32" in result.stdout, output
     assert "git" in engine_log.read_text(encoding="utf-8"), output
     priority = priority_log.read_text(encoding="utf-8")
-    assert expected_invocation in priority, priority
+    assert expected_invocation.format(engine=bin_dir / "gitleaks") in priority, priority
 
 
 def test_linux_nice_only_fallback_wraps_the_engine(tmp_path: Path) -> None:
@@ -231,8 +231,9 @@ def test_linux_nice_only_fallback_wraps_the_engine(tmp_path: Path) -> None:
 
     assert result.returncode == 0, output
     priority = priority_log.read_text(encoding="utf-8")
-    assert "nice -n 19 gitleaks git" in priority, priority
-    assert "ionice -c3 gitleaks git" not in priority, priority
+    engine = bin_dir / "gitleaks"
+    assert f"nice -n 19 {engine} git" in priority, priority
+    assert f"ionice -c3 {engine} git" not in priority, priority
 
 
 def test_oversized_range_skips_the_informational_numstat_pass(tmp_path: Path) -> None:
@@ -564,7 +565,7 @@ def test_darwin_priority_falls_back_when_taskpolicy_is_unavailable(tmp_path: Pat
     assert result.returncode == 0, output
     assert "taskpolicy is unavailable" in output, output
     assert "git" in engine_log.read_text(encoding="utf-8"), output
-    assert "taskpolicy -b gitleaks git" not in priority_log.read_text(
+    assert f"taskpolicy -b {bin_dir / 'gitleaks'} git" not in priority_log.read_text(
         encoding="utf-8"
     ), output
 

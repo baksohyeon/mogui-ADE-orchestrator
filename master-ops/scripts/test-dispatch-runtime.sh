@@ -234,7 +234,7 @@ openclaude_runtime_test() (
 
   grep -Eq '^RUNTIME_CANDIDATES=".*[ "]openclaude[ "]' "$dispatch" \
     || { echo "FAIL: openclaude missing from RUNTIME_CANDIDATES" >&2; return 1; }
-  grep -Fq 'openclaude) echo "${worker_actor_prefix}openclaude --model $model_arg' "$dispatch" \
+  grep -Fq 'openclaude) echo "${worker_actor_prefix}openclaude --model $model_arg --dangerously-skip-permissions"' "$dispatch" \
     || { echo "FAIL: openclaude has no launch line" >&2; return 1; }
 
   model_vendor_fn=$(awk '$0=="model_vendor() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")

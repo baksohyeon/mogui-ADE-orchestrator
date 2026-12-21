@@ -15,3 +15,9 @@ trust this (folder|workspace)
 hooks need review
 trust all and continue
 press enter to confirm
+# A CLI rejecting the model, measured text only, one "# model-rejected <runtime>: <ERE>" line
+# each. Read by scripts/dispatch alone; the leading "#" hides them from the approval readers.
+# model-rejected cursor: Cannot use this model
+# model-rejected claude: may not exist
+# model-rejected grok: unknown model id
+# model-rejected grok: Couldn't switch model

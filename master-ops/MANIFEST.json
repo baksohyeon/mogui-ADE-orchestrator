@@ -176,6 +176,7 @@
     "scripts/test-dispatch-glob-resolution.sh",
     "scripts/test-dispatch-merge-ready-before-done.sh",
     "scripts/test-dispatch-pretrust-id-selector.sh",
+    "scripts/test-dispatch-rejected-model.sh",
     "scripts/test-dispatch-required-infra.sh",
     "scripts/test-dispatch-resume-settings.sh",
     "scripts/test-dispatch-runtime.sh",

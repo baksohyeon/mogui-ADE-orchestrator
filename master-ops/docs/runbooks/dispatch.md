@@ -150,6 +150,10 @@ To abandon a dispatch, do these steps in order as one step and record each on th
 
 When an accepted output lives outside git, record each file's byte size and sha256 (`shasum -a 256`) on the card, or, for a `--no-card` dispatch, in the Orca task's `--result` text with `task-update`, one entry per file, separated by `; `, on one line; each `task-update --result` replaces the previous text, so each one resends every entry so far; the text starts with `Finished:` when the work finished.
 
+## Failed launch and rejected model
+
+A failure between `task-create` and a successful inject cancels the Orca task, releases the tracker claim and closes a terminal this run created; a reused `--terminal` pane is never closed, and the hooks-review report leaves its pane open for the owner. An unoffered model only warns. When the CLI then rejects it, the pane read after inject reports `delivery FAILED · <runtime> rejected model <id>` for a pane this run created, cancels the task, closes the pane, releases the claim and exits 5. The rejection wording lives in the `# model-rejected` lines of `scripts/approval-prompt-markers.txt`.
+
 ## Unverified delivery
 
 When delivery reads `class=unknown`, `scripts/dispatch` reads `projection.stage.activity` once with `orca orchestration worker-show --dispatch <id> --json --full`. An activity of `working` or `done` keeps the `delivery UNVERIFIED` warning and exit 0. Any other activity, including `idle` after a short finished turn, exits 5 through the report-and-keep path (the worker is live, so the tracker claim is kept and the pane stays open) with `reason=delivery-unverified-no-turn`; an unreadable activity uses `reason=delivery-stage-unreadable`. The delivery line and the `dispatch_launched` ledger finding carry the reason. The pane stays open: read it before any re-dispatch, because a second inject could deliver the brief twice if the first arrives late. Model identity warnings are separate from this delivery check.

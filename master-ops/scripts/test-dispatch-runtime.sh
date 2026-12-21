@@ -1267,7 +1267,7 @@ claude_hook_trust_marker_test() (
   [ "$(printf '%s\n' "$markers" | grep -c .)" = 5 ] || { echo "FAIL: could not extract all five marker variables" >&2; return 1; }
   [ -n "$classify_fn" ] || { echo "FAIL: could not extract pane_classify_text" >&2; return 1; }
   # pane_classify_text reads approval-prompt-markers.txt beside dispatch.
-  markers="$markers"$'\n'"SCRIPTS_DIR=$(printf '%q' "$(dirname "$dispatch")")"
+  markers="$markers"$'\n'"SCRIPTS_DIR=$(printf '%q' "$(dirname "$dispatch")")"$'\n'"APPROVAL_MARKERS_FILE=$(printf '%q' "$(dirname "$dispatch")/approval-prompt-markers.txt")"
   printf '%s\n' "$markers" | grep -Fq 'Quick safety check' || { echo "FAIL: HOOK_TRUST_MARKERS does not carry the claude folder-trust wording" >&2; return 1; }
 
   work="${TMPDIR:-/tmp}/mogui-dispatch-claude-hook-trust-test.$$"
@@ -1333,7 +1333,7 @@ claude_auto_mode_marker_test() (
   local dispatch="$1" markers classify_fn work pane out mutant_markers
   markers=$(grep -E '^(LIMIT_MARKERS|HOOK_TRUST_MARKERS|PREPARED_PROMPT_MARKERS|PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS)=' "$dispatch")
   classify_fn=$(awk '$0=="pane_classify_text() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
-  markers="$markers"$'\n'"SCRIPTS_DIR=$(printf '%q' "$(dirname "$dispatch")")"
+  markers="$markers"$'\n'"SCRIPTS_DIR=$(printf '%q' "$(dirname "$dispatch")")"$'\n'"APPROVAL_MARKERS_FILE=$(printf '%q' "$(dirname "$dispatch")/approval-prompt-markers.txt")"
   work=$(mktemp -d) || return 1
   trap 'rm -rf "${work:?}"' EXIT
   pane=$'  Make auto mode your default permission mode?\n  Auto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky actions and prompt injection before executing, runs the ones it assesses as lower-risk, and blocks the rest.\n  ❯ Yes, set auto mode as my default permission mode\n    No, keep bypass permissions'
@@ -1371,7 +1371,7 @@ fresh_claude_prompt_marker_test() (
   [ "$(printf '%s\n' "$markers" | grep -c .)" = 5 ] || { echo "FAIL: could not extract all five marker variables" >&2; return 1; }
   [ -n "$classify_fn" ] || { echo "FAIL: could not extract pane_classify_text" >&2; return 1; }
   # pane_classify_text reads approval-prompt-markers.txt beside dispatch.
-  markers="$markers"$'\n'"SCRIPTS_DIR=$(printf '%q' "$(dirname "$dispatch")")"
+  markers="$markers"$'\n'"SCRIPTS_DIR=$(printf '%q' "$(dirname "$dispatch")")"$'\n'"APPROVAL_MARKERS_FILE=$(printf '%q' "$(dirname "$dispatch")/approval-prompt-markers.txt")"
 
   work="${TMPDIR:-/tmp}/mogui-dispatch-fresh-claude-prompt-test.$$"
   mkdir -p "$work"
@@ -1558,6 +1558,7 @@ BIN
     {
       echo 'set -u'
       printf 'SCRIPTS_DIR=%q\n' "$(dirname "$dispatch")"
+      printf 'APPROVAL_MARKERS_FILE=%q\n' "$(dirname "$dispatch")/approval-prompt-markers.txt"
       printf 'export FAKE_CALLS=%q FAKE_WORKER_SHOW=%q FAKE_PANE=%q FAKE_DSTATUS=%q\n' "$work/calls" "$3" "$4" "${6:-dispatched}"
       printf '%s\n' "$markers"
       printf '%s\n' "$1"

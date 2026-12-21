@@ -60,6 +60,7 @@ run_row() {
   {
     echo 'set -u'
     printf 'SCRIPTS_DIR=%q\n' "$SCRIPTS_DIR"
+    printf 'APPROVAL_MARKERS_FILE=%q\n' "$(dirname "$DISPATCH")/approval-prompt-markers.txt"
     printf 'export ORCA_BIN=%q FAKE_CALLS=%q FAKE_STATE_DIR=%q FAKE_ACTIVITY_SEQ=%q FAKE_RETRY_JSON=%q FAKE_PANE=%q\n' \
       "$FAKE_ORCA" "$CALLS_FILE" "$STATE_DIR" "$2" '{"ok":true,"result":{"dispatch":{"id":"ctx_fake"},"prompt":{"stages":["input_accepted"],"observation":"unsupported"}}}' "❯ "
     printf '%s\n' "$MARKERS" "$1"

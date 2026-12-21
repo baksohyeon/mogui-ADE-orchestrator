@@ -1,0 +1,3 @@
+# Dispatch accepts the openclaude (DeepSeek) runtime
+
+`scripts/dispatch` now lists `openclaude` as a runtime candidate, names its vendor `deepseek`, launches it with `--model` and `--dangerously-skip-permissions` (both read from `openclaude --help`), and derives `deepseek-v41-flash-1017` from the efficient tier when no model is named. A claude model on an openclaude worker is recorded as a vendor mismatch, the same measurement mark every other runtime gets. The tier policy lists the runtime, the model and a `deepseek-v41-flash` family rule; the template has no per-runtime worker cap, so openclaude has none either and an installation enforces its own.

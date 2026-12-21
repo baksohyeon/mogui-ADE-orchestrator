@@ -220,6 +220,67 @@ vendor_mismatch_measurement_test() (
 )
 vendor_mismatch_measurement_test "$dispatch" || exit 1
 
+# --- Feature: openclaude (DeepSeek) runtime -----------------------------------
+#
+# openclaude must be a listed runtime, derive deepseek-v41-flash-1017 from the
+# policy's efficient tier, accept that model, and flag a claude-* model as a
+# vendor mismatch. Runs the real functions extracted from dispatch.
+openclaude_runtime_test() (
+  set +e
+  set -u
+  local dispatch="$1" policy work script_file out status
+  local model_vendor_fn accepts_fn mark_fn default_fn if_block
+  policy=$(cd "$(dirname "$dispatch")/.." && pwd)/model-tier-policy.json
+
+  grep -Eq '^RUNTIME_CANDIDATES=".*[ "]openclaude[ "]' "$dispatch" \
+    || { echo "FAIL: openclaude missing from RUNTIME_CANDIDATES" >&2; return 1; }
+  grep -Fq 'openclaude) echo "${worker_actor_prefix}openclaude --model $model_arg' "$dispatch" \
+    || { echo "FAIL: openclaude has no launch line" >&2; return 1; }
+
+  model_vendor_fn=$(awk '$0=="model_vendor() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  accepts_fn=$(awk '$0=="runtime_accepts_vendor() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  mark_fn=$(awk '$0=="mark_model_needs_measurement() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  default_fn=$(awk '$0=="default_model_for_runtime() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  if_block=$(awk '$0=="if is_multi_vendor_host \"$RUNTIME\"; then"{f=1} f{print} f&&$0=="fi"{exit}' "$dispatch")
+  local multivendor_fns
+  multivendor_fns=$(awk '$0=="MULTI_VENDOR_HOSTS=\"cursor\""{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  for fn in "$model_vendor_fn" "$accepts_fn" "$mark_fn" "$default_fn" "$if_block" "$multivendor_fns"; do
+    [ -n "$fn" ] || { echo "FAIL: could not extract a dispatch function for the openclaude test" >&2; return 1; }
+  done
+
+  work="${TMPDIR:-/tmp}/mogui-dispatch-openclaude-test.$$"
+  mkdir -p "$work"
+  trap 'rm -rf "${work:?}"' EXIT
+  script_file="$work/run.sh"
+  {
+    echo 'set -u'
+    printf '%s\n' "$multivendor_fns" "$accepts_fn" "$mark_fn" "$model_vendor_fn" "$default_fn"
+    echo "POLICY=$policy"
+    echo 'RUNTIME=openclaude'
+    echo 'derived=$(default_model_for_runtime openclaude)'
+    echo 'echo "DERIVED=${derived%% *}"'
+    echo 'for MODEL in "${derived%% *}" claude-haiku-4-5-20251001; do'
+    echo '  MODEL_VENDOR=$(model_vendor "$MODEL")'
+    echo '  MODEL_NEEDS_MEASUREMENT=0'
+    echo '  MODEL_WARNING_REASON=""'
+    printf '  %s\n' "$if_block"
+    echo '  echo "MODEL=$MODEL MEASUREMENT=$MODEL_NEEDS_MEASUREMENT reason=$MODEL_WARNING_REASON"'
+    echo 'done'
+  } > "$script_file"
+  out=$(bash "$script_file" 2>&1)
+  status=$?
+  if [ "$status" -ne 0 ] \
+      || ! printf '%s\n' "$out" | grep -q '^DERIVED=deepseek-v41-flash-1017$' \
+      || ! printf '%s\n' "$out" | grep -q '^MODEL=deepseek-v41-flash-1017 MEASUREMENT=0 reason=$' \
+      || ! printf '%s\n' "$out" | grep -q '^MODEL=claude-haiku-4-5-20251001 MEASUREMENT=1 reason=runtime=openclaude does not accept vendor=claude for model=claude-haiku-4-5-20251001$'; then
+    echo "FAIL: openclaude should derive and accept the deepseek model and flag a claude model as a vendor mismatch" >&2
+    printf '%s\n' "$out" >&2
+    return 1
+  fi
+  echo "ok   : openclaude derives deepseek-v41-flash-1017 and flags a claude model as a vendor mismatch"
+)
+openclaude_runtime_test "$dispatch" || exit 1
+
 # --- Feature: model evidence brief only appears for marked dispatches --------
 brief_model_measurement_test() (
   set +e

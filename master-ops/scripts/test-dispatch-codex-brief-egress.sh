@@ -546,7 +546,7 @@ worker_xerj_feedback_test() (
   local case_line runtime binary
   for case_line in \
     "claude claude" "grok grok" "cursor cursor-agent" "codex codex" \
-    "gemini gemini" "opencode opencode" "agy agy" "some-future-runtime some-future-runtime"; do
+    "gemini gemini" "opencode opencode" "openclaude openclaude" "agy agy" "some-future-runtime some-future-runtime"; do
     runtime=${case_line%% *}
     binary=${case_line#* }
     {

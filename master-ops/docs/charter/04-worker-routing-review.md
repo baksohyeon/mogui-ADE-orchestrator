@@ -65,6 +65,7 @@ that a reader can run, and the runbook is corrected when it disagrees with the r
 | agy | `--dangerously-skip-permissions`, "Auto-approve all tool permission requests without prompting" (measured from `agy --help` 2026-08-04) | tool permission requests | Antigravity's folder-trust gate is not cleared by the flag (on record 2026-08-06); the `HOOK_TRUST_MARKERS` entry stays required after launch | coverage unmeasured |
 | gemini | launched bare (`gemini`): absent from PATH on 2026-08-05, so no flag was measured | coverage unmeasured | coverage unmeasured | coverage unmeasured |
 | opencode | launched bare: absent from PATH on 2026-08-05, so no flag was measured | coverage unmeasured | coverage unmeasured | coverage unmeasured |
+| openclaude | `--model` and `--dangerously-skip-permissions`, read from `openclaude --help` on 2026-12-21 | coverage unmeasured | coverage unmeasured | coverage unmeasured |
 
 ### Successor spawn versus worker pre-trust
 

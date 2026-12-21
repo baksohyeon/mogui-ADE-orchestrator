@@ -47,9 +47,28 @@ EXIT_CLOSE = 47
 # refused, which fails closed: close that pane by hand.
 AGENT_COMMANDS = frozenset({"claude", "codex", "grok", "cursor-agent", "agy", "opencode", "openclaude"})
 
+# A Claude Code process tree (measured 2026-12-21): the agent's direct children are its MCP
+# servers (ctx, bearcli, npm and uv launchers with their node and python grandchildren,
+# cua-driver, ...), helpers such as caffeinate, and shells. Two kinds of shell are not jobs: the
+# git helper wrapper (`/bin/sh -c exec 3<&0; "$@" & ...`) and hook or statusline `sh -c`
+# children belong to the agent. A Bash tool call is the other kind: a shell that sources a file
+# under shell-snapshots/ and evals the command, and it stays alive while the command runs, so
+# a background job or an armed monitor shows up as one. For a Claude predecessor a job root is
+# such a tool shell, or another agent, and its whole subtree is named; every other direct
+# child, with its subtree, belongs to the agent and is left out. Any other predecessor is not
+# measured this way: every direct shell child is only listed as a note and never stops the
+# close. A job that detached from the agent (its own session, parent pid 1) is not a
+# descendant and is not seen here.
+SHELL_COMMANDS = frozenset({"sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh"})
+TOOL_SHELL_SNAPSHOT = "shell-snapshots/"
+TOOL_SHELL_EVAL = "eval"
 MARKER_PREFIX = "SUCCESSOR-FIN"
 POLL_SECONDS = 2.0
 EXIT_GRACE_SECONDS = 5.0
+# A job root counts only when two reads of the process table this far apart both hold it, with
+# the same pid and command: a hook or statusline shell lives for less than this.
+CHILD_JOB_RECHECK_SECONDS = 1.0
+ALLOW_CHILD_JOBS_FLAG = "--allow-child-jobs"
 READ_LIMIT = 1000
 MAX_STATUS_LINES = 4
 RULE_GLYPH = "─"
@@ -104,6 +123,7 @@ class BootRequest:
     fin_timeout: float = 180.0
     quiet: float = 15.0
     execute: bool = False
+    allow_child_jobs: bool = False
 
 
 @dataclass(frozen=True)
@@ -128,11 +148,19 @@ class ProcessInfo:
 
 
 @dataclass(frozen=True)
+class ProcessRow:
+    pid: int
+    ppid: int
+    command: str
+
+
+@dataclass(frozen=True)
 class BootDeps:
     """Every outside effect of ``boot``, so tests can stand in for the host."""
 
     orca: OrcaRunner
     process_info: Callable[[int], Optional[ProcessInfo]]
+    process_table: Callable[[], Sequence[ProcessRow]]
     registry: Callable[[], Sequence[Mapping[str, object]]]
     emit: Callable[[Mapping[str, object]], None]
     environ: Mapping[str, str]
@@ -150,6 +178,14 @@ class BootStepError(SuccessionError):
     pass
 
 
+class ChildJobsError(SuccessionError):
+    """Closing would kill jobs the predecessor started; ``by_hand`` says what to do."""
+
+    def __init__(self, reason: str, by_hand: str):
+        super().__init__(reason)
+        self.by_hand = by_hand
+
+
 def retirement_request(nonce: str) -> Tuple[str, str]:
     """Return (request text, marker). The marker is not verbatim in the text."""
 
@@ -160,7 +196,10 @@ def retirement_request(nonce: str) -> Tuple[str, str]:
         "(3) send nothing further to orchestration; "
         "(4) commit uncommitted state, or report its path and content when you cannot; "
         "(5) list the live workers you own and every unfinished track by name; "
-        "(6) when flushed, end with one line made of the word {0}, a hyphen, and the "
+        "(6) stop your own monitors and background shells, restart outside your pane any job "
+        "that must outlive it, and name each one in your flush, because closing your pane kills "
+        "what is still running under it; "
+        "(7) when flushed, end with one line made of the word {0}, a hyphen, and the "
         "code {1}, with nothing else on that line and nothing after it."
     ).format(MARKER_PREFIX, nonce)
     return text, "{0}-{1}".format(MARKER_PREFIX, nonce)
@@ -184,8 +223,10 @@ def boot(request: BootRequest, deps: BootDeps) -> None:
             elapsed = deps.clock() - began
             _emit(deps, number, name, "FAILED", str(exc), elapsed)
             reads = target is not None and _reads_transcript(deps, target)
+            by_hand = exc.by_hand if isinstance(exc, ChildJobsError) else None
             raise BootStepError(
-                _failure_text(request, deps, number, name, str(exc), done, reads), code) from exc
+                _failure_text(request, deps, number, name, str(exc), done, reads, by_hand),
+                code) from exc
         _emit(deps, number, name, "ok", measured, deps.clock() - began)
         return value
 
@@ -195,6 +236,7 @@ def boot(request: BootRequest, deps: BootDeps) -> None:
     target = step(4, "predecessor", EXIT_PREDECESSOR, lambda: _measure_predecessor(request, deps))
     if not request.execute:
         _emit_plan(request, deps)
+        _note_child_jobs(request, deps, target)
         return
     fin = step(
         5, "retirement-request", EXIT_CONSENT, lambda: _ask_to_retire(request, deps, done, target))
@@ -218,8 +260,9 @@ def _emit_plan(request: BootRequest, deps: BootDeps) -> None:
         (6, "quiet-window", "would require the marker as the last answer line (screen, or a "
                             "Claude predecessor's transcript) and {0:g}s without pane or "
                             "transcript and lastOutputAt change".format(request.quiet)),
-        (7, "close", "would close {0} and measure pane, pid {1}, tty".format(
-            request.predecessor_handle, request.predecessor_pid)),
+        (7, "close", "would stop if pid {1} has child jobs (unless {2}), else "
+                     "close {0} and measure pane, pid {1}, tty".format(
+            request.predecessor_handle, request.predecessor_pid, ALLOW_CHILD_JOBS_FLAG)),
     )
     for number, name, measured in plan:
         _emit(deps, number, name, "dry-run", measured, 0.0)
@@ -227,7 +270,7 @@ def _emit_plan(request: BootRequest, deps: BootDeps) -> None:
 
 def _failure_text(
     request: BootRequest, deps: BootDeps, number: int, name: str, reason: str,
-    done: Sequence[str], reads_transcript: bool,
+    done: Sequence[str], reads_transcript: bool, by_hand_text: Optional[str] = None,
 ) -> str:
     hint = (
         "; a scrolled screen can hide the FIN, so also read the predecessor's transcript (the "
@@ -236,7 +279,7 @@ def _failure_text(
         if reads_transcript
         else "; this predecessor is not a Claude Code session, judge its FIN from the screen only"
     )
-    by_hand = BY_HAND[number].format(
+    by_hand = by_hand_text or BY_HAND[number].format(
         handle=request.predecessor_handle, pid=request.predecessor_pid, run=request.run_id,
         quiet=request.quiet, hint=hint)
     return "boot stopped at step {0} ({1}): {2}\ndone so far: {3}\nby hand: {4}".format(
@@ -612,6 +655,136 @@ def _after_grace(probe: Callable, deps: BootDeps) -> Callable:
     return wait
 
 
+def _command_name(row: ProcessRow) -> str:
+    words = row.command.split(None, 1)
+    return os.path.basename(words[0].lstrip("-")) if words else ""
+
+
+def _is_tool_shell(row: ProcessRow) -> bool:
+    """A Bash tool call: a shell that sources a shell snapshot and evals the command."""
+
+    return (
+        _command_name(row) in SHELL_COMMANDS
+        and TOOL_SHELL_SNAPSHOT in row.command
+        and TOOL_SHELL_EVAL in row.command
+    )
+
+
+def _is_job_root(row: ProcessRow, claude: bool) -> bool:
+    if _command_name(row) in AGENT_COMMANDS:
+        return True
+    return _is_tool_shell(row) if claude else _command_name(row) in SHELL_COMMANDS
+
+
+def job_roots(
+    table: Sequence[ProcessRow], agent_pid: int, claude: bool = True,
+) -> Tuple[ProcessRow, ...]:
+    """Direct children of the agent that start a job; see SHELL_COMMANDS."""
+
+    return tuple(
+        row for row in table if row.ppid == agent_pid and _is_job_root(row, claude))
+
+
+def with_subtrees(
+    table: Sequence[ProcessRow], roots: Sequence[ProcessRow],
+) -> Tuple[ProcessRow, ...]:
+    """The roots and every descendant of them in ``table``, sorted by pid."""
+
+    children: dict = {}
+    for row in table:
+        children.setdefault(row.ppid, []).append(row)
+    jobs: list = []
+    seen: set = set()
+    pending = list(roots)
+    while pending:
+        row = pending.pop(0)
+        if row.pid in seen:
+            continue
+        seen.add(row.pid)
+        jobs.append(row)
+        pending.extend(children.get(row.pid, ()))
+    return tuple(sorted(jobs, key=lambda row: row.pid))
+
+
+def child_jobs(
+    table: Sequence[ProcessRow], agent_pid: int, claude: bool = True,
+) -> Tuple[ProcessRow, ...]:
+    """Descendants of the agent that closing its pane would kill; see SHELL_COMMANDS."""
+
+    return with_subtrees(table, job_roots(table, agent_pid, claude))
+
+
+def _is_claude(target: ProcessInfo) -> bool:
+    return os.path.basename(target.command) == "claude"
+
+
+def _read_table(request: BootRequest, deps: BootDeps) -> Sequence[ProcessRow]:
+    table = deps.process_table()
+    if not any(row.pid == request.predecessor_pid for row in table):
+        raise SuccessionError(
+            "the process table could not be read: it does not include predecessor pid {0}; "
+            "the close call was not made".format(request.predecessor_pid))
+    return table
+
+
+def measure_child_jobs(
+    request: BootRequest, deps: BootDeps, target: ProcessInfo,
+) -> Tuple[ProcessRow, ...]:
+    """Roots present in two reads (same pid and command), with their subtrees from the second."""
+
+    claude = _is_claude(target)
+    first = job_roots(_read_table(request, deps), request.predecessor_pid, claude)
+    if not first:
+        return ()
+    deps.sleep(CHILD_JOB_RECHECK_SECONDS)
+    second = _read_table(request, deps)
+    held = {(row.pid, row.command) for row in first}
+    persisting = [
+        row for row in job_roots(second, request.predecessor_pid, claude)
+        if (row.pid, row.command) in held]
+    return with_subtrees(second, persisting)
+
+
+def _listing(jobs: Sequence[ProcessRow]) -> str:
+    return "; ".join("pid {0}: {1}".format(job.pid, job.command) for job in jobs)
+
+
+def _note_child_jobs(request: BootRequest, deps: BootDeps, target: ProcessInfo) -> None:
+    """Dry run: print what a close would find; nothing is closed either way."""
+
+    try:
+        jobs = measure_child_jobs(request, deps, target)
+    except SuccessionError as exc:
+        deps.emit({EVENT_NOTE: "child jobs could not be measured: {0}".format(exc)})
+        return
+    deps.emit({EVENT_NOTE: "child jobs of pid {0}: {1}".format(
+        request.predecessor_pid, _listing(jobs) or "none")})
+
+
+def _check_child_jobs(request: BootRequest, deps: BootDeps, target: ProcessInfo) -> None:
+    jobs = measure_child_jobs(request, deps, target)
+    if not jobs:
+        return
+    listing = _listing(jobs)
+    if not _is_claude(target):
+        deps.emit({EVENT_NOTE: "pid {0} is not a Claude session, so its child shells are "
+                               "listed and not checked: {1}".format(request.predecessor_pid, listing)})
+        return
+    if request.allow_child_jobs:
+        deps.emit({EVENT_NOTE: "{0}: closing kills these child jobs of pid {1}: {2}".format(
+            ALLOW_CHILD_JOBS_FLAG, request.predecessor_pid, listing)})
+        return
+    raise ChildJobsError(
+        "predecessor pid {0} has child jobs that closing its pane would kill: {1}; "
+        "the close call was not made".format(request.predecessor_pid, listing),
+        "a listed tool shell may be a monitor the predecessor armed. A running process "
+        "cannot be moved out of the pane: have the predecessor stop each one, or finish the "
+        "job, or restart it outside the pane (its own terminal, or `nohup` from one that "
+        "stays open), then run boot again, which sends the retirement request again; to "
+        "close anyway, run boot again with {0}".format(ALLOW_CHILD_JOBS_FLAG),
+    )
+
+
 def _close(
     request: BootRequest, deps: BootDeps, own: str, target: ProcessInfo,
     quiet: Tuple[Callable[[], tuple], tuple], done: list,
@@ -631,6 +804,8 @@ def _close(
     def orca(command: Sequence[str]):
         # Measured after retire has resolved its target, with nothing left but the close.
         if tuple(command[1:3]) == ("terminal", "close"):
+            # The last gate before the close call, so no job starts between check and close.
+            _check_child_jobs(request, deps, target)
             try:
                 if measure() != held:
                     raise SuccessionError("the pane or transcript changed after the quiet window")
@@ -677,6 +852,21 @@ def default_process_info(pid: int) -> Optional[ProcessInfo]:
     return ProcessInfo(fields[0], fields[1], keys[-1] if keys else "")
 
 
+def default_process_table() -> Sequence[ProcessRow]:
+    done = run_process(
+        ("ps", "-axo", "pid=,ppid=,command="), cwd=".",
+        timeout_seconds=PS_TIMEOUT_SECONDS, encoding="utf-8",
+    )
+    if done.returncode != 0:
+        raise SuccessionError("ps could not read the process table")
+    rows = []
+    for line in done.stdout.splitlines():
+        fields = line.split(None, 2)
+        if len(fields) == 3 and fields[0].isdigit() and fields[1].isdigit():
+            rows.append(ProcessRow(int(fields[0]), int(fields[1]), fields[2]))
+    return tuple(rows)
+
+
 def default_registry() -> Sequence[Mapping[str, object]]:
     """Orca's folder workspace registry, read-only (the json file is the old store)."""
 
@@ -709,6 +899,7 @@ def default_deps(emit: Callable[[Mapping[str, object]], None]) -> BootDeps:
     return BootDeps(
         orca=_default_orca_runner,
         process_info=default_process_info,
+        process_table=default_process_table,
         registry=default_registry,
         emit=emit,
         environ=os.environ,

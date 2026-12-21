@@ -47,6 +47,9 @@ class Host:
         self.extra_rows = []
         self.restarts = 0
         self.process = sb.ProcessInfo("ttys009", "claude", "tab-p:leaf-p")
+        self.table = (sb.ProcessRow(PID, 1, "claude"),)  # the fake process table
+        self.table_reads = None  # one table per read; the last one repeats
+        self.table_reads_at = []
         self.pane_listed = True
         self.process_survives = False
         self.send_fails = False
@@ -63,6 +66,13 @@ class Host:
         self.events = []
         self.sent = None
         self.closed = False
+
+    def read_table(self):
+        self.table_reads_at.append(len(self.calls))  # position among the orca calls
+        if not self.table_reads:
+            return self.table
+        self.reads_taken = getattr(self, "reads_taken", 0) + 1
+        return self.table_reads[min(self.reads_taken, len(self.table_reads)) - 1]
 
     def rows(self):
         def row(handle, pane, last_output=1):
@@ -127,6 +137,7 @@ class Host:
         return sb.BootDeps(
             orca=self.orca,
             process_info=lambda pid: self.process,
+            process_table=self.read_table,
             registry=lambda: [{"id": i, "folderPath": SEAT} for i in self.owners],
             emit=self.events.append,
             environ={"ORCA_PANE_KEY": "tab-o:leaf-o", "ORCA_WORKSPACE_ID": WORKSPACE,
@@ -188,7 +199,7 @@ def test_dry_run_changes_nothing():
     sb.boot(request(execute=False), host.deps())
 
     assert not {"orchestration run-use", "terminal send", "terminal close"} & set(host.calls)
-    assert [e["step"] for e in host.events] == [1, 2, 3, 4, 3, 5, 6, 7]
+    assert [e["step"] for e in host.events if "step" in e] == [1, 2, 3, 4, 3, 5, 6, 7]
 
 
 def test_request_does_not_contain_its_marker():
@@ -563,3 +574,193 @@ def test_registry_that_is_not_an_object_stops_step_one(tmp_path, monkeypatch):
         sb.boot(request(), _deps_with(Host(), registry=sb.default_registry))
 
     assert caught.value.exit_code == sb.EXIT_SEAT and "not a JSON object" in str(caught.value)
+
+
+# The predecessor's children as measured on a real Claude Code process (ps, 2026-12-21).
+COPY_COMMAND = "cp -R /big /backup"
+MCP_ONLY = (
+    sb.ProcessRow(PID, 1, "claude --effort xhigh"),
+    sb.ProcessRow(5001, PID, "ctx mcp serve"),
+    sb.ProcessRow(5002, PID, "bearcli mcp-server"),
+    sb.ProcessRow(5003, PID, "npm exec @modelcontextprotocol/server-pdf --stdio"),
+    sb.ProcessRow(5004, 5003, "node mcp-pdf-server --stdio"),
+    sb.ProcessRow(5005, PID, "uv run server"),
+    sb.ProcessRow(5006, 5005, "python server.py"),
+    sb.ProcessRow(5007, PID, "caffeinate -i -t 300"),
+    sb.ProcessRow(5008, 4999, "cp -R /big /elsewhere"),  # not a descendant
+)
+TOOL_SHELL = "/bin/zsh -c source '/p/shell-snapshots/snapshot-1.sh' && eval '{0}'"
+COPY_JOB = (
+    sb.ProcessRow(6001, PID, TOOL_SHELL.format(COPY_COMMAND)),
+    sb.ProcessRow(6002, 6001, COPY_COMMAND),
+)
+GIT_WRAPPER = sb.ProcessRow(6101, PID, '/bin/sh -c exec 3<&0; "$@" & watcher=$!; wait')
+HOOK_SH = sb.ProcessRow(6102, PID, "sh -c ./statusline.sh")
+MONITOR = (
+    sb.ProcessRow(6201, PID, TOOL_SHELL.format("inbox-monitor --run r")),
+    sb.ProcessRow(6202, 6201, "inbox-monitor --run r"),
+)
+ENDED_TOOL_CALL = sb.ProcessRow(6301, PID, TOOL_SHELL.format("ls"))
+
+
+def test_no_children_closes():
+    host = Host()
+
+    sb.boot(request(), host.deps())
+
+    assert host.closed
+
+
+def test_mcp_only_children_close():
+    host = Host(table=MCP_ONLY)
+
+    sb.boot(request(), host.deps())
+
+    assert host.closed
+
+
+def test_a_copy_job_stops_the_close_and_is_named():
+    host = Host(table=MCP_ONLY + COPY_JOB)
+
+    message = stopped(host, sb.EXIT_CLOSE)
+
+    assert "pid 6001" in message and "pid 6002: " + COPY_COMMAND in message
+    assert "5001" not in message and "pid 5008" not in message
+    assert "tool shell may be a monitor" in message and "sends the retirement request again" in message
+    assert sb.ALLOW_CHILD_JOBS_FLAG in message
+    assert "terminal close" not in host.calls and not host.closed
+
+
+def test_a_tool_call_seen_in_the_first_read_only_does_not_stop_the_close():
+    host = Host(table_reads=(MCP_ONLY + (ENDED_TOOL_CALL,), MCP_ONLY))
+
+    sb.boot(request(), host.deps())
+
+    assert host.closed
+
+
+def test_a_tool_shell_whose_command_changed_between_reads_is_not_a_job():
+    changed = sb.ProcessRow(ENDED_TOOL_CALL.pid, PID, TOOL_SHELL.format("other"))
+    host = Host(table_reads=(MCP_ONLY + (ENDED_TOOL_CALL,), MCP_ONLY + (changed,)))
+
+    sb.boot(request(), host.deps())
+
+    assert host.closed
+
+
+def test_an_armed_monitor_stops_the_close_and_is_named():
+    host = Host(table=MCP_ONLY + MONITOR)
+
+    message = stopped(host, sb.EXIT_CLOSE)
+
+    assert "pid 6201" in message and "pid 6202: inbox-monitor --run r" in message
+    assert "tool shell may be a monitor" in message and not host.closed
+
+
+def test_the_git_helper_wrapper_and_a_hook_shell_are_not_jobs():
+    host = Host(table=MCP_ONLY + (GIT_WRAPPER, HOOK_SH))
+
+    sb.boot(request(), host.deps())
+
+    assert host.closed
+
+
+def test_a_predecessor_that_is_not_claude_lists_child_shells_and_still_closes():
+    host = Host(table=MCP_ONLY + COPY_JOB,
+                process=sb.ProcessInfo("ttys009", "codex", "tab-p:leaf-p"))
+    host.table = host.table + (sb.ProcessRow(PID, 1, "codex"),)
+
+    sb.boot(request(), host.deps())
+
+    printed = [sb.format_event(e) for e in host.events if sb.EVENT_NOTE in e]
+    assert host.closed and any("not a Claude session" in line and "pid 6001" in line
+                               for line in printed)
+
+
+def test_the_retirement_request_asks_for_monitors_to_be_stopped():
+    text, _marker = sb.retirement_request("c0de")
+
+    assert "stop your own monitors and background shells" in text
+    assert "restart outside your pane" in text and "name each one in your flush" in text
+
+
+def test_a_table_without_the_predecessor_fails_closed():
+    host = Host(table=MCP_ONLY[1:])
+
+    message = stopped(host, sb.EXIT_CLOSE)
+
+    assert "could not be read" in message and "terminal close" not in host.calls
+
+
+def test_the_child_job_read_is_the_last_gate_before_the_close_call():
+    host = Host()
+
+    sb.boot(request(), host.deps())
+
+    # Only the pane measurement (list, read) sits between the last table read and the close.
+    assert host.table_reads_at[-1] == host.calls.index("terminal close") - 2
+
+
+def test_allow_child_jobs_closes_and_prints_the_list():
+    host = Host(table=MCP_ONLY + COPY_JOB)
+
+    sb.boot(request(allow_child_jobs=True), host.deps())
+
+    assert host.closed
+    printed = [sb.format_event(e) for e in host.events if sb.EVENT_NOTE in e]
+    assert any("pid 6002: " + COPY_COMMAND in line for line in printed)
+
+
+def test_dry_run_prints_the_child_jobs_and_closes_nothing():
+    host = Host(table=MCP_ONLY + COPY_JOB)
+
+    sb.boot(request(execute=False), host.deps())
+
+    printed = [sb.format_event(e) for e in host.events if sb.EVENT_NOTE in e]
+    assert any("pid 6002: " + COPY_COMMAND in line for line in printed)
+    assert not {"terminal send", "terminal close"} & set(host.calls)
+
+
+def test_child_jobs_found_under_a_nested_agent():
+    rows = (sb.ProcessRow(7001, PID, "claude --print"), sb.ProcessRow(7002, 7001, "make all"))
+
+    assert [r.pid for r in sb.child_jobs(rows, PID)] == [7001, 7002]
+
+
+# Each half of the tool-shell signature on its own is not enough, and neither is a shell name.
+EVAL_NO_SNAPSHOT = sb.ProcessRow(6401, PID, "sh -c 'eval \"$x\"'")
+SNAPSHOT_NO_EVAL = sb.ProcessRow(
+    6402, PID, "/bin/zsh -c source '/p/shell-snapshots/snapshot-1.sh' && ls")
+BASH_SNAPSHOT = sb.ProcessRow(
+    6403, PID, "/bin/bash -c source '/p/shell-snapshots/snapshot-bash-1a2b.sh' && eval 'cp a b'")
+SPACE_IN_SNAPSHOT_PATH = sb.ProcessRow(
+    6404, PID,
+    "/bin/zsh -c source '/p/Application Support/x/shell-snapshots/snapshot-1.sh' && eval 'cp a b'")
+
+
+@pytest.mark.parametrize("row", [EVAL_NO_SNAPSHOT, SNAPSHOT_NO_EVAL], ids=["eval", "snapshot"])
+def test_a_shell_with_half_the_signature_is_not_a_job(row):
+    host = Host(table=MCP_ONLY + (row,))
+
+    sb.boot(request(), host.deps())
+
+    assert host.closed
+
+
+@pytest.mark.parametrize(
+    "row", [BASH_SNAPSHOT, SPACE_IN_SNAPSHOT_PATH], ids=["bash", "space-in-path"])
+def test_a_tool_shell_in_bash_or_with_a_space_in_its_path_is_a_job(row):
+    host = Host(table=MCP_ONLY + (row,))
+
+    message = stopped(host, sb.EXIT_CLOSE)
+
+    assert "pid {0}".format(row.pid) in message and not host.closed
+
+
+def test_a_child_a_persisting_root_spawns_between_the_reads_is_listed():
+    spawned = sb.ProcessRow(6203, 6201, "cp -R /big /backup")
+    host = Host(table_reads=(MCP_ONLY + MONITOR, MCP_ONLY + MONITOR + (spawned,)))
+
+    message = stopped(host, sb.EXIT_CLOSE)
+
+    assert "pid 6201" in message and "pid 6203: cp -R /big /backup" in message

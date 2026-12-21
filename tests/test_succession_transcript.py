@@ -480,44 +480,78 @@ def test_a_system_record_after_the_answer_is_still_accepted(tmp_path):
     assert host.closed
 
 
+PREDECESSOR_SUBAGENT = "9f1c2d3e-resumed/subagents/agent-1.jsonl"
+
+
+def write_at(path, mtime):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(assistant("working")) + "\n", encoding="utf-8")
+    os.utime(path, (mtime, mtime))
+
+
+def run_with_a_write_during_the_window(seat, host, relative, **changes):
+    sleeps = []
+
+    def sleep(seconds):
+        host.now += seconds
+        sleeps.append(seconds)
+        if len(sleeps) == 2:
+            write_at(seat.folder / relative, 3000)
+
+    run(host, seat.deps(host, sleep=sleep), **changes)
+    assert host.closed
+    return step_lines(host)[6]
+
+
+@pytest.mark.parametrize("relative", ["another-session.jsonl", PREDECESSOR_SUBAGENT])
+def test_a_write_to_a_watched_transcript_restarts_the_window(tmp_path, relative):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(ANSWER_WITH_MARKER)
+    write_at(seat.folder / "another-session.jsonl", 1500)
+
+    assert "restarts=1" in run_with_a_write_during_the_window(seat, host, relative)
+
+
 @pytest.mark.parametrize("relative", [
-    "another-session.jsonl",
-    # Assumed layout of a subagent transcript; any depth under the seat folder is watched.
-    "a-session/subagents/agent-1.jsonl",
+    "unrelated.jsonl", "unrelated/subagents/agent-1.jsonl", "created-late.jsonl",
 ])
-def test_a_write_to_another_transcript_of_the_seat_restarts_the_window(tmp_path, relative):
+def test_an_unrelated_sessions_write_does_not_restart_the_window(tmp_path, relative):
     seat, host = Seat(tmp_path), scrolled_host()
     seat.write(ANSWER_WITH_MARKER)
-    other = seat.folder / relative
-    other.parent.mkdir(parents=True, exist_ok=True)
-    other.write_text(json.dumps(assistant("working")) + "\n", encoding="utf-8")
-    os.utime(other, (1500, 1500))
-    sleeps = []
+    write_at(seat.folder / "unrelated.jsonl", 500)
 
-    def sleep(seconds):
-        host.now += seconds
-        sleeps.append(seconds)
-        if len(sleeps) == 2:
-            os.utime(other, (3000, 3000))
-
-    run(host, seat.deps(host, sleep=sleep))
-
-    assert host.closed and "restarts=1" in step_lines(host)[6]
+    assert "restarts=0" in run_with_a_write_during_the_window(seat, host, relative)
 
 
-def test_a_transcript_created_during_the_window_restarts_it(tmp_path):
+@pytest.mark.parametrize("relative", ["own-session.jsonl", "own-session/subagents/agent-1.jsonl"])
+def test_the_successors_own_files_do_not_restart_the_window(tmp_path, relative):
     seat, host = Seat(tmp_path), scrolled_host()
     seat.write(ANSWER_WITH_MARKER)
-    sleeps = []
+    write_at(seat.folder / "own-session.jsonl", 1500)
 
-    def sleep(seconds):
-        host.now += seconds
-        sleeps.append(seconds)
-        if len(sleeps) == 2:
-            late = seat.folder / "resumed-late.jsonl"
-            late.write_text(json.dumps(assistant("working")) + "\n", encoding="utf-8")
-            os.utime(late, (3000, 3000))
+    assert "restarts=0" in run_with_a_write_during_the_window(seat, host, relative)
 
-    run(host, seat.deps(host, sleep=sleep))
 
-    assert host.closed and "restarts=1" in step_lines(host)[6]
+def test_the_stamp_excludes_nothing_without_a_session_id(tmp_path):
+    seat = Seat(tmp_path)
+    own = seat.folder / "own-session.jsonl"
+    write_at(own, 1500)
+    write_at(seat.folder / "own-session/subagents/agent-1.jsonl", 1500)
+
+    assert len(st.quiet_stamps((str(own),), 1000.0, "")) == 2
+    assert st.quiet_stamps((str(own),), 1000.0, "own-session") == ()
+
+
+def test_an_unreadable_subagents_folder_stops_the_boot(tmp_path, monkeypatch):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(ANSWER_WITH_MARKER)
+    real = os.listdir
+
+    def listdir(path):
+        if str(path).endswith("subagents"):
+            raise PermissionError("denied: " + str(path))
+        return real(path)
+
+    monkeypatch.setattr(st.os, "listdir", listdir)
+
+    refused(host, seat.deps(host), code=sb.EXIT_QUIET)

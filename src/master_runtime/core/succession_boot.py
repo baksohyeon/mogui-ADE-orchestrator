@@ -260,7 +260,7 @@ def _emit_plan(request: BootRequest, deps: BootDeps) -> None:
         (5, "retirement-request", "would send to {0}: {1}".format(request.predecessor_handle, text)),
         (6, "quiet-window", "would require the marker as the last answer line (screen, or a "
                             "Claude predecessor's transcript) and {0:g}s without pane or "
-                            "seat transcript and lastOutputAt change".format(request.quiet)),
+                            "watched transcript and lastOutputAt change".format(request.quiet)),
         (7, "close", "would stop if pid {1} has child jobs (unless {2}), else "
                      "close {0} and measure pane, pid {1}, tty".format(
             request.predecessor_handle, request.predecessor_pid, ALLOW_CHILD_JOBS_FLAG)),
@@ -582,16 +582,15 @@ def _snapshot(deps: BootDeps, handle: str) -> Tuple[Tuple[str, ...], object]:
 
 
 def _measurer(request: BootRequest, deps: BootDeps, fin: Fin) -> Callable[[], tuple]:
-    """What must stay unchanged: the screen, or the seat transcripts' sizes and mtimes."""
+    """What must stay unchanged: the screen, or the watched transcripts' sizes and mtimes."""
 
     handle = request.predecessor_handle
 
     if fin.found is None:
         return lambda: _snapshot(deps, handle)
-    path = fin.found.path
+    considered = fin.found.considered
     return lambda: (
-        transcript.stamp(path),
-        transcript.seat_stamps(deps.projects, request.seat_path, fin.sent_at),
+        transcript.quiet_stamps(considered, fin.sent_at, request.session_id),
         _last_output(deps, handle))
 
 
@@ -611,9 +610,8 @@ def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
     """Return (measure, state) of the state that stayed unchanged for ``quiet`` seconds.
 
     On a screen FIN the marker must stay last on the screen. On a transcript FIN the
-    transcript must still end in the marker, and the size and mtime of every transcript of
-    the seat changed since the request, with the pane's lastOutputAt, must not change; the
-    screen may be scrolled and is not judged.
+    transcript must still end in the marker, and ``transcript.quiet_stamps`` and the pane's
+    lastOutputAt must not change; the screen may be scrolled and is not judged.
     """
 
     handle, marker = request.predecessor_handle, fin.marker

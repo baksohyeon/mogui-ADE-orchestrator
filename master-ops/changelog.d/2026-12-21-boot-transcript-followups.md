@@ -1,3 +1,3 @@
-# master-succeed boot watches every transcript of the seat
+# master-succeed boot watches the predecessor's subagent transcripts
 
-A line that does not parse after the last conversational record of a Claude predecessor's transcript now counts as unfinished, so a FIN before it is not accepted. On a transcript FIN, a write to any `*.jsonl` of the seat changed since the request, subagent files included, restarts the quiet window.
+A line that does not parse after the last conversational record of a Claude predecessor's transcript now counts as unfinished, so a FIN before it is not accepted. On a transcript FIN, the quiet window watches the transcripts the search listed and their subagent files, leaving out the successor's own.

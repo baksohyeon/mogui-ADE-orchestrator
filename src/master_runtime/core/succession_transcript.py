@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Mapping, Optional, Sequence, Tuple
 
@@ -18,6 +18,7 @@ _HOOK_FEEDBACK = "Stop hook feedback"
 TAIL_BYTES = 1024 * 1024  # a real seat transcript is about 14 MB; the answer is at its end
 JSONL_SUFFIX = ".jsonl"
 PROJECTS_DIR = "projects"
+SUBAGENTS_DIR = "subagents"
 ASSISTANT = "assistant"
 HUMAN = "human"
 UNFINISHED = "unfinished"
@@ -27,6 +28,7 @@ UNFINISHED = "unfinished"
 class TranscriptFin:
     path: str
     answer: str
+    considered: Tuple[str, ...] = ()  # the candidates listed by the search that found it
 
 
 def workspace_dir_name(seat_path: str) -> str:
@@ -118,6 +120,15 @@ def ends_with_marker(text: str, marker: str) -> bool:
     return bool(lines) and lines[-1] == marker
 
 
+def _recent(path: str, sent_at: float) -> Optional[os.stat_result]:
+    """The stat of a ``*.jsonl`` changed at or after ``sent_at``, else None."""
+
+    if not path.endswith(JSONL_SUFFIX):
+        return None
+    info = os.stat(path)
+    return info if info.st_mtime >= sent_at else None
+
+
 def candidates(dirs: Sequence[str], seat_path: str, sent_at: float) -> Tuple[str, ...]:
     """Every ``*.jsonl`` directly in each seat directory changed at or after ``sent_at``, newest first."""
 
@@ -130,33 +141,47 @@ def candidates(dirs: Sequence[str], seat_path: str, sent_at: float) -> Tuple[str
         for name in names:
             path = os.path.join(folder, name)
             try:
-                stat = os.stat(path)
+                stat = _recent(path, sent_at)
             except OSError:
                 continue  # vanished between the listing and the stat
-            if name.endswith(JSONL_SUFFIX) and stat.st_mtime >= sent_at:
+            if stat:
                 found.append((stat.st_mtime_ns, path))
     return tuple(path for _mtime, path in sorted(set(found), reverse=True))
 
 
-def seat_stamps(
-    dirs: Sequence[str], seat_path: str, sent_at: float
-) -> Tuple[Tuple[str, int, int], ...]:
-    """(path, size, mtime_ns) of every ``*.jsonl`` at any depth changed at or after ``sent_at``.
+def _subagent_files(transcript_path: str) -> Tuple[str, ...]:
+    folder = os.path.join(transcript_path[:-len(JSONL_SUFFIX)], SUBAGENTS_DIR)
+    try:
+        names = os.listdir(folder)
+    except (FileNotFoundError, NotADirectoryError):
+        return ()
+    return tuple(os.path.join(folder, name) for name in names)
 
-    Wider than ``candidates``: subagent files are watched for quiet, never read for a FIN.
+
+def quiet_stamps(
+    considered: Sequence[str], sent_at: float, own_session: str
+) -> Tuple[Tuple[str, int, int], ...]:
+    """(path, size, mtime_ns) of the considered transcripts and of their subagent files.
+
+    ``considered`` is the list the FIN search read, so a session that first writes later is
+    not watched; subagent folders are listed on every call. The successor's own transcript
+    and its subagent files (``own_session``, from ``--session-id``) are left out. With no
+    ``own_session`` nothing is left out, which can only delay the close, never advance it.
+    A vanished file is left out, which changes the result; any other OSError is raised.
     """
 
+    own = own_session + JSONL_SUFFIX if own_session else None
     found = []
-    for folder in seat_dirs(seat_path, dirs):
-        for parent, _subfolders, names in os.walk(folder):
-            for name in names:
-                path = os.path.join(parent, name)
-                try:
-                    info = os.stat(path)
-                except OSError:
-                    continue  # vanished: its absence is itself a change
-                if name.endswith(JSONL_SUFFIX) and info.st_mtime >= sent_at:
-                    found.append((path, info.st_size, info.st_mtime_ns))
+    for transcript_path in considered:
+        if os.path.basename(transcript_path) == own:
+            continue
+        for path in (transcript_path,) + _subagent_files(transcript_path):
+            try:
+                info = _recent(path, sent_at)
+            except FileNotFoundError:
+                continue
+            if info:
+                found.append((path, info.st_size, info.st_mtime_ns))
     return tuple(sorted(found))
 
 
@@ -165,13 +190,14 @@ def find_fin(
 ) -> Optional[TranscriptFin]:
     """The newest candidate whose last conversational record is an answer ending in ``marker``."""
 
-    for path in candidates(dirs, seat_path, sent_at):
+    considered = candidates(dirs, seat_path, sent_at)
+    for path in considered:
         try:
             fin = read_fin(path, marker)
         except OSError:
             continue  # unreadable or vanished: a later candidate may hold the FIN
         if fin:
-            return fin
+            return replace(fin, considered=considered)
     return None
 
 
@@ -200,8 +226,3 @@ def read_fin(path: str, marker: str) -> Optional[TranscriptFin]:
 
 def still_holds(fin: TranscriptFin, marker: str) -> bool:
     return read_fin(fin.path, marker) is not None
-
-
-def stamp(path: str) -> Tuple[int, int]:
-    stat = os.stat(path)
-    return stat.st_size, stat.st_mtime_ns

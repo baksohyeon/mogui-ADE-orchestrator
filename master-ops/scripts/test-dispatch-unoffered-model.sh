@@ -1,10 +1,13 @@
 #!/bin/bash
-# dispatch refuses a model the runtime does not offer, before any task or pane
-# (card mgm-uba8). A new file because test-dispatch-runtime.sh is past the
-# 1,000-line rule. Extracts the real gate functions from dispatch by exact-line
-# awk range (the convention test-dispatch-runtime.sh uses), runs them against a
-# fake `orca agent models` / `cursor-agent models`, and checks the refusal sits
-# above the first task-create call in the dispatch source.
+# dispatch refuses a model the runtime does not offer, but only on an
+# authoritative list, and before any task or pane (card mgm-uba8). A new file
+# because test-dispatch-runtime.sh is past the 1,000-line rule.
+#
+# Extracts the real gate functions from dispatch by exact-line awk range (the
+# convention test-dispatch-runtime.sh uses) and runs them against a fake
+# `orca agent models` and fake host CLIs. Every run starts from an empty state
+# directory and a cache path inside the test work dir, so nothing leaks between
+# cases or in from the machine running the test.
 set -u
 
 dispatch=$(cd "$(dirname "$0")" && pwd)/dispatch
@@ -15,13 +18,17 @@ policy=$(cd "$(dirname "$dispatch")/.." && pwd)/model-tier-policy.json
 extract() { awk -v start="$1" '$0==start{f=1} f{print} f&&$0=="}"{exit}' "$dispatch"; }
 vendor_fn=$(extract 'model_vendor() {')
 multivendor_fns=$(awk '$0=="MULTI_VENDOR_HOSTS=\"cursor\""{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
-accepts_fn=$(extract 'runtime_accepts_vendor() {')
+facts_fn=$(extract 'run_model_facts() {')
+load_fn=$(extract 'load_offered_models() {')
+serves_fn=$(extract 'runtime_serves_vendor() {')
 mark_fn=$(extract 'mark_model_needs_measurement() {')
 refuse_fn=$(extract 'refuse_unoffered_model() {')
 capability_fn=$(extract 'check_host_model_capability() {')
-offered_fn=$(extract 'offered_models_text() {')
-if_block=$(awk '$0=="if is_multi_vendor_host \"$RUNTIME\"; then"{f=1} f{print} f&&$0=="fi"{exit}' "$dispatch")
-for part in "$vendor_fn" "$multivendor_fns" "$accepts_fn" "$mark_fn" "$refuse_fn" "$capability_fn" "$offered_fn" "$if_block"; do
+orca_fn=$(extract 'check_orca_model_offer() {')
+offered_vars=$(grep -x -e 'OFFERED_SOURCE=none' -e 'OFFERED_IDS=""' "$dispatch")
+gate_block=$(awk '$0=="load_offered_models \"$RUNTIME\""{f=1} f{print} f&&$0=="fi"{exit}' "$dispatch")
+for part in "$vendor_fn" "$multivendor_fns" "$facts_fn" "$load_fn" "$serves_fn" "$mark_fn" "$refuse_fn" \
+  "$capability_fn" "$orca_fn" "$offered_vars" "$gate_block"; do
   [ -n "$part" ] || { echo "FAIL: could not extract a gate function from dispatch" >&2; exit 1; }
 done
 
@@ -29,15 +36,15 @@ work="${TMPDIR:-/tmp}/mogui-dispatch-unoffered-test.$$"
 mkdir -p "$work/bin"
 trap 'rm -rf "${work:?}"' EXIT
 
-# Fake orca: `agent models` answers from $FAKE_ORCA_MODELS (absent = unreachable);
-# every call is logged so a test can prove no task-create happened.
+# Fake orca: `agent models` answers from $FAKE_ORCA_MODELS (unset = unreachable,
+# FAKE_ORCA_EMPTY=1 = reachable with no models); every call is logged.
 cat > "$work/bin/orca" <<'BIN'
 #!/bin/bash
 echo "$*" >> "$FAKE_ORCA_LOG"
-if [ "$1 $2" = "agent models" ] && [ -n "${FAKE_ORCA_MODELS:-}" ]; then
+if [ "$1 $2" = "agent models" ] && { [ -n "${FAKE_ORCA_MODELS:-}" ] || [ "${FAKE_ORCA_EMPTY:-}" = 1 ]; }; then
   printf '{"result":{"models":['
   sep=""
-  for m in $FAKE_ORCA_MODELS; do printf '%s{"id":"%s"}' "$sep" "$m"; sep=","; done
+  for m in ${FAKE_ORCA_MODELS:-}; do printf '%s{"id":"%s"}' "$sep" "$m"; sep=","; done
   printf ']}}\n'
   exit 0
 fi
@@ -45,17 +52,20 @@ exit 1
 BIN
 chmod +x "$work/bin/orca"
 
-# run_gate <runtime> <model> [branch override]: prints the gate's own output and
-# sets status. Settings: FAKE_ORCA_MODELS, FAKE_CURSOR_MODELS.
+# run_gate <runtime> <model> [gate block] [capability fn] [orca fn]: sets out and status.
+# Inputs by environment: FAKE_ORCA_MODELS, FAKE_ORCA_EMPTY, FAKE_CURSOR_MODELS, FAKE_AGY_MODELS, KEEP_STATE.
 run_gate() {
-  local runtime="$1" model="$2" branch="${3:-$if_block}" capability="${4:-$capability_fn}"
+  local runtime="$1" model="$2" block="${3:-$gate_block}" capability="${4:-$capability_fn}" orca_check="${5:-$orca_fn}"
   : > "$work/orca.log"
-  # Always shadow a real cursor-agent on this machine; an empty list is "unavailable".
+  [ "${KEEP_STATE:-0}" = 1 ] || rm -rf "$work/state"
+  mkdir -p "$work/state"
+  # Shadow any real host CLI on this machine; an empty list means unavailable.
   printf '#!/bin/bash\n[ "$1" = models ] || exit 1\nfor m in %s; do echo "$m - Vendor"; done\n' "${FAKE_CURSOR_MODELS:-}" > "$work/bin/cursor-agent"
-  chmod +x "$work/bin/cursor-agent"
+  printf '#!/bin/bash\n[ "$1" = models ] || exit 1\nfor m in %s; do echo "$m  Gemini model"; done\n' "${FAKE_AGY_MODELS:-}" > "$work/bin/agy"
+  chmod +x "$work/bin/cursor-agent" "$work/bin/agy"
   {
     echo 'set -u'
-    printf '%s\n' "$multivendor_fns" "$accepts_fn" "$mark_fn" "$refuse_fn" "$capability" "$offered_fn" "$vendor_fn"
+    printf '%s\n' "$multivendor_fns" "$facts_fn" "$load_fn" "$serves_fn" "$mark_fn" "$refuse_fn" "$capability" "$orca_check" "$vendor_fn" "$offered_vars"
     echo "MODEL_FACTS_HELPER=$facts_helper"
     echo "POLICY=$policy"
     echo "MODEL_CLASSES=$work/no-classes.json"
@@ -66,16 +76,16 @@ run_gate() {
     echo 'MODEL_NEEDS_MEASUREMENT=0'
     echo 'MODEL_WARNING_REASON=""'
     echo 'exec 9>&2'
-    printf '%s\n' "$branch"
-    echo 'echo "PASSED measurement=$MODEL_NEEDS_MEASUREMENT reason=$MODEL_WARNING_REASON"'
+    printf '%s\n' "$block"
+    echo 'echo "PASSED measurement=$MODEL_NEEDS_MEASUREMENT reason=$MODEL_WARNING_REASON source=$OFFERED_SOURCE"'
   } > "$work/run.sh"
-  mkdir -p "$work/state"
-  out=$(PATH="$work/bin:$PATH" MOGUI_ORCA_BIN="$work/bin/orca" FAKE_ORCA_LOG="$work/orca.log" \
-    FAKE_ORCA_MODELS="${FAKE_ORCA_MODELS:-}" bash "$work/run.sh" 2>&1)
+  out=$(PATH="$work/bin:$PATH" MOGUI_ORCA_BIN="$work/bin/orca" MOGUI_MODEL_FACTS_CACHE="$work/state/model-facts.json" \
+    FAKE_ORCA_LOG="$work/orca.log" FAKE_ORCA_MODELS="${FAKE_ORCA_MODELS:-}" FAKE_ORCA_EMPTY="${FAKE_ORCA_EMPTY:-}" \
+    bash "$work/run.sh" 2>&1)
   status=$?
 }
 
-fail() { echo "FAIL: $1" >&2; printf '%s\n' "$out" >&2; exit 1; }
+fail() { echo "FAIL: $1" >&2; printf '%s\n' "$out" | cut -c1-400 >&2; exit 1; }
 expect_refused() {
   [ "$status" -eq 2 ] || fail "$1: expected exit 2, got $status"
   printf '%s\n' "$out" | grep -qF -- "runtime=$2 does not offer model=$3" || fail "$1: message lacks runtime and model"
@@ -84,48 +94,131 @@ expect_refused() {
   ! grep -q 'task-create' "$work/orca.log" || fail "$1: a task was created"
   echo "ok   : $1"
 }
+expect_passed() {  # <name> <measurement 0|1>
+  { [ "$status" -eq 0 ] && printf '%s\n' "$out" | grep -q "^PASSED measurement=$2 "; } || fail "$1: expected a pass with measurement=$2"
+  echo "ok   : $1"
+}
+clear_env() { unset FAKE_ORCA_MODELS FAKE_ORCA_EMPTY FAKE_CURSOR_MODELS FAKE_AGY_MODELS KEEP_STATE; }
 
-# 1. cursor with a claude model its own list does not carry is refused.
-FAKE_ORCA_MODELS="" FAKE_CURSOR_MODELS="gpt-5.3-codex composer-2.5" run_gate cursor claude-haiku-4-5-20251001
-expect_refused "cursor refuses a claude model it does not offer" cursor claude-haiku-4-5-20251001 "gpt-5.3-codex composer-2.5"
+# 1. Host list first: cursor with a claude model its own list lacks is refused.
+clear_env; FAKE_CURSOR_MODELS="gpt-5.3-codex composer-2.5" run_gate cursor claude-haiku-4-5-20251001
+expect_refused "cursor refuses a claude model its host list lacks" cursor claude-haiku-4-5-20251001 "gpt-5.3-codex composer-2.5"
 
-# 2. claude with an unknown claude id is refused, naming what orca offers.
-FAKE_ORCA_MODELS="claude-sonnet-5-5 claude-opus-5-5" FAKE_CURSOR_MODELS="" run_gate claude claude-sonnet-5-5-high
-expect_refused "claude refuses an id absent from orca agent models" claude claude-sonnet-5-5-high "claude-sonnet-5-5 claude-opus-5-5"
+# 2. Orca list live and non-empty, no literal id in the policy: refused.
+clear_env; FAKE_ORCA_MODELS="claude-sonnet-5-5 claude-opus-5-5" run_gate claude claude-sonnet-5-5-high
+expect_refused "claude refuses an id absent from a live list and the policy" claude claude-sonnet-5-5-high "claude-sonnet-5-5 claude-opus-5-5"
 
-# 3. A known pair passes, for the host list and the orca list.
-FAKE_ORCA_MODELS="" FAKE_CURSOR_MODELS="gpt-5.3-codex composer-2.5" run_gate cursor gpt-5.3-codex
-{ [ "$status" -eq 0 ] && printf '%s\n' "$out" | grep -q '^PASSED measurement=0'; } || fail "cursor with an offered model should pass unmarked"
-FAKE_ORCA_MODELS="claude-sonnet-5-5 claude-opus-5-5" FAKE_CURSOR_MODELS="" run_gate claude claude-sonnet-5-5
-{ [ "$status" -eq 0 ] && printf '%s\n' "$out" | grep -q '^PASSED measurement=0'; } || fail "claude with an offered model should pass unmarked"
-echo "ok   : an offered model passes"
+# 3. The tier policy's own codex model passes against a live list that lacks it
+#    (measured 17:43 KST 2026-12-21: the codex list held only the luna models).
+clear_env; FAKE_ORCA_MODELS="gpt-6-luna gpt-5.6-luna" run_gate codex gpt-6.1-sol
+expect_passed "codex gpt-6.1-sol passes though the live list omits it" 0
+clear_env; FAKE_ORCA_MODELS="gpt-6-luna gpt-5.6-luna" run_gate codex gpt-5.5
+expect_passed "codex gpt-5.5 passes though the live list omits it" 0
 
-# 4. An offered list that cannot be measured keeps the warning and proceeds.
-FAKE_ORCA_MODELS="" FAKE_CURSOR_MODELS="" run_gate cursor claude-haiku-4-5-20251001
-{ [ "$status" -eq 0 ] && printf '%s\n' "$out" | grep -q '^PASSED measurement=1 reason=host model list unavailable for cursor'; } \
-  || fail "an unavailable cursor list should warn and proceed"
-FAKE_ORCA_MODELS="" FAKE_CURSOR_MODELS="" run_gate claude claude-sonnet-5-5
-{ [ "$status" -eq 0 ] && printf '%s\n' "$out" | grep -q '^PASSED'; } || fail "claude with the orca list unreachable and a matching vendor should proceed"
-echo "ok   : an unmeasurable list keeps the warning and proceeds"
+# 4. A model in the live list, or in the host list, passes unmarked.
+clear_env; FAKE_ORCA_MODELS="claude-sonnet-5-5 claude-opus-5-5" run_gate claude claude-sonnet-5-5
+expect_passed "claude with a listed model passes" 0
+clear_env; FAKE_CURSOR_MODELS="gpt-5.3-codex" run_gate cursor gpt-5.3-codex
+expect_passed "cursor with a listed model passes" 0
 
-# 5. With no list, the vendor map still refuses a cross-vendor model and says why.
-FAKE_ORCA_MODELS="" FAKE_CURSOR_MODELS="" run_gate codex claude-opus-5
-expect_refused "vendor map refuses a cross-vendor model when no list exists" codex claude-opus-5 "(model list unavailable; vendor map rejects vendor=claude)"
+# 5. Unmeasured lists warn and proceed with the measurement mark: none, empty, stale cache.
+clear_env; run_gate codex claude-opus-5
+expect_passed "no list: a cross-vendor model warns and proceeds" 1
+clear_env; FAKE_ORCA_EMPTY=1 run_gate claude claude-sonnet-5-5-high
+expect_passed "empty list warns and proceeds" 1
+clear_env; FAKE_ORCA_MODELS="claude-opus-5-5" run_gate claude claude-opus-5-5          # primes the cache
+clear_env; KEEP_STATE=1 run_gate claude claude-sonnet-5-5-high                          # orca now unreachable
+expect_passed "a cached list is unmeasured and warns and proceeds" 1
+printf '%s\n' "$out" | grep -q 'source=cache' || fail "stale-cache case did not read the cache"
+clear_env; run_gate cursor claude-haiku-4-5-20251001
+expect_passed "unreadable cursor list warns and proceeds" 1
 
-# 6. The refusal sits above the first task-create call in dispatch.
-refusal_line=$(grep -n '^  refuse_unoffered_model "\$RUNTIME"' "$dispatch" | head -1 | cut -d: -f1)
+# 6. openclaude: a claude model is refused against its live deepseek list; its own model passes.
+clear_env; FAKE_ORCA_MODELS="deepseek-v41-flash-1017" run_gate openclaude claude-haiku-4-5-20251001
+expect_refused "openclaude refuses a claude model" openclaude claude-haiku-4-5-20251001 "deepseek-v41-flash-1017"
+clear_env; FAKE_ORCA_MODELS="deepseek-v41-flash-1017" run_gate openclaude deepseek-v41-flash-1017
+expect_passed "openclaude accepts its own model" 0
+
+# 7. An id outside the known vendor prefixes is checked against the live list too.
+clear_env; FAKE_ORCA_MODELS="claude-sonnet-5-5" run_gate claude mystery-model-9
+expect_refused "an unknown-vendor id is refused against a live list" claude mystery-model-9 "claude-sonnet-5-5"
+
+# 8. agy: its own list decides before Orca's, so a host-offered id missing from Orca's list passes.
+clear_env; FAKE_AGY_MODELS="gemini-3.1-pro" FAKE_ORCA_MODELS="gemini-3-flash" run_gate agy gemini-3.1-pro
+expect_passed "agy host list is checked before Orca's list" 0
+
+# 9. The list is read once per dispatch.
+clear_env; FAKE_ORCA_MODELS="claude-sonnet-5-5" run_gate claude claude-sonnet-5-5
+[ "$(grep -c '^agent models' "$work/orca.log")" -eq 1 ] || fail "orca agent models was called more than once"
+echo "ok   : orca agent models is called once per dispatch"
+
+# 10. The refusal sits above the first task-create call in dispatch.
+refusal_line=$(grep -n '^  check_orca_model_offer "\$RUNTIME"' "$dispatch" | head -1 | cut -d: -f1)
 task_line=$(grep -n 'orca orchestration task-create' "$dispatch" | head -1 | cut -d: -f1)
 { [ -n "$refusal_line" ] && [ -n "$task_line" ] && [ "$refusal_line" -lt "$task_line" ]; } \
-  || { echo "FAIL: refusal (line ${refusal_line:-?}) is not above the first task-create (line ${task_line:-?})" >&2; exit 1; }
-echo "ok   : the refusal runs before the first task-create call"
+  || { echo "FAIL: the gate (line ${refusal_line:-?}) is not above the first task-create (line ${task_line:-?})" >&2; exit 1; }
+echo "ok   : the gate runs before the first task-create call"
 
-# 7. Failability: restoring the old warn-and-proceed makes the refusal cases fail.
-mutant_if=${if_block/'refuse_unoffered_model "$RUNTIME" "$MODEL" "$(offered_models_text "$RUNTIME" "$MODEL_VENDOR")"'/'mark_model_needs_measurement "runtime=$RUNTIME does not accept vendor=$MODEL_VENDOR for model=$MODEL"'}
-[ "$mutant_if" != "$if_block" ] || { echo "FAIL: vendor-branch mutant did not change the source" >&2; exit 1; }
-FAKE_ORCA_MODELS="claude-sonnet-5-5" FAKE_CURSOR_MODELS="" run_gate codex claude-opus-5 "$mutant_if"
-[ "$status" -ne 2 ] || { echo "FAIL: failability: warn-and-proceed mutant still refuses" >&2; exit 1; }
+# 11. model_facts.py: offered prints its source, listed reads literal ids only, usage names both.
+FAKE_ORCA_MODELS="claude-opus-5-5" MOGUI_ORCA_BIN="$work/bin/orca" FAKE_ORCA_LOG="$work/orca.log" MOGUI_MODEL_POLICY="$policy" \
+  MOGUI_MODEL_CLASSES="$work/no-classes.json" MOGUI_MODEL_FACTS_CACHE="$work/facts11.json" \
+  python3 "$facts_helper" offered claude > "$work/offered.out" 2>/dev/null
+{ [ "$(sed -n 1p "$work/offered.out")" = "source=live" ] && [ "$(sed -n 2p "$work/offered.out")" = "claude-opus-5-5" ]; } || fail "offered did not print the source line then the ids"
+MOGUI_MODEL_POLICY="$policy" MOGUI_MODEL_CLASSES="$work/no-classes.json" python3 "$facts_helper" listed gpt-6.1-sol || fail "listed missed a literal policy id"
+MOGUI_MODEL_POLICY="$policy" MOGUI_MODEL_CLASSES="$work/no-classes.json" python3 "$facts_helper" listed claude-sonnet-5-5-high && fail "listed accepted a non-literal id"
+python3 "$facts_helper" 2>&1 | grep -q 'offered <runtime>' || fail "usage text omits offered"
+echo "ok   : model_facts.py offered prints its source; listed reads literal ids; usage names offered"
+
+# 12. Failability: each mutant restores a former behaviour and the matching case then differs.
+mutant_live=${orca_fn/'[ "$OFFERED_SOURCE" != live ] || '/}
+[ "$mutant_live" != "$orca_fn" ] || { echo "FAIL: live-source mutant did not change the source" >&2; exit 1; }
+clear_env; FAKE_ORCA_MODELS="claude-opus-5-5" run_gate claude claude-opus-5-5
+clear_env; KEEP_STATE=1 run_gate claude claude-sonnet-5-5-high "$gate_block" "$capability_fn" "$mutant_live"
+[ "$status" -eq 2 ] || { echo "FAIL: failability: refusing on a cached list should break the stale-cache case" >&2; exit 1; }
+mutant_policy=${orca_fn/' && run_model_facts listed "$model" >/dev/null 2>&1'/}
+[ "$mutant_policy" != "$orca_fn" ] || { echo "FAIL: policy mutant did not change the source" >&2; exit 1; }
+clear_env; FAKE_ORCA_MODELS="gpt-6-luna" run_gate codex gpt-6.1-sol "$gate_block" "$capability_fn" "$mutant_policy"
+[ "$status" -eq 2 ] || { echo "FAIL: failability: dropping the policy exemption should break the codex case" >&2; exit 1; }
 mutant_cap=$(printf '%s\n' "$capability_fn" | sed 's|    refuse_unoffered_model .*|    mark_model_needs_measurement "$runtime does not offer model=$model"|')
 [ "$mutant_cap" != "$capability_fn" ] || { echo "FAIL: capability mutant did not change the source" >&2; exit 1; }
-FAKE_ORCA_MODELS="" FAKE_CURSOR_MODELS="gpt-5.3-codex" run_gate cursor claude-haiku-4-5-20251001 "$if_block" "$mutant_cap"
-[ "$status" -ne 2 ] || { echo "FAIL: failability: capability mutant still refuses" >&2; exit 1; }
-echo "ok   : failability: restoring warn-and-proceed stops the refusals"
+clear_env; FAKE_CURSOR_MODELS="gpt-5.3-codex" run_gate cursor claude-haiku-4-5-20251001 "$gate_block" "$mutant_cap"
+[ "$status" -ne 2 ] || { echo "FAIL: failability: warn-and-proceed should break the cursor case" >&2; exit 1; }
+echo "ok   : failability: each restored behaviour breaks its case"
+
+# 13. Optional acceptance against the real lists (MOGUI_UNOFFERED_REAL_LISTS=1): the gate must
+#     not refuse the tier policy's own models, nor the tier-derived default, for any installed
+#     runtime. Uses the real `orca agent models` and the real host CLIs.
+if [ "${MOGUI_UNOFFERED_REAL_LISTS:-0}" = 1 ]; then
+  default_fn=$(extract 'default_model_for_runtime() {')
+  [ -n "$default_fn" ] || { echo "FAIL: could not extract default_model_for_runtime" >&2; exit 1; }
+  real_rc=0
+  for rt in claude codex cursor grok gemini agy opencode openclaude; do
+    command -v "$rt" >/dev/null 2>&1 || { [ "$rt" = cursor ] && command -v cursor-agent >/dev/null 2>&1; } || { echo "skip : $rt not installed"; continue; }
+    derived=$(bash -c "POLICY='$policy'; $default_fn; default_model_for_runtime $rt" 2>/dev/null)
+    derived=${derived%% *}
+    # No tier-derived model for a host with no vendor of its own (cursor): dispatch keeps its built-in default.
+    [ -n "$derived" ] || derived=$(sed -n "s/^MODEL=//p" "$dispatch" | head -1)
+    models="$derived $(jq -r '.tiers | to_entries[] | .value[]' "$policy" | tr '\n' ' ')"
+    for m in $models; do
+      v=$(bash -c "$vendor_fn; model_vendor '$m'")
+      case "$rt:$v" in
+        agy:gemini|gemini:gemini|claude:claude|codex:codex|grok:grok|openclaude:deepseek) ;;
+        *) [ "$m" = "$derived" ] || continue;;
+      esac
+      {
+        echo 'set -u'
+        printf '%s\n' "$multivendor_fns" "$facts_fn" "$load_fn" "$serves_fn" "$mark_fn" "$refuse_fn" "$capability_fn" "$orca_fn" "$vendor_fn" "$offered_vars"
+        echo "MODEL_FACTS_HELPER=$facts_helper; POLICY=$policy; MODEL_CLASSES=$work/no-classes.json; STATE_DIR=$work/state-real"
+        echo "RUNTIME=$rt; MODEL=$m; MODEL_VENDOR=$v; MODEL_NEEDS_MEASUREMENT=0; MODEL_WARNING_REASON=''; exec 9>&2"
+        printf '%s\n' "$gate_block"
+        echo 'echo "PASSED measurement=$MODEL_NEEDS_MEASUREMENT source=$OFFERED_SOURCE"'
+      } > "$work/real.sh"
+      mkdir -p "$work/state-real"
+      real_out=$(bash "$work/real.sh" 2>&1); real_status=$?
+      printf 'real : runtime=%-10s model=%-28s exit=%s %s\n' "$rt" "$m" "$real_status" "$(printf '%s\n' "$real_out" | tail -1 | cut -c1-90)"
+      [ "$real_status" -eq 0 ] || real_rc=1
+    done
+  done
+  [ "$real_rc" -eq 0 ] || { echo "FAIL: the gate refused a policy model against the real lists" >&2; exit 1; }
+  echo "ok   : no policy model or tier-derived default is refused against the real lists"
+fi

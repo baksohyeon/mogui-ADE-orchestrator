@@ -54,14 +54,14 @@ cursor_multivendor_test() (
 
   model_vendor_fn=$(awk '$0=="model_vendor() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   multivendor_fns=$(awk '$0=="MULTI_VENDOR_HOSTS=\"cursor\""{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
-  accepts_fn=$(awk '$0=="runtime_accepts_vendor() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  accepts_fn=$(awk '$0=="runtime_serves_vendor() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   mark_fn=$(awk '$0=="mark_model_needs_measurement() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   capability_fn=$(awk '$0=="check_host_model_capability() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
-  if_block=$(awk '$0=="if is_multi_vendor_host \"$RUNTIME\"; then"{f=1} f{print} f&&$0=="fi"{exit}' "$dispatch")
+  if_block=$(awk '$0=="if has_host_model_list \"$RUNTIME\"; then"{f=1} f{print} f&&$0=="fi"{exit}' "$dispatch")
 
   [ -n "$model_vendor_fn" ] || { echo "FAIL: could not extract model_vendor" >&2; return 1; }
   [ -n "$multivendor_fns" ] || { echo "FAIL: could not extract MULTI_VENDOR_HOSTS/is_multi_vendor_host/host_model_ids" >&2; return 1; }
-  [ -n "$accepts_fn" ] || { echo "FAIL: could not extract runtime_accepts_vendor" >&2; return 1; }
+  [ -n "$accepts_fn" ] || { echo "FAIL: could not extract runtime_serves_vendor" >&2; return 1; }
   [ -n "$mark_fn" ] || { echo "FAIL: could not extract mark_model_needs_measurement" >&2; return 1; }
   [ -n "$capability_fn" ] || { echo "FAIL: could not extract check_host_model_capability" >&2; return 1; }
   [ -n "$if_block" ] || { echo "FAIL: could not extract the multi-vendor mismatch-check branch" >&2; return 1; }
@@ -130,10 +130,10 @@ openclaude_runtime_test() (
     || { echo "FAIL: openclaude has no launch line" >&2; return 1; }
 
   model_vendor_fn=$(awk '$0=="model_vendor() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
-  accepts_fn=$(awk '$0=="runtime_accepts_vendor() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  accepts_fn=$(awk '$0=="runtime_serves_vendor() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   mark_fn=$(awk '$0=="mark_model_needs_measurement() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   default_fn=$(awk '$0=="default_model_for_runtime() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
-  if_block=$(awk '$0=="if is_multi_vendor_host \"$RUNTIME\"; then"{f=1} f{print} f&&$0=="fi"{exit}' "$dispatch")
+  if_block=$(awk '$0=="if has_host_model_list \"$RUNTIME\"; then"{f=1} f{print} f&&$0=="fi"{exit}' "$dispatch")
   local multivendor_fns
   multivendor_fns=$(awk '$0=="MULTI_VENDOR_HOSTS=\"cursor\""{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   for fn in "$model_vendor_fn" "$accepts_fn" "$mark_fn" "$default_fn" "$if_block" "$multivendor_fns"; do
@@ -155,7 +155,6 @@ openclaude_runtime_test() (
     echo '  MODEL_VENDOR=$(model_vendor "$MODEL")'
     echo '  MODEL_NEEDS_MEASUREMENT=0'
     echo '  MODEL_WARNING_REASON=""'
-    printf '  %s\n' "$if_block"
     echo '  echo "MODEL=$MODEL MEASUREMENT=$MODEL_NEEDS_MEASUREMENT reason=$MODEL_WARNING_REASON"'
     echo 'done'
   } > "$script_file"
@@ -331,6 +330,7 @@ BIN
       echo 'EST=3000'
       echo 'TOP_APPROVED=""'
       echo 'MODEL_NEEDS_MEASUREMENT=0'
+      echo 'OFFERED_SOURCE=none'
       echo 'MODEL_WARNING_REASON=""'
       echo 'CHECK_ONLY=1'
       echo 'COLLISION_CHECK=/bin/true'

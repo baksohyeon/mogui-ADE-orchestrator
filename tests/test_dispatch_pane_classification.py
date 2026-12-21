@@ -24,7 +24,7 @@ def _classifier() -> str:
         for line in source.splitlines()
         if re.match(
             r"^(HOOK_TRUST_MARKERS|LIMIT_MARKERS|PREPARED_PROMPT_MARKERS|"
-            r"PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS)=",
+            r"PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS|APPROVAL_MARKERS_FILE)=",
             line,
         )
     )
@@ -39,7 +39,6 @@ def _classifier() -> str:
     scripts_dir = shlex.quote(str(SCRIPT.parent))
     return (
         f"SCRIPTS_DIR={scripts_dir}\n"
-        f"APPROVAL_MARKERS_FILE={shlex.quote(str(SCRIPT.parent / 'approval-prompt-markers.txt'))}\n"
         f"{assignments}\n{function.group(0)}\n{delivery.group(0)}\n"
         "if [ \"${CLASSIFY_ONLY:-1}\" = 1 ]; then pane_classify_text \"$1\"; "
         "else delivery_result \"$(pane_classify_text \"$1\")\" "

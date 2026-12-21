@@ -42,7 +42,7 @@ extract_fn() { awk -v h="$1() {" '$0==h{f=1} f{print} f&&$0=="}"{exit}' "$DISPAT
 
 FNS=""
 for name in orca_json_read pane_classify_text pane_classification delivery_result \
-    orca_turn_stage orca_worker_activity resolve_unknown_delivery; do
+    orca_turn_stage orca_worker_activity resolve_unknown_delivery read_dispatch_status; do
   fn=$(extract_fn "$name")
   [ -n "$fn" ] || { echo "FAIL: could not extract $name" >&2; exit 1; }
   FNS="$FNS$fn"$'\n'
@@ -60,7 +60,7 @@ run_row() {
   {
     echo 'set -u'
     printf 'SCRIPTS_DIR=%q\n' "$SCRIPTS_DIR"
-    printf 'APPROVAL_MARKERS_FILE=%q\n' "$(dirname "$DISPATCH")/approval-prompt-markers.txt"
+    grep '^APPROVAL_MARKERS_FILE=' "$DISPATCH"
     printf 'export ORCA_BIN=%q FAKE_CALLS=%q FAKE_STATE_DIR=%q FAKE_ACTIVITY_SEQ=%q FAKE_RETRY_JSON=%q FAKE_PANE=%q\n' \
       "$FAKE_ORCA" "$CALLS_FILE" "$STATE_DIR" "$2" '{"ok":true,"result":{"dispatch":{"id":"ctx_fake"},"prompt":{"stages":["input_accepted"],"observation":"unsupported"}}}' "❯ "
     printf '%s\n' "$MARKERS" "$1"

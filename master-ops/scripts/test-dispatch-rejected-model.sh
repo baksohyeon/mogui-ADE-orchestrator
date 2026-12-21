@@ -23,7 +23,8 @@ cp -R "$S/hooks" "$H/hooks"
 printf '#!/bin/sh\necho "Summary: trusted 1"\n' > "$RT/claude-worker-pretrust"
 cp "$RT/claude-worker-pretrust" "$RT/cursor-worker-pretrust"
 printf '## required-infra\n\nrequired-tool: bd runtimes=claude\n' > "$RULES"
-printf '{"tiers":{"efficient":["claude-haiku-4-5-20251001"],"top":[]}}\n' > "$T/policy.json"
+MODEL_ID=claude-haiku-4-5-20251001
+printf '{"tiers":{"efficient":["%s"],"top":[]}}\n' "$MODEL_ID" > "$T/policy.json"
 printf '# rejected model fixture\n' > "$T/contract.md"
 for c in claude cursor-agent grok sleep; do printf '#!/bin/sh\nexit 0\n' > "$T/bin/$c"; done
 # The real interpreter, so a version-manager shim does not run under the fixture HOME.
@@ -53,7 +54,12 @@ case "$1 $2" in
     [ "${INJECT_FAILS:-0}" = 0 ] || exit 1
     echo '{"ok":true,"result":{"dispatch":{"id":"disp-test"}}}';;
   "orchestration worker-show") echo '{"ok":true,"result":{}}';;
-  "orchestration dispatch-show") echo '{"ok":true,"result":{"dispatch":{"id":"disp-test","status":"dispatched"}}}';;
+  "orchestration worker-abandon") [ "${FENCE_FAILS:-0}" = 0 ];;
+  "orchestration dispatch-show")
+    st=dispatched
+    # FINISHES_LATE: the worker completes after the first status read
+    [ "${FINISHES_LATE:-0}" = 0 ] || [ "$(grep -c '^orchestration dispatch-show' "$LOG/orca")" = 1 ] || st=completed
+    echo "{\"ok\":true,\"result\":{\"dispatch\":{\"id\":\"disp-test\",\"status\":\"$st\"}}}";;
   "terminal create") echo '{"ok":true,"result":{"terminal":{"handle":"term_new"}}}';;
   "terminal list") echo '{"result":{"terminals":[{"handle":"term_new","worktreeId":"repo:test"}]}}';;
   "terminal read")
@@ -65,16 +71,17 @@ esac
 BIN
 chmod +x "$T/bin/"* "$RT/"*
 
-# run <name> <spec> [extra dispatch args]; PANE, INJECT_FAILS, UPDATE_FAILS come from the caller.
+# run <name> <spec> [extra dispatch args]; PANE and the *_FAILS / FINISHES_LATE knobs come from the caller.
 run() {
   name=$1 spec=$2; shift 2
   LOG="$T/$name"; mkdir -p "$LOG/state"; git init -q "$LOG/wt"
   : > "$LOG/orca"; : > "$LOG/bd"; : > "$LOG/state/dispatch-ledger.jsonl"
   out=$(LOG="$LOG" PANE="${PANE:-claude >}" INJECT_FAILS="${INJECT_FAILS:-0}" UPDATE_FAILS="${UPDATE_FAILS:-0}" \
+    FENCE_FAILS="${FENCE_FAILS:-0}" FINISHES_LATE="${FINISHES_LATE:-0}" \
     HOME="$T/home" MOGUI_STATE_DIR="$LOG/state" MOGUI_MASTER_HOST_RUNTIME=codex \
     DISPATCH_STANDING_RULES="$RULES" \
     ORCA_BIN="$T/bin/orca" PATH="$T/bin:$PATH" bash "$H/dispatch" \
-      --contract "$T/contract.md" --spec "$spec" --runtime "${RUNTIME:-claude}" --model "${MODEL:-claude-haiku-4-5-20251001}" \
+      --contract "$T/contract.md" --spec "$spec" --runtime "${RUNTIME:-claude}" --model "${MODEL:-$MODEL_ID}" \
       --tier-policy "$T/policy.json" --parent epic-1 "$@" 2>&1)
   status=$?
 }
@@ -114,16 +121,22 @@ rejected() { # name pane
   want "$1" || return 0
   PANE=$2 run "$1" work --worktree "path:$T/$1/wt"
   if [ "$status" = 5 ] && cancelled && closed && released \
-      && printf '%s\n' "$out" | grep -q 'delivery FAILED · claude rejected model claude-haiku-4-5-20251001 · task task-test cancelled'; then
+      && printf '%s\n' "$out" | grep -q "delivery FAILED · claude rejected model $MODEL_ID · task task-test cancelled"; then
     ok "$1: rejection cancels, closes, releases, exits 5"
   else report "$1"; fi
 }
-rejected one-line "  There's an issue with the selected model. It may not exist or you may not have access to it."
-rejected wrapped "⏺ There's an issue with the selected model (claude-haiku-4-5-20251001). It
+CLI_LINE="There's an issue with the selected model ($MODEL_ID). It may not exist or you may not have access to it."
+rejected one-line "  $CLI_LINE"
+rejected wrapped "⏺ There's an issue with the selected model ($MODEL_ID). It
   may not exist or you may not have access to it."
+# A marker above the classifier's last 8 lines is an answered prompt.
+rejected scrollback-approval "  Do you want to proceed?
+  ❯ 1. Yes
+$(printf '⏺ step %s\n' 1 2 3 4 5 6 7 8)
+  $CLI_LINE"
 
 if want "reused pane"; then
-  PANE="There is an issue with the selected model. It may not exist." run reused work --terminal term_new
+  PANE=$CLI_LINE run reused work --terminal term_new
   if [ "$status" = 0 ] && ! called task-update && ! released && ! closed; then
     ok "a reused pane keeps its dispatch despite a rejection in scrollback"
   else report "reused pane"; fi
@@ -137,8 +150,8 @@ other_runtime() { # runtime model pane
     ok "$1: rejection cancels, closes, releases, exits 5"
   else report "$1"; fi
 }
-other_runtime cursor claude-haiku-4-5-20251001 "Cannot use this model: claude-haiku-4-5-20251001"
-other_runtime grok claude-haiku-4-5-20251001 "Couldn't switch model: unknown model id"
+other_runtime cursor "$MODEL_ID" "Cannot use this model: $MODEL_ID"
+other_runtime grok "$MODEL_ID" "Couldn't switch model: unknown model id"
 
 working() { # name spec pane
   want "$1" || return 0
@@ -147,12 +160,51 @@ working() { # name spec pane
     ok "$1: no failure"
   else report "$1"; fi
 }
-working echoed-spec "Report when the model id may not exist in the list" \
-  "> Report when the model id may not exist
-  in the list"
-working prose work "⏺ The config file may not exist yet."
-working own-words work "⏺ The model may not exist, so I will check the list.
+working echoed-spec "Report when you see There's an issue with the selected model in a pane" \
+  "> Report when you see There's an issue with the selected model
+  in a pane"
+working prose work "⏺ The model may not exist in this configuration."
+working own-words work "⏺ $CLI_LINE
 ✻ Working… (esc to interrupt)"
+# An approval prompt still exits 5 as its own delivery class; only the cleanup is skipped.
+waiting() { # name pane
+  want "$1" || return 0
+  PANE=$2 run "$1" work --worktree "path:$T/$1/wt"
+  if [ "$status" = 5 ] && ! called task-update && ! called worker-abandon && ! closed && ! released \
+      && printf '%s\n' "$out" | grep -q 'waiting on an approval prompt'; then
+    ok "$1: no cleanup"
+  else report "$1"; fi
+}
+waiting approval-prose "⏺ The model may not exist in this configuration.
+  Do you want to proceed?
+  ❯ 1. Yes"
+waiting approval "⏺ $CLI_LINE
+  Do you want to proceed?
+  ❯ 1. Yes"
+FINISHES_LATE=1 working finished-late work "⏺ $CLI_LINE"
+
+line_of() { grep -n -m1 -- "$1" "$LOG/orca" | cut -d: -f1; }
+if want fence-order; then
+  PANE=$CLI_LINE run fence-order work --worktree "path:$T/fence-order/wt"
+  fence=$(line_of '^orchestration worker-abandon --dispatch disp-test$')
+  if [ -n "$fence" ] && [ "$fence" -lt "$(line_of '^orchestration task-update ')" ] \
+      && [ "$fence" -lt "$(line_of '^terminal close ')" ]; then
+    ok "fence-order: the worker is fenced before the task is cancelled and the pane closed"
+  else report "fence-order"; fi
+fi
+
+if want fence-failure; then
+  PANE=$CLI_LINE FENCE_FAILS=1 run fence-failure work --worktree "path:$T/fence-failure/wt"
+  if [ "$status" = 5 ] && cancelled && closed && released \
+      && printf '%s\n' "$out" | grep -q 'worker could not be fenced · dispatch=disp-test'; then
+    ok "fence-failure: a failed fence is reported and cleanup continues"
+  else report "fence-failure"; fi
+fi
+
+# Test helpers take the markers path from dispatch's own assignment, so a rename reaches them.
+own_path=$(grep -lE 'APPROVAL_MARKERS_FILE=(%q|\$\()' "$S"/test-*.sh)
+if [ -z "$own_path" ]; then ok "markers-path: no test spells the markers path itself"
+else fail "markers-path: $own_path"; fi
 
 # The marker file path is one variable: only its assignment names the file.
 if [ "$(grep -v '^[[:space:]]*#' "$DISPATCH" | grep -c 'approval-prompt-markers\.txt')" = 1 ]; then
@@ -173,9 +225,13 @@ mutant "inject failure" 's/^ORCA_OPEN_TASK=\$TASK$/:/'
 mutant "task-update failure" 's/could not be cancelled/cancelled/'
 mutant "reused inject failure" 's/^echo "→ \$TASK .*/CREATED_TERMINAL=$TERMINAL; &/'
 mutant one-line 's/^  model_rejection_guard "\$(.*/  :/'
-mutant wrapped 's/"\$previous" "\$line" | grep -iq model/"" "$line" | grep -iq model/'
 mutant echoed-spec 's/case "\$echoed" in .*esac/return 0/'
-mutant prose 's/&& printf .*grep -iq model; then$/; then/'
+mutant prose 's/^  markers=$(model_rejection_markers "$1")$/  markers="may not exist"/'
+mutant approval '/grep -Eiq -f <(grep -vE/d'
+mutant scrollback-approval 's/| tail -n 8 | grep -Eiq -f </| grep -Eiq -f </'
+mutant finished-late 's/"${status:-$DISPATCH_STATUS}"/"$DISPATCH_STATUS"/'
+mutant fence-order 's/orchestration worker-abandon --dispatch "$DISP"/orchestration noop/'
+mutant fence-failure 's/^    || echo "⚠ worker could not be fenced.*/    || true/'
 mutant own-words '/grep -Eiq "\$WORKING_MARKERS" || return 0$/d'
 mutant "reused pane" 's/^if \[ -n "\${OWNED_TERMINAL:-}" \] \&\& /if /'
 mutant cursor '/^# model-rejected/d;s/model_rejection_markers "\$1")/model_rejection_markers claude)/'

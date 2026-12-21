@@ -152,7 +152,9 @@ When an accepted output lives outside git, record each file's byte size and sha2
 
 ## Failed launch and rejected model
 
-A failure between `task-create` and a successful inject cancels the Orca task, releases the tracker claim and closes a terminal this run created; a reused `--terminal` pane is never closed, and the hooks-review report leaves its pane open for the owner. An unoffered model only warns. When the CLI then rejects it, the pane read after inject reports `delivery FAILED · <runtime> rejected model <id>` for a pane this run created, cancels the task, closes the pane, releases the claim and exits 5. The rejection wording lives in the `# model-rejected` lines of `scripts/approval-prompt-markers.txt`.
+A failure between `task-create` and a successful inject cancels the Orca task, releases the tracker claim and closes a terminal this run created; a reused `--terminal` pane is never closed. The hooks-review report is the exception: it keeps its pane open so the owner can trust the hooks there. A missing or non-executable hooks-review report tool is an ordinary failure and closes the created pane.
+
+An unoffered model only warns. When the CLI then rejects it, the pane read after inject reports `delivery FAILED · <runtime> rejected model <id>` for a pane this run created, fences the worker (`orca orchestration worker-abandon`), cancels the task, closes the pane, releases the claim and exits 5. A failed fence prints `worker could not be fenced`, and the task is cancelled and the pane closed anyway. The cleanup is skipped when the last 8 lines of that read show a turn running or an approval-prompt marker, or when the dispatch status, read again at that moment, is `completed`. The rejection wording lives in the `# model-rejected` lines of `scripts/approval-prompt-markers.txt`.
 
 ## Unverified delivery
 

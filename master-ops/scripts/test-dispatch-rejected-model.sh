@@ -30,10 +30,17 @@ for c in claude cursor-agent grok sleep; do printf '#!/bin/sh\nexit 0\n' > "$T/b
 ln -s "$(python3 -c 'import sys; print(sys.executable)')" "$T/bin/python3"
 cat > "$T/bin/bd" <<'BIN'
 #!/bin/sh
-echo "$*" >> "$LOG/bd"
+# test-bd-fakes-match-real runs the read commands without LOG.
+[ -z "${LOG:-}" ] || echo "$*" >> "$LOG/bd"
 case "$1" in
   create) echo '{"id":"tk-auto1"}';;
-  show) echo '[{"id":"tk-auto1","status":"open","issue_type":"epic"}]';;
+  show) printf '[\n  {"id":"%s","status":"open","issue_type":"epic"}\n]\n' "$2";;
+  recall)
+    [ "$2" != "${BD_SHAPE_PRESENT_KEY:-}" ] || { printf '%s\n' "${BD_SHAPE_VALUE:-}"; exit 0; }
+    printf 'No memory with key "%s"\n' "$2" >&2; exit 1;;
+  memories)
+    printf '{\n  "memories": {\n    "%s": "%s"\n  }\n}\n' "${BD_SHAPE_PRESENT_KEY:-shape-key}" "${BD_SHAPE_VALUE:-shape-value}";;
+  kv) printf '%s (not set)\n' "$3" >&2; exit 1;;
 esac
 BIN
 cat > "$T/bin/orca" <<'BIN'

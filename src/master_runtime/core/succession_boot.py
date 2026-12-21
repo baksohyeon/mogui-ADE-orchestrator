@@ -49,16 +49,26 @@ AGENT_COMMANDS = frozenset({"claude", "codex", "grok", "cursor-agent", "agy", "o
 
 # A Claude Code process tree (measured 2026-12-21): the agent's direct children are its MCP
 # servers (ctx, bearcli, npm and uv launchers with their node and python grandchildren,
-# cua-driver, ...) and helpers such as caffeinate. Each tool call, foreground or background,
-# runs in a shell child (`zsh -c ...`), and a job the agent started lives under that shell.
-# So a direct child that is a shell, or another agent, is a child job and its whole subtree
-# is named; every other direct child, with its subtree, belongs to the agent and is left out.
-# A job that detached from the agent (its own session, parent pid 1) is not a descendant and
-# is not seen here.
+# cua-driver, ...), helpers such as caffeinate, and shells. Two kinds of shell are not jobs: the
+# git helper wrapper (`/bin/sh -c exec 3<&0; "$@" & ...`) and hook or statusline `sh -c`
+# children belong to the agent. A Bash tool call is the other kind: a shell that sources a file
+# under shell-snapshots/ and evals the command, and it stays alive while the command runs, so
+# a background job or an armed monitor shows up as one. For a Claude predecessor a job root is
+# such a tool shell, or another agent, and its whole subtree is named; every other direct
+# child, with its subtree, belongs to the agent and is left out. Any other predecessor is not
+# measured this way: every direct shell child is only listed as a note and never stops the
+# close. A job that detached from the agent (its own session, parent pid 1) is not a
+# descendant and is not seen here.
 SHELL_COMMANDS = frozenset({"sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh"})
+TOOL_SHELL_SNAPSHOT = "shell-snapshots/"
+TOOL_SHELL_EVAL = "eval"
 MARKER_PREFIX = "SUCCESSOR-FIN"
 POLL_SECONDS = 2.0
 EXIT_GRACE_SECONDS = 5.0
+# A job root counts only when two reads of the process table this far apart both hold it, with
+# the same pid and command: a hook or statusline shell lives for less than this.
+CHILD_JOB_RECHECK_SECONDS = 1.0
+ALLOW_CHILD_JOBS_FLAG = "--allow-child-jobs"
 READ_LIMIT = 1000
 MAX_STATUS_LINES = 4
 RULE_GLYPH = "─"
@@ -186,7 +196,10 @@ def retirement_request(nonce: str) -> Tuple[str, str]:
         "(3) send nothing further to orchestration; "
         "(4) commit uncommitted state, or report its path and content when you cannot; "
         "(5) list the live workers you own and every unfinished track by name; "
-        "(6) when flushed, end with one line made of the word {0}, a hyphen, and the "
+        "(6) stop your own monitors and background shells, restart outside your pane any job "
+        "that must outlive it, and name each one in your flush, because closing your pane kills "
+        "what is still running under it; "
+        "(7) when flushed, end with one line made of the word {0}, a hyphen, and the "
         "code {1}, with nothing else on that line and nothing after it."
     ).format(MARKER_PREFIX, nonce)
     return text, "{0}-{1}".format(MARKER_PREFIX, nonce)
@@ -223,6 +236,7 @@ def boot(request: BootRequest, deps: BootDeps) -> None:
     target = step(4, "predecessor", EXIT_PREDECESSOR, lambda: _measure_predecessor(request, deps))
     if not request.execute:
         _emit_plan(request, deps)
+        _note_child_jobs(request, deps, target)
         return
     fin = step(
         5, "retirement-request", EXIT_CONSENT, lambda: _ask_to_retire(request, deps, done, target))
@@ -246,9 +260,9 @@ def _emit_plan(request: BootRequest, deps: BootDeps) -> None:
         (6, "quiet-window", "would require the marker as the last answer line (screen, or a "
                             "Claude predecessor's transcript) and {0:g}s without pane or "
                             "transcript and lastOutputAt change".format(request.quiet)),
-        (7, "close", "would stop if pid {1} has child jobs (unless --allow-child-jobs), else "
+        (7, "close", "would stop if pid {1} has child jobs (unless {2}), else "
                      "close {0} and measure pane, pid {1}, tty".format(
-            request.predecessor_handle, request.predecessor_pid)),
+            request.predecessor_handle, request.predecessor_pid, ALLOW_CHILD_JOBS_FLAG)),
     )
     for number, name, measured in plan:
         _emit(deps, number, name, "dry-run", measured, 0.0)
@@ -641,13 +655,30 @@ def _after_grace(probe: Callable, deps: BootDeps) -> Callable:
     return wait
 
 
-def _is_job_root(row: ProcessRow) -> bool:
+def _command_name(row: ProcessRow) -> str:
     words = row.command.split(None, 1)
-    name = os.path.basename(words[0].lstrip("-")) if words else ""
-    return name in SHELL_COMMANDS or name in AGENT_COMMANDS
+    return os.path.basename(words[0].lstrip("-")) if words else ""
 
 
-def child_jobs(table: Sequence[ProcessRow], agent_pid: int) -> Tuple[ProcessRow, ...]:
+def _is_tool_shell(row: ProcessRow) -> bool:
+    """A Bash tool call: a shell that sources a shell snapshot and evals the command."""
+
+    return (
+        _command_name(row) in SHELL_COMMANDS
+        and TOOL_SHELL_SNAPSHOT in row.command
+        and TOOL_SHELL_EVAL in row.command
+    )
+
+
+def _is_job_root(row: ProcessRow, claude: bool) -> bool:
+    if _command_name(row) in AGENT_COMMANDS:
+        return True
+    return _is_tool_shell(row) if claude else _command_name(row) in SHELL_COMMANDS
+
+
+def child_jobs(
+    table: Sequence[ProcessRow], agent_pid: int, claude: bool = True,
+) -> Tuple[ProcessRow, ...]:
     """Descendants of the agent that closing its pane would kill; see SHELL_COMMANDS."""
 
     children: dict = {}
@@ -655,7 +686,7 @@ def child_jobs(table: Sequence[ProcessRow], agent_pid: int) -> Tuple[ProcessRow,
         children.setdefault(row.ppid, []).append(row)
     jobs: list = []
     seen = {agent_pid}
-    pending = [row for row in children.get(agent_pid, ()) if _is_job_root(row)]
+    pending = [row for row in children.get(agent_pid, ()) if _is_job_root(row, claude)]
     while pending:
         row = pending.pop(0)
         if row.pid in seen:
@@ -666,21 +697,72 @@ def child_jobs(table: Sequence[ProcessRow], agent_pid: int) -> Tuple[ProcessRow,
     return tuple(sorted(jobs, key=lambda row: row.pid))
 
 
-def _check_child_jobs(request: BootRequest, deps: BootDeps) -> None:
-    jobs = child_jobs(deps.process_table(), request.predecessor_pid)
+def _is_claude(target: ProcessInfo) -> bool:
+    return os.path.basename(target.command) == "claude"
+
+
+def _read_child_jobs(
+    request: BootRequest, deps: BootDeps, target: ProcessInfo,
+) -> Tuple[ProcessRow, ...]:
+    table = deps.process_table()
+    if not any(row.pid == request.predecessor_pid for row in table):
+        raise SuccessionError(
+            "the process table could not be read: it does not include predecessor pid {0}; "
+            "the close call was not made".format(request.predecessor_pid))
+    return child_jobs(table, request.predecessor_pid, _is_claude(target))
+
+
+def measure_child_jobs(
+    request: BootRequest, deps: BootDeps, target: ProcessInfo,
+) -> Tuple[ProcessRow, ...]:
+    """Job roots and their subtrees present in two reads, same pid and command in both."""
+
+    first = _read_child_jobs(request, deps, target)
+    if not first:
+        return ()
+    deps.sleep(CHILD_JOB_RECHECK_SECONDS)
+    held = {(row.pid, row.command) for row in first}
+    again = _read_child_jobs(request, deps, target)
+    return tuple(row for row in again if (row.pid, row.command) in held)
+
+
+def _listing(jobs: Sequence[ProcessRow]) -> str:
+    return "; ".join("pid {0}: {1}".format(job.pid, job.command) for job in jobs)
+
+
+def _note_child_jobs(request: BootRequest, deps: BootDeps, target: ProcessInfo) -> None:
+    """Dry run: print what a close would find; nothing is closed either way."""
+
+    try:
+        jobs = measure_child_jobs(request, deps, target)
+    except SuccessionError as exc:
+        deps.emit({EVENT_NOTE: "child jobs could not be measured: {0}".format(exc)})
+        return
+    deps.emit({EVENT_NOTE: "child jobs of pid {0}: {1}".format(
+        request.predecessor_pid, _listing(jobs) or "none")})
+
+
+def _check_child_jobs(request: BootRequest, deps: BootDeps, target: ProcessInfo) -> None:
+    jobs = measure_child_jobs(request, deps, target)
     if not jobs:
         return
-    listing = "; ".join("pid {0}: {1}".format(job.pid, job.command) for job in jobs)
+    listing = _listing(jobs)
+    if not _is_claude(target):
+        deps.emit({EVENT_NOTE: "pid {0} is not a Claude session, so its child shells are "
+                               "listed and not checked: {1}".format(request.predecessor_pid, listing)})
+        return
     if request.allow_child_jobs:
-        deps.emit({EVENT_NOTE: "--allow-child-jobs: closing kills these child jobs of pid {0}: {1}".format(
-            request.predecessor_pid, listing)})
+        deps.emit({EVENT_NOTE: "{0}: closing kills these child jobs of pid {1}: {2}".format(
+            ALLOW_CHILD_JOBS_FLAG, request.predecessor_pid, listing)})
         return
     raise ChildJobsError(
         "predecessor pid {0} has child jobs that closing its pane would kill: {1}; "
         "the close call was not made".format(request.predecessor_pid, listing),
-        "for each job above (pid, command), re-home it (restart it under its own session, "
-        "for example `setsid` or `nohup` from a terminal that stays open) or end it, then run "
-        "boot again; to close anyway, run boot again with --allow-child-jobs",
+        "a listed tool shell may be a monitor the predecessor armed. A running process "
+        "cannot be moved out of the pane: have the predecessor stop each one, or finish the "
+        "job, or restart it outside the pane (its own terminal, or `nohup` from one that "
+        "stays open), then run boot again, which sends the retirement request again; to "
+        "close anyway, run boot again with {0}".format(ALLOW_CHILD_JOBS_FLAG),
     )
 
 
@@ -698,12 +780,13 @@ def _close(
     current, _measured = _measure_predecessor(request, deps)
     if current != target:
         raise SuccessionError("predecessor process changed since step 4")
-    _check_child_jobs(request, deps)
     done.append("called retire with --execute on " + request.predecessor_handle)
 
     def orca(command: Sequence[str]):
         # Measured after retire has resolved its target, with nothing left but the close.
         if tuple(command[1:3]) == ("terminal", "close"):
+            # The last gate before the close call, so no job starts between check and close.
+            _check_child_jobs(request, deps, target)
             try:
                 if measure() != held:
                     raise SuccessionError("the pane or transcript changed after the quiet window")

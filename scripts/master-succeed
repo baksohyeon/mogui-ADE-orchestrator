@@ -36,6 +36,7 @@ from master_runtime.core.succession import (  # noqa: E402
     verify_successor,
 )
 from master_runtime.core.succession_boot import (  # noqa: E402
+    ALLOW_CHILD_JOBS_FLAG,
     BootRequest,
     boot,
     default_deps,
@@ -230,7 +231,7 @@ def _build_parser() -> argparse.ArgumentParser:
     boot_parser.add_argument("--quiet", type=float, default=15.0)
     boot_parser.add_argument("--execute", action="store_true")
     boot_parser.add_argument(
-        "--allow-child-jobs", action="store_true",
+        ALLOW_CHILD_JOBS_FLAG, action="store_true",
         help="close even when the predecessor has child jobs; prints them")
 
     spawn = subparsers.add_parser("spawn", parents=[common])

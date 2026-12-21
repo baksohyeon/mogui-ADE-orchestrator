@@ -134,6 +134,7 @@ class Fin:
     cursor: object
     screen: Tuple[str, ...]
     found: Optional[transcript.TranscriptFin] = None  # None: the screen decided
+    sent_at: float = 0.0  # when the request was sent; bounds the transcripts watched
 
     @property
     def source(self) -> str:
@@ -259,7 +260,7 @@ def _emit_plan(request: BootRequest, deps: BootDeps) -> None:
         (5, "retirement-request", "would send to {0}: {1}".format(request.predecessor_handle, text)),
         (6, "quiet-window", "would require the marker as the last answer line (screen, or a "
                             "Claude predecessor's transcript) and {0:g}s without pane or "
-                            "transcript and lastOutputAt change".format(request.quiet)),
+                            "watched transcript and lastOutputAt change".format(request.quiet)),
         (7, "close", "would stop if pid {1} has child jobs (unless {2}), else "
                      "close {0} and measure pane, pid {1}, tty".format(
             request.predecessor_handle, request.predecessor_pid, ALLOW_CHILD_JOBS_FLAG)),
@@ -552,7 +553,7 @@ def _ask_to_retire(request: BootRequest, deps: BootDeps, done: list, target: Pro
         found = (
             transcript.find_fin(deps.projects, request.seat_path, marker, sent_at)
             if reads else None)
-        return Fin(marker, cursor, frame, found) if found else None
+        return Fin(marker, cursor, frame, found, sent_at) if found else None
 
     screen = _screen(deps, handle)
     fin = decide(screen)
@@ -580,13 +581,17 @@ def _snapshot(deps: BootDeps, handle: str) -> Tuple[Tuple[str, ...], object]:
     return _screen(deps, handle), last_output
 
 
-def _measurer(deps: BootDeps, handle: str, fin: Fin) -> Callable[[], tuple]:
-    """What must stay unchanged: the screen, or the transcript's size and mtime."""
+def _measurer(request: BootRequest, deps: BootDeps, fin: Fin) -> Callable[[], tuple]:
+    """What must stay unchanged: the screen, or the watched transcripts' sizes and mtimes."""
+
+    handle = request.predecessor_handle
 
     if fin.found is None:
         return lambda: _snapshot(deps, handle)
-    path = fin.found.path
-    return lambda: (transcript.stamp(path), _last_output(deps, handle))
+    considered = fin.found.considered
+    return lambda: (
+        transcript.quiet_stamps(considered, fin.sent_at, request.session_id),
+        _last_output(deps, handle))
 
 
 def _report_composer(deps: BootDeps, handle: str, screen: Optional[Sequence[str]]) -> None:
@@ -605,12 +610,12 @@ def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
     """Return (measure, state) of the state that stayed unchanged for ``quiet`` seconds.
 
     On a screen FIN the marker must stay last on the screen. On a transcript FIN the
-    transcript must still end in the marker and its size and mtime, with the pane's
-    lastOutputAt, must not change; the screen may be scrolled and is not judged.
+    transcript must still end in the marker, and ``transcript.quiet_stamps`` and the pane's
+    lastOutputAt must not change; the screen may be scrolled and is not judged.
     """
 
     handle, marker = request.predecessor_handle, fin.marker
-    measure = _measurer(deps, handle, fin)
+    measure = _measurer(request, deps, fin)
     if fin.found is None:
         settled = lambda current: _marker_is_last(current[0], marker)  # noqa: E731
     else:

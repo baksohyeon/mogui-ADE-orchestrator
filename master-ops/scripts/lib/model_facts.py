@@ -328,6 +328,10 @@ def _cli() -> int:
         if facts["source"] == "none":
             return 2
         return 0 if model_id.casefold() in {item.casefold() for item in facts["ids"]} else 1
+    if command == "offered" and len(sys.argv) == 3:
+        facts = load_facts(sys.argv[2], cache_path=_cache_path(), window_seconds=_window_seconds(), now=time.time())
+        print(" ".join(facts["ids"]))
+        return 2 if facts["source"] == "none" else 0
     print("invalid model facts command", file=sys.stderr)
     return 2
 

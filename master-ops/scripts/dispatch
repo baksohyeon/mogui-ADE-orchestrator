@@ -3770,14 +3770,36 @@ mark_model_needs_measurement() {
   MODEL_NEEDS_MEASUREMENT=1
   [ -n "$MODEL_WARNING_REASON" ] || MODEL_WARNING_REASON="$1"
 }
+# A model the runtime does not offer cannot start: the host rejects it after a
+# task and a pane already exist (measured 2026-12-18: cursor "Cannot use this
+# model", claude "claude-sonnet-5-5-high" rejected with no worker_done). So the
+# gate stops here, before any task, worktree or pane. Only an offered list that
+# cannot be measured keeps the warn-and-proceed path.
+refuse_unoffered_model() {
+  local runtime="$1" model="$2" offered="$3"
+  echo "✗ runtime=$runtime does not offer model=$model · offered: ${offered:-none listed} · refusing before any task, worktree or pane exists" >&2
+  exit 2
+}
 check_host_model_capability() {
   local runtime="$1" model="$2"
   HOST_IDS=$(host_model_ids "$runtime") || HOST_IDS=""
   if [ -z "$HOST_IDS" ]; then
-    mark_model_needs_measurement "host model list unavailable for $runtime"
+    mark_model_needs_measurement "host model list unavailable for $runtime, so model=$model could not be checked"
   elif ! printf '%s\n' "$HOST_IDS" | grep -Fxq -- "$model"; then
-    mark_model_needs_measurement "$runtime does not offer model=$model"
+    refuse_unoffered_model "$runtime" "$model" "$(printf '%s\n' "$HOST_IDS" | paste -sd' ' -)"
   fi
+}
+# The runtime's offered ids from `orca agent models`, or a note that the list
+# could not be measured and only the vendor map decided.
+offered_models_text() {
+  local runtime="$1" vendor_name="$2" ids=""
+  if [ -f "${MODEL_FACTS_HELPER:-}" ]; then
+    ids=$(MOGUI_MODEL_POLICY="$POLICY" MOGUI_MODEL_CLASSES="$MODEL_CLASSES" \
+      MOGUI_MODEL_FACTS_CACHE="${MOGUI_MODEL_FACTS_CACHE:-$STATE_DIR/model-facts.json}" \
+      MOGUI_MODEL_FACTS_WINDOW_SECONDS="${MOGUI_MODEL_FACTS_WINDOW_SECONDS:-86400}" \
+      python3 "$MODEL_FACTS_HELPER" offered "$runtime" 2>/dev/null) || ids=""
+  fi
+  if [ -n "$ids" ]; then printf '%s\n' "$ids"; else printf '(model list unavailable; vendor map rejects vendor=%s)\n' "$vendor_name"; fi
 }
 # When the caller did not name a model, derive one from the policy's existing
 # runtime order. Orca facts classify the selected id and do not change routing.
@@ -3911,9 +3933,7 @@ runtime_accepts_vendor() {
 if is_multi_vendor_host "$RUNTIME"; then
   check_host_model_capability "$RUNTIME" "$MODEL"
 elif [ "$MODEL_VENDOR" != unknown ] && ! runtime_accepts_vendor "$RUNTIME" "$MODEL" "$MODEL_VENDOR"; then
-  # A cross-vendor declaration is an observation gap, not a dispatch gate:
-  # the worker session record is the authority for what actually ran.
-  mark_model_needs_measurement "runtime=$RUNTIME does not accept vendor=$MODEL_VENDOR for model=$MODEL"
+  refuse_unoffered_model "$RUNTIME" "$MODEL" "$(offered_models_text "$RUNTIME" "$MODEL_VENDOR")"
 elif [ "$RUNTIME" = agy ] || [ "$RUNTIME" = grok ]; then
   check_host_model_capability "$RUNTIME" "$MODEL"
 fi

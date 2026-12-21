@@ -24,7 +24,7 @@ def _classifier() -> str:
         for line in source.splitlines()
         if re.match(
             r"^(HOOK_TRUST_MARKERS|LIMIT_MARKERS|PREPARED_PROMPT_MARKERS|"
-            r"PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS|PANE_TAIL_LINES|APPROVAL_MARKERS_FILE)=",
+            r"PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS|PANE_TAIL_LINES|CLOUD_MEMORY_TITLE|APPROVAL_MARKERS_FILE)=",
             line,
         )
     )

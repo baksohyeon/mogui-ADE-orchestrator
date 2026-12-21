@@ -12,6 +12,7 @@ DISPATCH_UNAVAILABLE_TEST="scripts/test-dispatch-unavailable-runtime.sh"
 DISPATCH_RUNTIME_TEST="scripts/test-dispatch-runtime.sh"
 BD_FAKES_TEST="scripts/test-bd-fakes-match-real.sh"
 DISPATCH_REJECTED_TEST="scripts/test-dispatch-rejected-model.sh"
+DISPATCH_CLOUD_MEMORY_TEST="scripts/test-dispatch-cloud-memory-dialog.sh"
 FAKE_BD_FIXTURE="scripts/fixtures/fake_bd.py"
 F=0
 
@@ -202,6 +203,12 @@ PR_DONE_STUB="$T/pr-done-bd"
 DISPATCH_UNAVAILABLE_STUB="$T/dispatch-unavailable-bd"
 DISPATCH_RUNTIME_STUB="$T/dispatch-runtime-bd"
 DISPATCH_REJECTED_STUB="$T/dispatch-rejected-bd"
+DISPATCH_CLOUD_MEMORY_STUB="$T/dispatch-cloud-memory-bd"
+if ! extract_bd_stub "$DISPATCH_CLOUD_MEMORY_TEST" "$DISPATCH_CLOUD_MEMORY_STUB"; then
+  fail "could not extract the dispatch-cloud-memory-dialog bd stub before the real bd probe"
+else
+  ok "dispatch-cloud-memory-dialog bd stub extracted before the real bd probe"
+fi
 if ! extract_bd_stub "$DISPATCH_REJECTED_TEST" "$DISPATCH_REJECTED_STUB"; then
   fail "could not extract the dispatch-rejected-model bd stub before the real bd probe"
 else
@@ -259,7 +266,7 @@ if ! printf '%s\n' "$pre_stub_candidates" | grep -Fxq "$BD_FAKES_TEST"; then
 fi
 for candidate in $pre_stub_candidates; do
   case "$candidate" in
-    "$DISPATCH_CARD_TEST"|"$PR_DONE_TEST"|"$DISPATCH_UNAVAILABLE_TEST"|"$DISPATCH_RUNTIME_TEST"|"$DISPATCH_REJECTED_TEST") ;;
+    "$DISPATCH_CARD_TEST"|"$PR_DONE_TEST"|"$DISPATCH_UNAVAILABLE_TEST"|"$DISPATCH_RUNTIME_TEST"|"$DISPATCH_REJECTED_TEST"|"$DISPATCH_CLOUD_MEMORY_TEST") ;;
     "$FAKE_BD_FIXTURE") ;;
     "$BD_FAKES_TEST") ;;
     scripts/test-compact-rehydration-hook.sh|scripts/test-harness-selfcheck-boot-integrity.sh|scripts/test-harness-selfcheck-grading.sh|scripts/test-hook-verdict.sh) ;;
@@ -360,7 +367,8 @@ for fake_spec in \
   "pr-done:$PR_DONE_STUB" \
   "dispatch-unavailable-runtime:$DISPATCH_UNAVAILABLE_STUB" \
   "dispatch-runtime:$DISPATCH_RUNTIME_STUB" \
-  "dispatch-rejected-model:$DISPATCH_REJECTED_STUB"; do
+  "dispatch-rejected-model:$DISPATCH_REJECTED_STUB" \
+  "dispatch-cloud-memory-dialog:$DISPATCH_CLOUD_MEMORY_STUB"; do
   fake="${fake_spec%%:*}"
   stub="${fake_spec#*:}"
   compare_shape "$fake" show "$T/real-show.shape" "" "$T/$fake-show.out" "$T/$fake-show.err" \

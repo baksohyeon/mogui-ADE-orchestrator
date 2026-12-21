@@ -2615,6 +2615,8 @@ choose_default_runtime() {
 #   '  ⏵⏵ auto mode on (shift+tab to cycle) · PR #190'
 # so the unicode marker below matches that placeholder shape too, with either
 # a no-break space or regular spaces between the arrow and `Try "..."`.
+# claude's first-run dialog title, read by pane_classify_text and step 3c.
+CLOUD_MEMORY_TITLE='Turn on cloud memory for local sessions?'
 HOOK_TRUST_MARKERS='^[[:space:]]*(Resume session.*|New worktree.*|Coming from Claude Code.*|Changelog.*|Select a model.*|Welcome to Claude.*|Do you trust the files.*|Sign in.*|press enter to continue.*|/login.*|Antigravity CLI requires permission.*|I trust this folder.*|trust this workspace.*|workspace trust.*|permission to access.*|Quick safety check.*|pre-approves .* tool permissions.*|Hooks need review.*|Make auto mode your default.*)[[:space:][:punct:]]*$'
 LIMIT_MARKERS='^[[:space:]]*(rate limit|rate-limit|too many requests|quota exceeded|out of credits|credits are exhausted|usage limit reached|you.?ve hit your limit|you have reached your limit|try again after)[[:space:][:punct:]]*.*$'
 WORKING_MARKERS='(\([^()]*esc to interrupt\)|^esc:cancel)'
@@ -2635,7 +2637,15 @@ pane_classify_text() {
   # hook-trust is checked first: codex's "Hooks need review" modal also
   # matches that file and belongs to the hook-trust class.
   approval_re=$(grep -vE '^[[:space:]]*(#|$)' "$APPROVAL_MARKERS_FILE" 2>/dev/null | paste -sd'|' -)
-  if printf '%s\n' "$state" | grep -Eiq "$HOOK_TRUST_MARKERS"; then
+  # claude's cloud-memory dialog is matched on the whole read: its title may be
+  # boxed and sits above the last PANE_TAIL_LINES lines. A working or prepared
+  # line there means the title is scrollback.
+  local title_re
+  title_re=$(printf '%s' "${CLOUD_MEMORY_TITLE:-}" | sed 's/[][\.^$*+?(){}|]/\\&/g')
+  if [ -n "$title_re" ] && printf '%s\n' "$pane" | grep -Eq "^[[:space:]│┃|]*${title_re}[[:space:]│┃|]*\$" \
+      && ! printf '%s\n' "$state" | grep -Eq -e "$WORKING_MARKERS" -e "$PREPARED_PROMPT_MARKERS" -e "$PREPARED_UNICODE_PROMPT_MARKERS"; then
+    echo hook-trust
+  elif printf '%s\n' "$state" | grep -Eiq "$HOOK_TRUST_MARKERS"; then
     echo hook-trust
   elif printf '%s\n' "$state" | grep -Eiq "$LIMIT_MARKERS"; then
     echo limit
@@ -4539,6 +4549,29 @@ if [ "$RUNTIME" = codex ]; then
   esac
 fi
 
+# 3c. claude's first-run cloud-memory dialog. Injecting into it would answer it,
+# so stop as the codex hooks-review gate does and leave the pane to the operator.
+# A prepared prompt in the recent lines means the title is leftover scrollback,
+# so a `--terminal` retry is not stopped by it.
+CARD_RETRY=""
+if [ "$RUNTIME" = claude ]; then
+  # A new pane has no ledger row, so the retry repeats the caller's card choice.
+  # A card already opened under --parent is named, so the retry opens no second one.
+  if [ "$CARD_ARG_SET" = 1 ] || { [ "$PARENT_ARG_SET" = 1 ] && [ -n "$CARD" ]; }; then
+    CARD_RETRY=" --card $CARD"
+  elif [ "$NO_CARD_ARG_SET" = 1 ]; then
+    CARD_RETRY=" --no-card $(shell_quote "$NO_CARD_REASON")"
+  elif [ "$PARENT_ARG_SET" = 1 ]; then
+    CARD_RETRY=" --parent $PARENT"
+  fi
+  if ! CLAUDE_PANE=$(orca terminal read --terminal "$TERMINAL" --limit 40 2>/dev/null); then
+    echo "⚠ cloud-memory dialog check could not run · terminal read failed for pane $TERMINAL; dispatch continues" >&2
+  elif printf '%s\n' "$CLAUDE_PANE" | grep -Fq "$CLOUD_MEMORY_TITLE" \
+      && ! printf '%s\n' "$CLAUDE_PANE" | tail -n "$PANE_TAIL_LINES" | grep -Eq -e "$PREPARED_PROMPT_MARKERS" -e "$PREPARED_UNICODE_PROMPT_MARKERS"; then
+    report_hooks_need_review "claude start screen · \"$CLOUD_MEMORY_TITLE\" dialog in pane $TERMINAL; choose \"Not now\" in that pane, then dispatch again with --terminal $TERMINAL$CARD_RETRY · spec NOT injected"
+  fi
+fi
+
 # 4. dispatch --inject
 PRE_INJECT_CLASS=$(pane_classification "$TERMINAL")
 DISP_RAW=$(orca orchestration dispatch "${DISPATCH_FROM_ARGS[@]+"${DISPATCH_FROM_ARGS[@]}"}" --task "$TASK" --to "$TERMINAL" --inject --json 2>/dev/null)
@@ -5061,7 +5094,13 @@ case "$DELIVERY_CLASS" in
 esac
 case "$DELIVERY_CLASS" in
   hook-trust)
-    if [ "$RUNTIME" = claude ]; then
+    if [ "$RUNTIME" = claude ] \
+        && orca terminal read --terminal "$TERMINAL" --limit 40 2>/dev/null | grep -Fq "$CLOUD_MEMORY_TITLE"; then
+      echo "✗ delivery FAILED · \"$CLOUD_MEMORY_TITLE\" dialog is in pane $TERMINAL; the spec was NOT consumed"
+      # Registration has linked this pane to its card, so --parent here would open a second one.
+      [ "$PARENT_ARG_SET" != 1 ] || CARD_RETRY=""
+      echo "  Choose \"Not now\" in that pane, then dispatch again with --terminal $TERMINAL$CARD_RETRY"
+    elif [ "$RUNTIME" = claude ]; then
       echo "✗ delivery FAILED · claude's folder-trust dialog or auto-mode question is still present; the spec was NOT consumed"
       echo "  Folder trust: scripts/claude-worker-pretrust should have cleared it before launch; check its Summary line."
       echo "  Auto-mode question: a pane reused with --terminal keeps the settings its claude started with; dispatch to a new pane."

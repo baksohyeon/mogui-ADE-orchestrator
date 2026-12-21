@@ -42,12 +42,12 @@ extract_fn() { awk -v h="$1() {" '$0==h{f=1} f{print} f&&$0=="}"{exit}' "$DISPAT
 
 FNS=""
 for name in orca_json_read pane_classify_text pane_classification delivery_result \
-    orca_turn_stage orca_worker_activity resolve_unknown_delivery; do
+    orca_turn_stage orca_worker_activity resolve_unknown_delivery read_dispatch_status; do
   fn=$(extract_fn "$name")
   [ -n "$fn" ] || { echo "FAIL: could not extract $name" >&2; exit 1; }
   FNS="$FNS$fn"$'\n'
 done
-MARKERS=$(grep -E '^(LIMIT_MARKERS|HOOK_TRUST_MARKERS|PREPARED_PROMPT_MARKERS|PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS|ORCA_TURN_POLLS|UNVERIFIED_NO_TURN|UNVERIFIED_STAGE_UNREADABLE)=' "$DISPATCH")
+MARKERS=$(grep -E '^(LIMIT_MARKERS|HOOK_TRUST_MARKERS|PREPARED_PROMPT_MARKERS|PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS|PANE_TAIL_LINES|ORCA_TURN_POLLS|UNVERIFIED_NO_TURN|UNVERIFIED_STAGE_UNREADABLE)=' "$DISPATCH")
 BLOCK=$(sed -n '/^# 6\. delivery check/,$p' "$DISPATCH")
 [ -n "$BLOCK" ] || { echo "FAIL: could not extract the step-6 block" >&2; exit 1; }
 
@@ -60,6 +60,7 @@ run_row() {
   {
     echo 'set -u'
     printf 'SCRIPTS_DIR=%q\n' "$SCRIPTS_DIR"
+    grep '^APPROVAL_MARKERS_FILE=' "$DISPATCH"
     printf 'export ORCA_BIN=%q FAKE_CALLS=%q FAKE_STATE_DIR=%q FAKE_ACTIVITY_SEQ=%q FAKE_RETRY_JSON=%q FAKE_PANE=%q\n' \
       "$FAKE_ORCA" "$CALLS_FILE" "$STATE_DIR" "$2" '{"ok":true,"result":{"dispatch":{"id":"ctx_fake"},"prompt":{"stages":["input_accepted"],"observation":"unsupported"}}}' "❯ "
     printf '%s\n' "$MARKERS" "$1"

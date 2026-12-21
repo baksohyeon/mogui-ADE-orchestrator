@@ -126,6 +126,7 @@ PARENT_ARG_SET=0
 CARD_REASON=""
 CARD_CLAIMED=0
 CARD_REUSED=0
+CREATED_TERMINAL="" OWNED_TERMINAL="" ORCA_OPEN_TASK=""
 PARENT_VALIDATED=0
 TRACKER_PARENT_REQUIRED_ERROR="✗ --parent is required when neither --card nor --no-card is supplied"
 # Owner approval for a top-tier model, carrying the reason. Empty means unasked.
@@ -1570,8 +1571,38 @@ release_tracker_claim() {
   return 1
 }
 
+close_created_terminal() {
+  [ -n "${CREATED_TERMINAL:-}" ] || return 0
+  if "${ORCA_BIN:-orca}" terminal close --terminal "$CREATED_TERMINAL" >/dev/null 2>&1; then
+    echo "closed terminal $CREATED_TERMINAL created by this dispatch" >&2
+  else
+    echo "⚠ terminal $CREATED_TERMINAL created by this dispatch could not be closed" >&2
+  fi
+  CREATED_TERMINAL=""
+}
+
+# The task this run created is open until inject succeeds. Left open after a failure it is
+# an orphan nobody will dispatch. A task-update failure is reported, never fatal. Sets
+# TASK_CANCEL_NOTE for the caller's failure line.
+cancel_orca_task() {
+  TASK_CANCEL_NOTE=""
+  [ -n "${ORCA_OPEN_TASK:-}" ] || return 0
+  if "${ORCA_BIN:-orca}" orchestration task-update "${DISPATCH_FROM_ARGS[@]+"${DISPATCH_FROM_ARGS[@]}"}" \
+      --id "$ORCA_OPEN_TASK" --status completed --result "Cancelled: dispatch failed: $1" >/dev/null 2>&1; then
+    TASK_CANCEL_NOTE=" · task $ORCA_OPEN_TASK cancelled"
+  else
+    TASK_CANCEL_NOTE=" · task $ORCA_OPEN_TASK could not be cancelled"
+  fi
+  ORCA_OPEN_TASK=""
+}
+
 fail_after_tracker_claim() {
   local message="$1" code="${2:-3}"
+  if [ -n "${ORCA_OPEN_TASK:-}" ]; then
+    cancel_orca_task "$message"
+    message="$message$TASK_CANCEL_NOTE"
+  fi
+  [ -z "${CREATED_TERMINAL:-}" ] || close_created_terminal
   if [ "$CARD_CLAIMED" = 1 ]; then
     if release_tracker_claim; then
       echo "✗ $message · tracker claim released · card=$CARD" >&2
@@ -1603,6 +1634,10 @@ fail_post_inject() {
 # pane and return the modal-specific exit status.
 report_hooks_need_review() {
   local message="$1"
+  if [ -n "${ORCA_OPEN_TASK:-}" ]; then
+    cancel_orca_task "$message"
+    message="$message$TASK_CANCEL_NOTE"
+  fi
   echo "✗ $message" >&2
   if [ "$CARD_CLAIMED" = 1 ]; then
     if release_tracker_claim; then
@@ -1665,6 +1700,15 @@ ok, result, error = orca_json.parse_envelope(sys.stdin.read())
 value = getattr(orca_json, sys.argv[2])(result)
 print(value or '')
 " "$SCRIPTS_DIR" "$func"
+}
+
+# $TASK's dispatch status, or an empty line (the raw response then goes to stderr).
+read_dispatch_status() {
+  local raw status
+  raw=$("${ORCA_BIN:-orca}" orchestration dispatch-show --task "$TASK" --json 2>/dev/null)
+  status=$(printf '%s' "$raw" | orca_json_read dispatch_status 2>/dev/null)
+  [ -n "$status" ] || echo "dispatch-show raw response (first 200 chars): ${raw:0:200}" >&2
+  printf '%s\n' "$status"
 }
 
 # Body text of a "## <heading>" section. Exit 1 when the file or heading is
@@ -2574,6 +2618,8 @@ choose_default_runtime() {
 HOOK_TRUST_MARKERS='^[[:space:]]*(Resume session.*|New worktree.*|Coming from Claude Code.*|Changelog.*|Select a model.*|Welcome to Claude.*|Do you trust the files.*|Sign in.*|press enter to continue.*|/login.*|Antigravity CLI requires permission.*|I trust this folder.*|trust this workspace.*|workspace trust.*|permission to access.*|Quick safety check.*|pre-approves .* tool permissions.*|Hooks need review.*|Make auto mode your default.*)[[:space:][:punct:]]*$'
 LIMIT_MARKERS='^[[:space:]]*(rate limit|rate-limit|too many requests|quota exceeded|out of credits|credits are exhausted|usage limit reached|you.?ve hit your limit|you have reached your limit|try again after)[[:space:][:punct:]]*.*$'
 WORKING_MARKERS='(\([^()]*esc to interrupt\)|^esc:cancel)'
+# Lines of a pane read that the classifier and the rejection checks look at; higher up is scrollback.
+PANE_TAIL_LINES=8
 PREPARED_PROMPT_MARKERS='^[[:space:]]*(claude|codex|grok|gemini)[[:space:]]*>[[:space:]]*$'
 PREPARED_UNICODE_PROMPT_MARKERS=$'^[[:space:]]*(❯|›|➜)([\xc2\xa0 ]+Try "[^"]*")?([\xc2\xa0 ]+Ask Codex to do anything)?[[:space:]]*$'
 
@@ -2583,12 +2629,12 @@ pane_classify_text() {
   # state area and line-prefix matching for this dispatch contract. A gate
   # phrase at the start of a task-text or agent-output line can still be
   # misclassified; marker precision is tracked separately in mgm-hww.
-  state=$(printf '%s\n' "$pane" | tail -n 8)
+  state=$(printf '%s\n' "$pane" | tail -n "$PANE_TAIL_LINES")
   # Approval markers come from the one file worker-pane-sweep and
   # hooks/worker-block-warn.sh read, built the sweep's way; never a copy here.
   # hook-trust is checked first: codex's "Hooks need review" modal also
   # matches that file and belongs to the hook-trust class.
-  approval_re=$(grep -vE '^[[:space:]]*(#|$)' "$SCRIPTS_DIR/approval-prompt-markers.txt" 2>/dev/null | paste -sd'|' -)
+  approval_re=$(grep -vE '^[[:space:]]*(#|$)' "$APPROVAL_MARKERS_FILE" 2>/dev/null | paste -sd'|' -)
   if printf '%s\n' "$state" | grep -Eiq "$HOOK_TRUST_MARKERS"; then
     echo hook-trust
   elif printf '%s\n' "$state" | grep -Eiq "$LIMIT_MARKERS"; then
@@ -2635,6 +2681,55 @@ delivery_result() {
     *:working) echo agent-started;;
     *) echo unknown;;
   esac
+}
+
+# $1 runtime. A CLI's wording for a model it rejects, measured text only. The lines live in
+# approval-prompt-markers.txt behind "#", so its approval-prompt readers skip them.
+model_rejection_markers() {
+  sed -n "s/^# model-rejected $1: //p" "$APPROVAL_MARKERS_FILE" | paste -sd'|' -
+}
+
+# $1 runtime, $2 pane text. Status 0 when the pane's last $PANE_TAIL_LINES lines, the classifier's window, show
+# that runtime rejecting the model. Higher up is scrollback, such as a worker quoting the phrase.
+# A matching line that is part of the injected spec or the contract is an echo, not a
+# rejection.
+# ponytail: echo detection is a whitespace-normalized substring test; a CLI that splits a
+# word across lines defeats it.
+pane_shows_model_rejection() {
+  local markers echoed line
+  markers=$(model_rejection_markers "$1")
+  [ -n "$markers" ] || return 1
+  echoed=$( { printf '%s\n' "$SPEC"; [ -z "${CONTRACT:-}" ] || cat "$CONTRACT"; } 2>/dev/null | tr -s '[:space:]' ' ')
+  while IFS= read -r line; do
+    line=$(printf '%s' "$line" | sed -E -e 's/^[^[:alnum:]]+//' -e 's/([[:space:]]|│|┃|\|)+$//' | tr -s '[:space:]' ' ')
+    if printf '%s\n' "$line" | grep -Eiq "$markers"; then
+      case "$echoed" in *"$line"*) ;; *) return 0;; esac
+    fi
+  done < <(printf '%s\n' "$2" | tail -n "$PANE_TAIL_LINES")
+  return 1
+}
+
+# $1 pane text. A rejected model is the one post-inject failure that cleans up: nothing in that
+# pane will ever work on the brief. Fences the worker, cancels the task, closes the pane only if
+# this run created it, releases the claim and exits 5.
+model_rejection_guard() {
+  local status
+  # A worker with a turn running, or waiting at an approval prompt, got a model: its text is
+  # not the CLI's.
+  ! printf '%s\n' "$1" | tail -n "$PANE_TAIL_LINES" | grep -Eiq "$WORKING_MARKERS" || return 0
+  # The classifier's window: a waiting prompt is there, an answered one scrolls above it.
+  ! printf '%s\n' "$1" | tail -n "$PANE_TAIL_LINES" | grep -Eiq -f <(grep -vE '^[[:space:]]*(#|$)' "$APPROVAL_MARKERS_FILE") || return 0
+  pane_shows_model_rejection "$RUNTIME" "$1" || return 0
+  # So did a finished one. Read its status again: the caller's copy predates the watch sleep.
+  status=$(read_dispatch_status)
+  [ "${status:-$DISPATCH_STATUS}" != completed ] || return 0
+  # Fence before cancel and close: a closed pane's session and task can be resumed.
+  "${ORCA_BIN:-orca}" orchestration worker-abandon --dispatch "$DISP" >/dev/null 2>&1 \
+    || echo "⚠ worker could not be fenced · dispatch=$DISP · cleanup continues" >&2
+  record_dispatch_launched finding model-rejected "$DELIVERY_SOURCE"
+  ORCA_OPEN_TASK=$TASK
+  CREATED_TERMINAL=$OWNED_TERMINAL
+  fail_after_tracker_claim "delivery FAILED · $RUNTIME rejected model ${MODEL:-unknown}" 5
 }
 
 pane_classification() {
@@ -4318,6 +4413,7 @@ if [ -z "$TASK" ]; then
   echo "task-create raw response (first 200 chars): ${TASK_RAW:0:200}" >&2
   fail_after_tracker_claim "task-create failed" 3
 fi
+ORCA_OPEN_TASK=$TASK
 WORKER_ACTOR="worker-$RUNTIME-$TASK"
 validate_worker_actor() {
   case "${WORKER_ACTOR:-}" in
@@ -4360,6 +4456,7 @@ if [ -z "$TERMINAL" ]; then
     echo "terminal create raw response (first 200 chars): ${TERMINAL_RAW:0:200}" >&2
     fail_after_tracker_claim "terminal create failed" 3
   fi
+  CREATED_TERMINAL=$TERMINAL
   orca terminal wait --terminal "$TERMINAL" --for tui-idle --timeout-ms 60000 --json >/dev/null 2>&1
 elif [ "$RUNTIME" = claude ]; then
   # A reused pane's claude is already running, so --settings cannot reach it,
@@ -4375,9 +4472,9 @@ echo "→ $TASK → $TERMINAL ($KIND)"
 # 3b. codex start screen, on a created pane and a reused one alike: a reused
 # pane can be sitting on a gate from a previous launch just as easily as a
 # fresh one. `terminal wait --for tui-idle` above cannot tell a ready prompt
-# from a start screen waiting on a menu; both read idle. Left as it is on
-# failure, exits 3 without injecting or registering, the same as the
-# terminal-create failure path just above.
+# from a start screen waiting on a menu; both read idle. On failure it
+# exits 3 without injecting or registering; a pane this run created is closed
+# and a reused one is left as it is.
 #
 # A "Hooks need review" menu is a start-screen gate codex can sit on like any
 # other. Orca does not accept an agent-issued answer to this modal, so the
@@ -4430,7 +4527,8 @@ if [ "$RUNTIME" = codex ]; then
   done
   if [ "$CODEX_START_RC" != 0 ] && [ "$CODEX_START_RC" != 3 ]; then
     echo "✗ codex start screen · $CODEX_START_PROBLEM · spec NOT injected" >&2
-    echo "  orca terminal read --terminal $TERMINAL --limit 40" >&2
+    # A pane this run created is closed below, so only a reused one is left to read.
+    [ -n "${CREATED_TERMINAL:-}" ] || echo "  orca terminal read --terminal $TERMINAL --limit 40" >&2
     fail_after_tracker_claim "codex start screen · $CODEX_START_PROBLEM · spec NOT injected" 3
   fi
   case "$CODEX_START_RC" in
@@ -4449,6 +4547,13 @@ if [ -z "$DISP" ]; then
   echo "dispatch raw response (first 200 chars): ${DISP_RAW:0:200}" >&2
   fail_after_tracker_claim "dispatch failed" 3
 fi
+# The spec is injected: from here the pane belongs to the worker. A later failure
+# (hook-trust, limit or approval gate, exit 5) leaves it open on purpose so the
+# operator can dismiss the gate in that pane.
+# Kept for the one later case that closes the pane: the CLI rejected the model.
+OWNED_TERMINAL=${CREATED_TERMINAL:-}
+CREATED_TERMINAL=""
+ORCA_OPEN_TASK=""
 [ "$CHECK_ONLY" = 1 ] || record_main_checkout_baseline "$DISP" "${RESOLVED_WORKTREE_PATH:-${REUSED_TERMINAL_WORKTREE_PATH:-}}"
 
 # 5. resolve the model probe target honestly before registering.
@@ -4921,12 +5026,8 @@ fi
 # prepared prompt it started from, so the pane carries no positive signal at
 # all. The Orca dispatch record does: read its status once, here, and fold it
 # into the classification below.
-DISPATCH_SHOW_RAW=$(orca orchestration dispatch-show --task "$TASK" --json 2>/dev/null)
-DISPATCH_STATUS=$(printf '%s' "$DISPATCH_SHOW_RAW" | orca_json_read dispatch_status 2>/dev/null)
-if [ -z "$DISPATCH_STATUS" ]; then
-  echo "dispatch-show raw response (first 200 chars): ${DISPATCH_SHOW_RAW:0:200}" >&2
-  DISPATCH_STATUS=unreadable
-fi
+DISPATCH_STATUS=$(read_dispatch_status)
+[ -n "$DISPATCH_STATUS" ] || DISPATCH_STATUS=unreadable
 if [ "$DISPATCH_STATUS" = completed ] \
     && [ "${CODEX_SHARED_GIT_SURFACE_CAPTURED:-0}" = 1 ]; then
   warn_codex_shared_git_surface_changes
@@ -4938,6 +5039,13 @@ DELIVERY_CLASS=$(delivery_result "$PRE_INJECT_CLASS" "$POST_INJECT_CLASS" "$DISP
 # source=pane-read.
 if [ "$DELIVERY_CLASS" = done ]; then
   DELIVERY_SOURCE=dispatch:completed
+fi
+# A CLI that rejects the model never works on the brief. Orca's turn signal can skip the
+# pane reads above, so read the pane once here. Only a pane this run created: a reused one
+# can still show a rejection from an earlier run in its scrollback.
+if [ -n "${OWNED_TERMINAL:-}" ] && [ -n "$(model_rejection_markers "$RUNTIME")" ]; then
+  sleep 3
+  model_rejection_guard "$("${ORCA_BIN:-orca}" terminal read --terminal "$TERMINAL" --limit 40 2>/dev/null || true)"
 fi
 UNVERIFIED_REASON=""
 [ "$DELIVERY_CLASS" != unknown ] || resolve_unknown_delivery

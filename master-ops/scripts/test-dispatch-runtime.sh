@@ -1261,13 +1261,13 @@ claude_hook_trust_marker_test() (
   set -u
   local dispatch="$1" markers classify_fn script_file pane out status mutant_markers work
 
-  markers=$(grep -E '^(LIMIT_MARKERS|HOOK_TRUST_MARKERS|PREPARED_PROMPT_MARKERS|PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS)=' "$dispatch")
+  markers=$(grep -E '^(LIMIT_MARKERS|HOOK_TRUST_MARKERS|PREPARED_PROMPT_MARKERS|PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS|PANE_TAIL_LINES)=' "$dispatch")
   classify_fn=$(awk '$0=="pane_classify_text() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
 
-  [ "$(printf '%s\n' "$markers" | grep -c .)" = 5 ] || { echo "FAIL: could not extract all five marker variables" >&2; return 1; }
+  [ "$(printf '%s\n' "$markers" | grep -c .)" = 6 ] || { echo "FAIL: could not extract all six marker variables" >&2; return 1; }
   [ -n "$classify_fn" ] || { echo "FAIL: could not extract pane_classify_text" >&2; return 1; }
   # pane_classify_text reads approval-prompt-markers.txt beside dispatch.
-  markers="$markers"$'\n'"SCRIPTS_DIR=$(printf '%q' "$(dirname "$dispatch")")"
+  markers="$markers"$'\n'"SCRIPTS_DIR=$(printf '%q' "$(dirname "$dispatch")")"$'\n'"$(grep '^APPROVAL_MARKERS_FILE=' "$dispatch")"
   printf '%s\n' "$markers" | grep -Fq 'Quick safety check' || { echo "FAIL: HOOK_TRUST_MARKERS does not carry the claude folder-trust wording" >&2; return 1; }
 
   work="${TMPDIR:-/tmp}/mogui-dispatch-claude-hook-trust-test.$$"
@@ -1331,9 +1331,9 @@ claude_auto_mode_marker_test() (
   set +e
   set -u
   local dispatch="$1" markers classify_fn work pane out mutant_markers
-  markers=$(grep -E '^(LIMIT_MARKERS|HOOK_TRUST_MARKERS|PREPARED_PROMPT_MARKERS|PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS)=' "$dispatch")
+  markers=$(grep -E '^(LIMIT_MARKERS|HOOK_TRUST_MARKERS|PREPARED_PROMPT_MARKERS|PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS|PANE_TAIL_LINES)=' "$dispatch")
   classify_fn=$(awk '$0=="pane_classify_text() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
-  markers="$markers"$'\n'"SCRIPTS_DIR=$(printf '%q' "$(dirname "$dispatch")")"
+  markers="$markers"$'\n'"SCRIPTS_DIR=$(printf '%q' "$(dirname "$dispatch")")"$'\n'"$(grep '^APPROVAL_MARKERS_FILE=' "$dispatch")"
   work=$(mktemp -d) || return 1
   trap 'rm -rf "${work:?}"' EXIT
   pane=$'  Make auto mode your default permission mode?\n  Auto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky actions and prompt injection before executing, runs the ones it assesses as lower-risk, and blocks the rest.\n  ❯ Yes, set auto mode as my default permission mode\n    No, keep bypass permissions'
@@ -1365,13 +1365,13 @@ fresh_claude_prompt_marker_test() (
   set -u
   local dispatch="$1" markers classify_fn script_file pane out status mutant_markers work
 
-  markers=$(grep -E '^(LIMIT_MARKERS|HOOK_TRUST_MARKERS|PREPARED_PROMPT_MARKERS|PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS)=' "$dispatch")
+  markers=$(grep -E '^(LIMIT_MARKERS|HOOK_TRUST_MARKERS|PREPARED_PROMPT_MARKERS|PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS|PANE_TAIL_LINES)=' "$dispatch")
   classify_fn=$(awk '$0=="pane_classify_text() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
 
-  [ "$(printf '%s\n' "$markers" | grep -c .)" = 5 ] || { echo "FAIL: could not extract all five marker variables" >&2; return 1; }
+  [ "$(printf '%s\n' "$markers" | grep -c .)" = 6 ] || { echo "FAIL: could not extract all six marker variables" >&2; return 1; }
   [ -n "$classify_fn" ] || { echo "FAIL: could not extract pane_classify_text" >&2; return 1; }
   # pane_classify_text reads approval-prompt-markers.txt beside dispatch.
-  markers="$markers"$'\n'"SCRIPTS_DIR=$(printf '%q' "$(dirname "$dispatch")")"
+  markers="$markers"$'\n'"SCRIPTS_DIR=$(printf '%q' "$(dirname "$dispatch")")"$'\n'"$(grep '^APPROVAL_MARKERS_FILE=' "$dispatch")"
 
   work="${TMPDIR:-/tmp}/mogui-dispatch-fresh-claude-prompt-test.$$"
   mkdir -p "$work"
@@ -1520,12 +1520,12 @@ orca_turn_signal_test() (
   set -u
   local dispatch="$1" work fn name block markers script_file out status mutant_fns fns=""
 
-  for name in orca_json_read pane_classify_text pane_classification delivery_result orca_turn_stage orca_worker_activity resolve_unknown_delivery; do
+  for name in orca_json_read pane_classify_text pane_classification delivery_result orca_turn_stage orca_worker_activity resolve_unknown_delivery read_dispatch_status; do
     fn=$(awk -v h="$name() {" '$0==h{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
     [ -n "$fn" ] || { echo "FAIL: could not extract $name" >&2; return 1; }
     fns="$fns$fn"$'\n'
   done
-  markers=$(grep -E '^(LIMIT_MARKERS|HOOK_TRUST_MARKERS|PREPARED_PROMPT_MARKERS|PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS|ORCA_TURN_POLLS|UNVERIFIED_NO_TURN|UNVERIFIED_STAGE_UNREADABLE)=' "$dispatch")
+  markers=$(grep -E '^(LIMIT_MARKERS|HOOK_TRUST_MARKERS|PREPARED_PROMPT_MARKERS|PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS|PANE_TAIL_LINES|ORCA_TURN_POLLS|UNVERIFIED_NO_TURN|UNVERIFIED_STAGE_UNREADABLE)=' "$dispatch")
   block=$(sed -n '/^# 6\. delivery check/,$p' "$dispatch")
   [ -n "$block" ] || { echo "FAIL: could not extract the step-6 delivery block" >&2; return 1; }
 
@@ -1558,6 +1558,7 @@ BIN
     {
       echo 'set -u'
       printf 'SCRIPTS_DIR=%q\n' "$(dirname "$dispatch")"
+      grep '^APPROVAL_MARKERS_FILE=' "$dispatch"
       printf 'export FAKE_CALLS=%q FAKE_WORKER_SHOW=%q FAKE_PANE=%q FAKE_DSTATUS=%q\n' "$work/calls" "$3" "$4" "${6:-dispatched}"
       printf '%s\n' "$markers"
       printf '%s\n' "$1"

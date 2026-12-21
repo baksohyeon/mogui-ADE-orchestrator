@@ -2618,6 +2618,8 @@ choose_default_runtime() {
 HOOK_TRUST_MARKERS='^[[:space:]]*(Resume session.*|New worktree.*|Coming from Claude Code.*|Changelog.*|Select a model.*|Welcome to Claude.*|Do you trust the files.*|Sign in.*|press enter to continue.*|/login.*|Antigravity CLI requires permission.*|I trust this folder.*|trust this workspace.*|workspace trust.*|permission to access.*|Quick safety check.*|pre-approves .* tool permissions.*|Hooks need review.*|Make auto mode your default.*)[[:space:][:punct:]]*$'
 LIMIT_MARKERS='^[[:space:]]*(rate limit|rate-limit|too many requests|quota exceeded|out of credits|credits are exhausted|usage limit reached|you.?ve hit your limit|you have reached your limit|try again after)[[:space:][:punct:]]*.*$'
 WORKING_MARKERS='(\([^()]*esc to interrupt\)|^esc:cancel)'
+# Lines of a pane read that the classifier and the rejection checks look at; higher up is scrollback.
+PANE_TAIL_LINES=8
 PREPARED_PROMPT_MARKERS='^[[:space:]]*(claude|codex|grok|gemini)[[:space:]]*>[[:space:]]*$'
 PREPARED_UNICODE_PROMPT_MARKERS=$'^[[:space:]]*(❯|›|➜)([\xc2\xa0 ]+Try "[^"]*")?([\xc2\xa0 ]+Ask Codex to do anything)?[[:space:]]*$'
 
@@ -2627,7 +2629,7 @@ pane_classify_text() {
   # state area and line-prefix matching for this dispatch contract. A gate
   # phrase at the start of a task-text or agent-output line can still be
   # misclassified; marker precision is tracked separately in mgm-hww.
-  state=$(printf '%s\n' "$pane" | tail -n 8)
+  state=$(printf '%s\n' "$pane" | tail -n "$PANE_TAIL_LINES")
   # Approval markers come from the one file worker-pane-sweep and
   # hooks/worker-block-warn.sh read, built the sweep's way; never a copy here.
   # hook-trust is checked first: codex's "Hooks need review" modal also
@@ -2687,7 +2689,8 @@ model_rejection_markers() {
   sed -n "s/^# model-rejected $1: //p" "$APPROVAL_MARKERS_FILE" | paste -sd'|' -
 }
 
-# $1 runtime, $2 pane text. Status 0 when the pane shows that runtime rejecting the model.
+# $1 runtime, $2 pane text. Status 0 when the pane's last $PANE_TAIL_LINES lines, the classifier's window, show
+# that runtime rejecting the model. Higher up is scrollback, such as a worker quoting the phrase.
 # A matching line that is part of the injected spec or the contract is an echo, not a
 # rejection.
 # ponytail: echo detection is a whitespace-normalized substring test; a CLI that splits a
@@ -2702,7 +2705,7 @@ pane_shows_model_rejection() {
     if printf '%s\n' "$line" | grep -Eiq "$markers"; then
       case "$echoed" in *"$line"*) ;; *) return 0;; esac
     fi
-  done <<<"$2"
+  done < <(printf '%s\n' "$2" | tail -n "$PANE_TAIL_LINES")
   return 1
 }
 
@@ -2713,9 +2716,9 @@ model_rejection_guard() {
   local status
   # A worker with a turn running, or waiting at an approval prompt, got a model: its text is
   # not the CLI's.
-  ! printf '%s\n' "$1" | tail -n 8 | grep -Eiq "$WORKING_MARKERS" || return 0
+  ! printf '%s\n' "$1" | tail -n "$PANE_TAIL_LINES" | grep -Eiq "$WORKING_MARKERS" || return 0
   # The classifier's window: a waiting prompt is there, an answered one scrolls above it.
-  ! printf '%s\n' "$1" | tail -n 8 | grep -Eiq -f <(grep -vE '^[[:space:]]*(#|$)' "$APPROVAL_MARKERS_FILE") || return 0
+  ! printf '%s\n' "$1" | tail -n "$PANE_TAIL_LINES" | grep -Eiq -f <(grep -vE '^[[:space:]]*(#|$)' "$APPROVAL_MARKERS_FILE") || return 0
   pane_shows_model_rejection "$RUNTIME" "$1" || return 0
   # So did a finished one. Read its status again: the caller's copy predates the watch sleep.
   status=$(read_dispatch_status)

@@ -16,10 +16,10 @@ set -u
 dispatch=$(cd "$(dirname "$0")" && pwd)/dispatch
 dispatch=${1:-$dispatch}
 
-markers=$(grep -E '^(LIMIT_MARKERS|HOOK_TRUST_MARKERS|PREPARED_PROMPT_MARKERS|PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS)=' "$dispatch")
+markers=$(grep -E '^(LIMIT_MARKERS|HOOK_TRUST_MARKERS|PREPARED_PROMPT_MARKERS|PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS|PANE_TAIL_LINES)=' "$dispatch")
 classify_fn=$(awk '$0=="pane_classify_text() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
 
-[ "$(printf '%s\n' "$markers" | grep -c .)" = 5 ] || { echo "FAIL: could not extract all five marker variables" >&2; exit 1; }
+[ "$(printf '%s\n' "$markers" | grep -c .)" = 6 ] || { echo "FAIL: could not extract all six marker variables" >&2; exit 1; }
 [ -n "$classify_fn" ] || { echo "FAIL: could not extract pane_classify_text" >&2; exit 1; }
 # pane_classify_text reads approval-prompt-markers.txt beside dispatch.
 markers="$markers"$'\n'"SCRIPTS_DIR=$(printf '%q' "$(dirname "$dispatch")")"$'\n'"$(grep '^APPROVAL_MARKERS_FILE=' "$dispatch")"

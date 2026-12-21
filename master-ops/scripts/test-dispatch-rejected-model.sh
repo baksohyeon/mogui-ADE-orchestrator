@@ -129,11 +129,23 @@ CLI_LINE="There's an issue with the selected model ($MODEL_ID). It may not exist
 rejected one-line "  $CLI_LINE"
 rejected wrapped "⏺ There's an issue with the selected model ($MODEL_ID). It
   may not exist or you may not have access to it."
-# A marker above the classifier's last 8 lines is an answered prompt.
+# A marker above the classifier's window is an answered prompt.
 rejected scrollback-approval "  Do you want to proceed?
   ❯ 1. Yes
 $(printf '⏺ step %s\n' 1 2 3 4 5 6 7 8)
   $CLI_LINE"
+
+# Above the classifier's window the phrase is scrollback: an idle worker quoted it.
+if want quoted-above; then
+  PANE="⏺ $CLI_LINE
+$(printf '⏺ step %s\n' 1 2 3 4 5 6 7)
+claude >" run quoted-above work --worktree "path:$T/quoted-above/wt"
+  # An idle pane is the unverified-delivery class (exit 5, pane kept), not a rejection.
+  if [ "$status" = 5 ] && printf '%s\n' "$out" | grep -q 'delivery-stage-unreadable' \
+      && ! called task-update && ! called worker-abandon && ! closed && ! released; then
+    ok "quoted-above: no cleanup"
+  else report "quoted-above"; fi
+fi
 
 if want "reused pane"; then
   PANE=$CLI_LINE run reused work --terminal term_new
@@ -226,9 +238,11 @@ mutant "task-update failure" 's/could not be cancelled/cancelled/'
 mutant "reused inject failure" 's/^echo "→ \$TASK .*/CREATED_TERMINAL=$TERMINAL; &/'
 mutant one-line 's/^  model_rejection_guard "\$(.*/  :/'
 mutant echoed-spec 's/case "\$echoed" in .*esac/return 0/'
+mutant quoted-above 's/"$2" | tail -n "\$PANE_TAIL_LINES")$/"$2")/'
+mutant wrapped 's/"$2" | tail -n "\$PANE_TAIL_LINES")$/"$2" | tail -n 1)/'
 mutant prose 's/^  markers=$(model_rejection_markers "$1")$/  markers="may not exist"/'
 mutant approval '/grep -Eiq -f <(grep -vE/d'
-mutant scrollback-approval 's/| tail -n 8 | grep -Eiq -f </| grep -Eiq -f </'
+mutant scrollback-approval 's/| tail -n "\$PANE_TAIL_LINES" | grep -Eiq -f </| grep -Eiq -f </'
 mutant finished-late 's/"${status:-$DISPATCH_STATUS}"/"$DISPATCH_STATUS"/'
 mutant fence-order 's/orchestration worker-abandon --dispatch "$DISP"/orchestration noop/'
 mutant fence-failure 's/^    || echo "⚠ worker could not be fenced.*/    || true/'

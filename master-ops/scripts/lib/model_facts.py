@@ -309,15 +309,9 @@ def _window_seconds() -> int:
 
 def _cli() -> int:
     if len(sys.argv) < 3:
-        print("usage: model_facts.py classify <model> | accepts <runtime> <model> | offered <runtime> | listed <model>", file=sys.stderr)
+        print("usage: model_facts.py classify <model> | accepts <runtime> <model>", file=sys.stderr)
         return 2
     command = sys.argv[1]
-    if command == "offered" and len(sys.argv) == 3:
-        # The offered list does not depend on the tier policy, so a broken policy cannot hide it.
-        facts = load_facts(sys.argv[2], cache_path=_cache_path(), window_seconds=_window_seconds(), now=time.time())
-        print(f"source={facts['source']}")
-        print("\n".join(facts["ids"]))
-        return 2 if facts["source"] == "none" else 0
     try:
         policy, overrides = _load_policy_and_overrides()
     except ModelFactsConfigError as exc:
@@ -334,14 +328,6 @@ def _cli() -> int:
         if facts["source"] == "none":
             return 2
         return 0 if model_id.casefold() in {item.casefold() for item in facts["ids"]} else 1
-    if command == "listed" and len(sys.argv) == 3:
-        # Literal ids only: a family rule is a class, not a promise that a runtime offers the id.
-        wanted = sys.argv[2].casefold()
-        tiers = policy.get("tiers")
-        if not isinstance(tiers, dict) or not all(isinstance(models, list) for models in tiers.values()):
-            print("WARNING: model facts policy has no tiers object of id lists", file=sys.stderr)
-            return 2
-        return 0 if any(wanted == str(item).casefold() for models in tiers.values() for item in models) else 1
     print("invalid model facts command", file=sys.stderr)
     return 2
 

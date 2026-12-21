@@ -7,7 +7,8 @@
     "codex",
     "gemini",
     "opencode",
-    "agy"
+    "agy",
+    "openclaude"
   ],
   "tiers": {
     "top": [
@@ -29,7 +30,8 @@
       "claude-haiku-4-5",
       "claude-haiku-4-5-20251001",
       "gemini-3.6-flash",
-      "gpt-5.5"
+      "gpt-5.5",
+      "deepseek-v41-flash-1017"
     ]
   },
   "fanout_caps": {},
@@ -49,6 +51,7 @@
     "gpt-pro": "top",
     "opus": "top",
     "fable": "top",
+    "deepseek-v41-flash": "efficient",
     "sonnet": "efficient",
     "haiku": "efficient"
   },

@@ -56,7 +56,7 @@ PRODUCT_REPO_ENV = "MOGUI_PRODUCT_REPO"
 # of unavailable_runtimes; the two lists cannot share source across the
 # bash/Python boundary, so a new runtime candidate updates both.
 KNOWN_RUNTIME_CANDIDATES = frozenset(
-    {"claude", "codex", "cursor", "grok", "gemini", "agy", "opencode"}
+    {"claude", "codex", "cursor", "grok", "gemini", "agy", "opencode", "openclaude"}
 )
 
 

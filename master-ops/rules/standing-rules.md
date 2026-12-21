@@ -101,7 +101,7 @@ batch resolve is never acceptable.
 
 ## required-infra
 
-required-tool: bd runtimes=codex,claude,cursor,agy,grok,gemini,opencode
+required-tool: bd runtimes=codex,claude,cursor,agy,grok,gemini,opencode,openclaude
 
 Orca, beads, `ctx`, and code-review-graph are workspace infrastructure.
 Prefer code-review-graph's tools (impact, cross-repo search) over reading
@@ -114,7 +114,7 @@ plainly in the completion message rather than working around its absence
 silently.
 
 Per runtime: `bd` and `ctx` are expected to work normally for claude,
-cursor, agy, grok, gemini and opencode workers, which share this host's
+cursor, agy, grok, gemini, opencode and openclaude workers, which share this host's
 filesystem with no extra sandbox. Under a codex worker's workspace-write
 sandbox, `bd` and `ctx` commonly cannot open their own lock files (the
 beads Dolt `LOCK`, `ctx`'s read-lock coordinator; measured 2026-12-04:

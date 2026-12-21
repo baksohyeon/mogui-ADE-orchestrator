@@ -75,7 +75,7 @@ else
   MASTER_HOST_RUNTIME=$DEFAULT_MASTER_HOST_RUNTIME
   MASTER_HOST_SOURCE=fallback
 fi
-RUNTIME_CANDIDATES="claude codex cursor grok gemini agy opencode"
+RUNTIME_CANDIDATES="claude codex cursor grok gemini agy opencode openclaude"
 
 usage() {
   echo "usage: dispatch --contract FILE --spec TEXT (--terminal HANDLE | --worktree SELECTOR) \\"
@@ -3158,6 +3158,9 @@ runtime_command() {
       echo "${worker_actor_prefix}codex --model $model_arg -c $(shell_quote "model_reasoning_effort=\"$CODEX_REASONING_EFFORT\"") -c check_for_update_on_startup=false -c $(shell_quote "$CODEX_MIGRATION_ACK")${codex_actor_arg}$(codex_mcp_servers_args)$codex_shared_arg${CODEX_BYPASS_FLAG:- --approve-for-me -c sandbox_workspace_write.network_access=true}";;
     gemini) echo "${worker_actor_prefix}gemini";;
     opencode) echo "${worker_actor_prefix}opencode";;
+    # openclaude is a Claude Code fork; --model and --dangerously-skip-permissions
+    # measured from `openclaude --help` on 2026-12-21.
+    openclaude) echo "${worker_actor_prefix}openclaude --model $model_arg --dangerously-skip-permissions";;
     # agy is the Gemini host; `agy models` reports gemini-* ids. Its approval flag
     # does not clear Antigravity's folder-trust gate, so the marker above remains
     # required after launch.
@@ -3732,6 +3735,7 @@ model_vendor() {
     gpt-*|o3*|o4*|codex-*) echo codex;;
     grok-*) echo grok;;
     gemini-*) echo gemini;;
+    deepseek-*) echo deepseek;;
     *) echo unknown;;
   esac
 }
@@ -3785,6 +3789,8 @@ import sys
 runtime, policy_path = sys.argv[1:3]
 # Measured: agy is a Gemini host (`agy models` lists gemini-* ids).
 if runtime == 'agy': runtime = 'gemini'
+# openclaude is the DeepSeek host (`orca agent models --agent openclaude` lists deepseek-* ids).
+if runtime == 'openclaude': runtime = 'deepseek'
 
 
 def vendor(m):
@@ -3797,6 +3803,8 @@ def vendor(m):
         return 'grok'
     if m.startswith('gemini-'):
         return 'gemini'
+    if m.startswith('deepseek-'):
+        return 'deepseek'
     return 'unknown'
 
 
@@ -3894,7 +3902,7 @@ runtime_accepts_vendor() {
     esac
   fi
   case "$runtime:$vendor_name" in
-    agy:gemini|gemini:gemini|claude:claude|codex:codex|grok:grok) return 0;;
+    agy:gemini|gemini:gemini|claude:claude|codex:codex|grok:grok|openclaude:deepseek) return 0;;
     *) return 1;;
   esac
 }

@@ -45,7 +45,7 @@ EXIT_CLOSE = 47
 
 # Process names accepted as a live agent. An agent that runs under `node` is
 # refused, which fails closed: close that pane by hand.
-AGENT_COMMANDS = frozenset({"claude", "codex", "grok", "cursor-agent", "agy", "opencode"})
+AGENT_COMMANDS = frozenset({"claude", "codex", "grok", "cursor-agent", "agy", "opencode", "openclaude"})
 
 MARKER_PREFIX = "SUCCESSOR-FIN"
 POLL_SECONDS = 2.0

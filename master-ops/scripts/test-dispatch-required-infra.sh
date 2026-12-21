@@ -281,7 +281,7 @@ required_infra_per_runtime_test() (
   cat > "$work/rules/standing-rules.md" <<'RULES'
 ## required-infra
 
-required-tool: bd runtimes=codex,claude,cursor,agy,grok,gemini,opencode
+required-tool: bd runtimes=codex,claude,cursor,agy,grok,gemini,opencode,openclaude
 RULES
   scripts_dir="$work/scripts"
   # check_required_infra_reachable shells out to python3 (via

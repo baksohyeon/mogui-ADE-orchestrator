@@ -51,7 +51,7 @@ force-push, an outside write, an outbound send, or a sensitive lane goes to the 
 execution rule (§3): "For actions not covered by a hard stop, ask only when the action is G3, when you cannot tell its class, or when a G2 action falls outside its contract or standing delegation." The master checks live worker panes during coordination;
 a worker waiting on a question the master could answer is a coordination failure.
 
-Coverage registry. A launch flag or pre-trust step covers what was measured and nothing more, so each runtime's row records what its posture covers, what it was measured not to cover, and whether a write-root guard holds, each with the date and the condition of the measurement. A later measurement adds a dated fact to a cell and never turns a column back into a boolean. A runtime with no measurement reads `coverage unmeasured`. The rows match the runtimes `runtime_command()` in `scripts/dispatch` names: claude, codex, cursor, grok, gemini, opencode, agy. Any other runtime name is launched as a bare command of that name with no measured posture, and has no row until it is measured.
+Coverage registry. A launch flag or pre-trust step covers what was measured and nothing more, so each runtime's row records what its posture covers, what it was measured not to cover, and whether a write-root guard holds, each with the date and the condition of the measurement. A later measurement adds a dated fact to a cell and never turns a column back into a boolean. A runtime with no measurement reads `coverage unmeasured`. The rows match the runtimes `runtime_command()` in `scripts/dispatch` names: claude, codex, cursor, grok, gemini, opencode, agy, openclaude. Any other runtime name is launched as a bare command of that name with no measured posture, and has no row until it is measured.
 
 This registry is authoritative for launch posture. Runbooks still carry the concrete command
 that a reader can run, and the runbook is corrected when it disagrees with the registry.
@@ -65,6 +65,7 @@ that a reader can run, and the runbook is corrected when it disagrees with the r
 | agy | `--dangerously-skip-permissions`, "Auto-approve all tool permission requests without prompting" (measured from `agy --help` 2026-08-04) | tool permission requests | Antigravity's folder-trust gate is not cleared by the flag (on record 2026-08-06); the `HOOK_TRUST_MARKERS` entry stays required after launch | coverage unmeasured |
 | gemini | launched bare (`gemini`): absent from PATH on 2026-08-05, so no flag was measured | coverage unmeasured | coverage unmeasured | coverage unmeasured |
 | opencode | launched bare: absent from PATH on 2026-08-05, so no flag was measured | coverage unmeasured | coverage unmeasured | coverage unmeasured |
+| openclaude | `--model` and `--dangerously-skip-permissions`, read from `openclaude --help` on 2026-12-21 | coverage unmeasured | coverage unmeasured | coverage unmeasured |
 
 ### Successor spawn versus worker pre-trust
 

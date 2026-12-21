@@ -337,7 +337,10 @@ def _cli() -> int:
     if command == "listed" and len(sys.argv) == 3:
         # Literal ids only: a family rule is a class, not a promise that a runtime offers the id.
         wanted = sys.argv[2].casefold()
-        tiers = policy.get("tiers", {})
+        tiers = policy.get("tiers")
+        if not isinstance(tiers, dict) or not all(isinstance(models, list) for models in tiers.values()):
+            print("WARNING: model facts policy has no tiers object of id lists", file=sys.stderr)
+            return 2
         return 0 if any(wanted == str(item).casefold() for models in tiers.values() for item in models) else 1
     print("invalid model facts command", file=sys.stderr)
     return 2

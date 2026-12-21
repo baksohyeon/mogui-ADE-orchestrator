@@ -153,6 +153,13 @@ clear_env; POLICY_OVERRIDE="$work/broken-policy.json" FAKE_ORCA_MODELS="gpt-6-lu
 expect_passed "an unreadable policy warns and proceeds" 1
 printf '%s\n' "$out" | grep -q 'tier policy could not be read' || fail "unreadable policy: message does not say the policy could not be read"
 printf '%s\n' "$out" | grep -q 'does not offer' && fail "unreadable policy: message claims the runtime does not offer the model"
+printf '{"tiers": ["gpt-6.1-sol"]}\n' > "$work/malformed-policy.json"
+clear_env; POLICY_OVERRIDE="$work/malformed-policy.json" FAKE_ORCA_MODELS="gpt-6-luna" run_gate codex gpt-6.1-sol
+expect_passed "a malformed policy structure warns and proceeds" 1
+printf '%s\n' "$out" | grep -q 'tier policy could not be read' || fail "malformed policy: message does not say the policy could not be read"
+printf '%s\n' "$out" | grep -q 'does not offer' && fail "malformed policy: message claims the runtime does not offer the model"
+MOGUI_MODEL_POLICY="$work/malformed-policy.json" MOGUI_MODEL_CLASSES="$work/no-classes.json" python3 "$facts_helper" listed gpt-6.1-sol 2>/dev/null
+[ "$?" -eq 2 ] || fail "listed should exit 2 on a malformed policy structure"
 
 # 6. openclaude: a claude model is refused against its live deepseek list; its own model passes.
 clear_env; FAKE_ORCA_MODELS="deepseek-v41-flash-1017" run_gate openclaude claude-haiku-4-5-20251001

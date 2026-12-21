@@ -67,7 +67,7 @@ run_gate() {
     echo 'set -u'
     printf '%s\n' "$multivendor_fns" "$facts_fn" "$load_fn" "$serves_fn" "$mark_fn" "$refuse_fn" "$capability" "$orca_check" "$vendor_fn" "$offered_vars"
     echo "MODEL_FACTS_HELPER=$facts_helper"
-    echo "POLICY=$policy"
+    echo "POLICY=${POLICY_OVERRIDE:-$policy}"
     echo "MODEL_CLASSES=$work/no-classes.json"
     echo "STATE_DIR=$work/state"
     echo "RUNTIME=$runtime"
@@ -98,7 +98,7 @@ expect_passed() {  # <name> <measurement 0|1>
   { [ "$status" -eq 0 ] && printf '%s\n' "$out" | grep -q "^PASSED measurement=$2 "; } || fail "$1: expected a pass with measurement=$2"
   echo "ok   : $1"
 }
-clear_env() { unset FAKE_ORCA_MODELS FAKE_ORCA_EMPTY FAKE_CURSOR_MODELS FAKE_AGY_MODELS KEEP_STATE; }
+clear_env() { unset POLICY_OVERRIDE FAKE_ORCA_MODELS FAKE_ORCA_EMPTY FAKE_CURSOR_MODELS FAKE_AGY_MODELS KEEP_STATE; }
 
 # 1. Host list first: cursor with a claude model its own list lacks is refused.
 clear_env; FAKE_CURSOR_MODELS="gpt-5.3-codex composer-2.5" run_gate cursor claude-haiku-4-5-20251001
@@ -132,6 +132,27 @@ expect_passed "a cached list is unmeasured and warns and proceeds" 1
 printf '%s\n' "$out" | grep -q 'source=cache' || fail "stale-cache case did not read the cache"
 clear_env; run_gate cursor claude-haiku-4-5-20251001
 expect_passed "unreadable cursor list warns and proceeds" 1
+
+# 5b. Aliases and suffixed ids that Orca's plain-id list does not hold are not refused.
+for alias in default sonnet opus haiku fable 'claude-opus-5-5[1m]' claude-opus-5-5-20260101 'claude-opus-5-5-20260101[1m]'; do
+  clear_env; FAKE_ORCA_MODELS="claude-opus-5-5 claude-sonnet-5-5" run_gate claude "$alias"
+  expect_passed "claude $alias is not refused against a live plain-id list" 0
+done
+clear_env; FAKE_ORCA_MODELS="claude-opus-5-5 claude-sonnet-5-5" run_gate claude claude-sonnet-5-5-high
+expect_refused "claude-sonnet-5-5-high is still refused" claude claude-sonnet-5-5-high "claude-opus-5-5 claude-sonnet-5-5"
+
+# 5c. Matching ignores case for host lists and Orca lists alike.
+clear_env; FAKE_CURSOR_MODELS="gpt-5.3-codex" run_gate cursor GPT-5.3-Codex
+expect_passed "host-list matching ignores case" 0
+clear_env; FAKE_ORCA_MODELS="claude-opus-5-5" run_gate claude Claude-Opus-5-5
+expect_passed "Orca-list matching ignores case" 0
+
+# 5d. A policy file that cannot be read says so; it never claims the runtime does not offer the model.
+printf 'not json\n' > "$work/broken-policy.json"
+clear_env; POLICY_OVERRIDE="$work/broken-policy.json" FAKE_ORCA_MODELS="gpt-6-luna" run_gate codex gpt-6.1-sol
+expect_passed "an unreadable policy warns and proceeds" 1
+printf '%s\n' "$out" | grep -q 'tier policy could not be read' || fail "unreadable policy: message does not say the policy could not be read"
+printf '%s\n' "$out" | grep -q 'does not offer' && fail "unreadable policy: message claims the runtime does not offer the model"
 
 # 6. openclaude: a claude model is refused against its live deepseek list; its own model passes.
 clear_env; FAKE_ORCA_MODELS="deepseek-v41-flash-1017" run_gate openclaude claude-haiku-4-5-20251001
@@ -175,10 +196,18 @@ mutant_live=${orca_fn/'[ "$OFFERED_SOURCE" != live ] || '/}
 clear_env; FAKE_ORCA_MODELS="claude-opus-5-5" run_gate claude claude-opus-5-5
 clear_env; KEEP_STATE=1 run_gate claude claude-sonnet-5-5-high "$gate_block" "$capability_fn" "$mutant_live"
 [ "$status" -eq 2 ] || { echo "FAIL: failability: refusing on a cached list should break the stale-cache case" >&2; exit 1; }
-mutant_policy=${orca_fn/' && run_model_facts listed "$model" >/dev/null 2>&1'/}
+mutant_policy=${orca_fn/'if runtime_serves_vendor "$runtime" "$vendor_name"; then'/'if false; then'}
 [ "$mutant_policy" != "$orca_fn" ] || { echo "FAIL: policy mutant did not change the source" >&2; exit 1; }
 clear_env; FAKE_ORCA_MODELS="gpt-6-luna" run_gate codex gpt-6.1-sol "$gate_block" "$capability_fn" "$mutant_policy"
 [ "$status" -eq 2 ] || { echo "FAIL: failability: dropping the policy exemption should break the codex case" >&2; exit 1; }
+mutant_alias=${orca_fn/'default|sonnet|opus|haiku|fable) return 0;;'/'__none__) return 0;;'}
+[ "$mutant_alias" != "$orca_fn" ] || { echo "FAIL: alias mutant did not change the source" >&2; exit 1; }
+clear_env; FAKE_ORCA_MODELS="claude-opus-5-5" run_gate claude sonnet "$gate_block" "$capability_fn" "$mutant_alias"
+[ "$status" -eq 2 ] || { echo "FAIL: failability: dropping the alias exemption should break the alias case" >&2; exit 1; }
+mutant_suffix=${orca_fn/'-[0-9]{8}$'/'@@'}
+[ "$mutant_suffix" != "$orca_fn" ] || { echo "FAIL: suffix mutant did not change the source" >&2; exit 1; }
+clear_env; FAKE_ORCA_MODELS="claude-opus-5-5" run_gate claude claude-opus-5-5-20260101 "$gate_block" "$capability_fn" "$mutant_suffix"
+[ "$status" -eq 2 ] || { echo "FAIL: failability: not stripping the date should break the dated case" >&2; printf "%s\n" "$out" | cut -c1-300 >&2; exit 1; }
 mutant_cap=$(printf '%s\n' "$capability_fn" | sed 's|    refuse_unoffered_model .*|    mark_model_needs_measurement "$runtime does not offer model=$model"|')
 [ "$mutant_cap" != "$capability_fn" ] || { echo "FAIL: capability mutant did not change the source" >&2; exit 1; }
 clear_env; FAKE_CURSOR_MODELS="gpt-5.3-codex" run_gate cursor claude-haiku-4-5-20251001 "$gate_block" "$mutant_cap"
@@ -216,9 +245,15 @@ if [ "${MOGUI_UNOFFERED_REAL_LISTS:-0}" = 1 ]; then
       mkdir -p "$work/state-real"
       real_out=$(bash "$work/real.sh" 2>&1); real_status=$?
       printf 'real : runtime=%-10s model=%-28s exit=%s %s\n' "$rt" "$m" "$real_status" "$(printf '%s\n' "$real_out" | tail -1 | cut -c1-90)"
-      [ "$real_status" -eq 0 ] || real_rc=1
+      # Two refusals are correct today: agy does not list its tier-derived gemini-3.6-flash and cursor
+      # names `auto` as its default. Card mgm-f23y fixes those defaults; any other refusal fails the mode.
+      case "$rt:$m" in
+        agy:gemini-3.6-flash|cursor:claude-haiku-4-5-20251001)
+          if [ "$real_status" -eq 2 ]; then echo "       expected refusal (card mgm-f23y)"; else real_rc=1; echo "       FAIL: expected refusal did not happen"; fi;;
+        *) [ "$real_status" -eq 0 ] || real_rc=1;;
+      esac
     done
   done
-  [ "$real_rc" -eq 0 ] || { echo "FAIL: the gate refused a policy model against the real lists" >&2; exit 1; }
-  echo "ok   : no policy model or tier-derived default is refused against the real lists"
+  [ "$real_rc" -eq 0 ] || { echo "FAIL: the gate refused a model other than the expected mgm-f23y refusals, or an expected refusal stopped happening" >&2; exit 1; }
+  echo "ok   : only the expected mgm-f23y refusals happen against the real lists"
 fi

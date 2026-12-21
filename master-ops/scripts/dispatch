@@ -3787,7 +3787,7 @@ check_host_model_capability() {
   HOST_IDS=$(host_model_ids "$runtime") || HOST_IDS=""
   if [ -z "$HOST_IDS" ]; then
     mark_model_needs_measurement "host model list unavailable for $runtime, so model=$model could not be checked"
-  elif ! printf '%s\n' "$HOST_IDS" | grep -Fxq -- "$model"; then
+  elif ! printf '%s\n' "$HOST_IDS" | grep -Fixq -- "$model"; then
     refuse_unoffered_model "$runtime" "$model" "$(printf '%s\n' "$HOST_IDS" | paste -sd' ' -)"
   fi
 }
@@ -3822,15 +3822,28 @@ runtime_serves_vendor() {
   esac
 }
 check_orca_model_offer() {
-  local runtime="$1" model="$2" vendor_name="$3"
+  local runtime="$1" model="$2" vendor_name="$3" bare listed_rc
   if [ "$OFFERED_SOURCE" != live ] || [ -z "$OFFERED_IDS" ]; then
     mark_model_needs_measurement "model list for $runtime is not live and non-empty (source=$OFFERED_SOURCE), so model=$model could not be checked"
     return 0
   fi
-  printf '%s\n' "$OFFERED_IDS" | grep -Fixq -- "$model" && return 0
+  # Orca lists plain ids; a caller may name one with a context suffix "[1m]" or a date "-YYYYMMDD".
+  bare=$(printf '%s' "$model" | sed -E 's/\[[^]]*\]$//; s/-[0-9]{8}$//')
+  # Matching is case-insensitive for host lists and Orca lists alike.
+  printf '%s\n' "$OFFERED_IDS" | grep -Fixq -- "$bare" && return 0
+  # A bare claude alias is resolved by the host, not listed by Orca.
+  if [ "$runtime" = claude ]; then
+    case "$bare" in default|sonnet|opus|haiku|fable) return 0;; esac
+  fi
   # The tier policy's own literal ids for this runtime's vendor are known good.
-  if runtime_serves_vendor "$runtime" "$vendor_name" && run_model_facts listed "$model" >/dev/null 2>&1; then
-    return 0
+  if runtime_serves_vendor "$runtime" "$vendor_name"; then
+    run_model_facts listed "$model" >/dev/null 2>&1
+    listed_rc=$?
+    [ "$listed_rc" -eq 0 ] && return 0
+    if [ "$listed_rc" -ge 2 ]; then
+      mark_model_needs_measurement "the tier policy could not be read, so model=$model could not be checked against it"
+      return 0
+    fi
   fi
   refuse_unoffered_model "$runtime" "$model" "$(printf '%s\n' "$OFFERED_IDS" | paste -sd' ' -)"
 }

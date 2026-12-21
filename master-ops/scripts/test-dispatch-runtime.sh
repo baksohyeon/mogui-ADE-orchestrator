@@ -72,6 +72,7 @@ cursor_multivendor_test() (
   cat > "$work/cursor-agent" <<'BIN'
 #!/bin/bash
 [ "$1" = models ] || exit 1
+touch "$(dirname "$0")/cursor-called"
 printf 'claude-opus-5-thinking-high - Anthropic\ngpt-5.3-codex - OpenAI\n'
 BIN
   chmod +x "$work/cursor-agent"
@@ -108,6 +109,8 @@ BIN
     return 1
   fi
   echo "ok   — cursor accepts a model present in cursor-agent models output"
+  [ -f "$work/cursor-called" ] || { echo "FAIL: the host-list branch never ran cursor-agent models" >&2; return 1; }
+  echo "ok   — the host-list branch consulted cursor-agent models"
 
 )
 cursor_multivendor_test "$dispatch" || exit 1

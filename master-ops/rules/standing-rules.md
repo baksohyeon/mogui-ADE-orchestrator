@@ -49,6 +49,10 @@ mail. Stop at 10 calls even if mail remains and name that cap in the
 completion message. If a check itself fails, name the failed check and
 its error text in the completion message.
 
+End the completion message with one line that starts with `Not done:`. Name each
+requested part or check that you did not do, did not finish, or did not see the
+result of. Write `Not done: none` when there is nothing to name.
+
 ## merge-ready-before-done
 
 Skip this block if your task does not end in a pull request (a direct-to-`main` land, for

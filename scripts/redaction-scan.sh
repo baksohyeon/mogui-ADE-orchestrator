@@ -206,10 +206,45 @@ if [[ -n "${REDACTION_PYTHON:-}" && "${REDACTION_PYTHON}" == */* && "${REDACTION
 fi
 cd "${TARGET_ROOT}"
 
-if ! command -v gitleaks >/dev/null 2>&1; then
+# Resolve gitleaks once to a real executable. A mise shim resolves the global
+# mise config and can spawn rustup before it execs, which stalls a scan for
+# minutes on a loaded host, so PATH entries under a mise shims directory are
+# skipped; if only a shim exists, ask mise for the real binary. Every engine
+# call (shell and Python) goes through the wrapper, which swaps the name
+# "gitleaks" for this one path.
+resolve_gitleaks() {
+  local dir candidate found
+  local -a path_dirs
+  IFS=: read -r -a path_dirs <<< "${PATH}"
+  for dir in "${path_dirs[@]}"; do
+    # An empty entry means the current directory; a relative one resolves
+    # against it, as command -v did.
+    if [[ -z "${dir}" ]]; then
+      dir="${PWD}"
+    elif [[ "${dir}" != /* ]]; then
+      dir="$(cd -- "${dir}" 2>/dev/null && pwd -P)" || continue
+    fi
+    [[ "${dir}" != */mise/shims && "${dir}" != */mise/shims/* ]] || continue
+    candidate="${dir}/gitleaks"
+    if [[ -f "${candidate}" && -x "${candidate}" ]]; then
+      printf '%s\n' "${candidate}"
+      return 0
+    fi
+  done
+  if command -v mise >/dev/null 2>&1; then
+    found="$(mise which gitleaks 2>/dev/null)" || found=""
+    if [[ "${found}" == /* && "${found}" != */mise/shims/* && -x "${found}" ]]; then
+      printf '%s\n' "${found}"
+      return 0
+    fi
+  fi
+  return 1
+}
+if ! REDACTION_GITLEAKS_BIN="$(resolve_gitleaks)"; then
   echo "redaction-scan: FAIL — gitleaks is not on PATH; install it (brew install gitleaks) or see https://gitleaks.io" >&2
   exit 2
 fi
+export REDACTION_GITLEAKS_BIN
 
 # Resolve one interpreter for every heredoc call below. REDACTION_PYTHON lets
 # a caller that already knows which interpreter to use say so (a relative path
@@ -508,6 +543,11 @@ export REDACTION_PRIORITY_MODE="${PRIORITY_MODE}"
 cat > "${ENGINE_WRAPPER}" <<'WRAPPER'
 #!/usr/bin/env bash
 set -euo pipefail
+
+if [[ "${1:-}" == "gitleaks" ]]; then
+  shift
+  set -- "${REDACTION_GITLEAKS_BIN}" "$@"
+fi
 
 case "${REDACTION_PRIORITY_MODE:-normal}" in
   taskpolicy) exec taskpolicy -b "$@" ;;

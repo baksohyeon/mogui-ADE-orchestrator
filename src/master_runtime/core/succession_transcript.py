@@ -76,23 +76,21 @@ def last_conversational(lines: Sequence[str]) -> Optional[Tuple[str, str]]:
 
     ``lines`` come from splitting the file on ``\\n`` only: a record may hold U+2028 and the
     like raw. The kind is ``human``, ``assistant`` or ``unfinished``. It is ``unfinished``
-    after the answer when the file ends in a line that does not parse (half written), when
+    after the answer when a later line does not parse (half written or damaged), when
     Stop hook feedback follows (the predecessor is made to continue), when a thinking-only
     record follows, and for an assistant record that calls a tool. Tool results, hook
     output, system and attachment records and side chains are skipped. A user record with
-    no text (an image-only prompt) is a human prompt. A line that does not parse in the
-    middle of the file is skipped.
+    no text (an image-only prompt) is a human prompt. A line that does not parse is
+    overruled only by a conversational record after it.
     """
 
-    records = [line for line in lines if line.strip()]
     last: Optional[Tuple[str, str]] = None
-    for number, raw in enumerate(records):
+    for raw in (line for line in lines if line.strip()):
         try:
             record = json.loads(raw)
         except ValueError:
-            if number == len(records) - 1:
-                return (UNFINISHED, "the last line does not parse")
-            continue  # the cut start of a tail, or a damaged line the writer moved past
+            last = (UNFINISHED, "a line does not parse")
+            continue
         if not isinstance(record, Mapping):
             continue
         message = record.get("message")
@@ -140,6 +138,28 @@ def candidates(dirs: Sequence[str], seat_path: str, sent_at: float) -> Tuple[str
     return tuple(path for _mtime, path in sorted(set(found), reverse=True))
 
 
+def seat_stamps(
+    dirs: Sequence[str], seat_path: str, sent_at: float
+) -> Tuple[Tuple[str, int, int], ...]:
+    """(path, size, mtime_ns) of every ``*.jsonl`` at any depth changed at or after ``sent_at``.
+
+    Wider than ``candidates``: subagent files are watched for quiet, never read for a FIN.
+    """
+
+    found = []
+    for folder in seat_dirs(seat_path, dirs):
+        for parent, _subfolders, names in os.walk(folder):
+            for name in names:
+                path = os.path.join(parent, name)
+                try:
+                    info = os.stat(path)
+                except OSError:
+                    continue  # vanished: its absence is itself a change
+                if name.endswith(JSONL_SUFFIX) and info.st_mtime >= sent_at:
+                    found.append((path, info.st_size, info.st_mtime_ns))
+    return tuple(sorted(found))
+
+
 def find_fin(
     dirs: Sequence[str], seat_path: str, marker: str, sent_at: float
 ) -> Optional[TranscriptFin]:
@@ -161,7 +181,7 @@ def _last_in_tail(path: str, size: int) -> Optional[Tuple[str, str]]:
     with open(path, "rb") as handle:
         if size > TAIL_BYTES:
             handle.seek(size - TAIL_BYTES)
-            handle.readline()  # the first line of a tail is cut
+            handle.readline()  # drop the first line: the seek usually lands inside a record
         lines = handle.read().decode("utf-8", errors="replace").split("\n")
     last = last_conversational(lines)
     if last is None and size > TAIL_BYTES:

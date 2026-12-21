@@ -456,3 +456,68 @@ def test_transcript_growing_between_the_window_and_the_close_call_is_not_closed(
     assert caught.value.exit_code == sb.EXIT_CLOSE
     assert "close call was not made" in str(caught.value)
     assert "terminal close" not in host.calls
+
+
+SYSTEM_RECORD = {"type": "system", "subtype": "hook"}
+
+
+def test_a_damaged_line_after_the_answer_means_unfinished(tmp_path):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(ANSWER_WITH_MARKER)
+    with seat.file.open("a", encoding="utf-8") as handle:
+        handle.write('{"type": "user", "message": {"con\n' + json.dumps(SYSTEM_RECORD) + "\n")
+    os.utime(seat.file, (2000, 2000))
+
+    refused(host, seat.deps(host))
+
+
+def test_a_system_record_after_the_answer_is_still_accepted(tmp_path):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(ANSWER_WITH_MARKER, SYSTEM_RECORD)
+
+    run(host, seat.deps(host))
+
+    assert host.closed
+
+
+@pytest.mark.parametrize("relative", [
+    "another-session.jsonl",
+    # Assumed layout of a subagent transcript; any depth under the seat folder is watched.
+    "a-session/subagents/agent-1.jsonl",
+])
+def test_a_write_to_another_transcript_of_the_seat_restarts_the_window(tmp_path, relative):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(ANSWER_WITH_MARKER)
+    other = seat.folder / relative
+    other.parent.mkdir(parents=True, exist_ok=True)
+    other.write_text(json.dumps(assistant("working")) + "\n", encoding="utf-8")
+    os.utime(other, (1500, 1500))
+    sleeps = []
+
+    def sleep(seconds):
+        host.now += seconds
+        sleeps.append(seconds)
+        if len(sleeps) == 2:
+            os.utime(other, (3000, 3000))
+
+    run(host, seat.deps(host, sleep=sleep))
+
+    assert host.closed and "restarts=1" in step_lines(host)[6]
+
+
+def test_a_transcript_created_during_the_window_restarts_it(tmp_path):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(ANSWER_WITH_MARKER)
+    sleeps = []
+
+    def sleep(seconds):
+        host.now += seconds
+        sleeps.append(seconds)
+        if len(sleeps) == 2:
+            late = seat.folder / "resumed-late.jsonl"
+            late.write_text(json.dumps(assistant("working")) + "\n", encoding="utf-8")
+            os.utime(late, (3000, 3000))
+
+    run(host, seat.deps(host, sleep=sleep))
+
+    assert host.closed and "restarts=1" in step_lines(host)[6]

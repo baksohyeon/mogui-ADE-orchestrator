@@ -47,6 +47,7 @@ class Host:
         self.extra_rows = []
         self.restarts = 0
         self.process = sb.ProcessInfo("ttys009", "claude", "tab-p:leaf-p")
+        self.table = ()  # sb.ProcessRow rows of the fake process table
         self.pane_listed = True
         self.process_survives = False
         self.send_fails = False
@@ -127,6 +128,7 @@ class Host:
         return sb.BootDeps(
             orca=self.orca,
             process_info=lambda pid: self.process,
+            process_table=lambda: self.table,
             registry=lambda: [{"id": i, "folderPath": SEAT} for i in self.owners],
             emit=self.events.append,
             environ={"ORCA_PANE_KEY": "tab-o:leaf-o", "ORCA_WORKSPACE_ID": WORKSPACE,
@@ -563,3 +565,64 @@ def test_registry_that_is_not_an_object_stops_step_one(tmp_path, monkeypatch):
         sb.boot(request(), _deps_with(Host(), registry=sb.default_registry))
 
     assert caught.value.exit_code == sb.EXIT_SEAT and "not a JSON object" in str(caught.value)
+
+
+# The predecessor's children as measured on a real Claude Code process (ps, 2026-12-21).
+MCP_ONLY = (
+    sb.ProcessRow(PID, 1, "claude --effort xhigh"),
+    sb.ProcessRow(5001, PID, "ctx mcp serve"),
+    sb.ProcessRow(5002, PID, "/Applications/Bear.app/Contents/MacOS/bearcli mcp-server"),
+    sb.ProcessRow(5003, PID, "npm exec @modelcontextprotocol/server-pdf --stdio"),
+    sb.ProcessRow(5004, 5003, "node /x/.bin/mcp-pdf-server --stdio"),
+    sb.ProcessRow(5005, PID, "/opt/homebrew/bin/uv tool uvx code-review-graph serve"),
+    sb.ProcessRow(5006, 5005, "/x/bin/python /x/bin/code-review-graph serve"),
+    sb.ProcessRow(5007, PID, "caffeinate -i -t 300"),
+    sb.ProcessRow(5008, 4999, "cp -R /big /elsewhere"),  # not a descendant
+)
+COPY_JOB = (
+    sb.ProcessRow(6001, PID, "/bin/zsh -c source snapshot.sh && cp -R /big /backup"),
+    sb.ProcessRow(6002, 6001, "cp -R /big /backup"),
+)
+
+
+def test_no_children_closes():
+    host = Host(table=(sb.ProcessRow(PID, 1, "claude"),))
+
+    sb.boot(request(), host.deps())
+
+    assert host.closed
+
+
+def test_mcp_only_children_close():
+    host = Host(table=MCP_ONLY)
+
+    sb.boot(request(), host.deps())
+
+    assert host.closed
+
+
+def test_a_copy_job_stops_the_close_and_is_named():
+    host = Host(table=MCP_ONLY + COPY_JOB)
+
+    message = stopped(host, sb.EXIT_CLOSE)
+
+    assert "pid 6001" in message and "pid 6002: cp -R /big /backup" in message
+    assert "5001" not in message and "pid 5008" not in message
+    assert "re-home" in message and "--allow-child-jobs" in message
+    assert "terminal close" not in host.calls and not host.closed
+
+
+def test_allow_child_jobs_closes_and_prints_the_list():
+    host = Host(table=MCP_ONLY + COPY_JOB)
+
+    sb.boot(request(allow_child_jobs=True), host.deps())
+
+    assert host.closed
+    printed = [sb.format_event(e) for e in host.events if sb.EVENT_NOTE in e]
+    assert any("pid 6002: cp -R /big /backup" in line for line in printed)
+
+
+def test_child_jobs_found_under_a_nested_agent():
+    rows = (sb.ProcessRow(7001, PID, "claude --print"), sb.ProcessRow(7002, 7001, "make all"))
+
+    assert [r.pid for r in sb.child_jobs(rows, PID)] == [7001, 7002]

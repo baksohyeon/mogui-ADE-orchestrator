@@ -47,6 +47,15 @@ EXIT_CLOSE = 47
 # refused, which fails closed: close that pane by hand.
 AGENT_COMMANDS = frozenset({"claude", "codex", "grok", "cursor-agent", "agy", "opencode", "openclaude"})
 
+# A Claude Code process tree (measured 2026-12-21): the agent's direct children are its MCP
+# servers (ctx, bearcli, npm and uv launchers with their node and python grandchildren,
+# cua-driver, ...) and helpers such as caffeinate. Each tool call, foreground or background,
+# runs in a shell child (`zsh -c ...`), and a job the agent started lives under that shell.
+# So a direct child that is a shell, or another agent, is a child job and its whole subtree
+# is named; every other direct child, with its subtree, belongs to the agent and is left out.
+# A job that detached from the agent (its own session, parent pid 1) is not a descendant and
+# is not seen here.
+SHELL_COMMANDS = frozenset({"sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh"})
 MARKER_PREFIX = "SUCCESSOR-FIN"
 POLL_SECONDS = 2.0
 EXIT_GRACE_SECONDS = 5.0
@@ -104,6 +113,7 @@ class BootRequest:
     fin_timeout: float = 180.0
     quiet: float = 15.0
     execute: bool = False
+    allow_child_jobs: bool = False
 
 
 @dataclass(frozen=True)
@@ -128,11 +138,19 @@ class ProcessInfo:
 
 
 @dataclass(frozen=True)
+class ProcessRow:
+    pid: int
+    ppid: int
+    command: str
+
+
+@dataclass(frozen=True)
 class BootDeps:
     """Every outside effect of ``boot``, so tests can stand in for the host."""
 
     orca: OrcaRunner
     process_info: Callable[[int], Optional[ProcessInfo]]
+    process_table: Callable[[], Sequence[ProcessRow]]
     registry: Callable[[], Sequence[Mapping[str, object]]]
     emit: Callable[[Mapping[str, object]], None]
     environ: Mapping[str, str]
@@ -148,6 +166,14 @@ class BootDeps:
 
 class BootStepError(SuccessionError):
     pass
+
+
+class ChildJobsError(SuccessionError):
+    """Closing would kill jobs the predecessor started; ``by_hand`` says what to do."""
+
+    def __init__(self, reason: str, by_hand: str):
+        super().__init__(reason)
+        self.by_hand = by_hand
 
 
 def retirement_request(nonce: str) -> Tuple[str, str]:
@@ -184,8 +210,10 @@ def boot(request: BootRequest, deps: BootDeps) -> None:
             elapsed = deps.clock() - began
             _emit(deps, number, name, "FAILED", str(exc), elapsed)
             reads = target is not None and _reads_transcript(deps, target)
+            by_hand = exc.by_hand if isinstance(exc, ChildJobsError) else None
             raise BootStepError(
-                _failure_text(request, deps, number, name, str(exc), done, reads), code) from exc
+                _failure_text(request, deps, number, name, str(exc), done, reads, by_hand),
+                code) from exc
         _emit(deps, number, name, "ok", measured, deps.clock() - began)
         return value
 
@@ -218,7 +246,8 @@ def _emit_plan(request: BootRequest, deps: BootDeps) -> None:
         (6, "quiet-window", "would require the marker as the last answer line (screen, or a "
                             "Claude predecessor's transcript) and {0:g}s without pane or "
                             "transcript and lastOutputAt change".format(request.quiet)),
-        (7, "close", "would close {0} and measure pane, pid {1}, tty".format(
+        (7, "close", "would stop if pid {1} has child jobs (unless --allow-child-jobs), else "
+                     "close {0} and measure pane, pid {1}, tty".format(
             request.predecessor_handle, request.predecessor_pid)),
     )
     for number, name, measured in plan:
@@ -227,7 +256,7 @@ def _emit_plan(request: BootRequest, deps: BootDeps) -> None:
 
 def _failure_text(
     request: BootRequest, deps: BootDeps, number: int, name: str, reason: str,
-    done: Sequence[str], reads_transcript: bool,
+    done: Sequence[str], reads_transcript: bool, by_hand_text: Optional[str] = None,
 ) -> str:
     hint = (
         "; a scrolled screen can hide the FIN, so also read the predecessor's transcript (the "
@@ -236,7 +265,7 @@ def _failure_text(
         if reads_transcript
         else "; this predecessor is not a Claude Code session, judge its FIN from the screen only"
     )
-    by_hand = BY_HAND[number].format(
+    by_hand = by_hand_text or BY_HAND[number].format(
         handle=request.predecessor_handle, pid=request.predecessor_pid, run=request.run_id,
         quiet=request.quiet, hint=hint)
     return "boot stopped at step {0} ({1}): {2}\ndone so far: {3}\nby hand: {4}".format(
@@ -612,6 +641,49 @@ def _after_grace(probe: Callable, deps: BootDeps) -> Callable:
     return wait
 
 
+def _is_job_root(row: ProcessRow) -> bool:
+    words = row.command.split(None, 1)
+    name = os.path.basename(words[0].lstrip("-")) if words else ""
+    return name in SHELL_COMMANDS or name in AGENT_COMMANDS
+
+
+def child_jobs(table: Sequence[ProcessRow], agent_pid: int) -> Tuple[ProcessRow, ...]:
+    """Descendants of the agent that closing its pane would kill; see SHELL_COMMANDS."""
+
+    children: dict = {}
+    for row in table:
+        children.setdefault(row.ppid, []).append(row)
+    jobs: list = []
+    seen = {agent_pid}
+    pending = [row for row in children.get(agent_pid, ()) if _is_job_root(row)]
+    while pending:
+        row = pending.pop(0)
+        if row.pid in seen:
+            continue
+        seen.add(row.pid)
+        jobs.append(row)
+        pending.extend(children.get(row.pid, ()))
+    return tuple(sorted(jobs, key=lambda row: row.pid))
+
+
+def _check_child_jobs(request: BootRequest, deps: BootDeps) -> None:
+    jobs = child_jobs(deps.process_table(), request.predecessor_pid)
+    if not jobs:
+        return
+    listing = "; ".join("pid {0}: {1}".format(job.pid, job.command) for job in jobs)
+    if request.allow_child_jobs:
+        deps.emit({EVENT_NOTE: "--allow-child-jobs: closing kills these child jobs of pid {0}: {1}".format(
+            request.predecessor_pid, listing)})
+        return
+    raise ChildJobsError(
+        "predecessor pid {0} has child jobs that closing its pane would kill: {1}; "
+        "the close call was not made".format(request.predecessor_pid, listing),
+        "for each job above (pid, command), re-home it (restart it under its own session, "
+        "for example `setsid` or `nohup` from a terminal that stays open) or end it, then run "
+        "boot again; to close anyway, run boot again with --allow-child-jobs",
+    )
+
+
 def _close(
     request: BootRequest, deps: BootDeps, own: str, target: ProcessInfo,
     quiet: Tuple[Callable[[], tuple], tuple], done: list,
@@ -626,6 +698,7 @@ def _close(
     current, _measured = _measure_predecessor(request, deps)
     if current != target:
         raise SuccessionError("predecessor process changed since step 4")
+    _check_child_jobs(request, deps)
     done.append("called retire with --execute on " + request.predecessor_handle)
 
     def orca(command: Sequence[str]):
@@ -677,6 +750,21 @@ def default_process_info(pid: int) -> Optional[ProcessInfo]:
     return ProcessInfo(fields[0], fields[1], keys[-1] if keys else "")
 
 
+def default_process_table() -> Sequence[ProcessRow]:
+    done = run_process(
+        ("ps", "-axo", "pid=,ppid=,command="), cwd=".",
+        timeout_seconds=PS_TIMEOUT_SECONDS, encoding="utf-8",
+    )
+    if done.returncode != 0:
+        raise SuccessionError("ps could not read the process table")
+    rows = []
+    for line in done.stdout.splitlines():
+        fields = line.split(None, 2)
+        if len(fields) == 3 and fields[0].isdigit() and fields[1].isdigit():
+            rows.append(ProcessRow(int(fields[0]), int(fields[1]), fields[2]))
+    return tuple(rows)
+
+
 def default_registry() -> Sequence[Mapping[str, object]]:
     """Orca's folder workspace registry, read-only (the json file is the old store)."""
 
@@ -709,6 +797,7 @@ def default_deps(emit: Callable[[Mapping[str, object]], None]) -> BootDeps:
     return BootDeps(
         orca=_default_orca_runner,
         process_info=default_process_info,
+        process_table=default_process_table,
         registry=default_registry,
         emit=emit,
         environ=os.environ,

@@ -102,6 +102,7 @@ def _boot(args) -> int:
         fin_timeout=args.fin_timeout,
         quiet=args.quiet,
         execute=args.execute,
+        allow_child_jobs=args.allow_child_jobs,
     )
     try:
         boot(request, default_deps(emit))
@@ -228,6 +229,9 @@ def _build_parser() -> argparse.ArgumentParser:
     boot_parser.add_argument("--fin-timeout", type=float, default=180.0)
     boot_parser.add_argument("--quiet", type=float, default=15.0)
     boot_parser.add_argument("--execute", action="store_true")
+    boot_parser.add_argument(
+        "--allow-child-jobs", action="store_true",
+        help="close even when the predecessor has child jobs; prints them")
 
     spawn = subparsers.add_parser("spawn", parents=[common])
     spawn.add_argument(

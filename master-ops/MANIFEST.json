@@ -183,6 +183,7 @@
     "scripts/test-dispatch-split-brain.sh",
     "scripts/test-dispatch-timeline.sh",
     "scripts/test-dispatch-unavailable-runtime.sh",
+    "scripts/test-dispatch-unoffered-model.sh",
     "scripts/test-dispatch-unverified-delivery.sh",
     "scripts/test-dispatch-worker-round.sh",
     "scripts/test-harness-inventory.sh",

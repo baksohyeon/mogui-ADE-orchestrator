@@ -54,14 +54,14 @@ cursor_multivendor_test() (
 
   model_vendor_fn=$(awk '$0=="model_vendor() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   multivendor_fns=$(awk '$0=="MULTI_VENDOR_HOSTS=\"cursor\""{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
-  accepts_fn=$(awk '$0=="runtime_accepts_vendor() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  accepts_fn=$(awk '$0=="runtime_serves_vendor() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   mark_fn=$(awk '$0=="mark_model_needs_measurement() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   capability_fn=$(awk '$0=="check_host_model_capability() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
-  if_block=$(awk '$0=="if is_multi_vendor_host \"$RUNTIME\"; then"{f=1} f{print} f&&$0=="fi"{exit}' "$dispatch")
+  if_block=$(awk '$0=="if has_host_model_list \"$RUNTIME\"; then"{f=1} f{print} f&&$0=="fi"{exit}' "$dispatch")
 
   [ -n "$model_vendor_fn" ] || { echo "FAIL: could not extract model_vendor" >&2; return 1; }
   [ -n "$multivendor_fns" ] || { echo "FAIL: could not extract MULTI_VENDOR_HOSTS/is_multi_vendor_host/host_model_ids" >&2; return 1; }
-  [ -n "$accepts_fn" ] || { echo "FAIL: could not extract runtime_accepts_vendor" >&2; return 1; }
+  [ -n "$accepts_fn" ] || { echo "FAIL: could not extract runtime_serves_vendor" >&2; return 1; }
   [ -n "$mark_fn" ] || { echo "FAIL: could not extract mark_model_needs_measurement" >&2; return 1; }
   [ -n "$capability_fn" ] || { echo "FAIL: could not extract check_host_model_capability" >&2; return 1; }
   [ -n "$if_block" ] || { echo "FAIL: could not extract the multi-vendor mismatch-check branch" >&2; return 1; }
@@ -72,6 +72,7 @@ cursor_multivendor_test() (
   cat > "$work/cursor-agent" <<'BIN'
 #!/bin/bash
 [ "$1" = models ] || exit 1
+touch "$(dirname "$0")/cursor-called"
 printf 'claude-opus-5-thinking-high - Anthropic\ngpt-5.3-codex - OpenAI\n'
 BIN
   chmod +x "$work/cursor-agent"
@@ -108,123 +109,17 @@ BIN
     return 1
   fi
   echo "ok   — cursor accepts a model present in cursor-agent models output"
-
-  # An unavailable or stale host list is an observation gap. The dispatch
-  # remains runnable and carries a measurement mark for the session record.
-  cat > "$work/cursor-agent" <<'BIN'
-#!/bin/bash
-[ "$1" = models ] || exit 1
-printf 'claude-opus-5-thinking-high - Anthropic\n'
-BIN
-  chmod +x "$work/cursor-agent"
-  write_script "$script_file" "$multivendor_fns" "$if_block"
-  out=$(PATH="$work:$PATH" bash "$script_file" 2>&1)
-  status=$?
-  if [ "$status" -ne 0 ] || ! printf '%s\n' "$out" | grep -q '^MEASUREMENT=1 reason=cursor does not offer model=gpt-5.3-codex$' \
-      || ! printf '%s\n' "$out" | grep -q '^ACCEPTED$'; then
-    echo "FAIL: cursor model-list mismatch should warn and remain dispatchable" >&2
-    printf '%s\n' "$out" >&2
-    return 1
-  fi
-  echo "ok   — cursor model-list mismatch proceeds with a measurement mark"
-
-  # Failability: restoring the former hard refusal must fail this case.
-  local capability_mutant
-  capability_mutant=${capability_fn/'mark_model_needs_measurement "$runtime does not offer model=$model"'/'exit 2'}
-  if [ "$capability_mutant" = "$capability_fn" ]; then
-    echo "FAIL: former cursor mismatch refusal mutant did not change the source" >&2
-    return 1
-  fi
-  write_script "$script_file" "$multivendor_fns" "$if_block" "$capability_mutant"
-  out=$(PATH="$work:$PATH" bash "$script_file" 2>&1)
-  status=$?
-  if [ "$status" -eq 0 ]; then
-    echo "FAIL: failability — restoring the former cursor mismatch refusal should fail" >&2
-    return 1
-  fi
-  echo "ok   — failability: restoring the former cursor mismatch refusal fails"
+  [ -f "$work/cursor-called" ] || { echo "FAIL: the host-list branch never ran cursor-agent models" >&2; return 1; }
+  echo "ok   — the host-list branch consulted cursor-agent models"
 
 )
 cursor_multivendor_test "$dispatch" || exit 1
 
-vendor_mismatch_measurement_test() (
-  set +e
-  set -u
-  local dispatch="$1" work model_vendor_fn multivendor_fns accepts_fn mark_fn if_block
-  local script_file out status refusal_mutant
-
-  model_vendor_fn=$(awk '$0=="model_vendor() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
-  multivendor_fns=$(awk '$0=="MULTI_VENDOR_HOSTS=\"cursor\""{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
-  accepts_fn=$(awk '$0=="runtime_accepts_vendor() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
-  mark_fn=$(awk '$0=="mark_model_needs_measurement() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
-  if_block=$(awk '$0=="if is_multi_vendor_host \"$RUNTIME\"; then"{f=1} f{print} f&&$0=="fi"{exit}' "$dispatch")
-  [ -n "$model_vendor_fn" ] || { echo "FAIL: could not extract model_vendor" >&2; return 1; }
-  [ -n "$multivendor_fns" ] || { echo "FAIL: could not extract host capability functions" >&2; return 1; }
-  [ -n "$accepts_fn" ] || { echo "FAIL: could not extract runtime_accepts_vendor" >&2; return 1; }
-  [ -n "$mark_fn" ] || { echo "FAIL: could not extract mark_model_needs_measurement" >&2; return 1; }
-  [ -n "$if_block" ] || { echo "FAIL: could not extract the vendor mismatch branch" >&2; return 1; }
-
-  work="${TMPDIR:-/tmp}/mogui-dispatch-vendor-mismatch-test.$$"
-  mkdir -p "$work"
-  trap 'rm -rf "${work:?}"' EXIT
-  script_file="$work/run.sh"
-  {
-    echo 'set -u'
-    printf '%s\n' "$multivendor_fns"
-    printf '%s\n' "$accepts_fn"
-    printf '%s\n' "$mark_fn"
-    printf '%s\n' "$model_vendor_fn"
-    echo 'RUNTIME=codex'
-    echo 'MODEL=claude-opus-5'
-    echo 'MODEL_VENDOR=$(model_vendor "$MODEL")'
-    echo 'MODEL_NEEDS_MEASUREMENT=0'
-    echo 'MODEL_WARNING_REASON=""'
-    printf '%s\n' "$if_block"
-    echo 'echo MEASUREMENT=$MODEL_NEEDS_MEASUREMENT reason=$MODEL_WARNING_REASON'
-  } > "$script_file"
-  out=$(bash "$script_file" 2>&1)
-  status=$?
-  if [ "$status" -ne 0 ] || ! printf '%s\n' "$out" | grep -q '^MEASUREMENT=1 reason=runtime=codex does not accept vendor=claude for model=claude-opus-5$'; then
-    echo "FAIL: cross-vendor model mismatch should warn and carry a measurement mark" >&2
-    printf '%s\n' "$out" >&2
-    return 1
-  fi
-  echo "ok   : cross-vendor mismatch proceeds with a measurement mark"
-
-  refusal_mutant=${if_block/'mark_model_needs_measurement "runtime=$RUNTIME does not accept vendor=$MODEL_VENDOR for model=$MODEL"'/'exit 2'}
-  if [ "$refusal_mutant" = "$if_block" ]; then
-    echo "FAIL: vendor mismatch refusal mutant did not change the source" >&2
-    return 1
-  fi
-  {
-    echo 'set -u'
-    printf '%s\n' "$multivendor_fns"
-    printf '%s\n' "$accepts_fn"
-    printf '%s\n' "$mark_fn"
-    printf '%s\n' "$model_vendor_fn"
-    echo 'RUNTIME=codex'
-    echo 'MODEL=claude-opus-5'
-    echo 'MODEL_VENDOR=$(model_vendor "$MODEL")'
-    echo 'MODEL_NEEDS_MEASUREMENT=0'
-    echo 'MODEL_WARNING_REASON=""'
-    printf '%s\n' "$refusal_mutant"
-    echo 'echo ACCEPTED'
-  } > "$script_file"
-  out=$(bash "$script_file" 2>&1)
-  status=$?
-  if [ "$status" -eq 0 ] && printf '%s\n' "$out" | grep -q '^ACCEPTED$'; then
-    echo "FAIL: restoring the vendor mismatch refusal should fail" >&2
-    return 1
-  fi
-  echo "ok   : failability: restoring the vendor mismatch refusal fails"
-)
-vendor_mismatch_measurement_test "$dispatch" || exit 1
-
 # --- Feature: openclaude (DeepSeek) runtime -----------------------------------
 #
 # openclaude must be a listed runtime, derive deepseek-v41-flash-1017 from the
-# policy's efficient tier, accept that model, and flag a claude-* model as a
-# vendor mismatch. Runs the real functions extracted from dispatch.
+# policy's efficient tier, and accept that model; a claude-* model is refused in
+# test-dispatch-unoffered-model.sh. Runs the real functions extracted from dispatch.
 openclaude_runtime_test() (
   set +e
   set -u
@@ -238,10 +133,10 @@ openclaude_runtime_test() (
     || { echo "FAIL: openclaude has no launch line" >&2; return 1; }
 
   model_vendor_fn=$(awk '$0=="model_vendor() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
-  accepts_fn=$(awk '$0=="runtime_accepts_vendor() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  accepts_fn=$(awk '$0=="runtime_serves_vendor() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   mark_fn=$(awk '$0=="mark_model_needs_measurement() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   default_fn=$(awk '$0=="default_model_for_runtime() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
-  if_block=$(awk '$0=="if is_multi_vendor_host \"$RUNTIME\"; then"{f=1} f{print} f&&$0=="fi"{exit}' "$dispatch")
+  if_block=$(awk '$0=="if has_host_model_list \"$RUNTIME\"; then"{f=1} f{print} f&&$0=="fi"{exit}' "$dispatch")
   local multivendor_fns
   multivendor_fns=$(awk '$0=="MULTI_VENDOR_HOSTS=\"cursor\""{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
   for fn in "$model_vendor_fn" "$accepts_fn" "$mark_fn" "$default_fn" "$if_block" "$multivendor_fns"; do
@@ -259,11 +154,10 @@ openclaude_runtime_test() (
     echo 'RUNTIME=openclaude'
     echo 'derived=$(default_model_for_runtime openclaude)'
     echo 'echo "DERIVED=${derived%% *}"'
-    echo 'for MODEL in "${derived%% *}" claude-haiku-4-5-20251001; do'
+    echo 'for MODEL in "${derived%% *}"; do'
     echo '  MODEL_VENDOR=$(model_vendor "$MODEL")'
     echo '  MODEL_NEEDS_MEASUREMENT=0'
     echo '  MODEL_WARNING_REASON=""'
-    printf '  %s\n' "$if_block"
     echo '  echo "MODEL=$MODEL MEASUREMENT=$MODEL_NEEDS_MEASUREMENT reason=$MODEL_WARNING_REASON"'
     echo 'done'
   } > "$script_file"
@@ -271,13 +165,12 @@ openclaude_runtime_test() (
   status=$?
   if [ "$status" -ne 0 ] \
       || ! printf '%s\n' "$out" | grep -q '^DERIVED=deepseek-v41-flash-1017$' \
-      || ! printf '%s\n' "$out" | grep -q '^MODEL=deepseek-v41-flash-1017 MEASUREMENT=0 reason=$' \
-      || ! printf '%s\n' "$out" | grep -q '^MODEL=claude-haiku-4-5-20251001 MEASUREMENT=1 reason=runtime=openclaude does not accept vendor=claude for model=claude-haiku-4-5-20251001$'; then
-    echo "FAIL: openclaude should derive and accept the deepseek model and flag a claude model as a vendor mismatch" >&2
+      || ! printf '%s\n' "$out" | grep -q '^MODEL=deepseek-v41-flash-1017 MEASUREMENT=0 reason=$'; then
+    echo "FAIL: openclaude should derive and accept the deepseek model" >&2
     printf '%s\n' "$out" >&2
     return 1
   fi
-  echo "ok   : openclaude derives deepseek-v41-flash-1017 and flags a claude model as a vendor mismatch"
+  echo "ok   : openclaude derives deepseek-v41-flash-1017 and accepts it"
 )
 openclaude_runtime_test "$dispatch" || exit 1
 
@@ -440,6 +333,7 @@ BIN
       echo 'EST=3000'
       echo 'TOP_APPROVED=""'
       echo 'MODEL_NEEDS_MEASUREMENT=0'
+      echo 'OFFERED_SOURCE=none'
       echo 'MODEL_WARNING_REASON=""'
       echo 'CHECK_ONLY=1'
       echo 'COLLISION_CHECK=/bin/true'

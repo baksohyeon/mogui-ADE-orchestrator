@@ -54,6 +54,7 @@ INPUT="${HOOK_PAYLOAD:-}"
 [ -n "$INPUT" ] || INPUT=$(cat)
 if ! out=$(printf '%s' "$INPUT" | "$PY" -c '
 import json, sys
+sys.stdout.reconfigure(errors="replace")  # a lone surrogate in the command must not make print() raise
 try:
     d = json.load(sys.stdin)
 except Exception:
@@ -71,7 +72,9 @@ if n > thresh:
     print(f"[output-size] this Bash result was {n} chars (~{n//4} tokens), over the {thresh}-char line. Next call: ask one question, filter every sub-command, grep instead of cat.")
     ti = d.get("tool_input")
     words = str(ti.get("command", "") if isinstance(ti, dict) else "").split()
-    print(chr(30) + (words[0] if words else ""))
+    first = words[0] if words else ""
+    # VAR=value first word: record a fixed word, never the value (it can be a token).
+    print(chr(30) + ("env-assignment" if "=" in first else first))
 ' "$THRESH"); then
   VERDICT="skip"
   exit 0

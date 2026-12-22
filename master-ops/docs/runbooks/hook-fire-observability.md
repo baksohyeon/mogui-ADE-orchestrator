@@ -174,7 +174,7 @@ This line confirms the harness state. If a protection is missing or logged count
 
 This unit records only. No hook output and no exit code changes.
 
-The six warn-only hooks this template ships (`bash-bare-cd-warn`, `bash-output-size-warn`, `bd-gap-warn`, `orch-inbox-warn`, `worker-block-warn`, `time-mask-warn`) add the three keys above to their rows. The bash hooks share `scripts/lib/hook-fire-keys.sh`; `time_mask_warn.py` writes its own row and hands it to the same function. A hook that blocks, and `reply-lint`, are outside the ladder.
+The six warn-only hooks this template ships (`bash-bare-cd-warn`, `bash-output-size-warn`, `bd-gap-warn`, `orch-inbox-warn`, `worker-block-warn`, `time-mask-warn`) add the three keys above to their rows. The bash hooks share `scripts/lib/hook-fire-keys.sh`; `time_mask_warn.py` writes its own row and hands it to the same function. A hook that blocks, and `reply-lint`, are outside the ladder. `bash-poll-warn` is not covered either: the operations repository, the source of truth for these hooks, has no copy of it to mirror.
 
 `scripts/lib/guard_ladder.py` keeps one entry per (session_id, rule, target) in `$HOME/.mogui/guard-ladder-state.json` (`MOGUI_GUARD_LADDER_STATE` overrides it):
 
@@ -187,5 +187,9 @@ The six warn-only hooks this template ships (`bash-bare-cd-warn`, `bash-output-s
 A warn exactly `findtime` old is outside the window. Each transition to violation writes one row `{"hook":"guard-ladder","event":"shadow","verdict":"would-escalate", ...}` to the fire log, and each relax writes `would-relax`. Nothing reads those rows back into a hook.
 
 A hook calls the function only on a warn row, or on a pass row when the state file already holds an entry for that session and rule (an empty target included, so a bare `cd` warn can be corrected). The call is detached in every hook, `time_mask_warn.py` included (a `Popen` in its own session), so no hook waits for the interpreter or for the state lock; a held lock delays only the detached process, which gives up after 2 seconds with one note. `MOGUI_GUARD_LADDER_SHADOW=0` turns the shadow off and keeps the keys; `MOGUI_GUARD_LADDER_SYNC=1` runs it in the foreground (the test uses it). A corrupt state file leaves one line in `ladder-notes` next to it and the state starts empty.
+
+Claude Code gives a hook its stdin as a unix socket, so `hook_keys_capture` reads a pipe, a file or a socket; a hook run with none of those has no `session_id` and the shadow does nothing. Every row is keyed by session, and an entry idle for `forgettime` is dropped on any later row, whichever session wrote it (an ended session's keys would otherwise stay forever). A dropped violation closes with one `would-relax` row under its own session. `bash-output-size-warn` records the fixed target `env-assignment` when the command's first word holds `=`, never the value; no other hook's target carries command text beyond the `cd` operand and the masked time.
+
+Corrections today: a pass row carries an empty target, so a pass corrects only a key whose target is empty (a bare `cd`). A pass never corrects a warn that has a non-empty target (`cd /x`, `output-size` with a command word). That is the current behavior, not a decision; whether a pass should correct every target of its rule is open for unit 2.
 
 Read the rows: `jq -c 'select(.hook=="guard-ladder")' "$HOME/.mogui/hook-fire-log.jsonl"`. Run `scripts/test-guard-ladder.sh` after any change to the function or to a hook's row.

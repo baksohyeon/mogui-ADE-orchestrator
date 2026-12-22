@@ -3,7 +3,7 @@
 # `session_id`, and feeds the row to the shadow guard ladder (scripts/lib/guard_ladder.py).
 # Nothing here prints to stdout or stderr, changes an exit code, or blocks.
 #
-#   hook_keys_capture                      read the hook payload once (stdin, only if a pipe or file)
+#   hook_keys_capture                      read the hook payload once (stdin, only if a pipe, a file or a socket; Claude Code gives a socket)
 #   hook_keys_tail RULE TARGET             print the row tail: ,"rule":"..","target":"..","session_id":".."
 #   hook_ladder_shadow HOOK EVENT VERDICT RULE TARGET
 #
@@ -23,7 +23,7 @@ _hk_json() {
 }
 
 hook_keys_capture() {
-  if [ -z "$HOOK_PAYLOAD" ] && { [ -p /dev/stdin ] || [ -f /dev/stdin ]; }; then
+  if [ -z "$HOOK_PAYLOAD" ] && { [ -p /dev/stdin ] || [ -f /dev/stdin ] || [ -S /dev/stdin ]; }; then
     HOOK_PAYLOAD=$(cat 2>/dev/null) || HOOK_PAYLOAD=""
   fi
   local rest="${HOOK_PAYLOAD#*\"session_id\"}"

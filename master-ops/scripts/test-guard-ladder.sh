@@ -97,6 +97,17 @@ v_entry = gl.Entry(gl.VIOLATION, (0,), 0)
 state = {gl._key("A", "r", "old"): v_entry}
 state, emitted = gl.apply_row(state, {"session_id": "A", "rule": "r", "target": "new", "verdict": "warn"}, 3600, P)
 check("sweep relaxes an idle violation", emitted == [("A", "r", "old", gl.RELAX)])
+# sweep: an ended session's entries are forgotten by any later row, or the state grows without bound
+old = 10 * 86400
+rowA = {"session_id": "A", "rule": "r", "target": "t", "verdict": "warn"}
+state = {gl._key("B", "r", "t"): gl.Entry(gl.WARN, (0,), 0), gl._key("C", "r", "v"): gl.Entry(gl.VIOLATION, (0,), 0)}
+state, emitted = gl.apply_row(state, rowA, old, P)
+check("10-day-old entries of other sessions are dropped", set(state) == {gl._key("A", "r", "t")})
+check("a dropped violation of another session closes with one would-relax under its own session", emitted == [("C", "r", "v", gl.RELAX)])
+state = {gl._key("C", "r", "v"): gl.Entry(gl.VIOLATION, (old - 4000,), old - 4000)}
+state, emitted = gl.apply_row(state, rowA, old, P)
+check("another session's recent violation is left alone (not relaxed, not dropped)",
+      emitted == [] and state[gl._key("C", "r", "v")].state == gl.VIOLATION)
 # purity: apply_row never mutates its input
 before = {gl._key("A", "r", "t"): gl.Entry(gl.WARN, (1,), 1)}
 snapshot = dict(before)
@@ -148,6 +159,8 @@ mutant "correction ignored" 's/return Result\(Entry\(RELAXED, \(\), now\), RELAX
 mutant "session dropped from key" 's/join\(\(session, rule, target\)\)/join(("", rule, target))/'
 mutant "forgettime ignored" 's/idle >= policy\.forgettime/idle >= policy.forgettime * 1000/'
 mutant "violation relaxes before forgettime" 's/^    if idle >= policy\.forgettime:/    if entry.state != VIOLATION and idle >= policy.forgettime:/'
+mutant "other sessions never swept" 's/if not mine and now - entry\.last_ts < policy\.forgettime:/if not mine:/'
+mutant "other sessions relaxed too" 's/if not mine and now - entry\.last_ts < policy\.forgettime:/if False:/'
 mutant "corrupt state raises" 's/except \(OSError, ValueError, KeyError, TypeError, AttributeError\):/except OSError:/'
 mutant "escalation emitted on every warn" 's/if entry\.state == VIOLATION:$/if False:/'
 
@@ -218,26 +231,65 @@ for _ in $(seq 1 50); do grep -q would-escalate "$T/det.jsonl" 2>/dev/null && { 
 [ "$seen" = yes ] && ok "hook: detached shadow wrote its row" || fail "hook: detached shadow wrote no row in 5 seconds"
 
 # --- round 2: a helper that cannot be loaded, empty-target corrections, cd targets, detached time-mask
-MAIN="$T/main"
-mkdir -p "$MAIN/scripts/hooks" "$T/h/scripts/hooks" "$T/h/scripts/lib"
+# Same hook, three helper states: present (shadow on), absent, unreadable. Output must be identical,
+# and a lone surrogate in the command must not change it (a UnicodeEncodeError in the inline python would).
+for d in p h abs; do mkdir -p "$T/$d/scripts/hooks"; done
+mkdir -p "$T/p/scripts/lib" "$T/h/scripts/lib"
 for hook in bash-bare-cd-warn bash-output-size-warn; do
-  git -C "$S/.." show "origin/main:scripts/hooks/$hook.sh" > "$MAIN/scripts/hooks/$hook.sh" 2>/dev/null || cp "$S/hooks/$hook.sh" "$MAIN/scripts/hooks/$hook.sh"
-  cp "$S/hooks/$hook.sh" "$T/h/scripts/hooks/$hook.sh"
+  for d in p h abs; do cp "$S/hooks/$hook.sh" "$T/$d/scripts/hooks/$hook.sh"; done
 done
-cp "$S/lib/hook-fire-keys.sh" "$S/lib/guard_ladder.py" "$T/h/scripts/lib/"
+for d in p h; do cp "$S/lib/hook-fire-keys.sh" "$S/lib/guard_ladder.py" "$T/$d/scripts/lib/"; done
 chmod 000 "$T/h/scripts/lib/hook-fire-keys.sh"
 run_copy() { # root hook payload
-  printf '%s' "$3" | MOGUI_HOOK_FIRE_LOG="$T/copy.jsonl" bash "$1/scripts/hooks/$2" >"$T/stdout" 2>"$T/stderr"
+  printf '%s' "$3" | MOGUI_GUARD_LADDER_SYNC=1 MOGUI_GUARD_LADDER_STATE="$T/copy-state.json" MOGUI_HOOK_FIRE_LOG="$T/copy.jsonl" \
+    bash "$1/scripts/hooks/$2" >"$T/stdout" 2>"$T/stderr"
   echo $? >"$T/rc"
 }
-for pair in "bash-bare-cd-warn.sh|$CD" "bash-output-size-warn.sh|$SZ"; do
-  hook="${pair%%|*}"; payload="${pair#*|}"
-  run_copy "$MAIN" "$hook" "$payload"; want="$(sig)"
-  run_copy "$T/h" "$hook" "$payload"; got="$(sig)"
-  [ -s "$T/stderr" ] || [ -s "$T/stdout" ] || fail "$hook: helper unreadable, the hook printed nothing (warning dropped)"
-  [ "$got" = "$want" ] && ok "$hook: helper unreadable, output identical to main" || fail "$hook: helper unreadable, output differs from main ($got vs $want)"
+SURR_CD="{\"session_id\":\"$SID\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cd /tmp/\\ud800x && ls\"}}"
+SURR_SZ="{\"session_id\":\"$SID\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"\\ud800cat f\"},\"tool_response\":{\"stdout\":\"$big\"}}"
+ROWS=("bash-bare-cd-warn.sh|cd|$CD" "bash-output-size-warn.sh|size|$SZ" "bash-bare-cd-warn.sh|cd surrogate|$SURR_CD" "bash-output-size-warn.sh|size surrogate|$SURR_SZ")
+for row in "${ROWS[@]}"; do
+  hook="${row%%|*}"; rest="${row#*|}"; label="${rest%%|*}"; payload="${rest#*|}"
+  run_copy "$T/p" "$hook" "$payload"; want="$(sig)"
+  [ "$(cat "$T/rc")" = 0 ] || fail "$hook ($label): helper present, exit code not 0"
+  [ -s "$T/stderr" ] || [ -s "$T/stdout" ] || fail "$hook ($label): helper present, the hook printed nothing (warning dropped)"
+  grep -q Traceback "$T/stderr" && fail "$hook ($label): a traceback reached stderr"
+  for d in abs h; do
+    run_copy "$T/$d" "$hook" "$payload"; got="$(sig)"
+    [ "$got" = "$want" ] && ok "$hook ($label): helper $d, output identical to helper present" || fail "$hook ($label): helper $d, output differs from helper present ($got vs $want)"
+  done
 done
 chmod 600 "$T/h/scripts/lib/hook-fire-keys.sh"
+
+# Against the merged version and against the hooks before the ladder existed (this template's origin/main).
+# A git read that fails is a SKIP with its reason, never a quiet fall back to this checkout's hook.
+fetch_root() { # dir ref file... : the files at ref; returns 1 and prints the reason if git cannot read one
+  local dir="$1" ref="$2" f
+  shift 2
+  for f in "$@"; do
+    mkdir -p "$dir/$(dirname "$f")"
+    git -C "$S/.." show "$ref:./$f" >"$dir/$f" 2>"$T/git-err" || { head -1 "$T/git-err"; return 1; }
+  done
+}
+base_compare() { # label ref file...
+  local label="$1" ref="$2" reason row hook rest plabel payload want got
+  shift 2
+  if ! reason=$(fetch_root "$T/base-$label" "$ref" "$@"); then
+    echo "SKIP: $label comparison, git cannot read $ref: $reason"
+    return 0
+  fi
+  for row in "${CMP_ROWS[@]}"; do
+    hook="${row%%|*}"; rest="${row#*|}"; plabel="${rest%%|*}"; payload="${rest#*|}"
+    run_copy "$T/base-$label" "$hook" "$payload"; want="$(sig)"
+    run_copy "$T/p" "$hook" "$payload"; got="$(sig)"
+    [ "$got" = "$want" ] && ok "$hook ($plabel): output identical to $label" || fail "$hook ($plabel): output differs from $label ($got vs $want)"
+  done
+}
+# The merged version still raises on a lone surrogate (that is this change), so it is compared on the two plain rows only.
+CMP_ROWS=("${ROWS[@]:0:2}")
+base_compare "origin/main" origin/main scripts/hooks/bash-bare-cd-warn.sh scripts/hooks/bash-output-size-warn.sh scripts/lib/hook-fire-keys.sh scripts/lib/guard_ladder.py
+CMP_ROWS=("${ROWS[@]}")
+base_compare "pre-ladder" origin/main scripts/hooks/bash-bare-cd-warn.sh scripts/hooks/bash-output-size-warn.sh
 
 # empty target (a bare `cd`): a clean pass clears the count, so two warns, a pass, two warns never escalate
 BARE="{\"session_id\":\"bare-$$\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cd\"}}"
@@ -291,6 +343,115 @@ grep -q would-escalate "$T/tm.jsonl" && ok "time-mask: repeats still reach the l
 # no payload at all: no session id, no shadow row, same exit 0
 printf '' | MOGUI_HOOK_FIRE_LOG="$T/nopay.jsonl" MOGUI_GUARD_LADDER_STATE="$T/nopay-state.json" bash "$S/hooks/bash-output-size-warn.sh" >/dev/null 2>&1 </dev/null
 [ ! -e "$T/nopay-state.json" ] && ok "hook: no session id, no state file" || fail "hook: wrote state without a session id"
+
+# --- round 3: Claude Code hands a hook its stdin as a unix socket, not a pipe or a file
+cat > "$T/sockrun.py" <<'PY'
+import socket, subprocess, sys
+payload, out, err = sys.argv[1:4]
+a, b = socket.socketpair()
+with open(out, "wb") as o, open(err, "wb") as e:
+    proc = subprocess.Popen(sys.argv[4:], stdin=b, stdout=o, stderr=e)
+    b.close()
+    a.sendall(payload.encode("utf-8", "surrogatepass"))
+    a.shutdown(socket.SHUT_WR)
+    sys.exit(proc.wait())
+PY
+python3 "$T/sockrun.py" "" "$T/stdout" "$T/stderr" bash -c '[ -S /dev/stdin ] && [ ! -p /dev/stdin ] && [ ! -f /dev/stdin ]' \
+  && ok "socket harness: the hook's stdin really is a socket, neither pipe nor file" || fail "socket harness: stdin is not a socket"
+sock_hook() { # root hook payload [env...] : the hook with a socket on stdin, shadow in the foreground
+  local r="$1" hook="$2" payload="$3"
+  shift 3
+  env MOGUI_GUARD_LADDER_SYNC=1 MOGUI_HOOK_FIRE_LOG="$T/sock.jsonl" MOGUI_GUARD_LADDER_STATE="$T/sock-state.json" "$@" \
+    python3 "$T/sockrun.py" "$payload" "$T/stdout" "$T/stderr" bash "$r/scripts/hooks/$hook"
+}
+mut_root() { # root hook hook-sed lib-sed : copies of one hook and the helper with one sed each ('' leaves it unchanged)
+  local r="$1" hook="$2" hs="${3:-}" ls="${4:-}"
+  rm -rf "$r"; mkdir -p "$r/scripts/hooks" "$r/scripts/lib"
+  cp "$S/lib/guard_ladder.py" "$r/scripts/lib/"
+  if [ -n "$hs" ]; then sed -E "$hs" "$S/hooks/$hook" > "$r/scripts/hooks/$hook"; else cp "$S/hooks/$hook" "$r/scripts/hooks/$hook"; fi
+  if [ -n "$ls" ]; then sed -E "$ls" "$S/lib/hook-fire-keys.sh" > "$r/scripts/lib/hook-fire-keys.sh"; else cp "$S/lib/hook-fire-keys.sh" "$r/scripts/lib/"; fi
+  if [ -n "$hs" ] && cmp -s "$S/hooks/$hook" "$r/scripts/hooks/$hook"; then fail "mutant did not change $hook ($hs)"; fi
+  if [ -n "$ls" ] && cmp -s "$S/lib/hook-fire-keys.sh" "$r/scripts/lib/hook-fire-keys.sh"; then fail "mutant did not change the helper ($ls)"; fi
+}
+sock_escalates() { # root hook payload sid [env...] : three socket runs; 0 if a would-escalate row for sid appeared
+  local r="$1" hook="$2" payload="$3" sid="$4" i
+  shift 4
+  rm -f "$T/sock.jsonl" "$T/sock-state.json"
+  for i in 1 2 3; do sock_hook "$r" "$hook" "$payload" "$@" >/dev/null 2>&1; done
+  grep -Eq "\"verdict\": ?\"would-escalate\".*\"session_id\": ?\"$sid\"" "$T/sock.jsonl" 2>/dev/null
+}
+SSID="sock-$$"
+SOCK_CD="{\"session_id\":\"$SSID\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cd /tmp/proj && ls\"}}"
+SOCK_SZ="{\"session_id\":\"$SSID\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cat f\"},\"tool_response\":{\"stdout\":\"$big\"}}"
+mut_root "$T/sk" bash-bare-cd-warn.sh
+mut_root "$T/sk-mut" bash-bare-cd-warn.sh '' 's# \|\| \[ -S /dev/stdin \]##'
+mut_root "$T/sk2" bash-output-size-warn.sh
+if sock_escalates "$T/sk" bash-bare-cd-warn.sh "$SOCK_CD" "$SSID"; then ok "socket stdin: bash-bare-cd-warn captured session_id and wrote would-escalate"; else fail "socket stdin: bash-bare-cd-warn wrote no would-escalate row"; fi
+grep -q "\"session_id\":\"$SSID\"" "$T/sock.jsonl" && ok "socket stdin: bash-bare-cd-warn row carries session_id" || fail "socket stdin: bash-bare-cd-warn row has an empty session_id"
+if sock_escalates "$T/sk2" bash-output-size-warn.sh "$SOCK_SZ" "$SSID"; then ok "socket stdin: bash-output-size-warn captured session_id and wrote would-escalate"; else fail "socket stdin: bash-output-size-warn wrote no would-escalate row"; fi
+sock_escalates "$T/sk-mut" bash-bare-cd-warn.sh "$SOCK_CD" "$SSID" && fail "mutant 'socket not captured' survived" || ok "mutant 'socket not captured' caught"
+# the socket run prints what the pipe run prints
+sock_hook "$T/sk" bash-bare-cd-warn.sh "$SOCK_CD" MOGUI_GUARD_LADDER_SHADOW=0; sock_out="$(sig)"
+run_copy "$T/p" bash-bare-cd-warn.sh "$SOCK_CD"; pipe_out="$(sig)"
+[ "$sock_out" = "$pipe_out" ] && ok "socket stdin: output identical to the pipe run" || fail "socket stdin: output differs from the pipe run"
+
+# secrets: a command's first word may be an env assignment; its value must reach neither the log nor the state
+SECRET="not-a-secret-sentinel-7731"
+leaks() { grep -rqF -- "$SECRET" "$T/sec.jsonl" "$T/sec-state.json" "$T/sec-state.json.lock" 2>/dev/null; }
+sec_run() { # hook payload [env...]
+  local hook="$1" payload="$2" i
+  shift 2
+  rm -rf "$T/sec.jsonl" "$T/sec-state.json"
+  for i in 1 2 3; do
+    printf '%s' "$payload" | env MOGUI_GUARD_LADDER_SYNC=1 MOGUI_HOOK_FIRE_LOG="$T/sec.jsonl" MOGUI_GUARD_LADDER_STATE="$T/sec-state.json" "$@" \
+      bash "$S/hooks/$hook" >/dev/null 2>&1
+  done
+}
+SEC_SZ="{\"session_id\":\"sec-$$\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"API_TOKEN=$SECRET curl https://x\"},\"tool_response\":{\"stdout\":\"$big\"}}"
+sec_run bash-output-size-warn.sh "$SEC_SZ"
+leaks && fail "output-size: the env-assignment value reached the fire log or state" || ok "output-size: no env-assignment value in the fire log or state"
+grep -q '"target":"env-assignment"' "$T/sec.jsonl" && ok "output-size: target is the fixed 'env-assignment'" || fail "output-size: target is not 'env-assignment'"
+grep -q would-escalate "$T/sec.jsonl" && ok "output-size: repeats of an env-assignment command still escalate" || fail "output-size: no would-escalate for the env-assignment target"
+sec_run bash-output-size-warn.sh "${SEC_SZ/API_TOKEN=$SECRET curl/curl}"
+grep -q '"target":"curl"' "$T/sec.jsonl" && ok "output-size: a plain first word is still recorded" || fail "output-size: plain first word lost"
+SEC_CD="{\"session_id\":\"sec-$$\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cd /x && API_TOKEN=$SECRET curl https://x\"}}"
+sec_run bash-bare-cd-warn.sh "$SEC_CD"
+leaks && fail "bare-cd: a later env-assignment value reached the fire log or state" || ok "bare-cd: target is the cd operand only, no later value"
+grep -q '"target":"/x"' "$T/sec.jsonl" && ok "bare-cd: target is /x" || fail "bare-cd: target is not /x"
+SEC_TM="{\"session_id\":\"sec-$$\",\"tool_name\":\"Bash\",\"cwd\":\"$T\",\"tool_input\":{\"command\":\"bd remember 'API_TOKEN=$SECRET at 13:3x'\"}}"
+sec_run time-mask-warn.sh "$SEC_TM" MOGUI_TIME_MASK_OPS_ROOT="$T"
+grep -q '"verdict": "warn"' "$T/sec.jsonl" || fail "time-mask: the hook did not warn, the secret row would be vacuous"
+leaks && fail "time-mask: the env-assignment value reached the fire log or state" || ok "time-mask: target is the masked time only, no value"
+for h in bd-gap-warn orch-inbox-warn seat-peer-warn sweep-due-warn worker-block-warn disk-space-warn; do
+  [ -f "$S/hooks/$h.sh" ] || continue
+  grep -E '^\s*TARGET=' "$S/hooks/$h.sh" | sed -E 's/\$\{?TARGET[#%}]?[^"]*//' | grep -Eq '\$|`' && fail "$h: a TARGET is built from a variable, check it for secrets" || ok "$h: every TARGET is a fixed word"
+done
+
+# the two mutants that survived round 2: the shadow call deleted in bd-gap-warn and orch-inbox-warn, the session-id sanitising line
+mkdir -p "$T/bin"
+printf '#!/bin/sh\nexit 1\n' > "$T/bin/bd"; printf '#!/bin/sh\nexit 1\n' > "$T/bin/orca"
+chmod +x "$T/bin/bd" "$T/bin/orca"
+printf '{"ts":%s,"decision":"ALLOW","job_id":"j1"}\n' "$(date +%s)" > "$T/ledger.jsonl"
+ESID="esc-$$"
+ESC_UP="{\"session_id\":\"$ESID\",\"prompt\":\"hi\"}"
+mut_root "$T/m1" bd-gap-warn.sh
+mut_root "$T/m1x" bd-gap-warn.sh '/^  hook_ladder_shadow "bd-gap-warn"/d'
+sock_escalates "$T/m1" bd-gap-warn.sh "$ESC_UP" "$ESID" DISPATCH_GATE_LEDGER="$T/ledger.jsonl" PATH="$T/bin:$PATH" \
+  && ok "bd-gap-warn: 3 repeats write would-escalate" || fail "bd-gap-warn: no would-escalate after 3 repeats"
+sock_escalates "$T/m1x" bd-gap-warn.sh "$ESC_UP" "$ESID" DISPATCH_GATE_LEDGER="$T/ledger.jsonl" PATH="$T/bin:$PATH" \
+  && fail "mutant 'bd-gap-warn shadow call deleted' survived" || ok "mutant 'bd-gap-warn shadow call deleted' caught"
+mut_root "$T/m2" orch-inbox-warn.sh
+mut_root "$T/m2x" orch-inbox-warn.sh '/^  hook_ladder_shadow "orch-inbox-warn"/d'
+sock_escalates "$T/m2" orch-inbox-warn.sh "$ESC_UP" "$ESID" PATH="$T/bin:$PATH" \
+  && ok "orch-inbox-warn: 3 repeats write would-escalate" || fail "orch-inbox-warn: no would-escalate after 3 repeats"
+sock_escalates "$T/m2x" orch-inbox-warn.sh "$ESC_UP" "$ESID" PATH="$T/bin:$PATH" \
+  && fail "mutant 'orch-inbox-warn shadow call deleted' survived" || ok "mutant 'orch-inbox-warn shadow call deleted' caught"
+mut_root "$T/m3x" bash-bare-cd-warn.sh '' '\#rest="\$\{rest//\[\^A-Za-z0-9_-\]/\}"#d'
+DIRTY="{\"session_id\":\"ab/c d\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cd /x\"}}"
+rm -f "$T/sock.jsonl"; sock_hook "$T/sk" bash-bare-cd-warn.sh "$DIRTY" >/dev/null 2>&1
+grep -q '"session_id":"abcd"' "$T/sock.jsonl" && ok "session id: characters outside [A-Za-z0-9_-] are dropped" || fail "session id: not sanitised"
+rm -f "$T/sock.jsonl"; sock_hook "$T/m3x" bash-bare-cd-warn.sh "$DIRTY" >/dev/null 2>&1
+grep -q '"session_id":"abcd"' "$T/sock.jsonl" && fail "mutant 'session id not sanitised' survived" || ok "mutant 'session id not sanitised' caught"
 
 [ "$F" -eq 0 ] && echo "test-guard-ladder: all passed" || echo "test-guard-ladder: FAILED"
 exit "$F"

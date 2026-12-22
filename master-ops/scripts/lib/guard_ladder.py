@@ -141,17 +141,20 @@ def apply_row(state: dict, row: dict, now: int, policy: Policy = Policy()) -> tu
     outcome = row.get("verdict", "")
     new_state, emitted = dict(state), []
     own = _key(session, rule, target)
-    for key, entry in state.items():          # sweep this session's idle keys
-        if key == own or not key.startswith(session + "\x1f"):
+    for key, entry in state.items():          # sweep idle keys: this session's fully, any other session's only to forget
+        if key == own:
             continue
+        mine = key.startswith(session + "\x1f")
+        if not mine and now - entry.last_ts < policy.forgettime:
+            continue                          # an ended session's entries are forgotten, not relaxed, by a later session's row
         result = decay(entry, now, policy)
         if result.entry is None:
             new_state.pop(key)
         else:
             new_state[key] = result.entry
         if result.verdict:
-            _, r, t = key.split("\x1f")
-            emitted.append((session, r, t, result.verdict))
+            s, r, t = key.split("\x1f", 2)
+            emitted.append((s, r, t, result.verdict))
     if outcome in ("warn", "pass") and (outcome == "warn" or own in state):
         result = transition(state.get(own), now, outcome, policy)
         if result.entry is None:

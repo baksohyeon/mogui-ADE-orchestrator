@@ -44,6 +44,8 @@ import json
 import shlex
 import sys
 
+# A lone surrogate in the command must not make print() raise and change the output of this hook.
+sys.stdout.reconfigure(errors="replace")
 try:
     payload = json.load(sys.stdin)
     raw = payload.get("tool_input", {}).get("command", "")

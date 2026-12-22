@@ -93,7 +93,8 @@ if first == "cd":
         elif options_done or t == "-" or not t.startswith("-"):
             target = t
             break
-    print(target)
+    # shlex reads a newline as a space, so a bare cd can pick up the first word of the next line; never log a value.
+    print("env-assignment" if "=" in target else target)
 else:
     print("pass")
 '

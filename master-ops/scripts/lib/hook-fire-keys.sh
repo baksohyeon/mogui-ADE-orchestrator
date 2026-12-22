@@ -26,11 +26,10 @@ hook_keys_capture() {
   if [ -z "$HOOK_PAYLOAD" ] && { [ -p /dev/stdin ] || [ -f /dev/stdin ] || [ -S /dev/stdin ]; }; then
     HOOK_PAYLOAD=$(cat 2>/dev/null) || HOOK_PAYLOAD=""
   fi
-  local rest="${HOOK_PAYLOAD#*\"session_id\"}"
-  [ "$rest" = "$HOOK_PAYLOAD" ] && return 0
-  rest="${rest#*:}"
-  rest="${rest#*\"}"
-  rest="${rest%%\"*}"
+  # One regex match, linear in the payload; prefix stripping on a large payload was quadratic in bash.
+  local re='"session_id"[[:space:]]*:[[:space:]]*"([^"]*)"' rest
+  [[ $HOOK_PAYLOAD =~ $re ]] || return 0
+  rest="${BASH_REMATCH[1]}"
   rest="${rest//[^A-Za-z0-9_-]/}"
   HOOK_SESSION_ID="${rest:0:64}"
 }

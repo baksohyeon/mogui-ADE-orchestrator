@@ -395,6 +395,16 @@ sock_hook "$T/sk" bash-bare-cd-warn.sh "$SOCK_CD" MOGUI_GUARD_LADDER_SHADOW=0; s
 run_copy "$T/p" bash-bare-cd-warn.sh "$SOCK_CD"; pipe_out="$(sig)"
 [ "$sock_out" = "$pipe_out" ] && ok "socket stdin: output identical to the pipe run" || fail "socket stdin: output differs from the pipe run"
 
+# a large payload with session_id last: the key capture is one regex match (prefix stripping was quadratic, over 40 s at 200k)
+late=$(python3 -c 'import json; print(json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_response": {"stdout": "x" * 200000}, "session_id": "late-id"}))')
+late_start=$(date +%s)
+printf '%s' "$late" | env MOGUI_HOOK_FIRE_LOG="$T/late.jsonl" MOGUI_GUARD_LADDER_SHADOW=0 bash "$S/hooks/bash-output-size-warn.sh" >/dev/null 2>&1
+late_s=$(( $(date +%s) - late_start ))
+[ "$late_s" -lt 5 ] && ok "a 200k payload with session_id last runs in ${late_s} s (cap 5; the old capture took 19 s here)" || fail "a 200k payload with session_id last took ${late_s} s"
+grep -q '"session_id":"late-id"' "$T/late.jsonl" && ok "session_id after a large field is still read" || fail "session_id after a large field was not read"
+nul_id=$(bash -c '. "$1"; HOOK_PAYLOAD=$2; hook_keys_capture; printf %s "$HOOK_SESSION_ID"' _ "$S/lib/hook-fire-keys.sh" '{"session_id":null,"cwd":"/x"}')
+[ -z "$nul_id" ] && ok "a null session_id reads as empty, not the next key" || fail "a null session_id read as '$nul_id'"
+
 # secrets: a command's first word may be an env assignment; its value must reach neither the log nor the state
 SECRET="not-a-secret-sentinel-7731"
 leaks() { grep -rqF -- "$SECRET" "$T/sec.jsonl" "$T/sec-state.json" "$T/sec-state.json.lock" 2>/dev/null; }
@@ -418,6 +428,10 @@ SEC_CD="{\"session_id\":\"sec-$$\",\"tool_name\":\"Bash\",\"tool_input\":{\"comm
 sec_run bash-bare-cd-warn.sh "$SEC_CD"
 leaks && fail "bare-cd: a later env-assignment value reached the fire log or state" || ok "bare-cd: target is the cd operand only, no later value"
 grep -q '"target":"/x"' "$T/sec.jsonl" && ok "bare-cd: target is /x" || fail "bare-cd: target is not /x"
+SEC_CD_NL="{\"session_id\":\"sec-$$\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cd\\nAPI_TOKEN=$SECRET ./run\"}}"
+sec_run bash-bare-cd-warn.sh "$SEC_CD_NL"
+leaks && fail "bare-cd: an assignment on the line after a bare cd reached the fire log or state" || ok "bare-cd: an assignment on the line after a bare cd logs no value"
+grep -q '"target":"env-assignment"' "$T/sec.jsonl" && ok "bare-cd: that target is 'env-assignment'" || fail "bare-cd: the next-line assignment target is not 'env-assignment'"
 SEC_TM="{\"session_id\":\"sec-$$\",\"tool_name\":\"Bash\",\"cwd\":\"$T\",\"tool_input\":{\"command\":\"bd remember 'API_TOKEN=$SECRET at 13:3x'\"}}"
 sec_run time-mask-warn.sh "$SEC_TM" MOGUI_TIME_MASK_OPS_ROOT="$T"
 grep -q '"verdict": "warn"' "$T/sec.jsonl" || fail "time-mask: the hook did not warn, the secret row would be vacuous"

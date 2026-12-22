@@ -114,13 +114,13 @@ def front_matter(text):
 
 def load_memories(memory_dir):
     """(stem, description) of each active memory, then the counts of memory files seen,
-    unreadable, not regular (FIFO, socket, directory: never opened), and read but without
-    a name in a closed front matter."""
+    unreadable, not regular (FIFO, socket, directory, symlink: never opened), and read but
+    without a name in a closed front matter."""
     memories, unreadable, irregular, unusable = [], 0, 0, 0
     for path in sorted(Path(memory_dir).iterdir()):  # iterdir raises on an unlistable dir; glob would not
         if path.suffix != ".md" or path.name == "MEMORY.md":
             continue
-        if not path.is_file():  # stat only: opening a FIFO would block dispatch
+        if path.is_symlink() or not path.is_file():  # stat only: a FIFO would block, a link could leave memory/
             irregular += 1
             continue
         try:
@@ -128,7 +128,7 @@ def load_memories(memory_dir):
         except (OSError, UnicodeDecodeError):
             unreadable += 1
             continue
-        if not fm or not fm.get("name"):
+        if not fm or not fm.get("name", "").strip():
             unusable += 1
             continue
         if fm.get("status") != "superseded":

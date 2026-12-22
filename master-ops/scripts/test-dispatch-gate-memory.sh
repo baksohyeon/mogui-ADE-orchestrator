@@ -224,6 +224,16 @@ lib_try "$con_dir/gate.md" "$bu"
 [ "$lib_rc" -eq 0 ] && printf '%s\n' "$lib_out" | grep -qxF 'note: gate memory match skipped 1 memory file(s) without a name in a closed front matter' && printf '%s\n' "$lib_out" | grep -qF "$bu/refuse-model-id.md" || fail "an unusable file beside a usable one was dropped silently (exit $lib_rc): $lib_out"
 ok "one unusable file beside a usable memory prints a note with the count, and the usable memory still lists"
 
+# 4c3. a symlink named *.md is never followed out of memory/, and a blank quoted name is unusable
+sl="$work/sl"; outside="$work/outside"; mkdir -p "$sl" "$outside"
+mem "$outside" refuse-model-id active "$model_desc"
+ln -s "$outside/refuse-model-id.md" "$sl/linked-rule.md"
+printf -- '---\nname: "  "\ndescription: "%s"\n---\n' "$model_desc" > "$sl/blank-name.md"
+lib_try "$con_dir/gate.md" "$sl"
+[ "$lib_rc" -eq 0 ] && printf '%s\n' "$lib_out" | grep -q 'skipped 1 non-regular' && printf '%s\n' "$lib_out" | grep -qxF 'note: gate memory match skipped 1 memory file(s) without a name in a closed front matter' || fail "a symlink or a blank name was not skipped and counted (exit $lib_rc): $lib_out"
+printf '%s\n' "$lib_out" | grep -q 'owner memory on this gate' && fail "a symlink target or a blank name was listed: $lib_out"
+ok "a symlink named *.md is skipped and counted as non-regular, and a whitespace-only name as unusable"
+
 # 4d. quoted and block-scalar values
 qv="$work/qv"; mkdir -p "$qv"
 printf -- "---\nname: 'sq-superseded'\ndescription: '%s'\nstatus: 'superseded'\n---\n" "$model_desc" > "$qv/sq-superseded.md"
@@ -442,11 +452,17 @@ mutate_lib block-scalar-off 's/if not BLOCK_SCALAR.fullmatch(value):/if True:/'
 out=$(LIB=$mutant_lib run_lib "$con_dir/gate.md" "$qv"); if printf '%s\n' "$out" | grep -qF 'block-literal.md: owner rule: never refuse an unknown'; then fail "mutant block-scalar-off survived"; fi
 killed "block-scalar reading" "block-literal description no longer read"
 if command -v mkfifo >/dev/null 2>&1; then
-  mutate_lib regular-only-off 's/if not path.is_file():/if False:/'
+  mutate_lib regular-only-off 's/if path.is_symlink() or not path.is_file():/if False:/'
   if out=$(LIB=$mutant_lib timed "$con_dir/gate.md" "$ff"); then rc=0; else rc=$?; fi
   [ "$rc" -ne 0 ] || fail "mutant regular-only-off survived"
   killed "regular files only" "the matcher hung on a FIFO (exit $rc)"
 fi
+mutate_lib symlink-followed 's/if path.is_symlink() or not path.is_file():/if not path.is_file():/'
+out=$(LIB=$mutant_lib run_lib "$con_dir/gate.md" "$sl"); printf '%s\n' "$out" | grep -qF "$sl/linked-rule.md" || fail "mutant symlink-followed survived"
+killed "symlinks never followed" "a link out of memory/ was listed"
+mutate_lib blank-name-accepted 's/not fm.get("name", "").strip():/not fm.get("name"):/'
+out=$(LIB=$mutant_lib run_lib "$con_dir/gate.md" "$sl"); printf '%s\n' "$out" | grep -qF "$sl/blank-name.md" || fail "mutant blank-name-accepted survived"
+killed "a blank name is unusable" "a whitespace-only name was listed"
 
 # 7b. boundary and gate-word mutants
 mutate_lib blank-line-ignored 's/    while i < end and lines\[i\].strip():/    while i < end:/'

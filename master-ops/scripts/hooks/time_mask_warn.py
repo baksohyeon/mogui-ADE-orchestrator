@@ -37,6 +37,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import time
 
@@ -282,7 +283,7 @@ def derive_session_kind(cwd):
     return "unknown"
 
 
-def log_event(event_name, cwd, verdict):
+def log_event(event_name, cwd, verdict, session_id="", target=""):
     try:
         cwd_str = cwd if isinstance(cwd, str) else str(cwd)
         os.makedirs(os.path.dirname(FIRE_LOG), exist_ok=True)
@@ -294,21 +295,55 @@ def log_event(event_name, cwd, verdict):
             "runtime_hint": os.environ.get("MOGUI_RUNTIME_HINT", "unknown"),
             "session_kind": derive_session_kind(cwd_str),
             "verdict": verdict,
+            "rule": "time-mask",
+            "target": target[:200],
+            "session_id": session_id,
         }
         with open(FIRE_LOG, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        start_shadow(row)
     except Exception:  # fail open: logging must never be why this hook errors
         pass
 
 
+def start_shadow(row):
+    """Hand the row to scripts/lib/guard_ladder.py in a detached process, so the hook never waits for
+    it or for its state lock. Same rule as hook-fire-keys.sh: a warn row, or a pass row whose
+    (session, rule) is already tracked. MOGUI_GUARD_LADDER_SYNC=1 waits (tests)."""
+    session_id = row["session_id"]
+    if not session_id or os.environ.get("MOGUI_GUARD_LADDER_SHADOW", "1") == "0":
+        return
+    state = os.environ.get("MOGUI_GUARD_LADDER_STATE") or os.path.join(
+        os.path.expanduser("~"), ".mogui", "guard-ladder-state.json")
+    if row["verdict"] != "warn":
+        if row["verdict"] != "pass":
+            return
+        try:
+            with open(state, encoding="utf-8") as fh:
+                if f"{session_id}\\u001f{row['rule']}\\u001f" not in fh.read():
+                    return
+        except OSError:
+            return
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib", "guard_ladder.py")
+    fields = [row[k] for k in ("hook", "event", "cwd", "runtime_hint", "session_kind", "verdict", "rule", "target", "session_id")]
+    argv = [sys.executable, "-S", script, FIRE_LOG, state] + fields
+    quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if os.environ.get("MOGUI_GUARD_LADDER_SYNC") == "1":
+        subprocess.run(argv, **quiet)
+    else:
+        subprocess.Popen(argv, start_new_session=True, **quiet)
+
+
 def main():
     event_name, cwd, verdict = "PreToolUse", os.getcwd(), "pass"
+    session_id, target = "", ""
     try:
         load_time_patterns()
         payload = json.load(sys.stdin)
         if not isinstance(payload, dict):
             log_event(event_name, cwd, "skip")
             return 0
+        session_id = re.sub(r"[^A-Za-z0-9_-]", "", str(payload.get("session_id") or ""))[:64]
         tool_name = payload.get("tool_name") or ""
         tool_input = payload.get("tool_input") or {}
         raw_cwd = payload.get("cwd")
@@ -328,6 +363,7 @@ def main():
 
         if findings:
             verdict = "warn"
+            target = str(findings[0][1])
             lines = [
                 f"[time-mask-warn] {surface}: masked time '{text}': {ADVICE}"
                 for surface, text in findings[:MAX_PRINTED_FINDINGS]
@@ -340,7 +376,7 @@ def main():
             context = " | ".join(lines)
             output = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": context}}
             print(json.dumps(output, ensure_ascii=False))
-        log_event(event_name, cwd, verdict)
+        log_event(event_name, cwd, verdict, session_id, target)
     except Exception as exc:  # fail open: a warn hook must never block a call
         log_event(event_name, cwd, "skip")
         print(f"time-mask-warn: skipped ({type(exc).__name__})", file=sys.stderr)

@@ -3,6 +3,10 @@
 
 VERDICT="pass"
 FIRE_LOG="${MOGUI_HOOK_FIRE_LOG:-${HOME:-$(cd ~ && pwd)}/.mogui/hook-fire-log.jsonl}"
+RULE="dispatch-without-card"
+TARGET=""
+# shellcheck source=../lib/hook-fire-keys.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../lib/hook-fire-keys.sh" 2>/dev/null || { hook_keys_capture() { :; }; hook_keys_tail() { :; }; hook_ladder_shadow() { :; }; }
 json_str() {
   local value="${1-}"
   value=${value//\\/\\\\}
@@ -23,10 +27,12 @@ log_fire() {
   mkdir -p "$(dirname "$FIRE_LOG")" 2>/dev/null || true
   local session_kind
   session_kind="$(derive_session_kind)"
-  printf '{"ts":%d,"hook":"bd-gap-warn","event":"UserPromptSubmit","cwd":"%s","runtime_hint":"%s","session_kind":"%s","verdict":"%s"}\n' \
-    "$(date +%s)" "$(json_str "$PWD")" "$(json_str "${MOGUI_RUNTIME_HINT:-unknown}")" "$(json_str "$session_kind")" "$(json_str "$VERDICT")" >> "$FIRE_LOG" 2>/dev/null || true
+  printf '{"ts":%d,"hook":"bd-gap-warn","event":"UserPromptSubmit","cwd":"%s","runtime_hint":"%s","session_kind":"%s","verdict":"%s"%s}\n' \
+    "$(date +%s)" "$(json_str "$PWD")" "$(json_str "${MOGUI_RUNTIME_HINT:-unknown}")" "$(json_str "$session_kind")" "$(json_str "$VERDICT")" "$(hook_keys_tail "$RULE" "$TARGET")" >> "$FIRE_LOG" 2>/dev/null || true
+  hook_ladder_shadow "bd-gap-warn" "UserPromptSubmit" "$VERDICT" "$RULE" "$TARGET"
 }
 trap log_fire EXIT
+hook_keys_capture
 
 LEDGER="${DISPATCH_GATE_LEDGER:-}"
 if [ -z "$LEDGER" ] && [ -n "${MOGUI_STATE_DIR:-}" ]; then
@@ -126,6 +132,7 @@ PY
 MESSAGE=$(printf '%s\n' "$RESULT" | sed -n '1p')
 if [ -n "$MESSAGE" ]; then
   VERDICT="warn"
+  TARGET="dispatch-ledger"
   printf '%s\n' "$MESSAGE"
 else
   VERDICT="pass"

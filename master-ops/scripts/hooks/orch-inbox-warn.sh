@@ -4,6 +4,10 @@
 PY="${MOGUI_PYTHON:-python3}"
 VERDICT="pass"
 FIRE_LOG="${MOGUI_HOOK_FIRE_LOG:-${HOME:-$(cd ~ && pwd)}/.mogui/hook-fire-log.jsonl}"
+RULE="orch-inbox"
+TARGET=""
+# shellcheck source=../lib/hook-fire-keys.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../lib/hook-fire-keys.sh" 2>/dev/null || { hook_keys_capture() { :; }; hook_keys_tail() { :; }; hook_ladder_shadow() { :; }; }
 LIB_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 json_str() {
   local value="${1-}"
@@ -25,8 +29,9 @@ log_fire() {
   mkdir -p "$(dirname "$FIRE_LOG")" 2>/dev/null || true
   local session_kind
   session_kind="$(derive_session_kind)"
-  printf '{"ts":%d,"hook":"orch-inbox-warn","event":"UserPromptSubmit","cwd":"%s","runtime_hint":"%s","session_kind":"%s","verdict":"%s"}\n' \
-    "$(date +%s)" "$(json_str "$PWD")" "$(json_str "${MOGUI_RUNTIME_HINT:-unknown}")" "$(json_str "$session_kind")" "$(json_str "$VERDICT")" >> "$FIRE_LOG" 2>/dev/null || true
+  printf '{"ts":%d,"hook":"orch-inbox-warn","event":"UserPromptSubmit","cwd":"%s","runtime_hint":"%s","session_kind":"%s","verdict":"%s"%s}\n' \
+    "$(date +%s)" "$(json_str "$PWD")" "$(json_str "${MOGUI_RUNTIME_HINT:-unknown}")" "$(json_str "$session_kind")" "$(json_str "$VERDICT")" "$(hook_keys_tail "$RULE" "$TARGET")" >> "$FIRE_LOG" 2>/dev/null || true
+  hook_ladder_shadow "orch-inbox-warn" "UserPromptSubmit" "$VERDICT" "$RULE" "$TARGET"
 }
 PAYLOAD_DIR=""
 cleanup() {
@@ -34,6 +39,7 @@ cleanup() {
   log_fire
 }
 trap cleanup EXIT
+hook_keys_capture
 
 command -v orca >/dev/null 2>&1 || { VERDICT="skip"; exit 0; }
 # heartbeat is a liveness signal, not work: it is counted, never listed, and never wakes the master alone.
@@ -45,7 +51,7 @@ run_out=$(orca orchestration run-current --json 2>/dev/null)
 chk_out=$(orca orchestration check --peek --json 2>/dev/null)
 # Payloads travel in files, not argv: a large inbox must never hit the argument-size limit.
 if ! PAYLOAD_DIR=$(mktemp -d 2>/dev/null); then
-  PAYLOAD_DIR=""; VERDICT="warn"
+  PAYLOAD_DIR=""; VERDICT="warn"; TARGET="unmeasured"
   echo "[orch-inbox] no temporary directory for the inbox replies; silence here is not an empty inbox"
   exit 0
 fi
@@ -109,13 +115,15 @@ except Exception:
     print("[orch-inbox] could not evaluate inbox status; silence here is not an empty inbox")
 PY
 ); then
-  VERDICT="warn"
+  VERDICT="warn"; TARGET="unmeasured"
   echo "[orch-inbox-warn] MOGUI_PYTHON ($PY) failed to execute; inbox check skipped for this call." >&2
 else
   case "$line" in
     "__PASS__") ;;
     "") VERDICT="skip" ;;
-    *) VERDICT="warn"; echo "$line" ;;
+    *) VERDICT="warn"
+       case "$line" in "[orch-inbox] unacked="*) TARGET="unacked" ;; *) TARGET="unmeasured" ;; esac
+       echo "$line" ;;
   esac
 fi
 exit 0

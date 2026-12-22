@@ -5,6 +5,10 @@
 PY="${MOGUI_PYTHON:-python3}"
 VERDICT="pass"
 FIRE_LOG="${MOGUI_HOOK_FIRE_LOG:-${HOME:-$(cd ~ && pwd)}/.mogui/hook-fire-log.jsonl}"
+RULE="bare-cd"
+TARGET=""
+# shellcheck source=../lib/hook-fire-keys.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../lib/hook-fire-keys.sh" 2>/dev/null || { hook_keys_capture() { :; }; hook_keys_tail() { :; }; hook_ladder_shadow() { :; }; }
 json_str() {
   local value="${1-}"
   value=${value//\\/\\\\}
@@ -25,12 +29,15 @@ log_fire() {
   mkdir -p "$(dirname "$FIRE_LOG")" 2>/dev/null || return 0
   local session_kind
   session_kind="$(derive_session_kind)"
-  printf '{"ts":%d,"hook":"bash-bare-cd-warn","event":"PreToolUse(Bash)","cwd":"%s","runtime_hint":"%s","session_kind":"%s","verdict":"%s"}\n' \
-    "$(date +%s)" "$(json_str "$PWD")" "$(json_str "${MOGUI_RUNTIME_HINT:-unknown}")" "$(json_str "$session_kind")" "$(json_str "$VERDICT")" >> "$FIRE_LOG" 2>/dev/null || true
+  printf '{"ts":%d,"hook":"bash-bare-cd-warn","event":"PreToolUse(Bash)","cwd":"%s","runtime_hint":"%s","session_kind":"%s","verdict":"%s"%s}\n' \
+    "$(date +%s)" "$(json_str "$PWD")" "$(json_str "${MOGUI_RUNTIME_HINT:-unknown}")" "$(json_str "$session_kind")" "$(json_str "$VERDICT")" "$(hook_keys_tail "$RULE" "$TARGET")" >> "$FIRE_LOG" 2>/dev/null || true
+  hook_ladder_shadow "bash-bare-cd-warn" "PreToolUse(Bash)" "$VERDICT" "$RULE" "$TARGET"
 }
 trap log_fire EXIT
+hook_keys_capture
 
-INPUT=$(cat)
+INPUT="${HOOK_PAYLOAD:-}"
+[ -n "$INPUT" ] || INPUT=$(cat)
 if ! WARN=$(
   printf '%s' "$INPUT" | "$PY" -c '
 import json
@@ -73,13 +80,27 @@ for token in tokens:
         break
 
 # Subshell-wrapped calls begin with "("; only bare first-token cd should warn.
-print("warn" if first == "cd" else "pass")
+if first == "cd":
+    rest = tokens[tokens.index(first) + 1:]
+    stop = next((i for i, t in enumerate(rest) if t in (";", "&", "&&", "|", "||", "(", ")")), len(rest))
+    print("warn")
+    target, options_done = "", False
+    for t in rest[:stop]:
+        if not options_done and t == "--":
+            options_done = True
+        elif options_done or t == "-" or not t.startswith("-"):
+            target = t
+            break
+    print(target)
+else:
+    print("pass")
 '
 ); then
   VERDICT="warn"
   echo "[bash-bare-cd-warn] MOGUI_PYTHON ($PY) failed to execute; cd detection skipped for this call." >&2
-elif [ "$WARN" = "warn" ]; then
+elif [ "${WARN%%$'\n'*}" = "warn" ]; then
   VERDICT="warn"
+  case "$WARN" in *$'\n'*) TARGET="${WARN#*$'\n'}" ;; esac
   echo "[bash-bare-cd-warn] first token is bare cd; shell state persists between Bash calls; use git -C <dir>, gh --repo, or an absolute path first; outside a product repository, a subshell (cd <dir> && ...) works too." >&2
 elif [ "$WARN" = "skip" ]; then
   VERDICT="skip"

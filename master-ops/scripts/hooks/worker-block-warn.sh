@@ -18,6 +18,10 @@ set -uo pipefail
 
 VERDICT="pass"
 FIRE_LOG="${MOGUI_HOOK_FIRE_LOG:-${HOME:-$(cd ~ && pwd)}/.mogui/hook-fire-log.jsonl}"
+RULE="worker-block"
+TARGET=""
+# shellcheck source=../lib/hook-fire-keys.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../lib/hook-fire-keys.sh" 2>/dev/null || { hook_keys_capture() { :; }; hook_keys_tail() { :; }; hook_ladder_shadow() { :; }; }
 json_str() {
 local value="${1-}"
 value=${value//\\/\\\\}
@@ -37,12 +41,14 @@ fi
 log_fire() {
 mkdir -p "$(dirname "$FIRE_LOG")" 2>/dev/null || true
 session_kind="$(derive_session_kind)"
-printf '{"ts":%s,"hook":"worker-block-warn","event":"%s","cwd":"%s","runtime_hint":"%s","session_kind":"%s","verdict":"%s"}\n' \
-  "$(date +%s)" "$(json_str "${1:-UserPromptSubmit}")" "$(json_str "$PWD")" "$(json_str "${MOGUI_RUNTIME_HINT:-unknown}")" "$(json_str "$session_kind")" "$(json_str "$VERDICT")" \
+printf '{"ts":%s,"hook":"worker-block-warn","event":"%s","cwd":"%s","runtime_hint":"%s","session_kind":"%s","verdict":"%s"%s}\n' \
+  "$(date +%s)" "$(json_str "${1:-UserPromptSubmit}")" "$(json_str "$PWD")" "$(json_str "${MOGUI_RUNTIME_HINT:-unknown}")" "$(json_str "$session_kind")" "$(json_str "$VERDICT")" "$(hook_keys_tail "$RULE" "$TARGET")" \
   >> "$FIRE_LOG" 2>/dev/null || true
+  hook_ladder_shadow "worker-block-warn" "${1:-UserPromptSubmit}" "$VERDICT" "$RULE" "$TARGET"
 }
 hook_event="${1:-UserPromptSubmit}"
 trap 'log_fire "$hook_event"' EXIT
+hook_keys_capture
 
 listing=$(orca terminal list 2>/dev/null) || { VERDICT="skip"; exit 0; }
 [ -z "$listing" ] && { VERDICT="skip"; exit 0; }
@@ -65,7 +71,7 @@ listing=$(printf '%s' "$listing" | sed 's/always-approve//g; s/bypass permission
 markers_file="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/approval-prompt-markers.txt"
 approval_re=$(grep -vE '^[[:space:]]*(#|$)' "$markers_file" 2>/dev/null | paste -sd'|' -)
 if [ -z "$approval_re" ]; then
-  VERDICT="skip"
+  VERDICT="skip"; TARGET="markers-file"
   echo "[worker-block] approval marker file unreadable or empty: $markers_file; approval prompts are not being detected"
   blocked=0
 else
@@ -80,6 +86,12 @@ total=$(( blocked + limit + update + gate ))
 
 VERDICT="warn"
 parts=""
+TARGET=""
+[ "$blocked" -gt 0 ] && TARGET="$TARGET approval"
+[ "$limit" -gt 0 ] && TARGET="$TARGET limit"
+[ "$update" -gt 0 ] && TARGET="$TARGET update"
+[ "$gate" -gt 0 ] && TARGET="$TARGET start-screen"
+TARGET="${TARGET# }"
 [ "$blocked" -gt 0 ] && parts="$parts approval=$blocked"
 [ "$limit" -gt 0 ]   && parts="$parts limit=$limit"
 [ "$update" -gt 0 ]  && parts="$parts update=$update"

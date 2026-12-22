@@ -264,7 +264,9 @@
       "kind": "hook",
       "loads": "every prompt",
       "status": "untested",
-      "plan": "none (grandfathered)"
+      "plan": "prereg page due by measure_by",
+      "owner": "master",
+      "measure_by": "2026-12-29"
     },
     {
       "key": "scripts/hooks/worker-block-warn.sh",

@@ -23,7 +23,7 @@ json_str() {
 derive_session_kind() {
   if [ -n "${ORCA_TASK_ID:-}" ] || [ -n "${ORCA_DISPATCH_ID:-}" ] || [[ "$PWD" == *".orca/worktrees"* ]]; then
     printf 'worker'
-  elif [ -f "$OPS_DIR/docs/MASTER-OPERATIONS.md" ]; then
+  elif [ -f "$PWD/docs/MASTER-OPERATIONS.md" ]; then
     printf 'master'
   else
     printf 'unknown'

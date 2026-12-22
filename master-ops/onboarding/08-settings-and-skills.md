@@ -27,6 +27,7 @@ Wire every shipped hook and skill this template documents, without offering an o
 - PreToolUse: `{{OPS_REPO}}/scripts/hooks/bash-bare-cd-warn.sh` reports bare `cd` commands
 - PreToolUse(Bash|Write|Edit): `{{OPS_REPO}}/scripts/hooks/time-mask-warn.sh` warns on a minute-fuzzed time in newly written bd writes, orca message bodies, or memory/docs files (never blocks)
 - UserPromptSubmit: `{{OPS_REPO}}/scripts/hooks/worker-block-warn.sh` reports panes waiting for coordinator action
+- UserPromptSubmit: `{{OPS_REPO}}/scripts/hooks/seat-peer-warn.sh` prints one fact line per other `claude` process at this seat's root (never blocks)
 - PostToolUse: `{{OPS_REPO}}/scripts/hooks/bash-output-size-warn.sh` runs when tool output exceeds the inline budget
 - PreToolUse(Edit|Write|NotebookEdit) and PreToolUse(Bash): fail closed for
   product-repository writes with `{{OPS_REPO}}/scripts/hooks/product-path-guard.sh`; configure

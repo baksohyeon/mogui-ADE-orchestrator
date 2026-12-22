@@ -3,12 +3,15 @@
 
 Peers are processes whose argv[0] basename is `claude`, minus this session's own process tree,
 whose cwd resolves to the seat root (CLAUDE_PROJECT_DIR, else PWD, resolved). The process table,
-the agent-process pattern and the own-tree judgment come from scripts/lib/process_tree.py, which
-master-tick also imports, so "own process tree" has one judgment in the repository.
+the agent-process pattern and the own-tree judgment come from scripts/lib/process_tree.py, so every
+script that imports it shares one "own process tree" judgment.
 
-Silence means "measured, no peer". When ps or lsof fails, one line says the seat was not measured.
-Always exits 0; a caller reads stdout only. Test seams: MOGUI_SEAT_PEER_SELF_PID replaces this
-process's pid so a fake process table can place the hook in a fake tree.
+Silence means "measured, no peer". When ps or lsof fails or stalls, one line says the seat was not
+measured. Each tool call is bounded by CALL_TIMEOUT_SECONDS so that the worst case (three calls)
+prints that line well inside the 30 s after which Claude Code cancels a UserPromptSubmit hook and
+drops its output. Always exits 0; a caller reads stdout only. Test seams: MOGUI_SEAT_PEER_SELF_PID
+replaces this process's pid so a fake process table can place the hook in a fake tree;
+MOGUI_SEAT_PEER_PROC replaces the /proc root.
 """
 
 from __future__ import annotations
@@ -20,8 +23,17 @@ import sys
 from pathlib import Path
 
 TREE_PATH = Path(__file__).resolve().parent.parent / "lib" / "process_tree.py"
-ARGV0_NAME = "claude"
-RESUME_RE = re.compile(r"(?:^|\s)(?:--resume[= ]|-r )(?!-)(\S+)")
+CALL_TIMEOUT_SECONDS = 5
+PROC_ROOT = os.environ.get("MOGUI_SEAT_PEER_PROC") or "/proc"
+# argv[0] may hold spaces (a profile HOME under "Application Support"), so match the whole command, not a first word.
+#   - the command is cut at its first " -" (the first option), so a later argument never decides;
+#   - a path with spaces must be absolute and must not hold " /" (that starts another argument), so
+#     `python3 ./claude --help` and `/usr/bin/python3 /opt/claude` are not claude.
+# ponytail: an argv[0] directory that itself holds " -" reads as not claude; ps cannot tell us where argv[0] ends.
+CLAUDE_COMMAND_RE = re.compile(r"^(?:/(?:(?! /).)*/|\S*/)?claude(?:\s|$)")
+FIRST_OPTION = " -"
+PROMPT_FLAGS = ("-p", "--print")  # text after these is claude's prompt, not its flags
+RESUME_FLAGS = ("--resume", "-r")
 NOT_MEASURED = "[seat-peer] the seat was not measured ({why}); silence here is not an empty seat"
 
 
@@ -34,14 +46,39 @@ def load_tick():
     return module
 
 
+def argv0_match(command: str) -> re.Match[str] | None:
+    """Match claude as argv[0] only; offsets in the match are offsets in `command` (the head is its prefix)."""
+    return CLAUDE_COMMAND_RE.match(command.split(FIRST_OPTION, 1)[0])
+
+
 def is_claude(command: str) -> bool:
-    words = command.split(None, 1)
-    return bool(words) and os.path.basename(words[0]) == ARGV0_NAME
+    return argv0_match(command) is not None
+
+
+def proc_cwds(pids: list[int]) -> dict[int, str] | None:
+    """pid -> cwd read from /proc, or None when this machine has no /proc. A pid that ended or is not ours is dropped."""
+    if not os.path.isdir(PROC_ROOT):
+        return None
+    rows: dict[int, str] = {}
+    for pid in pids:
+        try:
+            rows[pid] = os.readlink(os.path.join(PROC_ROOT, str(pid), "cwd"))
+        except OSError:
+            continue  # ponytail: same drop as an lsof row for another user's pid
+    return rows
 
 
 def cwds_of(tick, pids: list[int]) -> tuple[dict[int, str], str | None]:
-    """pid -> cwd from one lsof call over only these pids. exit 1 with rows is a pid that ended between calls."""
-    code, out, err = tick.run(["lsof", "-a", "-p", ",".join(map(str, pids)), "-d", "cwd", "-Fpn"])
+    """pid -> cwd: /proc when it read at least one, else one lsof call over only these pids (exit 1 with rows is a pid that ended).
+
+    A /proc where every read failed (hidepid, a container) is not a measurement; an empty map would read as "no peer".
+    """
+    from_proc = proc_cwds(pids)
+    if from_proc:
+        return from_proc, None
+    code, out, err = tick.run_tool(
+        ["lsof", "-a", "-p", ",".join(map(str, pids)), "-d", "cwd", "-Fpn"], timeout=CALL_TIMEOUT_SECONDS
+    )
     rows: dict[int, str] = {}
     pid = None
     for line in out.splitlines():
@@ -50,13 +87,13 @@ def cwds_of(tick, pids: list[int]) -> tuple[dict[int, str], str | None]:
         elif line.startswith("n") and pid is not None:
             rows[pid] = line[1:]
     # ponytail: a pid lsof cannot read (other user) is dropped without a line; add a per-pid check if that ever matters
-    if code > 1 or (code == 1 and not rows):
-        return {}, f"lsof exited {code}: {err or 'no output'}"
+    if code is None or code > 1 or (code == 1 and not rows):
+        return {}, tick.failure_text("lsof", code, err or "no output")
     return rows, None
 
 
 def starts_of(tick, pids: list[int]) -> dict[int, str]:
-    code, out, _ = tick.run(["ps", "-o", "pid=,lstart=", "-p", ",".join(map(str, pids))])
+    code, out, _ = tick.run_tool(["ps", "-o", "pid=,lstart=", "-p", ",".join(map(str, pids))], timeout=CALL_TIMEOUT_SECONDS)
     starts = {}
     for line in out.splitlines() if code == 0 else ():
         parts = line.split(None, 1)
@@ -65,25 +102,33 @@ def starts_of(tick, pids: list[int]) -> dict[int, str]:
     return starts
 
 
-def this_session_pid(procs, self_pid: int, own: set[int], tick) -> int:
-    """The master process own_session_pids excludes: nearest agent ancestor, else the parent, else self."""
-    by_pid = {p.pid: p for p in procs}
-    chain = [self_pid]
-    while chain[-1] in by_pid and by_pid[chain[-1]].ppid > 1 and by_pid[chain[-1]].ppid not in chain:
-        chain.append(by_pid[chain[-1]].ppid)
-    ancestors = chain[1:]
-    return next((p for p in ancestors if tick.AGENT_PROCESS_RE.search(by_pid[p].command)), ancestors[0] if ancestors else self_pid)
-
-
 def resume_of(command: str) -> str:
-    match = RESUME_RE.search(command)
-    return f"resume {match.group(1)}" if match else "no --resume"
+    """What `ps` shows about --resume: an id, the flag without one, none, or nothing to read.
+
+    Only tokens before claude's prompt flag (-p, --print) are claude's own flags; after it a `-r` is
+    the prompt's text (`claude -p grep -r foo`). ponytail: `claude -p --resume <id> "q"` reads as
+    "no --resume before -p"; a real flag parser would need claude's whole option table.
+    """
+    head = argv0_match(command)
+    args = command[head.end() :].split() if head else []
+    if not args:
+        return "no arguments shown by ps"
+    for index, token in enumerate(args):
+        if token in PROMPT_FLAGS:
+            return "no --resume before -p"
+        flag, equals, inline = token.partition("=")
+        if flag not in RESUME_FLAGS:
+            continue
+        following = args[index + 1] if index + 1 < len(args) else ""
+        value = inline if equals else following
+        return f"resume {value}" if value and not value.startswith("-") else "--resume (no id)"
+    return "no --resume"
 
 
 def main() -> int:
     tick = load_tick()
     root = os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
-    procs, err = tick.process_table()
+    procs, err = tick.process_table(CALL_TIMEOUT_SECONDS)
     if err:
         print(NOT_MEASURED.format(why=err))
         return 0
@@ -99,7 +144,7 @@ def main() -> int:
     peers = [p for p in candidates if p.pid in cwds and os.path.realpath(cwds[p.pid]) == root]
     if not peers:
         return 0
-    me = this_session_pid(procs, self_pid, own, tick)
+    me = tick.session_master(procs, self_pid)
     starts = starts_of(tick, [me] + [p.pid for p in peers])
     for p in peers:
         print(

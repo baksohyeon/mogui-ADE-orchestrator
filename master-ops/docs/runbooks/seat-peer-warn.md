@@ -69,6 +69,8 @@ To turn it off, remove that entry.
 
 ## Tests
 
-`scripts/test-seat-peer-warn.sh` puts a fake `ps` and `lsof` on PATH and checks: no peer; a peer with `--resume`; a peer without; a version-named binary with argv[0] `claude`; own claude and an ancestor excluded; a descendant `claude -p` excluded; a claude in a worktree below the root not counted; two peers; a root path with a space; one `lsof` call over candidate pids only; `ps` failing; `lsof` failing. `HOOK_OVERRIDE` and `PY_OVERRIDE` run the same rows against a mutated copy.
+`scripts/test-seat-peer-warn.sh` puts a fake `ps` and `lsof` on PATH and checks: no peer; a peer with `--resume`; a peer without; a version-named binary with argv[0] `claude`; own claude and an ancestor excluded; a descendant `claude -p` excluded; a claude in a worktree below the root not counted; two peers; a root path with a space; one `lsof` call over candidate pids only; `ps` failing; `lsof` failing.
+
+`HOOK_OVERRIDE` and `PY_OVERRIDE` run the same rows against a mutated copy.
 
 Out of scope: other runtimes (codex, agy) as seat peers, and the Orca resume-without-`--model` point.

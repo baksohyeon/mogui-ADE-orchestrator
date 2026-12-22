@@ -71,8 +71,8 @@ To turn it off, remove that entry.
 
 ## Tests
 
-`scripts/test-seat-peer-warn.sh` puts a fake `ps` and `lsof` on PATH and checks: no peer; a peer with `--resume`; a peer without; a version-named binary with argv[0] `claude`; own claude and an ancestor excluded; a descendant `claude -p` excluded; a claude in a worktree below the root not counted; two peers; a root path with a space; one `lsof` call over candidate pids only; `ps` failing; `lsof` failing.
+`scripts/test-seat-peer-warn.sh` puts a fake `ps` and `lsof` on PATH and checks: no peer; a peer with `--resume`; a peer without; a version-named binary with argv[0] `claude`; own claude and an ancestor excluded; a descendant `claude -p` excluded; a claude in a worktree below the root not counted; two peers; a root path with a space; one `lsof` call over candidate pids only; every `--resume` spelling; claude as PID 1; cwd from `/proc` with no `lsof` call; an unreadable `/proc` falling back to `lsof`; argv[0]-only matching; a real exit 127 versus a tool that did not start; `lsof` exit 1 with partial rows and with none; `ps` failing and stalling; `lsof` failing and stalling (the line must print in under 20 s); python missing (an interpreter path that does not exist); a helper that raises; the fire log's session kind read from `$PWD`.
 
-`HOOK_OVERRIDE` and `PY_OVERRIDE` run the same rows against a mutated copy.
+Every row runs against a fake `/proc` root, never the host's: `PROC_MODE=absent` (default), `empty` (a `/proc` where no read works) or `populated` (a `/proc` holding the fake pids) all pass, so a Linux host gives the same result. `HOOK_OVERRIDE`, `PY_OVERRIDE` and `TREE_OVERRIDE` run the same rows against a mutated copy.
 
 Out of scope: other runtimes (codex, agy) as seat peers, and the Orca resume-without-`--model` point.

@@ -4368,12 +4368,14 @@ echo "📎 report bodies · --body-file for worker_done, escalation and long mes
 # failure leaves the brief unchanged. A contract with no gate subject prints
 # nothing. This text holds no backtick or dollar sign (SPEC is built in quotes).
 if [ -n "$CONTRACT" ]; then
+  # The matcher prints each line with this directory, so the path in the brief opens from the worker's worktree.
+  GATE_MEMORY_DIR=$(cd "$SCRIPTS_DIR/.." && pwd)/memory
   GATE_MEMORY_ERR=$(mktemp "${TMPDIR:-/tmp}/gate-memory-err.XXXXXX" 2>/dev/null) || GATE_MEMORY_ERR=/dev/null
-  if GATE_MEMORY_OUT=$(python3 "$SCRIPTS_DIR/lib/gate_memory_match.py" "$CONTRACT" "$SCRIPTS_DIR/../memory" 2>"$GATE_MEMORY_ERR"); then
+  if GATE_MEMORY_OUT=$(python3 "$SCRIPTS_DIR/lib/gate_memory_match.py" "$CONTRACT" "$GATE_MEMORY_DIR" 2>"$GATE_MEMORY_ERR"); then
     :
   else
     GATE_MEMORY_RC=$?
-    GATE_MEMORY_OUT="note: gate memory match failed (exit $GATE_MEMORY_RC): $(head -n 1 "$GATE_MEMORY_ERR" 2>/dev/null | tr -d '\r'); brief unchanged"
+    GATE_MEMORY_OUT="note: gate memory match failed (exit $GATE_MEMORY_RC): $(grep . "$GATE_MEMORY_ERR" 2>/dev/null | tail -n 1 | tr -d '\r'); brief unchanged"
   fi
   [ "$GATE_MEMORY_ERR" = /dev/null ] || rm -f "$GATE_MEMORY_ERR"
   GATE_MEMORY_LINES=$(printf '%s\n' "$GATE_MEMORY_OUT" | grep '^owner memory on this gate: ' || true)

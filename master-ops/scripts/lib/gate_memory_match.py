@@ -3,35 +3,45 @@
 
 usage: gate_memory_match.py <contract> <memory-dir>
 
-Output, one line each, always exit 0 (dispatch never blocks on this):
-  owner memory on this gate: memory/<name>.md: <description>[ (quoted)]
-  note: <why the check was skipped>
+Output, one line each; exit 0 unless the matcher itself crashes (exit 1, which
+dispatch reports as a note and carries on):
+  owner memory on this gate: <memory-dir>/<file stem>.md: <description>[ (quoted)]
+  ... and N more
+  note: <why the check was skipped or partial>
 
-Gate subject: a line of the contract that holds a gate word (gate, block, refuse,
-stop, deny, reject) outside the front matter, the "Runtime reason:" line and the
-"## Gates and egress" section, which names verification gates, not a changed one.
-No gate subject: print nothing.
+Gate subject: a paragraph of the contract (lines up to the next blank line) that holds
+a gate word (gate, block, refuse, stop, deny, reject) outside the front matter, the
+"Runtime reason:" line and the "## Gates and egress" section, which names
+verification gates, not a changed one. No gate subject: print nothing.
 
-Match: a memory is listed when the contract names it (marked "(quoted)", first),
-or shares at least MIN_SHARED content words with the gate lines. Content words are
-4+ letters, lower-cased, trailing "s" dropped, and not found in more than a fifth of
-the memories (so "dispatch" or "owner" never match on their own). At most MAX_LISTED.
+Match: a memory is listed when the contract names it (marked "(quoted)", listed
+first), or shares at least MIN_SHARED content words with the gate paragraphs.
+Content words are 4+ letters, lower-cased, trailing "s" dropped, and not in
+STOPWORDS (function words, whatever the number of memories). At most MAX_LISTED are
+listed; when more match, one "... and N more" line says how many were left out.
 """
 import re
 import sys
 from pathlib import Path
 
 MAX_LISTED = 5
-MIN_SHARED = 3
-COMMON_DOC_SHARE = 0.2
-MIN_DOCS_FOR_COMMON = 10
+MIN_SHARED = 6
+STOPWORDS = frozenset("""
+about after again also been before being both cannot could does done each else even ever
+from have into just like made make many more most much must never only other over same
+shall should some such than that their them then there these they this those very were
+what when where which while will with without would your
+""".split())
 GATE_WORD = re.compile(r"(?<![\w/-])(gates?|blocks?|blocked|blocking|refus\w+|stop(?:s|ped|ping)?|den(?:y|ies|ied|ying)|gat(?:e|es|ed|ing)|reject\w*)(?![\w/-])", re.I)
 SKIPPED_SECTION = re.compile(r"^##\s+Gates and egress\b", re.I)
+KEY_LINE = re.compile(r"^([A-Za-z_][\w-]*):(.*)$")
+# header: | or >, an indentation digit and a chomping sign in either order, an optional " # comment"
+BLOCK_SCALAR = re.compile(r"[|>](?:[1-9][+-]?|[+-][1-9]?)?(?:\s+#.*)?")
 
 
 def words(text):
-    found = {w[:-1] if w.endswith("s") else w for w in re.findall(r"[a-z]{4,}", text.lower())}
-    return found
+    found = {(w, w[:-1] if w.endswith("s") else w) for w in re.findall(r"[a-z]{4,}", text.lower())}
+    return {stem for raw, stem in found if raw not in STOPWORDS and stem not in STOPWORDS}  # "others" is "other"
 
 
 def gate_paragraphs(contract_text):
@@ -55,30 +65,62 @@ def gate_paragraphs(contract_text):
     return paragraphs
 
 
+def unquote(value):
+    if len(value) >= 2 and value[0] == value[-1] == "'":
+        return value[1:-1].replace("''", "'")
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        return value[1:-1].replace('\\"', '"')
+    return value
+
+
 def front_matter(text):
-    fm = {}
-    parts = text.split("\n---", 1)[0].split("\n")
-    for line in parts[1:] if parts and parts[0].strip() == "---" else []:
-        key, sep, value = line.partition(":")
-        if sep:
-            fm[key.strip()] = value.strip().strip('"')
+    """Key/value pairs between an opening '---' line and a complete closing '---' line,
+    or None when either is missing: a body line is never read as a key."""
+    lines = text.split("\n")
+    if lines[0].rstrip() != "---":
+        return None
+    end = next((i for i, line in enumerate(lines[1:], 1) if line.rstrip() == "---"), None)
+    if end is None:
+        return None
+    fm, i = {}, 1
+    while i < end:
+        match = KEY_LINE.match(lines[i])
+        i += 1
+        if not match:
+            continue
+        key, value = match.group(1), match.group(2).strip()
+        if BLOCK_SCALAR.fullmatch(value):  # indented lines up to the next key, joined by spaces
+            parts = []
+            while i < end and (not lines[i].strip() or lines[i][0] in " \t"):
+                parts.append(lines[i].strip())
+                i += 1
+            value = " ".join(p for p in parts if p)
+        fm[key] = unquote(value)
     return fm
 
 
 def load_memories(memory_dir):
-    memories, unreadable = [], 0
-    for path in sorted(Path(memory_dir).glob("*.md")):
-        if path.name == "MEMORY.md":
+    """(stem, description) of each active memory, then the counts of memory files seen,
+    unreadable, not regular (FIFO, socket, directory: never opened), and read but without
+    a name in a closed front matter."""
+    memories, unreadable, irregular, unusable = [], 0, 0, 0
+    for path in sorted(Path(memory_dir).iterdir()):  # iterdir raises on an unlistable dir; glob would not
+        if path.suffix != ".md" or path.name == "MEMORY.md":
+            continue
+        if not path.is_file():  # stat only: opening a FIFO would block dispatch
+            irregular += 1
             continue
         try:
             fm = front_matter(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError):
             unreadable += 1
             continue
-        if fm.get("status") == "superseded" or not fm.get("name"):
+        if not fm or not fm.get("name"):
+            unusable += 1
             continue
-        memories.append((fm["name"], fm.get("description", "")))
-    return memories, unreadable
+        if fm.get("status") != "superseded":
+            memories.append((path.stem, fm.get("description", "")))
+    return memories, unreadable, irregular, unusable
 
 
 def is_quoted(name, contract_text):
@@ -86,16 +128,13 @@ def is_quoted(name, contract_text):
 
 
 def rank(memories, contract_text, subject_words):
-    docs = [words(name.replace("-", " ") + " " + desc) for name, desc in memories]
-    if len(docs) >= MIN_DOCS_FOR_COMMON:
-        subject_words = {w for w in subject_words if sum(w in d for d in docs) <= COMMON_DOC_SHARE * len(docs)}
     scored = []
-    for (name, desc), doc in zip(memories, docs):
+    for name, desc in memories:
         quoted = is_quoted(name, contract_text)
-        shared = len(doc & subject_words)
+        shared = len(words(name.replace("-", " ") + " " + desc) & subject_words)
         if quoted or shared >= MIN_SHARED:
             scored.append((not quoted, -shared, name, desc, quoted))
-    return [(n, d, q) for _, _, n, d, q in sorted(scored)[:MAX_LISTED]]
+    return [(n, d, q) for _, _, n, d, q in sorted(scored)]
 
 
 def main(argv):
@@ -105,19 +144,31 @@ def main(argv):
     except (OSError, UnicodeDecodeError) as err:
         print(f"note: gate memory match skipped, contract unreadable: {err}")
         return 0
-    lines = gate_paragraphs(contract_text)
-    if not lines:
+    paragraphs = gate_paragraphs(contract_text)
+    if not paragraphs:
         return 0
     if not Path(memory_dir).is_dir():
         print("note: gate memory match skipped, no memory/ directory in this install")
         return 0
-    memories, unreadable = load_memories(memory_dir)
+    try:
+        memories, unreadable, irregular, unusable = load_memories(memory_dir)
+    except OSError as err:
+        print(f"note: gate memory match skipped, memory/ cannot be listed: {err}")
+        return 0
     if unreadable:
         print(f"note: gate memory match skipped {unreadable} unreadable memory file(s)")
-    for name, desc, quoted in rank(memories, contract_text, words("\n".join(lines))):
-        print(f"owner memory on this gate: memory/{name}.md: {desc}" + (" (quoted)" if quoted else ""))
+    if irregular:
+        print(f"note: gate memory match skipped {irregular} non-regular entry(ies) named *.md in memory/")
+    if unusable:
+        print(f"note: gate memory match skipped {unusable} memory file(s) without a name in a closed front matter")
+    ranked = rank(memories, contract_text, words("\n".join(paragraphs)))
+    for name, desc, quoted in ranked[:MAX_LISTED]:
+        print(f"owner memory on this gate: {Path(memory_dir) / (name + '.md')}: {desc}" + (" (quoted)" if quoted else ""))
+    if len(ranked) > MAX_LISTED:
+        print(f"... and {len(ranked) - MAX_LISTED} more")
     return 0
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="replace")  # 38 of 104 real descriptions are not ASCII
     sys.exit(main(sys.argv))

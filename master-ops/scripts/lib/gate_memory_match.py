@@ -89,8 +89,10 @@ def continuation(lines, i, end):
 
 def front_matter(text):
     """Key/value pairs between an opening '---' line and the first complete '---' line
-    after it, or None when either is missing. A body line is never read as a key: keys
-    count only before the first blank line, and the first value of a key wins."""
+    after it, or None when either is missing. Keys count only before the first blank line,
+    so a body under a blank line is never read as a key; a file whose closing '---' is
+    missing and that has no blank line before a later '---' rule reads the lines between as
+    front matter. The first value of a key wins."""
     lines = text.split("\n")
     if lines[0].rstrip() != "---":
         return None

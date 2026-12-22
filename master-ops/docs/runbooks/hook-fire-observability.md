@@ -45,9 +45,9 @@ One JSON line per hook invocation. Example:
 | `runtime_hint` | string | Runtime identifier: `claude`, `codex`, `cursor`, `grok`, `antigravity`, or `unknown` |
 | `session_kind` | string | `master` (ops repo root) or `worker` (in `.orca/worktrees`), or `unknown` |
 | `verdict` | string | Hook outcome: `pass`, `warn`, `block`, `skip`, `override` (legacy lines without this field count as `unknown` in reports) |
-| `rule` | string | Stable rule id of a warn-only hook (`bare-cd`, `output-size`, `dispatch-without-card`, `orch-inbox`, `worker-block`, `time-mask`). Set on every row of those hooks, so a later pass of the same rule is visible |
+| `rule` | string | Stable rule id of a warn-only hook (`bare-cd`, `output-size`, `dispatch-without-card`, `orch-inbox`, `worker-block`, `time-mask`). Set on every row of those hooks while their key helper loads (`scripts/lib/hook-fire-keys.sh` for the shell hooks; a hook that cannot load it writes the row without `rule`, `target` and `session_id`), so a later pass of the same rule is visible |
 | `target` | string | What the rule fired on, normalized so repeats compare equal, at most 200 characters: the `cd` argument, the first word of the command, a fixed name for state alerts. Empty only when no target applies: a pass row has none, and a bare `cd` has none, while a skip row can still carry one (`worker-block-warn` logs `markers-file` when its marker file is unreadable) |
-| `session_id` | string | `session_id` from the hook payload, restricted to letters, digits, `_` and `-`, at most 64 characters. Empty when the payload carries none |
+| `session_id` | string | `session_id` from the hook payload, restricted to letters, digits, `_` and `-`, at most 64 characters. Empty when the payload carries none, and on `time-mask-warn` skip rows, which do not carry it yet |
 
 ## Log Location
 

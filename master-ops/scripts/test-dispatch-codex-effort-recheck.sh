@@ -15,7 +15,7 @@ markers=$(grep -E '^LIMIT_MARKERS=' "$dispatch")
 # dedicated 3b caller and keeps the launch preflight out of the extracted body.
 start_block=$(awk '
   /^# 3b\. codex start screen, on a created pane/{f=1}
-  f && $0=="# 4. dispatch --inject"{exit}
+  f && ($0=="# 4. dispatch --inject" || /^# The one pane read before inject/){exit}
   f{print}
 ' "$dispatch")
 

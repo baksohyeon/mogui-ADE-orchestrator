@@ -2617,6 +2617,8 @@ choose_default_runtime() {
 # a no-break space or regular spaces between the arrow and `Try "..."`.
 # claude's first-run dialog title, read by pane_classify_text and step 3c.
 CLOUD_MEMORY_TITLE='Turn on cloud memory for local sessions?'
+# Second argument of pane_shows_cloud_memory_dialog: skip the spec and contract echo check.
+PANE_SKIP_ECHO=skip-echo
 HOOK_TRUST_MARKERS='^[[:space:]]*(Resume session.*|New worktree.*|Coming from Claude Code.*|Changelog.*|Select a model.*|Welcome to Claude.*|Do you trust the files.*|Sign in.*|press enter to continue.*|/login.*|Antigravity CLI requires permission.*|I trust this folder.*|trust this workspace.*|workspace trust.*|permission to access.*|Quick safety check.*|pre-approves .* tool permissions.*|Hooks need review.*|Make auto mode your default.*)[[:space:][:punct:]]*$'
 LIMIT_MARKERS='^[[:space:]]*(rate limit|rate-limit|too many requests|quota exceeded|out of credits|credits are exhausted|usage limit reached|you.?ve hit your limit|you have reached your limit|try again after)[[:space:][:punct:]]*.*$'
 WORKING_MARKERS='(\([^()]*esc to interrupt\)|^esc:cancel)'
@@ -2625,12 +2627,14 @@ PANE_TAIL_LINES=8
 PREPARED_PROMPT_MARKERS='^[[:space:]]*(claude|codex|grok|gemini)[[:space:]]*>[[:space:]]*$'
 PREPARED_UNICODE_PROMPT_MARKERS=$'^[[:space:]]*(❯|›|➜)([\xc2\xa0 ]+Try "[^"]*")?([\xc2\xa0 ]+Ask Codex to do anything)?[[:space:]]*$'
 
-# $1 pane text. Status 0 when claude's cloud-memory dialog is showing: its title is a whole line (boxed or
-# unboxed, ANSI residue ignored) anywhere in the read, since a real dialog (box top, title, description,
-# options, box bottom, footer) can put it more than $PANE_TAIL_LINES lines above the bottom. A turn running or
-# a prepared prompt in the last $PANE_TAIL_LINES lines means the title is scrollback, and a line the spec or
-# the contract spells out is an echo, not the dialog. A missed dialog lets the spec answer its menu; a false
-# stop costs one retry, so the title is searched in the whole read.
+# $1 pane text, $2 optional $PANE_SKIP_ECHO. Status 0 when claude's cloud-memory dialog is showing: its title is
+# a whole line (boxed or unboxed, ANSI residue ignored) anywhere in the read, since a real dialog (box top, title,
+# description, options, box bottom, footer) can put it more than $PANE_TAIL_LINES lines above the bottom. A turn
+# running or a prepared prompt in the last $PANE_TAIL_LINES lines means the title is scrollback. After inject, a
+# line the spec or the contract spells out is an echo, not the dialog. Before inject nothing has been sent to the
+# pane, so no line can echo this spec: step 3c passes $PANE_SKIP_ECHO and a title line in the spec cannot hide
+# the dialog. A missed dialog lets the spec answer its menu; a false stop costs one retry, so the title is
+# searched in the whole read.
 # ponytail: echo detection is a whole-line test against the spec and contract; a CLI that wraps a spec line
 # at the title's width defeats it.
 pane_shows_cloud_memory_dialog() {
@@ -2640,8 +2644,14 @@ pane_shows_cloud_memory_dialog() {
   tail_text=$(printf '%s\n' "$1" | tail -n "$PANE_TAIL_LINES")
   ! printf '%s\n' "$tail_text" | grep -Eq -e "$WORKING_MARKERS" -e "$PREPARED_PROMPT_MARKERS" -e "$PREPARED_UNICODE_PROMPT_MARKERS" || return 1
   printf '%s\n' "$1" | sed -E "$strip" | grep -Fxq -- "$CLOUD_MEMORY_TITLE" || return 1
+  [ "${2:-}" != "$PANE_SKIP_ECHO" ] || return 0
   echoed=$( { printf '%s\n' "${SPEC:-}"; [ -z "${CONTRACT:-}" ] || cat "$CONTRACT"; } 2>/dev/null | sed -E "$strip")
   ! printf '%s\n' "$echoed" | grep -Fxq -- "$CLOUD_MEMORY_TITLE"
+}
+
+# The by-hand step both dialog reports print; $CARD_RETRY is read when it is called.
+not_now_retry_step() {
+  printf '"Not now" in that pane, then dispatch again with --terminal %s%s' "$TERMINAL" "$CARD_RETRY"
 }
 
 pane_classify_text() {
@@ -4564,10 +4574,16 @@ if [ "$RUNTIME" = codex ]; then
   esac
 fi
 
+# The one pane read before inject: step 3c and PRE_INJECT_CLASS both use this text, so a read that
+# fails here is not retried into a different answer. A failed read leaves it empty.
+PRE_PANE_READ_FAILED=0
+PRE_PANE=$(orca terminal read --terminal "$TERMINAL" --limit 40 2>/dev/null) || { PRE_PANE=""; PRE_PANE_READ_FAILED=1; }
+
 # 3c. claude's first-run cloud-memory dialog. Injecting into it would answer it,
 # so stop as the codex hooks-review gate does and leave the pane to the operator.
 # A prepared prompt in the recent lines means the title is leftover scrollback,
 # so a `--terminal` retry is not stopped by it.
+# Nothing has been sent yet, so the spec and contract echo rule does not apply here.
 CARD_RETRY=""
 if [ "$RUNTIME" = claude ]; then
   # A new pane has no ledger row, so the retry repeats the caller's card choice.
@@ -4579,15 +4595,15 @@ if [ "$RUNTIME" = claude ]; then
   elif [ "$PARENT_ARG_SET" = 1 ]; then
     CARD_RETRY=" --parent $PARENT"
   fi
-  if ! CLAUDE_PANE=$(orca terminal read --terminal "$TERMINAL" --limit 40 2>/dev/null); then
+  if [ "$PRE_PANE_READ_FAILED" = 1 ]; then
     echo "⚠ cloud-memory dialog check could not run · terminal read failed for pane $TERMINAL; dispatch continues" >&2
-  elif pane_shows_cloud_memory_dialog "$CLAUDE_PANE"; then
-    report_hooks_need_review "claude start screen · \"$CLOUD_MEMORY_TITLE\" dialog in pane $TERMINAL; choose \"Not now\" in that pane, then dispatch again with --terminal $TERMINAL$CARD_RETRY · spec NOT injected"
+  elif pane_shows_cloud_memory_dialog "$PRE_PANE" "$PANE_SKIP_ECHO"; then
+    report_hooks_need_review "claude start screen · \"$CLOUD_MEMORY_TITLE\" dialog in pane $TERMINAL; choose $(not_now_retry_step) · spec NOT injected"
   fi
 fi
 
 # 4. dispatch --inject
-PRE_INJECT_CLASS=$(pane_classification "$TERMINAL")
+PRE_INJECT_CLASS=$(pane_classify_text "$PRE_PANE")
 DISP_RAW=$(orca orchestration dispatch "${DISPATCH_FROM_ARGS[@]+"${DISPATCH_FROM_ARGS[@]}"}" --task "$TASK" --to "$TERMINAL" --inject --json 2>/dev/null)
 DISP=$(printf '%s' "$DISP_RAW" | orca_json_read dispatch_id)
 if [ -z "$DISP" ]; then
@@ -5115,7 +5131,7 @@ case "$DELIVERY_CLASS" in
       echo "✗ delivery FAILED · \"$CLOUD_MEMORY_TITLE\" dialog is in pane $TERMINAL; the spec was NOT consumed"
       # Registration has linked this pane to its card, so --parent here would open a second one.
       [ "$PARENT_ARG_SET" != 1 ] || CARD_RETRY=""
-      echo "  Choose \"Not now\" in that pane, then dispatch again with --terminal $TERMINAL$CARD_RETRY"
+      echo "  Choose $(not_now_retry_step)"
     elif [ "$RUNTIME" = claude ]; then
       echo "✗ delivery FAILED · claude's folder-trust dialog or auto-mode question is still present; the spec was NOT consumed"
       echo "  Folder trust: scripts/claude-worker-pretrust should have cleared it before launch; check its Summary line."

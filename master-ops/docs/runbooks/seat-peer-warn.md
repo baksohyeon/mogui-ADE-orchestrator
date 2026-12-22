@@ -23,7 +23,7 @@ The peer line is facts only:
 [seat-peer] pid <pid> tty <tty> started <lstart> <resume <id> | no --resume> at <root>; this session pid <pid> started <lstart>
 ```
 
-The same line appears in both sessions, so it carries no instruction. A predecessor answering its FIN sees it, and so does a revived session on its first turn.
+Each session prints the corresponding fact line about the other, so the line carries no instruction. A predecessor answering its FIN sees it, and so does a revived session on its first turn.
 
 How peers are found, and why:
 
@@ -43,11 +43,11 @@ The predecessor and the successor share the root until boot closes the predecess
 
 ## Latency bound
 
-`UserPromptSubmit` fires on a prompt or on a harness event; the inbox monitor's lines count. An idle master therefore learns of a peer within the inbox monitor's 30-minute expiry, not at once.
+The hook runs only when a turn starts: an owner prompt, an inbox message the monitor prints, or a harness notification such as the expiry of the master's 30-minute Monitor (the inbox-monitor script's own wait expiry prints nothing). An idle master that has re-armed its Monitor therefore learns of a peer within about 30 minutes; with no Monitor and no messages there is no bound.
 
 ## Cost
 
-Measured on 2026-12-22 with 10 claude processes, 10 runs of the whole hook: median 367 ms (range 350 to 503 ms), above the 300 ms target. The time is the process table: `ps -axo pid=,ppid=,tty=,command=` alone takes about 187 ms because it reads the arguments of every process, an empty `python3` start about 110 ms, and the one `lsof` over claude pids about 59 ms. Loading the process-tree module adds about 3 ms. The `lsof -a -c claude` variant measured 0.755 s.
+Measured on 2026-12-22 with 10 claude processes, 10 runs of the whole hook: median 367 ms (range 350 to 503 ms). The time is the process table: `ps -axo pid=,ppid=,tty=,command=` alone takes about 187 ms because it reads the arguments of every process, an empty `python3` start about 110 ms, and the one `lsof` over claude pids about 59 ms. Loading the process-tree module adds about 3 ms. The `lsof -a -c claude` variant measured 0.755 s.
 
 ## Wiring
 

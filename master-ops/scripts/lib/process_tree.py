@@ -52,7 +52,7 @@ def failure_text(tool: str, code: Optional[int], err: str) -> str:
     return f"{tool} exited {code}: {err}"
 
 
-@functools.cache  # functools.cache needs 3.9; the repository floor is 3.11 (docs/runbooks/python-interpreter.md)
+@functools.cache  # functools.cache needs Python 3.9 or later
 def process_table(timeout: float = TOOL_TIMEOUT_SECONDS) -> tuple[tuple[Proc, ...], Optional[str]]:
     code, out, err = run_tool(["ps", "-axo", "pid=,ppid=,tty=,command="], timeout=timeout)
     if code != 0:

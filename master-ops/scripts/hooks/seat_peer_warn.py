@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Print one fact line per other `claude` process whose cwd is this seat's root (card mgm-46kj).
 
-Peers are processes whose argv[0] basename is `claude`, minus this session's own process tree,
+Peers are processes whose command starts with a path ending in `claude` (ps cannot delimit argv[0]; see
+CLAUDE_COMMAND_RE), minus this session's own process tree,
 whose cwd resolves to the seat root (CLAUDE_PROJECT_DIR, else PWD, resolved). The process table,
 the agent-process pattern and the own-tree judgment come from scripts/lib/process_tree.py, so every
 script that imports it shares one "own process tree" judgment.
@@ -29,7 +30,8 @@ PROC_ROOT = os.environ.get("MOGUI_SEAT_PEER_PROC") or "/proc"
 #   - the command is cut at its first " -" (the first option), so a later argument never decides;
 #   - a path with spaces must be absolute and must not hold " /" (that starts another argument), so
 #     `python3 ./claude --help` and `/usr/bin/python3 /opt/claude` are not claude.
-# ponytail: an argv[0] directory that itself holds " -" reads as not claude; ps cannot tell us where argv[0] ends.
+# ponytail: ps cannot tell us where argv[0] ends, so an argv[0] directory that itself holds " -" reads as not
+# claude, and an absolute program whose first argument ends in /claude (`/usr/bin/vim docs/claude`) reads as claude.
 CLAUDE_COMMAND_RE = re.compile(r"^(?:/(?:(?! /).)*/|\S*/)?claude(?:\s|$)")
 FIRST_OPTION = " -"
 PROMPT_FLAGS = ("-p", "--print")  # text after these is claude's prompt, not its flags

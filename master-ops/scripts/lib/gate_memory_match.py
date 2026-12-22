@@ -73,9 +73,24 @@ def unquote(value):
     return value
 
 
+def is_indented(line):
+    return bool(line.strip()) and line[0] in " \t"
+
+
+def continuation(lines, i, end):
+    """The indented lines of a value that start at lines[i], stripped, and the index after
+    them. A blank line ends the value: nothing after it is front matter."""
+    parts = []
+    while i < end and is_indented(lines[i]):
+        parts.append(lines[i].strip())
+        i += 1
+    return parts, i
+
+
 def front_matter(text):
-    """Key/value pairs between an opening '---' line and a complete closing '---' line,
-    or None when either is missing: a body line is never read as a key."""
+    """Key/value pairs between an opening '---' line and the first complete '---' line
+    after it, or None when either is missing. A body line is never read as a key: keys
+    count only before the first blank line, and the first value of a key wins."""
     lines = text.split("\n")
     if lines[0].rstrip() != "---":
         return None
@@ -83,19 +98,17 @@ def front_matter(text):
     if end is None:
         return None
     fm, i = {}, 1
-    while i < end:
+    while i < end and lines[i].strip():
         match = KEY_LINE.match(lines[i])
         i += 1
         if not match:
             continue
         key, value = match.group(1), match.group(2).strip()
-        if BLOCK_SCALAR.fullmatch(value):  # indented lines up to the next key, joined by spaces
-            parts = []
-            while i < end and (not lines[i].strip() or lines[i][0] in " \t"):
-                parts.append(lines[i].strip())
-                i += 1
-            value = " ".join(p for p in parts if p)
-        fm[key] = unquote(value)
+        parts, i = continuation(lines, i, end)  # indented lines belong to the value, joined by spaces
+        if not BLOCK_SCALAR.fullmatch(value):
+            parts = [value, *parts]
+        if key not in fm:
+            fm[key] = unquote(" ".join(p for p in parts if p))
     return fm
 
 
@@ -170,5 +183,5 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.stdout.reconfigure(errors="replace")  # 38 of 104 real descriptions are not ASCII
+    sys.stdout.reconfigure(errors="replace")  # a real description is not always ASCII
     sys.exit(main(sys.argv))

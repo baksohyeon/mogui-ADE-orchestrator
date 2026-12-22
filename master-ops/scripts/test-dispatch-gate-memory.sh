@@ -20,9 +20,16 @@ trap cleanup EXIT
 mem_dir="$work/memory"
 con_dir="$work/contracts"
 scripts_dir="$work/scripts"
-lib_real="$scripts_dir/lib/gate_memory_match.py"
-mutant_lib="$work/m/lib/gate_memory_match.py"
-mkdir -p "$scripts_dir/lib" "$mem_dir" "$con_dir" "$work/m/lib" "$work/small"
+lib_rel=lib/gate_memory_match.py
+lib_real="$scripts_dir/$lib_rel"
+mutant_dir="$work/m"
+mutant_lib="$mutant_dir/$lib_rel"
+small="$work/small"
+no_dir="$work/no-such-dir"
+bad_scripts="$work/bad/scripts"
+run_sh="$work/run.sh"
+run_bad_sh="$work/run-bad.sh"
+mkdir -p "$scripts_dir/lib" "$mem_dir" "$con_dir" "$mutant_dir/lib" "$small"
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 ok() { echo "ok   : $*"; }
@@ -40,7 +47,7 @@ mem "$mem_dir" refuse-model-id active "$model_desc"
 mem "$mem_dir" old-refuse-model superseded "$model_desc"
 mem "$mem_dir" coffee-order active "owner prefers oat milk coffee, unknown brand ok, on Fridays"
 printf -- '---\nname: "refuse-index"\ndescription: "owner rule: never refuse an unknown model id at dispatch"\nstatus: "active"\n---\n' > "$mem_dir/MEMORY.md"
-cp "$mem_dir/refuse-model-id.md" "$mem_dir/old-refuse-model.md" "$mem_dir/MEMORY.md" "$mem_dir/coffee-order.md" "$work/small/"
+cp "$mem_dir/refuse-model-id.md" "$mem_dir/old-refuse-model.md" "$mem_dir/MEMORY.md" "$mem_dir/coffee-order.md" "$small/"
 for i in 1 2 3 4 5 6 7; do mem "$mem_dir" "model-gate-$i" active "refuse unknown model id dispatch warn instead variant $i"; done
 
 change_line="Change: dispatch should refuse an unknown model id before the task exists, never warn instead, per the owner rule."
@@ -138,9 +145,9 @@ if out=$(PYTHONIOENCODING=ascii run_lib "$con_dir/gate.md" "$na" 2>&1); then rc=
 ok "a non-ASCII description prints with replacement characters and exit 0"
 
 # 4. missing memory directory, an unreadable file, an unreadable contract
-out=$(run_lib "$con_dir/gate.md" "$work/no-such-dir") || fail "matcher exited non-zero with no memory/"
+out=$(run_lib "$con_dir/gate.md" "$no_dir") || fail "matcher exited non-zero with no memory/"
 [ "$(printf '%s\n' "$out" | grep -c .)" -eq 1 ] && printf '%s\n' "$out" | grep -q '^note: .*no memory/ directory' || fail "missing memory/ did not give one note line: $out"
-out=$(run_lib "$con_dir/nogate.md" "$work/no-such-dir"); [ -z "$out" ] || fail "no-gate contract with no memory/ printed: $out"
+out=$(run_lib "$con_dir/nogate.md" "$no_dir"); [ -z "$out" ] || fail "no-gate contract with no memory/ printed: $out"
 ok "no memory/ directory gives one note line and exit 0; no gate subject stays silent"
 printf '\377\376bad' > "$mem_dir/broken.md"
 out=$(run_lib "$con_dir/gate.md"); [ "$(notes "$out")" -eq 1 ] || fail "unreadable file did not give one note: $out"
@@ -175,6 +182,7 @@ fb="$work/fb"; mkdir -p "$fb"
 mem "$fb" closed-with-body active "$model_desc"
 printf 'description: "%s BODY-DESC-4e1"\n' "$model_desc" >> "$fb/closed-with-body.md"
 printf -- '---\nname: "no-close"\nstatus: "active"\ndescription: "%s"\nBODY-NOCLOSE-9d2\n---not-a-delimiter\n' "$model_desc" > "$fb/no-close.md"
+printf -- '---\nname: "body-only-desc"\n---\nBODY-MARKER-7c1\ndescription: "%s BODY-DESC-4e1"\n' "$model_desc" > "$fb/body-only-desc.md"
 printf -- 'name: "no-open"\ndescription: "%s"\n---\n' "$model_desc" > "$fb/no-open.md"
 printf -- '---\r\nname: "crlf-memory"\r\ndescription: "%s"\r\n---\r\n' "$model_desc" > "$fb/crlf-memory.md"
 out=$(run_lib "$con_dir/gate.md" "$fb")
@@ -185,6 +193,28 @@ unclosed="$work/unclosed"; mkdir -p "$unclosed"; cp "$fb/no-close.md" "$fb/no-op
 lib_try "$con_dir/gate.md" "$unclosed"
 [ "$lib_rc" -eq 0 ] && printf '%s\n' "$lib_out" | grep -q 'skipped 2 memory file' && ! printf '%s\n' "$lib_out" | grep -q 'owner memory' || fail "files without an opening and a complete closing delimiter were not skipped and counted (exit $lib_rc): $lib_out"
 ok "only a closed front matter is read; a body description, a missing or partial delimiter line never reaches the output, and skipped files are counted"
+
+# 4c1. a missing closer with a later '---' rule in the body: the rule closes the front matter, but
+# only keys before the first blank line count, and the first value of a key wins
+bb="$work/bb"; mkdir -p "$bb"
+printf -- '---\nname: "rule-closes"\ndescription: "%s"\n\nBODYLEAK-text-1a\nstatus: "superseded"\ndescription: "BODYLEAK-desc-2b"\n---\n' "$model_desc" > "$bb/rule-closes.md"
+printf -- '---\ndescription: "%s"\n\nname: "body-name"\n---\n' "$model_desc" > "$bb/body-name.md"
+printf -- '---\nname: "indent-after-blank"\ndescription: "%s"\n\n  BODYLEAK-indent-5e\n---\n' "$model_desc" > "$bb/indent-after-blank.md"
+printf -- '---\nname: "dup-key"\ndescription: "%s"\ndescription: "BODYLEAK-dup-4d %s"\n---\n' "$model_desc" "$model_desc" > "$bb/dup-key.md"
+lib_try "$con_dir/gate.md" "$bb"
+printf '%s\n' "$lib_out" | grep -qxF "owner memory on this gate: $bb/rule-closes.md: $model_desc" || fail "a missing closer with a body rule changed the real description or status: $lib_out"
+printf '%s\n' "$lib_out" | grep -qxF "owner memory on this gate: $bb/indent-after-blank.md: $model_desc" || fail "an indented body line after a blank line joined the description: $lib_out"
+printf '%s\n' "$lib_out" | grep -qxF "owner memory on this gate: $bb/dup-key.md: $model_desc" || fail "a later duplicate key overrode the first: $lib_out"
+printf '%s\n' "$lib_out" | grep -q 'BODYLEAK\|body-name' && fail "a body line reached the output: $lib_out"
+printf '%s\n' "$lib_out" | grep -qxF 'note: gate memory match skipped 1 memory file(s) without a name in a closed front matter' || fail "a name found only after the blank line was not skipped and counted: $lib_out"
+ok "a body rule, a body key after the first blank line or a duplicate key never changes what is printed"
+
+# 4c1b. a plain description that continues on indented lines is joined, not cut
+pc="$work/pc"; mkdir -p "$pc"
+printf -- '---\nname: "plain-continued"\ndescription: owner rule: never refuse an unknown\n  model id at dispatch,\n  warn instead\nstatus: "active"\n---\n' > "$pc/plain-continued.md"
+out=$(run_lib "$con_dir/gate.md" "$pc")
+printf '%s\n' "$out" | grep -qxF "owner memory on this gate: $pc/plain-continued.md: $model_desc" || fail "a plain description on indented lines was cut: $out"
+ok "a plain description that continues on indented lines is joined"
 
 # 4c2. one unusable file beside a usable one is still named, with the count
 bu="$work/bu"; mkdir -p "$bu"
@@ -198,7 +228,7 @@ ok "one unusable file beside a usable memory prints a note with the count, and t
 qv="$work/qv"; mkdir -p "$qv"
 printf -- "---\nname: 'sq-superseded'\ndescription: '%s'\nstatus: 'superseded'\n---\n" "$model_desc" > "$qv/sq-superseded.md"
 printf -- "---\nname: 'sq-active'\ndescription: 'owner rule: don''t refuse an unknown model id at dispatch, warn instead'\nstatus: 'active'\n---\n" > "$qv/sq-active.md"
-printf -- '---\nname: "block-literal"\ndescription: |\n  owner rule: never refuse\n  an unknown model id at dispatch,\n\n  warn instead\nstatus: "active"\n---\n' > "$qv/block-literal.md"
+printf -- '---\nname: "block-literal"\ndescription: |\n  owner rule: never refuse\n  an unknown model id at dispatch,\n  warn instead\nstatus: "active"\n---\n' > "$qv/block-literal.md"
 printf -- '---\nname: "block-folded"\ndescription: >-\n  owner rule: never refuse an unknown\n  model id at dispatch, warn instead\n---\n' > "$qv/block-folded.md"
 for hdr in '|2-' '|-2' '>-' '>2+' '|+' '> # note' '|- # note'; do
   printf -- '---\nname: "hdr"\ndescription: %s\n  owner rule: never refuse an unknown\n  model id at dispatch, warn instead\n---\n' "$hdr" > "$qv/hdr.md"
@@ -239,8 +269,8 @@ run_block() { # contract-or-empty
   {
     echo 'set -u'; printf 'SCRIPTS_DIR=%q\n' "$scripts_dir"; printf 'CONTRACT=%q\n' "${1:-}"
     echo 'SPEC="original spec"'; printf '%s\n' "${BLOCK:-$block}"; echo 'printf "SPEC::%s\n" "$SPEC"'
-  } > "$work/run.sh"
-  bash "$work/run.sh" 2>&1
+  } > "$run_sh"
+  bash "$run_sh" 2>&1
 }
 abs_mem=$(cd "$scripts_dir/.." && pwd)/memory
 out=$(run_block "$con_dir/gate-quoted.md")
@@ -262,16 +292,34 @@ ok "the brief gains the section with absolute paths and the master sees the line
 out=$(run_lib "$con_dir/gerund.md"); printf '%s\n' "$out" | grep -q 'refuse-model-id.md' || fail "gerund-only contract got no memory: $out"
 ok "a contract that only says 'stopping' gets its memory"
 
+# 5b2. each gate word alone makes a gate subject; the floor is 6 shared words, not 5; a section after
+# "Gates and egress" still counts
+gw="$work/gw"; mkdir -p "$gw"
+mem "$gw" refuse-model-id active "$model_desc"
+for word in gate block refuse stop deny reject; do
+  contract "word-$word" "Change: dispatch should $word an unknown model id before the task exists, never warn instead, per the owner rule."
+  out=$(run_lib "$con_dir/word-$word.md" "$gw"); printf '%s\n' "$out" | grep -qF "$gw/refuse-model-id.md" || fail "the gate word '$word' alone did not make a gate subject: $out"
+done
+ms="$work/ms"; mkdir -p "$ms"
+mem "$ms" five-shared active "owner rule unknown model dispatch"
+mem "$ms" six-shared active "owner rule unknown model dispatch warn"
+out=$(run_lib "$con_dir/gate.md" "$ms")
+printf '%s\n' "$out" | grep -qF "$ms/six-shared.md" || fail "a memory sharing 6 words was not listed: $out"
+printf '%s\n' "$out" | grep -qF 'five-shared' && fail "a memory sharing only 5 words was listed: $out"
+printf -- '---\ntier: efficient\n---\n\n## Gates and egress\n\nrun the checks.\n\n## Follow-up\n\n%s\n' "$change_line" > "$con_dir/after-egress.md"
+out=$(run_lib "$con_dir/after-egress.md"); printf '%s\n' "$out" | grep -qF 'refuse-model-id.md' || fail "a gate paragraph in a section after Gates and egress was skipped: $out"
+ok "every gate word counts alone, 6 shared words list and 5 do not, and a section after Gates and egress is read"
+
 # 5c. a matcher that crashes is never silent, names the exception line, and leaves the brief unchanged
-mkdir -p "$work/bad/scripts/lib" "$work/bad/memory"
-printf 'echo "Traceback (most recent call last):" >&2\necho "boom: matcher exploded" >&2\nexit 1\n' > "$work/bad/scripts/lib/gate_memory_match.py"
+mkdir -p "$bad_scripts/lib" "$work/bad/memory"
+printf 'echo "Traceback (most recent call last):" >&2\necho "boom: matcher exploded" >&2\nexit 1\n' > "$bad_scripts/$lib_rel"
 run_bad() {
   {
-    echo 'set -u'; printf 'SCRIPTS_DIR=%q\n' "$work/bad/scripts"; printf 'CONTRACT=%q\n' "$con_dir/gate.md"
+    echo 'set -u'; printf 'SCRIPTS_DIR=%q\n' "$bad_scripts"; printf 'CONTRACT=%q\n' "$con_dir/gate.md"
     printf 'python3() { bash "$@"; }\n'
     echo 'SPEC="original spec"'; printf '%s\n' "${BLOCK:-$block}"; echo 'printf "SPEC::%s\n" "$SPEC"'
-  } > "$work/run-bad.sh"
-  bash "$work/run-bad.sh" 2>&1
+  } > "$run_bad_sh"
+  bash "$run_bad_sh" 2>&1
 }
 out=$(run_bad)
 printf '%s\n' "$out" | grep -qxF 'note: gate memory match failed (exit 1): boom: matcher exploded; brief unchanged' || fail "a crashing matcher was not reported with its last stderr line: $out"
@@ -305,10 +353,10 @@ mutate_lib front-matter-kept 's/lines = lines\[end + 1:\]/pass/'
 out=$(LIB=$mutant_lib run_lib "$con_dir/gate-in-front-matter.md"); [ -n "$out" ] || fail "mutant front-matter-kept survived"
 killed "contract front-matter skip" "gate-in-front-matter printed: $(first "$out")"
 mutate_lib superseded-listed 's/if fm.get("status") != "superseded":/if True:/'
-out=$(LIB=$mutant_lib run_lib "$con_dir/gate.md" "$work/small"); printf '%s' "$out" | grep -q old-refuse-model || fail "mutant superseded-listed survived"
+out=$(LIB=$mutant_lib run_lib "$con_dir/gate.md" "$small"); printf '%s' "$out" | grep -q old-refuse-model || fail "mutant superseded-listed survived"
 killed "superseded skip" "listed old-refuse-model.md"
 mutate_lib index-listed 's/path.name == "MEMORY.md"/False/'
-out=$(LIB=$mutant_lib run_lib "$con_dir/gate.md" "$work/small"); printf '%s' "$out" | grep -q 'MEMORY.md:' || fail "mutant index-listed survived"
+out=$(LIB=$mutant_lib run_lib "$con_dir/gate.md" "$small"); printf '%s' "$out" | grep -q 'MEMORY.md:' || fail "mutant index-listed survived"
 killed "MEMORY.md skip" "listed MEMORY.md"
 mutate_lib quoted-unmarked 's/ (quoted)//'
 out=$(LIB=$mutant_lib run_lib "$con_dir/gate-quoted.md"); if printf '%s' "$out" | grep -qF '(quoted)'; then fail "mutant quoted-unmarked survived"; fi
@@ -335,10 +383,10 @@ mutate_lib more-line-removed 's/if len(ranked) > MAX_LISTED:/if False:/'
 out=$(LIB=$mutant_lib run_lib "$con_dir/gate.md"); if printf '%s\n' "$out" | grep -qF 'more'; then fail "mutant more-line-removed survived"; fi
 killed "... and N more line" "the cap cut memories silently"
 mutate_lib loose-match 's/^MIN_SHARED = 6/MIN_SHARED = 1/'
-out=$(LIB=$mutant_lib run_lib "$con_dir/gate.md" "$work/small"); printf '%s' "$out" | grep -q coffee-order || fail "mutant loose-match survived"
+out=$(LIB=$mutant_lib run_lib "$con_dir/gate.md" "$small"); printf '%s' "$out" | grep -q coffee-order || fail "mutant loose-match survived"
 killed "shared-word floor" "listed coffee-order.md"
 mutate_lib no-dir-note 's/if not Path(memory_dir).is_dir():/if False:/'
-LIB=$mutant_lib lib_try "$con_dir/gate.md" "$work/no-such-dir"
+LIB=$mutant_lib lib_try "$con_dir/gate.md" "$no_dir"
 if ! printf '%s\n' "$lib_out" | grep -q 'no memory/ directory'; then killed "missing memory/ note" "the note no longer says the directory is missing"; else fail "mutant no-dir-note survived"; fi
 mutate_lib contract-note-removed 's/except (OSError, UnicodeDecodeError) as err:/except OSError as err:/'
 LIB=$mutant_lib lib_try "$con_dir/unreadable.md"
@@ -384,13 +432,13 @@ killed "closing delimiter required" "an unclosed front matter was read: $(first 
 mutate_lib partial-delimiter 's/line.rstrip() == "---"), None)/line.startswith("---")), None)/'
 out=$(LIB=$mutant_lib run_lib "$con_dir/gate.md" "$unclosed"); printf '%s\n' "$out" | grep -q 'owner memory' || fail "mutant partial-delimiter survived"
 killed "complete closing delimiter line" "a '---not-a-delimiter' line closed the front matter: $(first "$out")"
-mutate_lib body-read 's/    while i < end:/    while i < len(lines):/'
+mutate_lib body-read 's/    while i < end and lines\[i\].strip():/    while i < len(lines) and lines[i].strip():/'
 out=$(LIB=$mutant_lib run_lib "$con_dir/gate.md" "$fb"); printf '%s\n' "$out" | grep -q 'BODY-DESC-4e1' || fail "mutant body-read survived"
 killed "front matter ends at the closing line" "a body description was printed"
 mutate_lib single-quote-kept 's/value\[0\] == value\[-1\] == "'"'"'"/False/'
 out=$(LIB=$mutant_lib run_lib "$con_dir/gate.md" "$qv"); printf '%s\n' "$out" | grep -q 'sq-superseded' || fail "mutant single-quote-kept survived"
 killed "single-quote decoding" "a quoted superseded status counted as active"
-mutate_lib block-scalar-off 's/if BLOCK_SCALAR.fullmatch(value):/if False:/'
+mutate_lib block-scalar-off 's/if not BLOCK_SCALAR.fullmatch(value):/if True:/'
 out=$(LIB=$mutant_lib run_lib "$con_dir/gate.md" "$qv"); if printf '%s\n' "$out" | grep -qF 'block-literal.md: owner rule: never refuse an unknown'; then fail "mutant block-scalar-off survived"; fi
 killed "block-scalar reading" "block-literal description no longer read"
 if command -v mkfifo >/dev/null 2>&1; then
@@ -399,5 +447,32 @@ if command -v mkfifo >/dev/null 2>&1; then
   [ "$rc" -ne 0 ] || fail "mutant regular-only-off survived"
   killed "regular files only" "the matcher hung on a FIFO (exit $rc)"
 fi
+
+# 7b. boundary and gate-word mutants
+mutate_lib blank-line-ignored 's/    while i < end and lines\[i\].strip():/    while i < end:/'
+out=$(LIB=$mutant_lib run_lib "$con_dir/gate.md" "$bb")
+if printf '%s\n' "$out" | grep -qF "$bb/rule-closes.md" && ! printf '%s\n' "$out" | grep -q 'body-name'; then fail "mutant blank-line-ignored survived"; fi
+killed "keys only before the first blank line" "a body key after the blank line was read: $(first "$out")"
+mutate_lib later-duplicate-wins 's/        if key not in fm:/        if True:/'
+out=$(LIB=$mutant_lib run_lib "$con_dir/gate.md" "$bb"); printf '%s\n' "$out" | grep -q 'BODYLEAK' || fail "mutant later-duplicate-wins survived"
+killed "first value of a key wins" "a later duplicate overrode: $(first "$out")"
+mutate_lib continuation-skips-blank 's/    while i < end and is_indented(lines\[i\]):/    while i < end and (is_indented(lines[i]) or not lines[i].strip()):/'
+out=$(LIB=$mutant_lib run_lib "$con_dir/gate.md" "$bb"); printf '%s\n' "$out" | grep -q 'BODYLEAK-indent' || fail "mutant continuation-skips-blank survived"
+killed "continuation stops at a blank line" "an indented body line after a blank line was printed"
+mutate_lib continuation-cut 's/        parts, i = continuation(lines, i, end).*/        parts = []/'
+out=$(LIB=$mutant_lib run_lib "$con_dir/gate.md" "$pc"); if printf '%s\n' "$out" | grep -qxF "owner memory on this gate: $pc/plain-continued.md: $model_desc"; then fail "mutant continuation-cut survived"; fi
+killed "indented continuation lines" "a plain description was cut"
+for spec in 'block|s/blocks?|blocked|blocking|//' 'deny|s/den(?:y|ies|ied|ying)|//' 'reject|s/|reject\\w\*//' 'stop|s/stop(?:s|ped|ping)?|//'; do
+  word=${spec%%|*}; expr=${spec#*|}
+  mutate_lib "gate-word-$word-removed" "$expr"
+  out=$(LIB=$mutant_lib run_lib "$con_dir/word-$word.md" "$gw"); [ -z "$out" ] || fail "mutant gate-word-$word-removed survived"
+  killed "gate word '$word' in GATE_WORD" "word-$word printed nothing"
+done
+mutate_lib floor-five 's/^MIN_SHARED = 6/MIN_SHARED = 5/'
+out=$(LIB=$mutant_lib run_lib "$con_dir/gate.md" "$ms"); printf '%s\n' "$out" | grep -qF 'five-shared' || fail "mutant floor-five survived"
+killed "floor of 6 shared words" "a 5-word memory was listed"
+mutate_lib egress-never-ends 's/skipping = bool(SKIPPED_SECTION.match(line))/skipping = skipping or bool(SKIPPED_SECTION.match(line))/'
+out=$(LIB=$mutant_lib run_lib "$con_dir/after-egress.md"); [ -z "$out" ] || fail "mutant egress-never-ends survived"
+killed "egress skip ends at the next heading" "the later section was skipped"
 
 echo "dispatch gate-memory regression test passed"

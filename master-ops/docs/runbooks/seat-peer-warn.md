@@ -5,7 +5,7 @@ summary: warns at prompt submission when another claude process sits at this sea
 
 # Seat-peer alert hook (`scripts/hooks/seat-peer-warn.sh`)
 
-Why: a retired master can come back. Its session is resumed with `claude --resume <id>` in a new Orca tab that Orca creates when the workspace is activated in the sidebar, and it runs as a second master in the same seat. In the case that prompted this hook it ran 36 minutes before the owner noticed. Same-seat detection runs only at SessionStart, so a session that comes back mid-run goes unseen. This hook covers the time after SessionStart.
+Why: a retired master can come back. Its session is resumed with `claude --resume <id>` in a new Orca tab that Orca creates when the workspace is activated in the sidebar, and it runs as a second master in the same seat. In the case that prompted this hook it ran 36 minutes before the owner noticed. The template checks for duplicate sessions only in the succession boot comparison (`master-succeed check-duplicates`), so a session that comes back mid-run goes unseen. This hook covers each later prompt.
 
 ## The hook
 

@@ -58,18 +58,21 @@ case "$1 $2" in
   "terminal create") echo '{"ok":true,"result":{"terminal":{"handle":"term_new"}}}';;
   "terminal list") echo '{"result":{"terminals":[{"handle":"term_new","worktreeId":"repo:test"}]}}';;
   "terminal read")
+    # --limit n returns the last n lines, like the real read.
+    LIMIT=""; PREV=""
+    for a in "$@"; do [ "$PREV" = --limit ] && LIMIT=$a; PREV=$a; done
     if grep -q '^orchestration dispatch ' "$LOG/orca"; then
       echo read >> "$LOG/postreads"
       # POST_FAIL_AFTER=n: every post-inject read after the n-th one fails.
       if [ -n "$POST_FAIL_AFTER" ] && [ "$(wc -l < "$LOG/postreads")" -gt "$POST_FAIL_AFTER" ]; then exit 1; fi
-      printf '%s\n' "${POST:-✻ Working… (esc to interrupt)}"
+      printf '%s\n' "${POST:-✻ Working… (esc to interrupt)}" | tail -n "${LIMIT:-1000}"
     elif [ "$PANE" = READ_FAILS ]; then exit 1
     elif [ "$PANE" = READ_FAILS_ONCE ]; then
       # The first pre-inject read fails; a second one would see the dialog.
       echo read >> "$LOG/prereads"
       if [ "$(wc -l < "$LOG/prereads")" -le 1 ]; then exit 1; fi
-      cat "$LOG/../dialog.txt"
-    else printf '%s\n' "$PANE"; fi;;
+      tail -n "${LIMIT:-1000}" "$LOG/../dialog.txt"
+    else printf '%s\n' "$PANE" | tail -n "${LIMIT:-1000}"; fi;;
   "terminal wait"|"terminal send"|"terminal close") ;;
   *) exit 1;;
 esac
@@ -140,13 +143,7 @@ stopped unboxed-menu "$UNBOXED" term_new '--card tk-auto1' --parent epic-1 --wor
 stopped card-choice "$DIALOG" term_new '--card tk-given' --card tk-given --worktree "path:$T/card-choice/wt"
 stopped no-card-choice "$DIALOG" term_new '--no-card spike' --no-card spike --worktree "path:$T/no-card-choice/wt"
 
-# Before inject nothing has been sent to the pane, so a title line the spec or the contract spells out is
-# not an echo: the dialog is showing and the spec would answer its menu.
 printf 'x\n%s\ny\n' "$TITLE" > "$T/contract-echo.md"
-stopped spec-quotes-title "$DIALOG" term_new '--card tk-auto1' --parent epic-1 --worktree "path:$T/spec-quotes-title/wt" --spec "first line
-$TITLE
-last line"
-stopped contract-quotes-title "$DIALOG" term_new '--card tk-auto1' --parent epic-1 --worktree "path:$T/contract-quotes-title/wt" --contract "$T/contract-echo.md"
 
 delivers_run() { # name pane [extra args]: the run and its delivery check, for a row already wanted
   local row=$1 pane=$2; shift 2
@@ -222,18 +219,39 @@ if want working-tail; then
   if injected && ! called '^orchestration task-update .*Cancelled' && ! called '^terminal send'; then ok "working-tail: not stopped"; else report working-tail; fi
 fi
 
-# After inject the spec can be on screen: the spec's own line, echoed into the pane, is not the dialog.
-echo_not_named() { # name [extra dispatch args]
+# A title line the spec or the contract spells out is not excused, before inject or after: the dialog is named,
+# delivery fails and no "delivery" tick prints.
+echo_is_named() { # name [extra dispatch args]
   local row=$1; shift
   want "$row" || return 0
   POST="$TITLE
 other line" run "$row" 'claude >' --parent epic-1 --worktree "path:$T/$row/wt" "$@"
-  if [ "$status" = 0 ] && injected && ! called '^terminal send' && ! called '^orchestration task-update .*Cancelled' && ! printf '%s\n' "$out" | grep -qF 'dialog is in pane'; then ok "$row: echoed line is not the dialog"; else report "$row"; fi
+  if [ "$status" = 5 ] && printf '%s\n' "$out" | grep -qF "\"$TITLE\" dialog is in pane term_new" \
+      && printf '%s\n' "$out" | grep -qF 'delivery FAILED' && ! printf '%s\n' "$out" | grep -qF '✓ delivery'; then ok "$row: echoed line is named as the dialog"; else report "$row"; fi
 }
-echo_not_named echoed-spec --spec "first line
+echo_is_named echoed-spec --spec "first line
 $TITLE
 last line"
-echo_not_named echoed-contract --contract "$T/contract-echo.md"
+echo_is_named echoed-contract --contract "$T/contract-echo.md"
+
+# A pane before inject that holds an invalid UTF-8 byte above the dialog still stops (macOS sed fails on it
+# outside LC_ALL=C).
+stopped invalid-byte "$(printf '\377 junk\n%s' "$DIALOG")" term_new '--card tk-auto1' --parent epic-1 --worktree "path:$T/invalid-byte/wt"
+
+# Only claude has this dialog: another runtime's pane that shows the title is not stopped before inject, and
+# after inject it gets the generic hook/trust wording, not the dialog's.
+if want non-claude-pre non-claude-post; then
+  POST="$DIALOG" run non-claude "$DIALOG" --parent epic-1 --worktree "path:$T/non-claude/wt" --runtime grok --model claude-haiku-4-5-20251001
+  if ! want non-claude-pre; then :
+  elif injected && ! called '^orchestration task-update .*Cancelled' && ! printf '%s\n' "$out" | grep -qF 'spec NOT injected'; then
+    ok "non-claude-pre: not stopped before inject"
+  else report non-claude-pre; fi
+  if ! want non-claude-post; then :
+  elif [ "$status" = 5 ] && printf '%s\n' "$out" | grep -qF 'hook/trust gate is still present' \
+      && ! printf '%s\n' "$out" | grep -qF 'dialog is in pane'; then
+    ok "non-claude-post: generic wording"
+  else report non-claude-post; fi
+fi
 
 # A current limit or approval gate in the tail outranks a title left in the same window.
 stale_gate() { # name gate-line expected-text
@@ -310,21 +328,35 @@ mutant late-dialog 's/elif pane_shows_cloud_memory_dialog "\$pane"; then/elif fa
 # The classifier passes the whole read, not only the tail: a tall dialog's title is above the tail.
 mutant late-dialog 's/elif pane_shows_cloud_memory_dialog "\$pane"; then/elif pane_shows_cloud_memory_dialog "$state"; then/'
 mutant reused-pane 's/ || { \[ "\$PARENT_ARG_SET" = 1 \] \&\& \[ -n "\$CARD" \]; }//'
-mutant tall-dialog 's/printf .%s\\n. "\$1" | sed -E "\$strip"/printf "%s\\n" "\$tail_text" | sed -E "\$strip"/'
+mutant tall-dialog 's/printf .%s\\n. "\$1" | LC_ALL=C sed -E "\$strip"/printf "%s\\n" "\$tail_text" | LC_ALL=C sed -E "\$strip"/'
 mutant double-box 's/║|//g'
 mutant ansi-title 's|\[A-Za-z\]//g;s/^(|[A-Za-z]/X/g;s/^(|'
 mutant working-tail 's/-e "\$WORKING_MARKERS" -e "\$PREPARED_PROMPT_MARKERS"/-e "\$PREPARED_PROMPT_MARKERS"/'
-mutant "echoed-spec echoed-contract" 's/^  ! printf .%s\\n. "\$echoed" | grep -Fxq -- "\$CLOUD_MEMORY_TITLE"$/  true/'
-mutant "spec-quotes-title contract-quotes-title" 's/pane_shows_cloud_memory_dialog "\$PRE_PANE" "\$PANE_SKIP_ECHO"/pane_shows_cloud_memory_dialog "$PRE_PANE"/'
+# The deleted echo rule, put back once for the spec and once for the contract.
+mutant echoed-spec 's/^\(  printf .%s\\n. "\$1" | LC_ALL=C sed -E "\$strip" | grep -Fxq -- "\$CLOUD_MEMORY_TITLE"\)$/\1 \&\& ! printf "%s\\n" "${SPEC:-}" | grep -Fxq -- "$CLOUD_MEMORY_TITLE"/'
+mutant echoed-contract 's/^\(  printf .%s\\n. "\$1" | LC_ALL=C sed -E "\$strip" | grep -Fxq -- "\$CLOUD_MEMORY_TITLE"\)$/\1 \&\& ! grep -Fxq -- "$CLOUD_MEMORY_TITLE" "${CONTRACT:-\/dev\/null}"/'
+# This mutant bites only where the host sed rejects an invalid UTF-8 byte outside the C locale (macOS sed does, GNU
+# sed accepts it). Where the host accepts the byte the mutant cannot differ, so print one SKIP line and count the row.
+if printf '\377\n' | sed -E 's/x/y/' > /dev/null 2>&1; then
+  echo "SKIP: mutant invalid-byte: this host's sed accepts an invalid UTF-8 byte, so the mutant cannot bite here"
+  [ -n "${MUTANT:-}" ] || echo invalid-byte >> "$T/covered"
+else
+  mutant invalid-byte 's/| LC_ALL=C sed -E "\$strip"/| sed -E "$strip"/'
+fi
+# The runtime gate at step 3c and in the post-inject report.
+mutant non-claude-pre '/^# 3c\./,/^# 4\. dispatch/s/^if \[ "\$RUNTIME" = claude \]; then$/if true; then/'
+mutant non-claude-post 's/if \[ "\$RUNTIME" = claude \] \&\& pane_shows_cloud_memory_dialog "\$POST_PANE"; then/if pane_shows_cloud_memory_dialog "$POST_PANE"; then/'
+# The pre-inject read keeps 40 lines: a tall dialog's title is above the last eight.
+mutant tall-dialog 's/terminal read --terminal "\$TERMINAL" --limit 40 2>\/dev\/null) ||/terminal read --terminal "$TERMINAL" --limit 8 2>\/dev\/null) ||/'
 mutant first-read-fails 's/^PRE_INJECT_CLASS=\$(pane_classify_text "\$PRE_PANE")$/PRE_INJECT_CLASS=$(pane_classification "$TERMINAL")/'
-mutant whole-line-title 's/sed -E "\$strip" | grep -Fxq -- "\$CLOUD_MEMORY_TITLE" || return 1/sed -E "$strip" | grep -Fq -- "$CLOUD_MEMORY_TITLE" || return 1/'
+mutant whole-line-title 's/LC_ALL=C sed -E "\$strip" | grep -Fxq -- "\$CLOUD_MEMORY_TITLE"/sed -E "$strip" | grep -Fq -- "$CLOUD_MEMORY_TITLE"/'
 mutant hook-trust-folder 's/ \&\& pane_shows_cloud_memory_dialog "\$POST_PANE"; then/; then/'
 mutant limit-over-title 's/elif printf .%s\\n. "\$state" | grep -Eiq "\$LIMIT_MARKERS"; then/elif false; then/'
 mutant approval-over-title 's/elif \[ -n "\$approval_re" \] \&\& printf/elif false \&\& printf/'
 mutant late-dialog-read-fails 's/\&\& pane_shows_cloud_memory_dialog "\$POST_PANE"; then/\&\& orca terminal read --terminal "\$TERMINAL" --limit 40 2>\/dev\/null | grep -Fq "\$CLOUD_MEMORY_TITLE"; then/'
 mutant title-once '$s/$/\
 # Turn on cloud memory for local sessions/'
-mutant unboxed-menu 's/sed -E "\$strip" | grep -Fxq -- "\$CLOUD_MEMORY_TITLE" || return 1/grep -Fq -- "│ \$CLOUD_MEMORY_TITLE" || return 1/'
+mutant unboxed-menu 's/LC_ALL=C sed -E "\$strip" | grep -Fxq -- "\$CLOUD_MEMORY_TITLE"/grep -Fq -- "│ \$CLOUD_MEMORY_TITLE"/'
 mutant card-choice 's/CARD_RETRY=" --card \$CARD"/CARD_RETRY=""/'
 mutant no-card-choice 's/CARD_RETRY=" --no-card .*"$/CARD_RETRY=""/'
 mutant read-failure-warning '/echo "⚠ cloud-memory dialog check could not run/s/echo/: /'

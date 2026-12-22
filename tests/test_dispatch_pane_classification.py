@@ -32,6 +32,12 @@ def _classifier() -> str:
         r"pane_classify_text\(\) \{.*?^\}", source, flags=re.MULTILINE | re.DOTALL
     )
     assert function, "dispatch classifier function is missing"
+    dialog = re.search(
+        r"pane_shows_cloud_memory_dialog\(\) \{.*?^\}",
+        source,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    assert dialog, "dispatch cloud-memory dialog helper is missing"
     delivery = re.search(
         r"delivery_result\(\) \{.*?^\}", source, flags=re.MULTILINE | re.DOTALL
     )
@@ -39,7 +45,7 @@ def _classifier() -> str:
     scripts_dir = shlex.quote(str(SCRIPT.parent))
     return (
         f"SCRIPTS_DIR={scripts_dir}\n"
-        f"{assignments}\n{function.group(0)}\n{delivery.group(0)}\n"
+        f"{assignments}\n{dialog.group(0)}\n{function.group(0)}\n{delivery.group(0)}\n"
         "if [ \"${CLASSIFY_ONLY:-1}\" = 1 ]; then pane_classify_text \"$1\"; "
         "else delivery_result \"$(pane_classify_text \"$1\")\" "
         "\"$(pane_classify_text \"$2\")\"; fi"

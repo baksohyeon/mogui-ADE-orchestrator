@@ -1262,7 +1262,7 @@ claude_hook_trust_marker_test() (
   local dispatch="$1" markers classify_fn script_file pane out status mutant_markers work
 
   markers=$(grep -E '^(LIMIT_MARKERS|HOOK_TRUST_MARKERS|PREPARED_PROMPT_MARKERS|PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS|PANE_TAIL_LINES|CLOUD_MEMORY_TITLE)=' "$dispatch")
-  classify_fn=$(awk '$0=="pane_classify_text() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  classify_fn=$(awk '$0=="pane_shows_cloud_memory_dialog() {"||$0=="pane_classify_text() {"{f=1} f{print} f&&$0=="}"{f=0}' "$dispatch")
 
   [ "$(printf '%s\n' "$markers" | grep -c .)" = 7 ] || { echo "FAIL: could not extract all seven marker variables" >&2; return 1; }
   [ -n "$classify_fn" ] || { echo "FAIL: could not extract pane_classify_text" >&2; return 1; }
@@ -1332,7 +1332,7 @@ claude_auto_mode_marker_test() (
   set -u
   local dispatch="$1" markers classify_fn work pane out mutant_markers
   markers=$(grep -E '^(LIMIT_MARKERS|HOOK_TRUST_MARKERS|PREPARED_PROMPT_MARKERS|PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS|PANE_TAIL_LINES|CLOUD_MEMORY_TITLE)=' "$dispatch")
-  classify_fn=$(awk '$0=="pane_classify_text() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  classify_fn=$(awk '$0=="pane_shows_cloud_memory_dialog() {"||$0=="pane_classify_text() {"{f=1} f{print} f&&$0=="}"{f=0}' "$dispatch")
   markers="$markers"$'\n'"SCRIPTS_DIR=$(printf '%q' "$(dirname "$dispatch")")"$'\n'"$(grep '^APPROVAL_MARKERS_FILE=' "$dispatch")"
   work=$(mktemp -d) || return 1
   trap 'rm -rf "${work:?}"' EXIT
@@ -1366,7 +1366,7 @@ fresh_claude_prompt_marker_test() (
   local dispatch="$1" markers classify_fn script_file pane out status mutant_markers work
 
   markers=$(grep -E '^(LIMIT_MARKERS|HOOK_TRUST_MARKERS|PREPARED_PROMPT_MARKERS|PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS|PANE_TAIL_LINES|CLOUD_MEMORY_TITLE)=' "$dispatch")
-  classify_fn=$(awk '$0=="pane_classify_text() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+  classify_fn=$(awk '$0=="pane_shows_cloud_memory_dialog() {"||$0=="pane_classify_text() {"{f=1} f{print} f&&$0=="}"{f=0}' "$dispatch")
 
   [ "$(printf '%s\n' "$markers" | grep -c .)" = 7 ] || { echo "FAIL: could not extract all seven marker variables" >&2; return 1; }
   [ -n "$classify_fn" ] || { echo "FAIL: could not extract pane_classify_text" >&2; return 1; }
@@ -1520,7 +1520,7 @@ orca_turn_signal_test() (
   set -u
   local dispatch="$1" work fn name block markers script_file out status mutant_fns fns=""
 
-  for name in orca_json_read pane_classify_text pane_classification delivery_result orca_turn_stage orca_worker_activity resolve_unknown_delivery read_dispatch_status; do
+  for name in orca_json_read pane_shows_cloud_memory_dialog pane_classify_text pane_classification delivery_result orca_turn_stage orca_worker_activity resolve_unknown_delivery read_dispatch_status; do
     fn=$(awk -v h="$name() {" '$0==h{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
     [ -n "$fn" ] || { echo "FAIL: could not extract $name" >&2; return 1; }
     fns="$fns$fn"$'\n'

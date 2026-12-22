@@ -17,7 +17,7 @@ dispatch=$(cd "$(dirname "$0")" && pwd)/dispatch
 dispatch=${1:-$dispatch}
 
 markers=$(grep -E '^(LIMIT_MARKERS|HOOK_TRUST_MARKERS|PREPARED_PROMPT_MARKERS|PREPARED_UNICODE_PROMPT_MARKERS|WORKING_MARKERS|PANE_TAIL_LINES|CLOUD_MEMORY_TITLE)=' "$dispatch")
-classify_fn=$(awk '$0=="pane_classify_text() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
+classify_fn=$(awk '$0=="pane_shows_cloud_memory_dialog() {"||$0=="pane_classify_text() {"{f=1} f{print} f&&$0=="}"{f=0}' "$dispatch")
 
 [ "$(printf '%s\n' "$markers" | grep -c .)" = 7 ] || { echo "FAIL: could not extract all seven marker variables" >&2; exit 1; }
 [ -n "$classify_fn" ] || { echo "FAIL: could not extract pane_classify_text" >&2; exit 1; }

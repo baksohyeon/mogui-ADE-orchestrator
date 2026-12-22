@@ -1,3 +1,5 @@
 # dispatch stops on the claude cloud-memory dialog
 
 `dispatch` now recognizes Claude Code's first-run dialog "Turn on cloud memory for local sessions?". It stops before inject with exit 3, cancels the task, releases the tracker claim and leaves the pane open; choose "Not now" there, then dispatch again with `--terminal <handle>` and the original card choice (a card already opened under `--parent` is named with `--card`). A failed pre-inject pane read warns and continues, and a dialog that appears after inject is reported by name.
+
+The dialog check reads the title as a whole line anywhere in the 40-line pane read (boxed with `│` or `║`, or unboxed, ANSI residue ignored), so a tall dialog is found, and it does not count when the last 8 lines show a running turn or a prepared prompt, or when the spec or contract spells out that line. In the shared pane classifier it ranks below a current limit or approval marker. A dialog that appears after inject is named from the pane text that classified the run, so a failed later read does not hide it. The dialog stop keeps its pane open, like the hooks-review report, and the runbook says so.

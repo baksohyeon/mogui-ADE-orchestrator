@@ -41,7 +41,7 @@ chmod +x "$ORCA_GUARD" "$SLEEP_STUB" "$FAKE_ORCA"
 extract_fn() { awk -v h="$1() {" '$0==h{f=1} f{print} f&&$0=="}"{exit}' "$DISPATCH"; }
 
 FNS=""
-for name in orca_json_read pane_classify_text pane_classification delivery_result \
+for name in orca_json_read pane_shows_cloud_memory_dialog pane_classify_text pane_classification delivery_result \
     orca_turn_stage orca_worker_activity resolve_unknown_delivery read_dispatch_status; do
   fn=$(extract_fn "$name")
   [ -n "$fn" ] || { echo "FAIL: could not extract $name" >&2; exit 1; }

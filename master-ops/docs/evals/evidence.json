@@ -260,6 +260,13 @@
       "plan": "none (grandfathered)"
     },
     {
+      "key": "scripts/hooks/seat-peer-warn.sh",
+      "kind": "hook",
+      "loads": "every prompt",
+      "status": "untested",
+      "plan": "none (grandfathered)"
+    },
+    {
       "key": "scripts/hooks/worker-block-warn.sh",
       "kind": "hook",
       "loads": "every prompt",

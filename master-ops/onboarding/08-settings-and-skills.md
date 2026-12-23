@@ -27,6 +27,7 @@ Wire every shipped hook and skill this template documents, without offering an o
 - PreToolUse: `{{OPS_REPO}}/scripts/hooks/bash-bare-cd-warn.sh` reports bare `cd` commands
 - PreToolUse(Bash|Write|Edit): `{{OPS_REPO}}/scripts/hooks/time-mask-warn.sh` warns on a minute-fuzzed time in newly written bd writes, orca message bodies, or memory/docs files (never blocks)
 - UserPromptSubmit: `{{OPS_REPO}}/scripts/hooks/worker-block-warn.sh` reports panes waiting for coordinator action
+- UserPromptSubmit: `{{OPS_REPO}}/scripts/hooks/seat-peer-warn.sh` prints one fact line per other `claude` process at this seat's root (never blocks)
 - PostToolUse: `{{OPS_REPO}}/scripts/hooks/bash-output-size-warn.sh` runs when tool output exceeds the inline budget
 - PreToolUse(Edit|Write|NotebookEdit) and PreToolUse(Bash): fail closed for
   product-repository writes with `{{OPS_REPO}}/scripts/hooks/product-path-guard.sh`; configure
@@ -82,6 +83,7 @@ script appears below or in the compact rehydration block that follows.
   "UserPromptSubmit": [
     {"matcher": "", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/role-state-inject.sh\""}]},
     {"matcher": "", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/orch-inbox-warn.sh\""}]},
+    {"matcher": "", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/seat-peer-warn.sh\""}]},
     {"matcher": "", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/bd-gap-warn.sh\""}]},
     {"matcher": "", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/worker-block-warn.sh\""}]}
   ],
@@ -262,6 +264,7 @@ When the owner asks to turn something off, explain the piece in one sentence, st
 | Bash output cap | Limits successful Bash or PowerShell output shown inline for the master | Remove `bashOutputMaxChars` from the master's workspace `.claude/settings.json` and start a fresh session; use `.claude/settings.local.json` for a temporary project-local value |
 | Tracker reachability warning (SessionStart) | Warns when the issue tracker is not reachable from the workspace root | Remove the SessionStart tracker-check hook |
 | Inbox / orch-inbox warn | Surfaces unread orchestration mailbox items | Remove the UserPromptSubmit hook for `orch-inbox-warn.sh` when present |
+| Seat-peer alert (UserPromptSubmit) | Prints one fact line per other `claude` process at this seat's root | Remove the UserPromptSubmit hook entry for `{{OPS_REPO}}/scripts/hooks/seat-peer-warn.sh`; restore it to re-enable |
 | Dispatch card gap warning | Surfaces today's registered dispatches without a tracker card | Remove the UserPromptSubmit hook for `bd-gap-warn.sh` when present |
 | Blame-agent skill | Structured incident observation skill | Uninstall or unload the skill from the host skill path; documents stay in `master-ops/skills/blame-agent/` |
 | Methodology / restraint skill layers | How the master plans, verifies, and limits scope | Uninstall the host skill pack; charter remains readable as advice without them |

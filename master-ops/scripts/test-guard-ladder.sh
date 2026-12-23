@@ -338,7 +338,9 @@ rmdir "$T/tm-state.json.lock"
 for _ in 1 2; do
   printf '%s' "$TM" | MOGUI_GUARD_LADDER_SYNC=1 MOGUI_HOOK_FIRE_LOG="$T/tm.jsonl" MOGUI_GUARD_LADDER_STATE="$T/tm-state.json" MOGUI_TIME_MASK_OPS_ROOT="$T" bash "$S/hooks/time-mask-warn.sh" >/dev/null 2>&1
 done
-grep -q would-escalate "$T/tm.jsonl" && ok "time-mask: repeats still reach the ladder" || fail "time-mask: no would-escalate after repeats"
+seen=no  # the detached warn started under the held lock may land after the two sync runs: wait for it, bounded
+for _ in $(seq 1 50); do grep -q would-escalate "$T/tm.jsonl" 2>/dev/null && { seen=yes; break; }; sleep 0.1; done
+[ "$seen" = yes ] && ok "time-mask: repeats still reach the ladder" || fail "time-mask: no would-escalate after repeats"
 
 # no payload at all: no session id, no shadow row, same exit 0
 printf '' | MOGUI_HOOK_FIRE_LOG="$T/nopay.jsonl" MOGUI_GUARD_LADDER_STATE="$T/nopay-state.json" bash "$S/hooks/bash-output-size-warn.sh" >/dev/null 2>&1 </dev/null
@@ -404,7 +406,12 @@ late_s=$(printf '%s' "$late" | python3 -c 'import subprocess, sys, time
 t = time.monotonic()
 subprocess.run(sys.argv[1:], stdin=sys.stdin, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 print("%.2f" % (time.monotonic() - t))' env MOGUI_HOOK_FIRE_LOG="$T/late.jsonl" MOGUI_GUARD_LADDER_SHADOW=0 bash "$S/hooks/bash-output-size-warn.sh")
-python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) < 5 else 1)' "$late_s" && ok "a 200k payload with session_id last runs in ${late_s} s (cap 5; the old capture took 19 s here)" || fail "a 200k payload with session_id last took ${late_s} s"
+small=$(python3 -c 'import json; print(json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_response": {"stdout": "x"}, "session_id": "late-id"}))')
+small_s=$(printf '%s' "$small" | python3 -c 'import subprocess, sys, time
+t = time.monotonic()
+subprocess.run(sys.argv[1:], stdin=sys.stdin, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+print("%.2f" % (time.monotonic() - t))' env MOGUI_HOOK_FIRE_LOG="$T/late-small.jsonl" MOGUI_GUARD_LADDER_SHADOW=0 bash "$S/hooks/bash-output-size-warn.sh")
+python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) < float(sys.argv[2]) + 3 else 1)' "$late_s" "$small_s" && ok "a 200k payload with session_id last runs in ${late_s} s against ${small_s} s for a small one (bound: small + 3; the old capture took 19 s here)" || fail "a 200k payload with session_id last took ${late_s} s against ${small_s} s for a small one"
 grep -q '"session_id":"late-id"' "$T/late.jsonl" && ok "session_id after a large field is still read" || fail "session_id after a large field was not read"
 nul_id=$(bash -c '. "$1"; HOOK_PAYLOAD=$2; hook_keys_capture; printf %s "$HOOK_SESSION_ID"' _ "$S/lib/hook-fire-keys.sh" '{"session_id":null,"cwd":"/x"}')
 [ -z "$nul_id" ] && ok "a null session_id reads as empty, not the next key" || fail "a null session_id read as '$nul_id'"
@@ -436,6 +443,11 @@ SEC_CD_NL="{\"session_id\":\"sec-$$\",\"tool_name\":\"Bash\",\"tool_input\":{\"c
 sec_run bash-bare-cd-warn.sh "$SEC_CD_NL"
 leaks && fail "bare-cd: an assignment on the line after a bare cd reached the fire log or state" || ok "bare-cd: an assignment on the line after a bare cd logs no value"
 grep -q '"target":"env-assignment"' "$T/sec.jsonl" && ok "bare-cd: that target is 'env-assignment'" || fail "bare-cd: the next-line assignment target is not 'env-assignment'"
+for form in 'API_TOKEN+=' 'API_TOKEN[0]=' 'API_TOKEN[k]+='; do
+  SEC_CD_F="{\"session_id\":\"sec-$$\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cd\\n${form}$SECRET ./run\"}}"
+  sec_run bash-bare-cd-warn.sh "$SEC_CD_F"
+  leaks && fail "bare-cd: the value of '${form}' on the next line reached the fire log or state" || ok "bare-cd: '${form}' on the next line logs no value"
+done
 SEC_CD_EQ="{\"session_id\":\"sec-$$\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cd /tmp/project=blue\"}}"
 sec_run bash-bare-cd-warn.sh "$SEC_CD_EQ"
 grep -q '"target":"/tmp/project=blue"' "$T/sec.jsonl" && ok "bare-cd: a path holding = that is not an assignment keeps its target" || fail "bare-cd: the path /tmp/project=blue lost its target"
@@ -451,6 +463,7 @@ done
 # the two mutants that survived round 2: the shadow call deleted in bd-gap-warn and orch-inbox-warn, the session-id sanitising line
 mkdir -p "$T/bin"
 printf '#!/bin/sh\nexit 1\n' > "$T/bin/bd"; printf '#!/bin/sh\nexit 1\n' > "$T/bin/orca"
+chmod +x "$T/bin/bd" "$T/bin/orca"  # before any row below puts $T/bin first: a non-executable stub lets the real tool run
 
 # noninterference by construction: a hook whose read is bounded must not read the payload, so a cut-short read can
 # change only its fire-log row, never its output; only hooks that pass `whole` may read HOOK_PAYLOAD
@@ -464,29 +477,43 @@ done
 # stops reading after HOOK_READ_MAX_S and keeps what it read; before, these hooks waited for an end that never came
 cat > "$T/openrun.py" <<'PY'
 import socket, subprocess, sys, time
+mode, out = sys.argv[1], sys.argv[2]
 a, b = socket.socketpair()
-a.sendall(sys.argv[1].encode())
+a.sendall(sys.argv[3].encode())
+if mode == "closed":
+    a.shutdown(socket.SHUT_WR)
 t = time.monotonic()
-try:
-    subprocess.run(sys.argv[2:], stdin=b, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
-    print("%.2f" % (time.monotonic() - t))
-except subprocess.TimeoutExpired:
-    print("hung")
+with open(out + ".out", "wb") as so, open(out + ".err", "wb") as se:
+    try:
+        rc = subprocess.run(sys.argv[4:], stdin=b, stdout=so, stderr=se, timeout=10).returncode
+    except subprocess.TimeoutExpired:
+        print("hung")
+        raise SystemExit(0)
+with open(out + ".rc", "w") as f:
+    f.write(str(rc))
+print("%.2f" % (time.monotonic() - t))
 PY
-open_run() { # root hook : prints seconds, or hung past 10 s
-  env PATH="$T/bin:$PATH" MOGUI_HOOK_FIRE_LOG="$T/open-$2.jsonl" MOGUI_GUARD_LADDER_SHADOW=0 \
-    python3 "$T/openrun.py" "{\"session_id\":\"open-${2%.sh}\",\"prompt\":\"x\"}" bash "$1/scripts/hooks/$2"
+open_run() { # mode root hook : prints seconds, or hung past 10 s; output in $T/open-<mode>.out/.err/.rc
+  env PATH="$T/bin:$PATH" MOGUI_HOOK_FIRE_LOG="$T/open-$3.jsonl" MOGUI_GUARD_LADDER_SHADOW=0 \
+    python3 "$T/openrun.py" "$1" "$T/open-$1" "{\"session_id\":\"open-${3%.sh}\",\"prompt\":\"x\"}" bash "$2/scripts/hooks/$3"
 }
-under5() { [ "$1" != hung ] && python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) < 5 else 1)' "$1"; }
+open_sig() { cat "$T/open-$1.out" "$T/open-$1.err" "$T/open-$1.rc" 2>/dev/null | shasum | cut -c1-40; }
+within3() { [ "$1" != hung ] && [ "$2" != hung ] && python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) < float(sys.argv[2]) + 3 else 1)' "$1" "$2"; }
 for h in bd-gap-warn orch-inbox-warn worker-block-warn sweep-due-warn seat-peer-warn disk-space-warn; do
   [ -f "$S/hooks/$h.sh" ] || continue
-  el=$(open_run "$S/.." "$h.sh")
-  under5 "$el" && ok "$h: a writer that keeps stdin open ends the read in ${el} s" || fail "$h: a writer that keeps stdin open held the hook (${el})"
+  closed=$(open_run closed "$S/.." "$h.sh"); closed_sig=$(open_sig closed)
+  held=$(open_run held "$S/.." "$h.sh"); held_sig=$(open_sig held)
+  within3 "$held" "$closed" && ok "$h: a writer that keeps stdin open costs ${held} s against ${closed} s closed (bound: closed + 3)" || fail "$h: a writer that keeps stdin open held the hook (${held} s against ${closed} s closed)"
+  [ "$held_sig" = "$closed_sig" ] && ok "$h: stdout, stderr and exit code are the same with stdin held open" || fail "$h: output differs when the writer keeps stdin open"
   grep -q "\"session_id\":\"open-$h\"" "$T/open-$h.sh.jsonl" 2>/dev/null && ok "$h: the bounded read still gives the session_id" || fail "$h: no session_id after the bounded read"
 done
+# a whole-read hook still skips a bad setting before reading stdin, so a held writer cannot hold it (as before unit 1)
+el=$(env MOGUI_BASH_OUTPUT_WARN_CHARS=abc MOGUI_HOOK_FIRE_LOG="$T/open-inv.jsonl" MOGUI_GUARD_LADDER_SHADOW=0 \
+  python3 "$T/openrun.py" held "$T/open-inv" '{"session_id":"inv","tool_response":{"stdout":"x"}}' bash "$S/hooks/bash-output-size-warn.sh")
+[ "$el" != hung ] && ok "output-size: an invalid threshold skips without waiting on a held writer (${el} s)" || fail "output-size: an invalid threshold waited on a held writer"
 mut_root "$T/m-open" orch-inbox-warn.sh '' 's#HOOK_PAYLOAD=\$\(_hk_read_stdin 2>/dev/null\)#HOOK_PAYLOAD=$(cat 2>/dev/null)#'
-el=$(open_run "$T/m-open" orch-inbox-warn.sh)
-under5 "$el" && fail "mutant 'unbounded stdin read' survived (${el} s)" || ok "mutant 'unbounded stdin read' caught (${el})"
+el=$(open_run held "$T/m-open" orch-inbox-warn.sh)
+[ "$el" = hung ] && ok "mutant 'unbounded stdin read' caught (hung)" || fail "mutant 'unbounded stdin read' survived (${el} s)"
 chmod +x "$T/bin/bd" "$T/bin/orca"
 printf '{"ts":%s,"decision":"ALLOW","job_id":"j1"}\n' "$(date +%s)" > "$T/ledger.jsonl"
 ESID="esc-$$"

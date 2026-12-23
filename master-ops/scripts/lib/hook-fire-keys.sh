@@ -66,6 +66,7 @@ hook_keys_tail() {
 hook_ladder_shadow() {
   local hook="$1" event="$2" verdict="$3" rule="$4" target="${5-}"
   target="${target:0:$HOOK_KEY_MAX}"
+  target="${target//[[:cntrl:]]/}"  # the same target the row logs (hook_keys_tail), so row and state agree
   [ "${MOGUI_GUARD_LADDER_SHADOW:-1}" = "0" ] && return 0
   [ -n "$HOOK_SESSION_ID" ] && [ -n "$rule" ] || return 0
   local state="${MOGUI_GUARD_LADDER_STATE:-${HOME:-$(cd ~ && pwd)}/.mogui/guard-ladder-state.json}"

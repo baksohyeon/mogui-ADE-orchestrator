@@ -44,7 +44,7 @@ log_fire() {
   hook_ladder_shadow "bash-output-size-warn" "PostToolUse" "$VERDICT" "$RULE" "$TARGET"
 }
 trap log_fire EXIT
-hook_keys_capture
+hook_keys_capture whole  # the verdict reads the payload, so read it to the end as before
 THRESH="${MOGUI_BASH_OUTPUT_WARN_CHARS:-6000}"
 if ! [[ "$THRESH" =~ ^[0-9]+$ ]]; then
   VERDICT="skip"

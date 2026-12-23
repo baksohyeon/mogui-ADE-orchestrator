@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Sourced by the warn-only hooks. Gives their fire-log row the keys `rule`, `target` and
 # `session_id`, and feeds the row to the shadow guard ladder (scripts/lib/guard_ladder.py).
-# Nothing here prints to stdout or stderr, changes an exit code, or blocks.
+# Nothing here prints to stdout or stderr, changes an exit code, or blocks: a hook that only needs session_id
+# stops reading stdin after HOOK_READ_MAX_S, so a writer that keeps stdin open cannot hold it.
 #
-#   hook_keys_capture                      read the hook payload once (stdin, only if a pipe, a file or a socket; Claude Code gives a socket)
+#   hook_keys_capture [whole]              read the hook payload once (stdin, only if a pipe, a file or a socket; Claude Code
+#                                          gives a socket); `whole` reads to the end, for a hook whose verdict reads the payload
 #   hook_keys_tail RULE TARGET             print the row tail: ,"rule":"..","target":"..","session_id":".."
 #   hook_ladder_shadow HOOK EVENT VERDICT RULE TARGET
 #
@@ -13,6 +15,7 @@
 HOOK_PAYLOAD="${HOOK_PAYLOAD-}"
 HOOK_SESSION_ID=""
 HOOK_KEY_MAX=200
+HOOK_READ_MAX_S=1
 
 _hk_json() {
   local value="${1-}"
@@ -22,9 +25,26 @@ _hk_json() {
   printf '%s' "$value"
 }
 
+# cat, ended after HOOK_READ_MAX_S; what it read so far is kept. fd 3 carries stdin into the background cat,
+# whose own stdin would otherwise be /dev/null. ponytail: the timer's sleep outlives a fast read by up to 1 s.
+_hk_read_stdin() {
+  local c k
+  { cat <&3 & } 3<&0
+  c=$!
+  { sleep "$HOOK_READ_MAX_S"; kill "$c"; } >/dev/null 2>&1 &
+  k=$!
+  wait "$c" 2>/dev/null
+  kill "$k" 2>/dev/null
+  return 0
+}
+
 hook_keys_capture() {
   if [ -z "$HOOK_PAYLOAD" ] && { [ -p /dev/stdin ] || [ -f /dev/stdin ] || [ -S /dev/stdin ]; }; then
-    HOOK_PAYLOAD=$(cat 2>/dev/null) || HOOK_PAYLOAD=""
+    if [ "${1-}" = whole ]; then
+      HOOK_PAYLOAD=$(cat 2>/dev/null) || HOOK_PAYLOAD=""
+    else
+      HOOK_PAYLOAD=$(_hk_read_stdin 2>/dev/null)
+    fi
   fi
   # One regex match, linear in the payload; prefix stripping on a large payload was quadratic in bash.
   local re='"session_id"[[:space:]]*:[[:space:]]*"([^"]*)"' rest

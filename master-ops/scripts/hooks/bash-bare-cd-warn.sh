@@ -34,13 +34,14 @@ log_fire() {
   hook_ladder_shadow "bash-bare-cd-warn" "PreToolUse(Bash)" "$VERDICT" "$RULE" "$TARGET"
 }
 trap log_fire EXIT
-hook_keys_capture
+hook_keys_capture whole  # the verdict reads the payload, so read it to the end as before
 
 INPUT="${HOOK_PAYLOAD:-}"
 [ -n "$INPUT" ] || INPUT=$(cat)
 if ! WARN=$(
   printf '%s' "$INPUT" | "$PY" -c '
 import json
+import re
 import shlex
 import sys
 
@@ -94,7 +95,7 @@ if first == "cd":
             target = t
             break
     # shlex reads a newline as a space, so a bare cd can pick up the first word of the next line; never log a value.
-    print("env-assignment" if "=" in target else target)
+    print("env-assignment" if re.match(r"[A-Za-z_][A-Za-z0-9_]*=", target) else target)
 else:
     print("pass")
 '

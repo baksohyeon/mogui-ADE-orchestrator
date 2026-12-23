@@ -443,6 +443,8 @@ SEC_CD_NL="{\"session_id\":\"sec-$$\",\"tool_name\":\"Bash\",\"tool_input\":{\"c
 sec_run bash-bare-cd-warn.sh "$SEC_CD_NL"
 leaks && fail "bare-cd: an assignment on the line after a bare cd reached the fire log or state" || ok "bare-cd: an assignment on the line after a bare cd logs no value"
 grep -q '"target":"env-assignment"' "$T/sec.jsonl" && ok "bare-cd: that target is 'env-assignment'" || fail "bare-cd: the next-line assignment target is not 'env-assignment'"
+nul_err=$(printf '%s' '{"session_id":"nul","tool_name":"Bash","tool_input":{"command":"cd /tmp/\u0000x"}}' | env MOGUI_HOOK_FIRE_LOG="$T/nul.jsonl" MOGUI_GUARD_LADDER_SHADOW=0 bash "$S/hooks/bash-bare-cd-warn.sh" 2>&1 >/dev/null)
+printf '%s' "$nul_err" | grep -qi 'null byte' && fail "bare-cd: a NUL in the cd target made bash warn on stderr: $nul_err" || ok "bare-cd: a NUL in the cd target adds no bash null-byte warning"
 for form in 'API_TOKEN+=' 'API_TOKEN[0]=' 'API_TOKEN[k]+='; do
   SEC_CD_F="{\"session_id\":\"sec-$$\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cd\\n${form}$SECRET ./run\"}}"
   sec_run bash-bare-cd-warn.sh "$SEC_CD_F"
@@ -494,7 +496,7 @@ with open(out + ".rc", "w") as f:
 print("%.2f" % (time.monotonic() - t))
 PY
 open_run() { # mode root hook : prints seconds, or hung past 10 s; output in $T/open-<mode>.out/.err/.rc
-  env PATH="$T/bin:$PATH" MOGUI_HOOK_FIRE_LOG="$T/open-$3.jsonl" MOGUI_GUARD_LADDER_SHADOW=0 \
+  env PATH="$T/bin:$PATH" MOGUI_HOOK_FIRE_LOG="$T/open-$1-$3.jsonl" MOGUI_GUARD_LADDER_SHADOW=0 \
     python3 "$T/openrun.py" "$1" "$T/open-$1" "{\"session_id\":\"open-${3%.sh}\",\"prompt\":\"x\"}" bash "$2/scripts/hooks/$3"
 }
 open_sig() { cat "$T/open-$1.out" "$T/open-$1.err" "$T/open-$1.rc" 2>/dev/null | shasum | cut -c1-40; }
@@ -505,7 +507,7 @@ for h in bd-gap-warn orch-inbox-warn worker-block-warn sweep-due-warn seat-peer-
   held=$(open_run held "$S/.." "$h.sh"); held_sig=$(open_sig held)
   within3 "$held" "$closed" && ok "$h: a writer that keeps stdin open costs ${held} s against ${closed} s closed (bound: closed + 3)" || fail "$h: a writer that keeps stdin open held the hook (${held} s against ${closed} s closed)"
   [ "$held_sig" = "$closed_sig" ] && ok "$h: stdout, stderr and exit code are the same with stdin held open" || fail "$h: output differs when the writer keeps stdin open"
-  grep -q "\"session_id\":\"open-$h\"" "$T/open-$h.sh.jsonl" 2>/dev/null && ok "$h: the bounded read still gives the session_id" || fail "$h: no session_id after the bounded read"
+  grep -q "\"session_id\":\"open-$h\"" "$T/open-held-$h.sh.jsonl" 2>/dev/null && ok "$h: the bounded read still gives the session_id" || fail "$h: no session_id after the bounded read"
 done
 # a whole-read hook still skips a bad setting before reading stdin, so a held writer cannot hold it (as before unit 1)
 el=$(env MOGUI_BASH_OUTPUT_WARN_CHARS=abc MOGUI_HOOK_FIRE_LOG="$T/open-inv.jsonl" MOGUI_GUARD_LADDER_SHADOW=0 \

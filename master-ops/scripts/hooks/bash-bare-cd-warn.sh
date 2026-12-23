@@ -96,6 +96,7 @@ if first == "cd":
             break
     # shlex reads a newline as a space, so a bare cd can pick up the first word of the next line; never log a value
     # (NAME=, NAME+=, NAME[i]= and NAME[i]+= are all assignment words).
+    target = target.replace(chr(0), "")  # a NUL would make bash warn on stderr when it reads this output
     print("env-assignment" if re.match(r"[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=", target) else target)
 else:
     print("pass")

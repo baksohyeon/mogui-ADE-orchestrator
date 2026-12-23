@@ -75,6 +75,7 @@ if n > thresh:
     words = str(ti.get("command", "") if isinstance(ti, dict) else "").split()
     first = words[0] if words else ""
     # VAR=value first word: record a fixed word, never the value (it can be a token).
+    first = first.replace(chr(0), "")  # a NUL would make bash warn on stderr when it reads this output
     print(chr(30) + ("env-assignment" if "=" in first else first))
 ' "$THRESH"); then
   VERDICT="skip"

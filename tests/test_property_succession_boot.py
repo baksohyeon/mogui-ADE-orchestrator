@@ -1137,6 +1137,19 @@ ONCE_MAX_LEN = 6
 ONCE_ENUM_MAX_LEN = 2
 BASE_PID = 4242
 NEVER_QUIET = 10**6
+# The same file runs against the base source, so it names what the fix adds only where it exists:
+# on the base a run keeps no record, a --new-request step is a plain run, and no lock is expected,
+# and a property then fails by its own assertion, not by an AttributeError or a TypeError.
+HAS_RECORDS = "record_dir" in sb.BootDeps.__dataclass_fields__
+HAS_NEW_REQUEST = "new_request" in sb.BootRequest.__dataclass_fields__
+RECORD_SUFFIX = getattr(sb, "RECORD_SUFFIX", ".json")
+EXIT_LOCKED = getattr(sb, "EXIT_LOCKED", 48)
+
+
+def lock_guard_absent() -> bool:
+    """True on a platform without fcntl. The base has no lock to be absent, so it is False there."""
+
+    return getattr(sb, "fcntl", None) is None and hasattr(sb, "_predecessor_lock")
 
 
 @dataclass(frozen=True)
@@ -1168,7 +1181,7 @@ class RunHost(Host):
     def __init__(self, pane, step, transcript_mode, run_index):
         outcome, _offset, _new, concurrent = step
         self.pane, self.outcome = pane, outcome
-        self.concurrent = concurrent and sb.fcntl is not None
+        self.concurrent = concurrent and not lock_guard_absent()
         self.transcript_mode, self.run_index = transcript_mode, run_index
         self.run_sends = 0
         self.closed_at = None
@@ -1183,7 +1196,7 @@ class RunHost(Host):
         self.sent = "an earlier request" if pane.markers else None  # a restart needs a request out
 
     def wall(self):
-        return 1000.0 * (self.run_index + 1) + self.now
+        return 100.0 * (self.run_index + 1) + self.now  # runs stay inside --resume-max-age
 
     def answers_now(self):
         return bool(self.pane.markers) and self.outcome != FAIL_AT_5
@@ -1229,12 +1242,14 @@ def run_one(pane, step, record_dir, transcript_mode, run_index) -> RunTrace:
     outcome, offset, new_request, _concurrent = step
     host = RunHost(pane, step, transcript_mode, run_index)
     deps = sb.BootDeps(**{
-        **host.deps().__dict__, "orca": host.orca, "nonce": pane.nonce,
-        "record_dir": record_dir, "wall": host.wall,
-        "projects": ("projects",) if transcript_mode else ()})
+        **host.deps().__dict__, "orca": host.orca, "nonce": pane.nonce, "wall": host.wall,
+        "projects": ("projects",) if transcript_mode else (),
+        **({"record_dir": record_dir} if HAS_RECORDS else {})})
+    request_fields = dict(
+        quiet=QUIET, predecessor_pid=BASE_PID + offset,
+        **({"new_request": new_request} if HAS_NEW_REQUEST else {}))
     host.deps_for_nested = deps
-    host.request_for_nested = request(
-        quiet=QUIET, predecessor_pid=BASE_PID + offset, new_request=new_request)
+    host.request_for_nested = request(**request_fields)
     fin = tr.TranscriptFin(TRANSCRIPT_PATH, "answer", (TRANSCRIPT_PATH,))
 
     def find_fin(_dirs, _seat, marker, sent_at):
@@ -1252,12 +1267,11 @@ def run_one(pane, step, record_dir, transcript_mode, run_index) -> RunTrace:
             patched.enter_context(mock.patch.object(
                 tr, "quiet_stamps", lambda *a: ((TRANSCRIPT_PATH, FIRST_STAMP, 0),)))
         try:
-            sb.boot(
-                request(quiet=QUIET, predecessor_pid=BASE_PID + offset, new_request=new_request), deps)
+            sb.boot(request(**request_fields), deps)
         except sb.BootStepError as exc:
             code = exc.exit_code
     return RunTrace(
-        step, code, host.run_sends, host.closed_at, any(record_dir.glob("*.json")),
+        step, code, host.run_sends, host.closed_at, any(record_dir.glob("*" + RECORD_SUFFIX)),
         host.nested_code, host.nested_calls)
 
 
@@ -1289,8 +1303,8 @@ def p12(steps, transcript_mode):
     for trace, resumes in zip(traces, expected_resumes(traces)):
         if resumes and trace.sends:
             return f"P12: a second request was sent by {trace.step}"
-        locked = trace.nested_code == sb.EXIT_LOCKED and not trace.nested_calls
-        if sb.fcntl is not None and trace.step[3] and not locked:
+        locked = trace.nested_code == EXIT_LOCKED and not trace.nested_calls
+        if not lock_guard_absent() and trace.step[3] and not locked:
             return f"P12: a boot during {trace.step} exited {trace.nested_code} after {trace.nested_calls} calls"
     return None
 
@@ -1355,8 +1369,8 @@ def test_the_run_domain_reaches_a_resume_a_stale_record_and_a_failed_send(mode):
 
 
 def test_the_run_domain_reaches_a_refused_second_boot():
-    if sb.fcntl is None:
+    if lock_guard_absent():
         pytest.skip("no fcntl: the concurrency guard is absent on this platform")
     refused = run_sequence(((SUCCEED, 0, False, True),))
 
-    assert refused[0].nested_code == sb.EXIT_LOCKED and refused[0].nested_calls == 0
+    assert refused[0].nested_code == EXIT_LOCKED and refused[0].nested_calls == 0

@@ -4,8 +4,10 @@ import importlib.util
 import errno
 import json
 import os
+import re
 import sqlite3
 import threading
+import time
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from unittest import mock
@@ -1009,7 +1011,7 @@ def _closes(host):
 
 
 def _record_files(tmp_path):
-    return sorted((tmp_path / "records").glob("*.json"))
+    return sorted((tmp_path / "records").glob("*" + sb.RECORD_SUFFIX))
 
 
 def test_retry_after_a_step_6_failure_resumes_the_request_and_closes_once(tmp_path):
@@ -1085,7 +1087,7 @@ def test_a_boot_that_cannot_take_the_lock_sends_nothing_and_names_the_file(tmp_p
         holder.__exit__(None, None, None)
 
     assert host.commands == []
-    assert ".lock" in message and "sent and closed nothing" in message
+    assert sb.LOCK_SUFFIX in message and "sent and closed nothing" in message
 
 
 def stopped_with(host, deps, code, **changes):
@@ -1140,7 +1142,7 @@ def test_a_record_for_another_handle_or_pid_is_stale_and_a_new_request_is_sent(t
     deps = _records(host, tmp_path)
     path = sb._record_path(request(), deps)
     path.parent.mkdir(parents=True)
-    path.write_text(json.dumps({"marker": "SUCCESSOR-FIN-old0", "sent_at": 1.0, "cursor": "0", **record}))
+    path.write_text(json.dumps({"marker": "SUCCESSOR-FIN-old0", "sent_at": time.time() - 10.0, "cursor": "0", **record}))
 
     sb.boot(request(), deps)
 
@@ -1291,7 +1293,8 @@ def test_the_lock_is_held_at_the_last_step_7_gate(tmp_path):
 def _write_record_file(request_, deps, **fields):
     path = sb._record_path(request_, deps)
     path.parent.mkdir(parents=True, exist_ok=True)
-    values = {"marker": MARKER, "sent_at": 1.0, "cursor": "0", "handle": PRED, "pid": PID, **fields}
+    values = {"marker": MARKER, "sent_at": time.time() - 10.0, "cursor": "0", "handle": PRED,
+              "pid": PID, **fields}
     path.write_text(json.dumps(values))
     return path
 
@@ -1403,7 +1406,7 @@ def test_the_step_3_text_sends_the_operator_to_a_rerun_not_a_second_fin(tmp_path
 
 def test_a_dry_run_says_it_would_resume_and_changes_nothing(tmp_path):
     host = Host()
-    deps = _records(host, tmp_path)
+    deps = _records(host, tmp_path, wall=lambda: 1234600.0)
     path = _write_record_file(request(), deps, sent_at=1234567.0)
     before = path.read_text()
 
@@ -1411,8 +1414,9 @@ def test_a_dry_run_says_it_would_resume_and_changes_nothing(tmp_path):
 
     text = next(e["measured"] for e in host.events if e.get("step") == 5)
     assert "would resume the outstanding request" in text and MARKER in text
-    assert "1234567" in text and "send nothing" in text and "would send to" not in text
-    assert path.read_text() == before and not list(path.parent.glob("*.lock"))
+    assert "(33s ago)" in text and "sent (or tried to send)" in text
+    assert "send nothing" in text and "would send to" not in text
+    assert path.read_text() == before and not list(path.parent.glob("*" + sb.LOCK_SUFFIX))
 
 
 @pytest.mark.parametrize("fields,words", [
@@ -1608,4 +1612,170 @@ def test_each_record_write_uses_its_own_temporary_file_and_syncs_it(tmp_path, mo
                                        "handle": PRED, "pid": PID})
 
     assert len(set(map(str, replaced))) == 2 and len(synced) >= 2
-    assert sorted(p.name for p in (tmp_path / "records").iterdir() if p.suffix == ".tmp") == []
+    assert sorted(p.name for p in (tmp_path / "records").iterdir() if p.suffix == sb.TEMP_SUFFIX) == []
+
+
+# --- BUG-29 PR #564 round 2: the age of a resumed request, the texts and the hardening --------
+
+
+def _jsonl(role, text):
+    return json.dumps({"type": role, "message": {"role": role, "content": [
+        {"type": "text", "text": text}]}}) + "\n"
+
+
+def _stale_fin_case(tmp_path, first_run_age, **second_run):
+    """The reviewer's case: run 1 sends and exits 45, the FIN lands late in old.jsonl, later work
+    goes into new.jsonl of the same seat (a /clear), and run 2 comes ``first_run_age`` seconds
+    after the send. Returns (second host, exit code or 0)."""
+
+    projects = tmp_path / "projects"
+    folder = projects / sb.transcript.workspace_dir_name(SEAT)
+    folder.mkdir(parents=True)
+    now = time.time()
+    clock = {"base": now - first_run_age}
+
+    def deps_for(host):
+        return _records(host, tmp_path, projects=(str(projects),),
+                        wall=lambda: clock["base"] + host.now)
+
+    first = Host(answers=False)
+    stopped_with(first, deps_for(first), sb.EXIT_CONSENT, session_id="succ")
+    old, new = folder / "old.jsonl", folder / "new.jsonl"
+    old.write_text(_jsonl("user", "fin request") + _jsonl("assistant", "flushed\n" + MARKER))
+    os.utime(old, (now - first_run_age / 2, now - first_run_age / 2))
+    new.write_text(_jsonl("user", "new task from the owner") + _jsonl("assistant", "Shall I push?"))
+    os.utime(new, (now - 5, now - 5))
+    clock["base"] = now
+    second = Host(answers=False)
+    try:
+        sb.boot(request(session_id="succ", **second_run), deps_for(second))
+        return second, 0
+    except sb.BootStepError as exc:
+        return second, exc.exit_code
+
+
+def test_a_resume_long_after_the_send_does_not_close_a_predecessor_that_moved_on(tmp_path):
+    second, code = _stale_fin_case(tmp_path, first_run_age=36000)
+
+    assert (_sends(second), _closes(second)) == ([], [])  # the base of this round closed here
+    assert code == sb.EXIT_CONSENT
+
+
+def test_the_refusal_names_the_age_the_flag_and_nothing_is_waited_for(tmp_path):
+    projects_free = Host()
+    deps = _records(projects_free, tmp_path, wall=lambda: 100000.0 + projects_free.now)
+    _write_record_file(request(), deps, sent_at=100000.0 - 36000.0)
+
+    message = stopped_with(projects_free, deps, sb.EXIT_CONSENT)
+
+    assert "36000s ago" in message and "--resume-max-age 1800s" in message
+    assert "--new-request" in message and re.search(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", message)
+    assert projects_free.now == 0.0  # no poll, no wait
+    assert _sends(projects_free) == [] and not projects_free.closed
+
+
+def test_a_resume_within_the_age_still_closes_through_the_old_transcript(tmp_path):
+    second, code = _stale_fin_case(tmp_path, first_run_age=600)
+
+    assert code == 0 and second.closed and _sends(second) == []
+
+
+def test_resume_max_age_is_the_bound_and_a_record_from_the_future_is_refused(tmp_path):
+    host = Host()
+    host.sent = "an earlier request"
+    deps = _records(host, tmp_path, wall=lambda: 5000.0 + host.now)
+    _write_record_file(request(), deps, sent_at=4900.0)  # 100s ago
+
+    assert "--resume-max-age 50s" in stopped_with(host, deps, sb.EXIT_CONSENT, resume_max_age=50.0)
+    sb.boot(request(resume_max_age=100.0), deps)  # exactly at the bound: resumes
+    assert host.closed
+
+    future = Host()
+    future.sent = "an earlier request"
+    deps = _records(future, tmp_path / "future", wall=lambda: 5000.0 + future.now)
+    _write_record_file(request(), deps, sent_at=5000.0 + 3600.0)
+    assert "in the future" in stopped_with(future, deps, sb.EXIT_CONSENT)
+
+
+def test_new_request_ignores_the_age(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path, wall=lambda: 100000.0 + host.now)
+    _write_record_file(request(), deps, sent_at=100000.0 - 36000.0)
+
+    sb.boot(request(new_request=True), deps)
+
+    assert len(_sends(host)) == 1 and host.closed
+
+
+def test_a_dry_run_says_execute_would_stop_on_an_old_record(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path, wall=lambda: 100000.0)
+    _write_record_file(request(), deps, sent_at=100000.0 - 36000.0)
+
+    sb.boot(request(execute=False), deps)
+
+    text = next(e["measured"] for e in host.events if e.get("step") == 5)
+    assert "--execute would stop at step 5" in text and "--new-request" in text
+
+
+def test_a_resume_note_says_sent_or_tried_names_the_flag_and_prints_iso_and_age(tmp_path):
+    host = Host()
+    host.sent = "an earlier request"
+    deps = _records(host, tmp_path)
+    _write_record_file(request(), deps)
+
+    sb.boot(request(), deps)
+
+    notes = [str(e.get(sb.EVENT_NOTE, "")) for e in host.events]
+    note = next(n for n in notes if "no request was sent this run" in n)
+    assert "recorded as sent (or tried to send)" in note and "--new-request" in note
+    assert re.search(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d \(\d+s ago\)", note)
+    assert "wall time" not in note
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "nan", "inf"])
+def test_resume_max_age_must_be_positive_and_finite(value):
+    with pytest.raises(sb.SuccessionError) as caught:
+        sb.boot(request(resume_max_age=float(value)), Host().deps())
+    assert sb.RESUME_MAX_AGE_FLAG in str(caught.value)
+
+
+def test_the_cli_passes_resume_max_age_to_boot_with_a_default_of_1800(monkeypatch):
+    loader = SourceFileLoader("master_succeed_boot_cli", str(SCRIPT))
+    cli = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(cli)
+    seen = []
+    monkeypatch.setattr(cli, "boot", lambda req, deps: seen.append(req))
+    monkeypatch.setattr(cli, "default_deps", lambda emit: None)
+    base = ["boot", "--seat-path", SEAT, "--seat-workspace", WORKSPACE, "--run", RUN,
+            "--predecessor-handle", PRED, "--predecessor-pid", str(PID), "--session-id", "s"]
+
+    assert cli.main(base) == 0 and cli.main(base + [sb.RESUME_MAX_AGE_FLAG, "60"]) == 0
+
+    assert [r.resume_max_age for r in seen] == [1800.0, 60.0]
+
+
+def test_the_record_directory_is_created_private_whatever_the_umask(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path)
+    previous = os.umask(0)
+    try:
+        sb.boot(request(), deps)
+    finally:
+        os.umask(previous)
+
+    assert (deps.record_dir.stat().st_mode & 0o777) == sb.RECORD_DIR_MODE
+
+
+@pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="the platform has no O_NOFOLLOW")
+def test_a_lock_file_that_is_a_symlink_is_refused_not_followed(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path)
+    deps.record_dir.mkdir(parents=True)
+    target = tmp_path / "elsewhere"
+    target.write_text("")
+    sb._lock_path(request(), deps).symlink_to(target)
+
+    message = stopped_with(host, deps, sb.EXIT_LOCKED)
+
+    assert "cannot open the lock file" in message and host.commands == []

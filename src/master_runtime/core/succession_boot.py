@@ -746,7 +746,8 @@ def _read_watched_stamps(request: BootRequest, fin: Fin):
 
 
 def _since(wall: float, then: float, what: str) -> str:
-    """``wall - then`` as seconds, never negative: a later write than the reading is said so."""
+    """``wall - then`` as seconds, never negative: a stamp after the clock reading means a write
+    landed between that reading and the file read, and is said so."""
 
     gap = wall - then
     if gap >= 0:
@@ -767,7 +768,8 @@ def _transcript_fact_text(wall: float, fin: Fin, facts) -> str:
         since = "how long since " + what + " is not measured (tail only: no turn outside the re-prints in view)"
     else:
         since = "no timestamp on any record in the FIN transcript outside the re-prints"
-    return "re-prints of the FIN line {0} after its first print: {1}; {2}".format(
+    return ("re-prints of the FIN line {0}, each print counted once, in turns holding nothing else, "
+            "after its first print: {1}; {2}").format(
         fin.marker, count, since)
 
 
@@ -786,16 +788,18 @@ def _watched_write_text(wall: float, stamps) -> str:
 def _deadline_facts(request: BootRequest, deps: BootDeps, fin: Fin, watch: _PaneWatch) -> str:
     """The deadline facts, measured and not judged. Reading them never changes the outcome.
 
-    The files are read first and the clocks are read once after them, so a write can never be
-    newer than the reading, and every "seconds since" and the pane window share one instant.
-    One broad catch: whatever the facts code raises, the step 6 failure and its exit code stay,
-    and the report names the exception class.
+    The clocks are read once, before the files, so every "seconds since" and the pane window
+    share one instant. A write after that reading is seen by the file read and is clamped to
+    0.0s with its reason, and one after the file read is not seen at all: an elapsed time can
+    only understate how long the predecessor has been quiet, never overstate it. One broad
+    catch: whatever the facts code raises, the step 6 failure and its exit code stay, and the
+    report names the exception class.
     """
 
     try:
+        now, wall = deps.clock(), deps.wall()
         transcript_facts = _read_transcript_facts(fin)
         watched = _read_watched_stamps(request, fin)
-        now, wall = deps.clock(), deps.wall()
         return "facts at the deadline, not judged: {0}; {1}; the pane changed in the last {2:g}s: {3}".format(
             _transcript_fact_text(wall, fin, transcript_facts), _watched_write_text(wall, watched),
             request.quiet, watch.changed(now, request.quiet))

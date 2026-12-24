@@ -685,7 +685,7 @@ def test_step_6_still_fails_on_the_real_shape_and_reports_facts_not_a_verdict(tm
     since = host.wall() - epoch(GOAL_END)
     written = host.wall() - (GOAL_WALL0 + 2 + len(host.turns) - 1)  # the newest mtime the replay set
     assert "never stayed quiet" in text and "boot stopped at step 6 (quiet-window)" in text
-    assert "re-prints of the FIN line {0} after its first print: {1};".format(GOAL_MARKER, GOAL_REPRINTS) in text
+    assert "re-prints of the FIN line {0}, each print counted once, in turns holding nothing else, after its first print: {1};".format(GOAL_MARKER, GOAL_REPRINTS) in text
     assert "{0:.1f}s since the last timestamped record in the FIN transcript that is not part of a re-print".format(since) in text
     assert "{0:.1f}s since the newest write to a file boot watches (watched files: 1".format(written) in text
     assert "the pane changed in the last 15s: " + pane_fact + "\n" in text
@@ -958,18 +958,30 @@ def deadline_text(seat, host, **deps_changes):
     return sb._deadline_facts(request(), seat.deps(host, **deps_changes), watched_fin(seat), sb._PaneWatch())
 
 
-def test_a_write_landing_during_the_clock_sample_never_gives_a_negative_elapsed(tmp_path):
+def test_a_write_between_the_clock_reading_and_the_file_read_is_clamped_with_the_reason(tmp_path):
+    # The clock is read first, so a write that lands after that reading is seen by the file read,
+    # stamped later than the reading. Read the other way round the write would be missed and the
+    # elapsed time would overstate how long the predecessor has been quiet.
     seat, host = Seat(tmp_path), scrolled_host()
     seat.write(stamped(ANSWER_WITH_MARKER, 0), mtime=epoch(EVENT_STAMP) - 100)
 
-    def wall():  # a person types in the predecessor just as the clock is read, and the stamps are later
+    def wall():  # the write lands right after this reading is taken
         seat.append({**human("typed"), "timestamp": "2026-12-23T08:30:01.000Z"}, mtime=epoch(EVENT_STAMP) + 1)
         return epoch(EVENT_STAMP)
 
     text = deadline_text(seat, host, wall=wall, clock=lambda: 50.0)
 
     assert not NEGATIVE_SECONDS.findall(text), text
-    assert "since the newest write to a file boot watches" in text
+    assert text.count(LANDED) == 2  # the record fact and the watched-file fact both see the later stamp
+
+
+def test_a_quiet_transcript_reports_its_age_without_the_clamp_reason(tmp_path):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(stamped(ANSWER_WITH_MARKER, 0), mtime=epoch(EVENT_STAMP) - 100)
+
+    text = deadline_text(seat, host, wall=lambda: epoch(EVENT_STAMP), clock=lambda: 50.0)
+
+    assert LANDED not in text and "since the newest write to a file boot watches" in text
 
 
 def test_an_elapsed_that_would_be_negative_is_reported_as_zero_with_the_reason(tmp_path):
@@ -1029,3 +1041,18 @@ def test_a_seeked_tail_with_no_later_non_reprint_turn_is_not_dated(tmp_path):
 
     assert facts.tail_only and facts.last_other_at is None
     assert "not measured (tail only" in text
+
+
+def test_a_qualifying_turn_with_two_marker_records_counts_two_prints(tmp_path):
+    # The unit is the marker record, not the turn: each print of the line counts once.
+    seat = Seat(tmp_path)
+    seat.write(
+        stamped(ANSWER_WITH_MARKER, 0),
+        stamped(hook_feedback(), 5), stamped(assistant(MARKER), 5), stamped(assistant(MARKER), 6),
+        stamped(hook_feedback(), 10), stamped(assistant(MARKER), 10))
+
+    facts = st.reprint_facts(str(seat.file), MARKER)
+    text = fact_text(sb.Fin(MARKER, None, (), st.TranscriptFin(str(seat.file), "x", (str(seat.file),)), 0.0))
+
+    assert facts.reprints == 3  # two in the first turn, one in the second; `+= 1` per turn would say 2
+    assert "each print counted once, in turns holding nothing else, after its first print: 3;" in text

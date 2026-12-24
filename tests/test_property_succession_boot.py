@@ -771,3 +771,250 @@ def test_the_deadline_facts_all_come_from_one_clock_reading(tmp_path):
     assert "90.0s since the newest write to a file boot watches" in text
     assert "the pane changed in the last 6s: yes" in text
     assert wall.next == WALL0 + 100.0 + TICK and clock.next == 500.0 + TICK  # each was read once
+
+
+# --- BUG-27: one failed read after the retirement request must only delay the close ---------
+#
+# One step is the set of reads that fail at that poll: the answer's --cursor read, the --screen
+# read, the terminal list, and (transcript FIN only) the transcript stamps. The predecessor has
+# flushed and stays unchanged, so with no failure every poll is the same measurement and the
+# first window closes. Polls past the sequence use ``rest``.
+#
+# P8 safety: a close needs a window of successful measurements with no failure in it.
+# P9 liveness: failures that all end before poll T never stop a close.
+# P10: a failed --cursor read changes neither the exit code nor the close, and prints a note.
+# P11: when every read after the send fails, boot exits 45 or 46 and never closes.
+
+CURSOR, SCREEN_READ, LIST, STAMPS = "cursor", "screen", "list", "transcript"
+READ_KINDS = (CURSOR, SCREEN_READ, LIST, STAMPS)
+NO_FAULT: frozenset = frozenset()
+ALL_FAULTS = frozenset(READ_KINDS)
+FAULT_TEXT = {CURSOR: "cursor broke", SCREEN_READ: "screen broke", LIST: "list broke"}
+STAMPS_TEXT = "stamps broke"
+NOTE_PREFIX = "answer not printed: "
+FAULT_BASE_SEED = 20261226
+FAULT_CASES = 300
+FAULT_MAX_LEN = 9
+FAULT_ENUM_MAX_LEN = 3
+LIVE_MAX_LEN = 8  # every failure before poll 8: the window still ends before the step 6 deadline
+STEP_5_LAST_POLL = int(request(quiet=QUIET).fin_timeout // sb.POLL_SECONDS)
+FAULT_DOMAIN = tuple(
+    frozenset(kind for kind, on in zip(READ_KINDS, bits) if on)
+    for bits in itertools.product(BOOLS, repeat=len(READ_KINDS)))
+SINGLE_FAULTS = (NO_FAULT,) + tuple(frozenset({kind}) for kind in READ_KINDS)
+FAULT_MODES = [(name, last) for name in MODES for last in (NULL, VALUE_A)]
+FAULT_IDS = [f"{name}-last={last}" for name, last in FAULT_MODES]
+
+
+@dataclass(frozen=True)
+class FaultOutcome:
+    code: int
+    error: str
+    closed_poll: Optional[int]
+    notes: int  # "answer not printed" notes
+    injected_cursor: int
+
+
+class FaultHost(Host):
+    """The fake pane of ``test_succession_boot`` with failures injected after the send."""
+
+    def __init__(self, faults, rest, last_output, transcript_mode):
+        self.faults, self.rest = faults, rest
+        self.transcript_mode = transcript_mode
+        self.closed_poll = None
+        self.injected_cursor = 0
+        self.screen_attempts = 0
+        super().__init__(last_output=last_output)
+
+    def screen(self):
+        if self.transcript_mode and self.screen_attempts == 1:
+            return ["❯ " + (self.sent or "")] + NOT_YET + COMPOSER  # the transcript decides the FIN
+        return super().screen()
+
+    def poll(self):
+        return int((self.now - self.sent_at) // sb.POLL_SECONDS)
+
+    def fault(self):
+        poll = self.poll()
+        return self.faults[poll] if poll < len(self.faults) else self.rest
+
+    def in_play(self):
+        return self.sent is not None and not any(e.get("step") == 6 for e in self.events)
+
+    def orca(self, command):
+        if self.in_play():
+            self.screen_attempts += "--screen" in command
+            kind = (
+                CURSOR if "--cursor" in command else SCREEN_READ if "--screen" in command
+                else LIST if tuple(command[1:3]) == ("terminal", "list") else None)
+            if kind in self.fault():
+                self.injected_cursor += kind == CURSOR
+                return 1, "", FAULT_TEXT[kind]
+        if command[2] == "close":
+            self.closed_poll = self.poll()
+        return super().orca(command)
+
+
+@functools.lru_cache(maxsize=None)
+def run_faults(faults: tuple, rest: frozenset, transcript_mode: bool, last) -> FaultOutcome:
+    host = FaultHost(faults, rest, last, transcript_mode)
+    deps = sb.BootDeps(**{**host.deps().__dict__, "projects": ("projects",)})
+    fin = tr.TranscriptFin(TRANSCRIPT_PATH, "answer", (TRANSCRIPT_PATH,))
+
+    def stamps(*_args):
+        if host.in_play() and STAMPS in host.fault():
+            raise OSError(STAMPS_TEXT)
+        return ((TRANSCRIPT_PATH, 1, 0),)
+
+    def holds(*_args):
+        stamps()
+        return True
+
+    with ExitStack() as patched:
+        if transcript_mode:
+            patched.enter_context(mock.patch.object(tr, "find_fin", lambda *a: fin))
+            patched.enter_context(mock.patch.object(tr, "read_fin", lambda *a: fin))
+            patched.enter_context(mock.patch.object(tr, "still_holds", holds))
+            patched.enter_context(mock.patch.object(tr, "quiet_stamps", stamps))
+        else:
+            patched.enter_context(mock.patch.object(tr, "find_fin", lambda *a: None))
+        code, error = 0, ""
+        try:
+            sb.boot(request(quiet=QUIET), deps)
+        except sb.BootStepError as exc:
+            code, error = exc.exit_code, str(exc)
+    notes = sum(NOTE_PREFIX in str(e.get(sb.EVENT_NOTE, "")) for e in host.events)
+    return FaultOutcome(code, error, host.closed_poll, notes, host.injected_cursor)
+
+
+def fault_at(faults: tuple, rest: frozenset, poll: int) -> frozenset:
+    return faults[poll] if poll < len(faults) else rest
+
+
+def measurement_failed(fault: frozenset, transcript_mode: bool, last) -> bool:
+    """Whether a step 6 measurement at a poll with ``fault`` raises, written out independently.
+
+    A null lastOutputAt makes the raw screen the pane part, so a failed screen read is
+    unreadable there on either FIN source; a transcript FIN reads no screen otherwise."""
+
+    if LIST in fault:
+        return True
+    if transcript_mode:
+        return STAMPS in fault or (SCREEN_READ in fault and last is None)
+    return SCREEN_READ in fault
+
+
+def fin_poll(faults: tuple, rest: frozenset, transcript_mode: bool) -> Optional[int]:
+    """The poll that step 5 finds the FIN at, or None when it never does."""
+
+    if transcript_mode:
+        return 0
+    for poll in range(STEP_5_LAST_POLL + 1):
+        if SCREEN_READ not in fault_at(faults, rest, poll):
+            return poll
+    return None
+
+
+def p8(faults, transcript_mode, last):
+    out = run_faults(faults, NO_FAULT, transcript_mode, last)
+    if out.closed_poll is None:
+        return None
+    start = out.closed_poll - WINDOW + 1
+    if start < (fin_poll(faults, NO_FAULT, transcript_mode) or 0):
+        return f"P8: closed at poll {out.closed_poll}, before {WINDOW} polls of measurements"
+    for poll in range(start, out.closed_poll + 1):
+        if measurement_failed(fault_at(faults, NO_FAULT, poll), transcript_mode, last):
+            return f"P8: closed at poll {out.closed_poll} with a failed measurement at poll {poll}"
+    return None
+
+
+def p9(faults, transcript_mode, last):
+    if len(faults) > LIVE_MAX_LEN:
+        return None
+    out = run_faults(faults, NO_FAULT, transcript_mode, last)
+    if out.code != 0 or out.closed_poll is None:
+        return f"P9: failures before poll {len(faults)} stopped the boot: {out.code} {out.error}"
+    return None
+
+
+def without_cursor(faults: tuple) -> tuple:
+    return tuple(fault - {CURSOR} for fault in faults)
+
+
+def p10(faults, transcript_mode, last):
+    baseline = run_faults(without_cursor(faults), NO_FAULT, transcript_mode, last)
+    out = run_faults(faults, NO_FAULT, transcript_mode, last)
+    if (out.code, out.closed_poll) != (baseline.code, baseline.closed_poll):
+        return (f"P10: a failed cursor read changed {(baseline.code, baseline.closed_poll)} "
+                f"to {(out.code, out.closed_poll)}")
+    if out.notes != out.injected_cursor or baseline.notes:
+        return f"P10: {out.injected_cursor} failed cursor reads printed {out.notes} notes"
+    return None
+
+
+HOSTILE = {
+    (mode, last): tuple(f for f in FAULT_DOMAIN if measurement_failed(f, MODES[mode], last))
+    for mode, last in FAULT_MODES}
+
+
+def p11(faults, transcript_mode, last):
+    out = run_faults(faults, ALL_FAULTS, transcript_mode, last)
+    never_finds = not transcript_mode and all(
+        SCREEN_READ in fault_at(faults, ALL_FAULTS, poll) for poll in range(STEP_5_LAST_POLL + 1))
+    if out.closed_poll is not None or out.code != (sb.EXIT_CONSENT if never_finds else sb.EXIT_QUIET):
+        return f"P11: every read failed, but the boot ended {out.code} (closed at {out.closed_poll}): {out.error}"
+    if not any(text in out.error for text in (*FAULT_TEXT.values(), STAMPS_TEXT)):
+        return f"P11: the failure text is not in the message: {out.error}"
+    return None
+
+
+def domain_for(name: str, mode: str, last) -> tuple:
+    return HOSTILE[(mode, last)] if name == "P11" else FAULT_DOMAIN
+
+
+FAULT_PROPERTIES = {"P8": p8, "P9": p9, "P10": p10, "P11": p11}
+
+
+def fault_prop(name: str, mode: str, last):
+    prop = FAULT_PROPERTIES[name]
+    return lambda steps: prop(tuple(steps), MODES[mode], last)
+
+
+@pytest.mark.parametrize("name", FAULT_PROPERTIES)
+@pytest.mark.parametrize("mode,last", FAULT_MODES, ids=FAULT_IDS)
+def test_random_failure_timelines_hold_the_property(name, mode, last):
+    cases = seeded_sequences(
+        domain_for(name, mode, last), base_seed=FAULT_BASE_SEED, count=FAULT_CASES, min_len=1,
+        max_len=FAULT_MAX_LEN)
+    ran = check_property(fault_prop(name, mode, last), cases)
+    assert ran == FAULT_CASES, f"seeds {FAULT_BASE_SEED}..{FAULT_BASE_SEED + FAULT_CASES - 1}"
+
+
+@pytest.mark.parametrize("name", FAULT_PROPERTIES)
+@pytest.mark.parametrize("mode,last", FAULT_MODES, ids=FAULT_IDS)
+def test_every_short_single_failure_timeline_holds_the_property(name, mode, last):
+    domain = tuple(f for f in SINGLE_FAULTS if name != "P11" or f in HOSTILE[(mode, last)]) or SINGLE_FAULTS
+    cases = ((f"enum:{s}", s) for s in enumerate_sequences(domain, max_len=FAULT_ENUM_MAX_LEN))
+    ran = check_property(fault_prop(name, mode, last), cases)
+    assert ran == sum(len(domain) ** n for n in range(1, FAULT_ENUM_MAX_LEN + 1))
+
+
+@pytest.mark.parametrize("mode,last", FAULT_MODES, ids=FAULT_IDS)
+def test_the_failure_domain_reaches_a_close_a_delay_and_both_stops(mode, last):
+    transcript_mode = MODES[mode]
+    clean = run_faults((NO_FAULT,), NO_FAULT, transcript_mode, last)
+    delayed = run_faults((frozenset({LIST}), NO_FAULT), NO_FAULT, transcript_mode, last)
+    broken = run_faults((ALL_FAULTS,), ALL_FAULTS, transcript_mode, last)
+
+    assert clean.closed_poll == WINDOW - 1
+    assert delayed.closed_poll == WINDOW  # the failed poll only moved the window by one poll
+    assert broken.closed_poll is None
+    assert broken.code == (sb.EXIT_QUIET if transcript_mode else sb.EXIT_CONSENT)
+
+
+def test_the_cursor_failure_domain_reaches_both_answer_print_sites():
+    # Site 1 prints at the FIN poll (0). Site 2 prints only after a restart, at the close.
+    both = (frozenset({CURSOR}), frozenset({LIST}), NO_FAULT, NO_FAULT, NO_FAULT, frozenset({CURSOR}))
+    out = run_faults(both, NO_FAULT, False, VALUE_A)
+
+    assert out.closed_poll is not None and out.notes == out.injected_cursor == 2

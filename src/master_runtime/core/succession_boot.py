@@ -153,9 +153,7 @@ _SEAT_CHANGED_AT_CLOSE = (
 _RECHECK_SLOT = "{recheck}"
 _RETIRE_AFTER_RECHECK = (
     "close by hand only after `" + _RECHECK_SLOT + "` prints an empty `duplicates` list (a second "
-    "agent may have seated since boot looked). Read that list, whatever the exit code: the "
-    "command exits 0 even when it finds duplicates, so never chain the retire on its exit code. "
-    "Close only when the predecessor's FIN line is the last line of its latest answer and the "
+    "agent may have seated since boot looked). Close only when the predecessor's FIN line is the last line of its latest answer and the "
     "pane is quiet, with `" + _RETIRE_BY_HAND + "` (dry run first, then --execute)")
 _MAILBOX = (
     "this terminal is already bound to Run {run} and the predecessor is still alive, so both "

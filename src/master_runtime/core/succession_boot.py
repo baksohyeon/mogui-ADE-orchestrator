@@ -139,6 +139,9 @@ _READ_PANE = "orca terminal read --terminal {handle} --screen"
 _RETIRE_BY_HAND = (
     "master-succeed retire --self-handle <own> --target-handle {handle} --target-pid {pid} "
     "--target-tty <tty>")
+_WHILE_YOUNG = (
+    "while the request is younger than " + RESUME_MAX_AGE_FLAG + " (after that a rerun stops at "
+    "step 5 and names " + NEW_REQUEST_FLAG + ")")
 _AFTER_SEND = (
     "this terminal is already bound to Run {run} and the predecessor is still alive, so both "
     "reach the same mailbox and only one of them may drain it. The succession boot card gives "
@@ -146,8 +149,8 @@ _AFTER_SEND = (
     "it took the request, run no `orca orchestration check --ack` here. Read the pane with "
     "`" + _READ_PANE + "`{hint}. The request was sent (or boot "
     "tried to send it), and a rerun of boot --execute sends no second one: it waits for it "
-    "with the marker and send time boot kept, and `" + NEW_REQUEST_FLAG + "` sends a fresh "
-    "one. Or close "
+    "with the marker and send time boot kept " + _WHILE_YOUNG + ", and `" + NEW_REQUEST_FLAG
+    + "` sends a fresh one. Or close "
     "only when its FIN line is the last line of its latest answer and the pane is quiet, with "
     "`" + _RETIRE_BY_HAND + "` (dry run first, then --execute)"
 )
@@ -174,6 +177,17 @@ _BEFORE_SEND_UNREADABLE_RECORD = (
     "step 5, and a rerun with `" + NEW_REQUEST_FLAG + "` replaces it with a new request. Read "
     "the pane first with `" + _READ_PANE + "`"
 )
+_REQUEST_TOO_OLD = (
+    "this terminal is already bound to Run {run} and the predecessor is still alive, so both "
+    "reach the same mailbox and only one of them may drain it. The succession boot card gives "
+    "the drain to this successor and has the predecessor send no --ack; until the pane shows "
+    "it took the request, run no `orca orchestration check --ack` here. Boot sent nothing this "
+    "run. Read the pane with `" + _READ_PANE + "` to see whether the recorded request was "
+    "answered. Rerun with `" + NEW_REQUEST_FLAG + "` to replace the record and send a new "
+    "request (the earlier one may still be answered), or close by hand when its FIN line is "
+    "the last line of the latest answer and the pane is quiet, with `" + _RETIRE_BY_HAND
+    + "` (dry run first, then --execute)"
+)
 _RECORD_NOT_TRUSTED = (
     "read the pane with `" + _READ_PANE + "` to see whether a "
     "request is outstanding. Boot sent nothing. Rerun with `" + NEW_REQUEST_FLAG + "` to "
@@ -186,8 +200,8 @@ BY_HAND = {
     2: _HALT,
     3: "read `orca orchestration run-current --from <own>`, bind with `orca orchestration "
        "run-use --id {run} --from <own>`, then rerun boot --execute, which resumes a request an "
-       "earlier run recorded and sends no second one; type no FIN request into the "
-       "predecessor by hand",
+       "earlier run recorded and sends no second one " + _WHILE_YOUNG + "; type no FIN request "
+       "into the predecessor by hand",
     4: "measure the predecessor again (`ps -o pid,tty,comm -p {pid}`, `orca terminal list`); "
        "send nothing and close nothing until handle {handle} and pid {pid} are one live agent",
     5: _AFTER_SEND,
@@ -409,7 +423,7 @@ def _predecessor_lock(request: BootRequest, deps: BootDeps) -> Iterator[None]:
         deps.record_dir.mkdir(mode=RECORD_DIR_MODE, parents=True, exist_ok=True)
         _require_private_directory(deps.record_dir)
         if created:
-            _sync_directory(deps.record_dir.parent)  # the new entry must outlive a crash too
+            _sync_directory(deps.record_dir.parent, deps)  # the new entry should outlive a crash too
     except OSError as exc:
         raise BootStepError(
             "cannot create or secure the record directory {0}: {1}; nothing was sent or "
@@ -457,8 +471,8 @@ def _take_lock(request: BootRequest, fd: int, path: Path) -> None:
         raise BootStepError(
             "another boot holds the lock file {0} for predecessor {1}; this boot sent and "
             "closed nothing. If that boot closes the predecessor, nothing is left to do; if it "
-            "stops, rerun boot --execute, which resumes the request it recorded".format(
-                path, request.predecessor_handle),
+            "stops, rerun boot --execute, which resumes the request it recorded {2}".format(
+                path, request.predecessor_handle, _WHILE_YOUNG),
             EXIT_LOCKED) from exc
     except OSError as exc:
         raise BootStepError(
@@ -547,7 +561,7 @@ def _write_record(request: BootRequest, deps: BootDeps, record: Mapping[str, obj
             os.fsync(stream.fileno())  # the marker must outlive a crash that follows the send
         os.replace(temporary, path)
         temporary = None
-        _sync_directory(deps.record_dir)
+        _sync_directory(deps.record_dir, deps)
     except OSError as exc:
         raise SuccessionError(
             "cannot write the request record {0}: {1}; nothing was sent".format(path, exc)) from exc
@@ -559,15 +573,27 @@ def _write_record(request: BootRequest, deps: BootDeps, record: Mapping[str, obj
                 pass
 
 
-def _sync_directory(directory: Path) -> None:
-    """Make the rename durable. Best effort: a platform that cannot open a directory skips it."""
+def _sync_directory(directory: Path, deps: BootDeps) -> None:
+    """Make a rename or a new directory entry durable, as far as the platform and file system allow.
+
+    Best effort, with a note on a failed sync and never a stop: this runs after the record was
+    renamed into place, and a stop then would leave a record for a request that was never sent
+    (a rerun would resume it and wait for a marker nobody got, and ``--new-request`` would
+    fail at the same sync). Some file systems refuse ``fsync`` on a directory (EINVAL, ENOTSUP,
+    EOPNOTSUPP); another error, such as EIO, is no safer to stop on once the rename happened.
+    The record file itself is synced before the rename, and that failure does stop boot.
+    A platform that cannot open a directory (Windows) skips the sync silently.
+    """
 
     try:
         descriptor = os.open(directory, os.O_RDONLY)
     except OSError:
         return
     try:
-        os.fsync(descriptor)  # a failure here stops boot before the send: the marker is not durable
+        os.fsync(descriptor)
+    except OSError as exc:
+        deps.emit({EVENT_NOTE: "directory sync skipped for {0}: {1}; the request record is "
+                               "written but may not survive a crash".format(directory, exc)})
     finally:
         os.close(descriptor)
 
@@ -933,8 +959,8 @@ def _outstanding_request(request: BootRequest, deps: BootDeps) -> Optional[Mappi
         return None
     too_old = _age_problem(request, deps, record)
     if too_old:
-        raise ByHandError(too_old, _RECORD_NOT_TRUSTED.format(
-            handle=request.predecessor_handle, pid=request.predecessor_pid))
+        raise ByHandError(too_old, _REQUEST_TOO_OLD.format(
+            run=request.run_id, handle=request.predecessor_handle, pid=request.predecessor_pid))
     return record
 
 
@@ -1471,7 +1497,8 @@ def _check_child_jobs(request: BootRequest, deps: BootDeps, target: ProcessInfo)
         "cannot be moved out of the pane: have the predecessor stop each one, or finish the "
         "job, or restart it outside the pane (its own terminal, or `nohup` from one that "
         "stays open), then run boot again, which waits for the request already sent and sends no "
-        "second one; to close anyway, run boot again with {0}".format(ALLOW_CHILD_JOBS_FLAG),
+        "second one {1}; to close anyway, run boot again with {0}".format(
+            ALLOW_CHILD_JOBS_FLAG, _WHILE_YOUNG),
     )
 
 

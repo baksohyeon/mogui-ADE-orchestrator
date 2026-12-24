@@ -347,6 +347,10 @@ def test_marker_constant_is_the_one_the_screens_end_in():
 # handshake was not seen at step 7. The timeline here is the extra agent's presence at each
 # ``terminal list`` call, the last value repeating. P6 never closes with the extra agent in
 # the last listing before the close call; P7 closes when no listing that matters shows it.
+MEASURED_NAMES_FAULT = {"fail": "list broke", "unlisted": "is not listed", "malformed": "invalid orca JSON"}
+UNMEASURED_COMMAND = (
+    "`master-succeed check-duplicates --self-handle term-own --marker own-session "
+    "--expect-predecessor term-pred`")
 NO_ACK = "Run no `orca orchestration check --ack` here while the predecessor is alive"
 EXTRA_ROW = {"handle": "term-extra", "worktreeId": WORKSPACE, "connected": True,
              "agentIdentity": "claude"}
@@ -392,11 +396,11 @@ class SeatHost(Host):
 
 
 @functools.lru_cache(maxsize=None)
-def run_seat(presence: tuple[bool, ...], fault=None) -> SeatOutcome:
+def run_seat(presence: tuple[bool, ...], fault=None, session_id: str = "own-session") -> SeatOutcome:
     host = SeatHost(presence, fault)
     error, code, measured = "", 0, ""
     try:
-        sb.boot(request(quiet=QUIET), host.deps())
+        sb.boot(request(quiet=QUIET, session_id=session_id), host.deps())
     except sb.BootStepError as exc:
         error, code = str(exc), exc.exit_code
         measured = next(e["measured"] for e in host.events if e.get("status") == "FAILED")
@@ -486,12 +490,17 @@ def test_an_unmeasured_seat_stops_without_claiming_a_second_agent(where, fault):
 
     assert not out.closed and out.exit_code == sb.EXIT_CLOSE
     assert out.measured.endswith("; " + sb.CLOSE_NOT_MADE)
+    assert MEASURED_NAMES_FAULT[fault] in out.measured
     assert "the duplicate re-check did not pass" in out.error
     assert "Retire nothing and do not rerun boot --execute" in out.error
+    assert UNMEASURED_COMMAND in out.error
+    assert "report its result and the reason above to the owner" in out.error
     assert NO_ACK in out.error
-    handle, own = request().predecessor_handle, "term-own"
-    assert f"master-succeed check-duplicates --self-handle {own} --marker own-session " \
-        f"--expect-predecessor {handle}" in out.error
-    assert f"master-succeed retire --self-handle {own} --target-handle {handle}" in out.error
-    assert "(dry run first, then --execute)" in out.error and "report to the owner" in out.error
+    assert "master-succeed retire" not in out.error
     assert "a second agent is in the seat" not in out.error
+
+
+def test_the_unmeasured_seat_command_quotes_a_session_id_with_a_space():
+    out = run_seat((False,), (clean_lists() - 1, "fail"), "own session")
+
+    assert "--marker 'own session' --expect-predecessor term-pred" in out.error

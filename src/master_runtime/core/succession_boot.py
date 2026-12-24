@@ -12,6 +12,7 @@ import math
 import os
 import re
 import secrets
+import shlex
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -101,12 +102,8 @@ _DUPLICATE_AT_CLOSE = (
 )
 _SEAT_UNMEASURED_AT_CLOSE = (
     "stop here: the duplicate re-check did not pass, and the reason above says why. Retire "
-    "nothing and do not rerun boot --execute until the seat is measured by hand with "
-    "`master-succeed check-duplicates --self-handle {own} --marker {session} "
-    "--expect-predecessor {handle}`. If that lists no duplicates and the predecessor, close by "
-    "hand only through `master-succeed retire --self-handle {own} --target-handle {handle} "
-    "--target-pid {pid} --target-tty <tty>` (dry run first, then --execute); if it lists a "
-    "duplicate or cannot measure the seat, report to the owner and wait. " + _NO_ACK
+    "nothing and do not rerun boot --execute. Measure the seat by hand with `{command}`, "
+    "then report its result and the reason above to the owner and wait. " + _NO_ACK
 )
 _AFTER_SEND = (
     "this terminal is already bound to Run {run} and the predecessor is still alive, so both "
@@ -869,9 +866,10 @@ def _recheck_duplicates(request: BootRequest, deps: BootDeps, own: str) -> None:
     except DuplicatesFoundError as exc:
         raise ByHandError(NOT_MADE_FORMAT.format(exc), _DUPLICATE_AT_CLOSE) from exc
     except (SuccessionError, OSError, ValueError) as exc:
-        unmeasured = _SEAT_UNMEASURED_AT_CLOSE.format(
-            own=own, session=request.session_id, handle=request.predecessor_handle,
-            pid=request.predecessor_pid)
+        command = " ".join(shlex.quote(part) for part in (
+            "master-succeed", "check-duplicates", "--self-handle", own,
+            "--marker", request.session_id, "--expect-predecessor", request.predecessor_handle))
+        unmeasured = _SEAT_UNMEASURED_AT_CLOSE.format(command=command)
         raise ByHandError(NOT_MADE_FORMAT.format(exc), unmeasured) from exc
 
 

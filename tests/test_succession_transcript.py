@@ -982,6 +982,7 @@ def test_a_quiet_transcript_reports_its_age_without_the_clamp_reason(tmp_path):
     text = deadline_text(seat, host, wall=lambda: epoch(EVENT_STAMP), clock=lambda: 50.0)
 
     assert LANDED not in text and "since the newest write to a file boot watches" in text
+    assert "1800.0s since the last timestamped record" in text
 
 
 def test_an_elapsed_that_would_be_negative_is_reported_as_zero_with_the_reason(tmp_path):

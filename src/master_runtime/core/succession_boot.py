@@ -267,8 +267,9 @@ def _emit_plan(request: BootRequest, deps: BootDeps) -> None:
         (5, "retirement-request", "would send to {0}: {1}".format(request.predecessor_handle, text)),
         (6, "quiet-window", "would require the marker as the last answer line (screen, or a "
                             "Claude predecessor's transcript) and {0:g}s without a change in the "
-                            "watched transcripts or in the pane's lastOutputAt (when that is "
-                            "null, in the raw screen)".format(request.quiet)),
+                            "watched transcripts or in the pane's lastOutputAt, and, when "
+                            "lastOutputAt is null or the FIN is on the screen, without a "
+                            "change in the raw screen".format(request.quiet)),
         (7, "close", "would stop if pid {1} has child jobs (unless {2}), else "
                      "close {0} and measure pane, pid {1}, tty".format(
             request.predecessor_handle, request.predecessor_pid, ALLOW_CHILD_JOBS_FLAG)),
@@ -649,9 +650,10 @@ def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
 
     On a screen FIN the marker must stay last on the screen. On a transcript FIN the
     transcript must still end in the marker, and ``transcript.quiet_stamps`` and the pane's
-    lastOutputAt must not change; the screen may be scrolled and is not judged while
-    lastOutputAt has a value. When lastOutputAt is null the raw screen is the pane part and is
-    judged on either FIN source: a change, or a failed or empty read, restarts the window.
+    lastOutputAt must not change; on a transcript FIN the screen may be scrolled and is not
+    judged while lastOutputAt has a value. On a screen FIN the screen is always judged. When
+    lastOutputAt is null the raw screen is the pane part and is judged on either FIN source: a
+    change, or a failed or empty read, restarts the window.
     """
 
     handle, marker = request.predecessor_handle, fin.marker

@@ -33,7 +33,8 @@ import pytest
 from master_runtime.core import succession_boot as sb
 from master_runtime.core import succession_transcript as tr
 from property_support import check_property, enumerate_sequences, seeded_sequences
-from test_succession_boot import ANSWER, COMPOSER, MARKER, WORKSPACE, Host, request
+from test_succession_boot import (  # noqa: F401 - the fixture is what pytest collects here
+    ANSWER, COMPOSER, MARKER, WORKSPACE, Host, _without_fcntl_when_asked, request)
 
 QUIET = 6.0
 WINDOW = int(QUIET / sb.POLL_SECONDS) + 1
@@ -1103,7 +1104,12 @@ def test_a_null_last_output_deadline_names_the_last_read_error():
 # One step is one boot run at the same predecessor handle: (outcome, pid offset, --new-request,
 # a second boot starts while this one runs). The pane is shared by every run of a case, and it
 # answers the newest marker it was asked for, so a resumed run finds the FIN of the request an
-# earlier run sent. A sequence ends at its first run that closes the predecessor.
+# earlier run sent. A sequence ends at its first run that closes the predecessor. A run outcome
+# is where it stops: step 5 (no answer), step 6 (never quiet), a send that reaches the pane and
+# then fails, or a close. Every sequence runs twice: the FIN is on the screen, or only in a
+# transcript that ``find_fin`` keeps when it changed at or after the ``sent_at`` it is given, so
+# a resume that used a new ``sent_at`` would not see the FIN of the request it waits for.
+# Where fcntl is missing the second boot is not started: the lock is the one thing absent there.
 #
 # P12: without --new-request and with the handle and pid of the outstanding request, a run sends
 #      nothing, and a second boot that starts during a run sends and closes nothing (exit 48).
@@ -1112,8 +1118,8 @@ def test_a_null_last_output_deadline_names_the_last_read_error():
 # P15: a run that closes leaves no record and a failed run leaves one; a run that is answered
 #      and quiet closes, a resumed run included.
 
-FAIL_AT_5, FAIL_AT_6, SUCCEED = "fail5", "fail6", "succeed"
-OUTCOMES = (FAIL_AT_5, FAIL_AT_6, SUCCEED)
+FAIL_AT_5, FAIL_AT_6, SUCCEED, SEND_FAILS = "fail5", "fail6", "succeed", "send-fails"
+OUTCOMES = (FAIL_AT_5, FAIL_AT_6, SUCCEED, SEND_FAILS)
 PIDS = (0, 1)  # offset from the predecessor pid the request is for
 RunStep = tuple[str, int, bool, bool]
 RUN_DOMAIN: tuple[RunStep, ...] = tuple(itertools.product(OUTCOMES, PIDS, (False, True), (False, True)))
@@ -1141,6 +1147,7 @@ class Pane:
 
     def __init__(self):
         self.markers: list[str] = []
+        self.answered_at: dict[str, float] = {}  # marker -> wall time the transcript FIN landed
         self.issued = itertools.count()
         self.last_nonce = ""
 
@@ -1150,9 +1157,11 @@ class Pane:
 
 
 class RunHost(Host):
-    def __init__(self, pane, step):
+    def __init__(self, pane, step, transcript_mode, run_index):
         outcome, _offset, _new, concurrent = step
-        self.pane, self.outcome, self.concurrent = pane, outcome, concurrent
+        self.pane, self.outcome = pane, outcome
+        self.concurrent = concurrent and sb.fcntl is not None
+        self.transcript_mode, self.run_index = transcript_mode, run_index
         self.run_sends = 0
         self.closed_at = None
         self.nested_code = None
@@ -1165,9 +1174,17 @@ class RunHost(Host):
             table=tuple(sb.ProcessRow(BASE_PID + offset, 1, "claude") for offset in PIDS))
         self.sent = "an earlier request" if pane.markers else None  # a restart needs a request out
 
+    def wall(self):
+        return 1000.0 * (self.run_index + 1) + self.now
+
+    def answers_now(self):
+        return bool(self.pane.markers) and self.outcome != FAIL_AT_5
+
     def screen(self):
         lines = ["❯ " + (self.sent or "")]
-        if self.pane.markers and self.outcome != FAIL_AT_5:
+        if self.transcript_mode:
+            lines += NOT_YET  # the FIN is only in the transcript
+        elif self.answers_now():
             lines += ["⏺ flushed", "⏺ " + sb.MARKER_PREFIX + "-" + self.pane.markers[-1], "",
                       "✻ Baked for 3s"]
         return lines + COMPOSER
@@ -1181,6 +1198,10 @@ class RunHost(Host):
         if verb == ("terminal", "send") and not self.in_nested:
             self.run_sends += 1
             self.pane.markers.append(self.pane.last_nonce)
+            self.pane.answered_at[self.pane.last_nonce] = self.wall() + 1.0
+            if self.outcome == SEND_FAILS:  # the text reached the pane, the call still failed
+                self.calls.append("terminal send")
+                return 1, "", "send refused"
         if verb == ("terminal", "close") and not self.in_nested:
             self.closed_at = self.now
         return super().orca(command)
@@ -1196,31 +1217,48 @@ class RunHost(Host):
             self.in_nested = False
 
 
-def run_one(pane, step, record_dir) -> RunTrace:
+def run_one(pane, step, record_dir, transcript_mode, run_index) -> RunTrace:
     outcome, offset, new_request, _concurrent = step
-    host = RunHost(pane, step)
+    host = RunHost(pane, step, transcript_mode, run_index)
     deps = sb.BootDeps(**{
         **host.deps().__dict__, "orca": host.orca, "nonce": pane.nonce,
-        "record_dir": record_dir, "wall": lambda: 1000.0 + host.now})
+        "record_dir": record_dir, "wall": host.wall,
+        "projects": ("projects",) if transcript_mode else ()})
     host.deps_for_nested = deps
     host.request_for_nested = request(
         quiet=QUIET, predecessor_pid=BASE_PID + offset, new_request=new_request)
+    fin = tr.TranscriptFin(TRANSCRIPT_PATH, "answer", (TRANSCRIPT_PATH,))
+
+    def find_fin(_dirs, _seat, marker, sent_at):
+        nonce = marker.removeprefix(sb.MARKER_PREFIX + "-")
+        landed = pane.answered_at.get(nonce)
+        answered = host.answers_now() and nonce == pane.markers[-1]
+        return fin if answered and landed is not None and sent_at <= landed else None
+
     code = 0
-    try:
-        sb.boot(request(quiet=QUIET, predecessor_pid=BASE_PID + offset, new_request=new_request), deps)
-    except sb.BootStepError as exc:
-        code = exc.exit_code
+    with ExitStack() as patched:
+        if transcript_mode:
+            patched.enter_context(mock.patch.object(tr, "find_fin", find_fin))
+            patched.enter_context(mock.patch.object(tr, "read_fin", lambda *a: fin))
+            patched.enter_context(mock.patch.object(tr, "still_holds", lambda *a: True))
+            patched.enter_context(mock.patch.object(
+                tr, "quiet_stamps", lambda *a: ((TRANSCRIPT_PATH, FIRST_STAMP, 0),)))
+        try:
+            sb.boot(
+                request(quiet=QUIET, predecessor_pid=BASE_PID + offset, new_request=new_request), deps)
+        except sb.BootStepError as exc:
+            code = exc.exit_code
     return RunTrace(
         step, code, host.run_sends, host.closed_at, any(record_dir.glob("*.json")),
         host.nested_code, host.nested_calls)
 
 
 @functools.lru_cache(maxsize=None)
-def run_sequence(steps: tuple[RunStep, ...]) -> tuple[RunTrace, ...]:
+def run_sequence(steps: tuple[RunStep, ...], transcript_mode: bool = False) -> tuple[RunTrace, ...]:
     pane, traces = Pane(), []
     with tempfile.TemporaryDirectory() as directory:
-        for step in steps:
-            traces.append(run_one(pane, step, Path(directory)))
+        for index, step in enumerate(steps):
+            traces.append(run_one(pane, step, Path(directory), transcript_mode, index))
             if traces[-1].code == 0:
                 break
     return tuple(traces)
@@ -1238,32 +1276,34 @@ def expected_resumes(traces) -> list[bool]:
     return resumes
 
 
-def p12(steps):
-    for trace, resumes in zip(run_sequence(tuple(steps)), expected_resumes(run_sequence(tuple(steps)))):
+def p12(steps, transcript_mode):
+    traces = run_sequence(tuple(steps), transcript_mode)
+    for trace, resumes in zip(traces, expected_resumes(traces)):
         if resumes and trace.sends:
             return f"P12: a second request was sent by {trace.step}"
-        if trace.step[3] and (trace.nested_code != sb.EXIT_LOCKED or trace.nested_calls):
+        locked = trace.nested_code == sb.EXIT_LOCKED and not trace.nested_calls
+        if sb.fcntl is not None and trace.step[3] and not locked:
             return f"P12: a boot during {trace.step} exited {trace.nested_code} after {trace.nested_calls} calls"
     return None
 
 
-def p13(steps):
-    for trace in run_sequence(tuple(steps)):
+def p13(steps, transcript_mode):
+    for trace in run_sequence(tuple(steps), transcript_mode):
         if trace.closed_at is not None and trace.closed_at < QUIET:
             return f"P13: {trace.step} closed {trace.closed_at}s into the run, inside the {QUIET}s window"
     return None
 
 
-def p14(steps):
-    traces = run_sequence(tuple(steps))
+def p14(steps, transcript_mode):
+    traces = run_sequence(tuple(steps), transcript_mode)
     for trace, resumes in zip(traces, expected_resumes(traces)):
         if not resumes and trace.sends != 1:
             return f"P14: {trace.step} had no matching record and sent {trace.sends} requests"
     return None
 
 
-def p15(steps):
-    for trace in run_sequence(tuple(steps)):
+def p15(steps, transcript_mode):
+    for trace in run_sequence(tuple(steps), transcript_mode):
         if trace.code == 0 and trace.record_after:
             return f"P15: {trace.step} closed and left a record"
         if trace.code != 0 and not trace.record_after:
@@ -1276,26 +1316,39 @@ def p15(steps):
 ONCE_PROPERTIES = {"P12": p12, "P13": p13, "P14": p14, "P15": p15}
 
 
+@pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("name", ONCE_PROPERTIES)
-def test_random_run_sequences_hold_the_once_property(name):
+def test_random_run_sequences_hold_the_once_property(name, mode):
     cases = seeded_sequences(
         RUN_DOMAIN, base_seed=ONCE_BASE_SEED, count=ONCE_CASES, min_len=1, max_len=ONCE_MAX_LEN)
-    ran = check_property(ONCE_PROPERTIES[name], cases)
+    ran = check_property(lambda steps: ONCE_PROPERTIES[name](steps, MODES[mode]), cases)
     assert ran == ONCE_CASES, f"seeds {ONCE_BASE_SEED}..{ONCE_BASE_SEED + ONCE_CASES - 1}"
 
 
+@pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("name", ONCE_PROPERTIES)
-def test_every_short_run_sequence_holds_the_once_property(name):
+def test_every_short_run_sequence_holds_the_once_property(name, mode):
     cases = ((f"enum:{s}", s) for s in enumerate_sequences(RUN_DOMAIN, max_len=ONCE_ENUM_MAX_LEN))
-    ran = check_property(ONCE_PROPERTIES[name], cases)
+    ran = check_property(lambda steps: ONCE_PROPERTIES[name](steps, MODES[mode]), cases)
     assert ran == sum(len(RUN_DOMAIN) ** n for n in range(1, ONCE_ENUM_MAX_LEN + 1))
 
 
-def test_the_run_domain_reaches_a_resume_a_stale_record_and_a_refused_second_boot():
-    resume = run_sequence(((FAIL_AT_6, 0, False, False), (SUCCEED, 0, False, False)))
-    stale = run_sequence(((FAIL_AT_6, 0, False, False), (SUCCEED, 1, False, False)))
-    refused = run_sequence(((SUCCEED, 0, False, True),))
+@pytest.mark.parametrize("mode", MODES)
+def test_the_run_domain_reaches_a_resume_a_stale_record_and_a_failed_send(mode):
+    transcript_mode = MODES[mode]
+    resume = run_sequence(((FAIL_AT_6, 0, False, False), (SUCCEED, 0, False, False)), transcript_mode)
+    stale = run_sequence(((FAIL_AT_6, 0, False, False), (SUCCEED, 1, False, False)), transcript_mode)
+    failed_send = run_sequence(((SEND_FAILS, 0, False, False), (SUCCEED, 0, False, False)), transcript_mode)
 
     assert [t.sends for t in resume] == [1, 0] and resume[-1].code == 0
     assert [t.sends for t in stale] == [1, 1] and stale[-1].code == 0
+    assert [t.sends for t in failed_send] == [1, 0] and failed_send[-1].code == 0
+    assert failed_send[0].code == sb.EXIT_CONSENT and failed_send[0].record_after
+
+
+def test_the_run_domain_reaches_a_refused_second_boot():
+    if sb.fcntl is None:
+        pytest.skip("no fcntl: the concurrency guard is absent on this platform")
+    refused = run_sequence(((SUCCEED, 0, False, True),))
+
     assert refused[0].nested_code == sb.EXIT_LOCKED and refused[0].nested_calls == 0

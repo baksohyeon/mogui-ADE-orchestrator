@@ -84,7 +84,8 @@ EVENT_NOTE = "note"
 EVENT_FROM_TRANSCRIPT = "from_transcript"
 NO_TRANSCRIPT_TEXT = "no transcript is read for a {0} predecessor"
 MAX_READ_PAGES = 50
-_READ_FAILURES = (SuccessionError, OSError, ValueError)
+_READ_FAILURES = (SuccessionError, OSError, ValueError)  # ValueError: truncated orca JSON
+NO_MEASUREMENT = "no measurement completed"
 PS_TIMEOUT_SECONDS = 5
 _PANE_GLYPHS = re.compile(r"^[\s⏺●•]+")
 _TURN_SUMMARY = re.compile(r"^✻ \w+ for (\d+[hms] ?)+(·.*)?$")
@@ -648,7 +649,7 @@ def _pane_state(
         return frame, (MODE_VALUE, last_output)
     try:
         frame = _screen(deps, handle)
-    except (SuccessionError, OSError, ValueError) as exc:
+    except _READ_FAILURES as exc:
         return (), (MODE_SCREEN, _Unreadable(str(exc)))
     if not any(frame):
         return frame, (MODE_SCREEN, _Unreadable("the screen read was empty"))
@@ -701,7 +702,7 @@ def _report_composer(deps: BootDeps, handle: str, screen: Optional[Sequence[str]
 
     try:
         frame = screen if screen is not None else _screen(deps, handle)
-    except (SuccessionError, OSError, ValueError):
+    except _READ_FAILURES:
         return
     text = composer_text(frame)
     if text:
@@ -865,8 +866,9 @@ def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
     restarts = 0
     watch = _PaneWatch()  # only the deadline report reads it
     while True:
-        # A failed measurement is never "unchanged": it drops a running window and can
-        # neither start one nor satisfy ``settled``. It can only delay the close.
+        # A measurement that raises is never "unchanged": it drops a running window and can
+        # neither start one nor satisfy ``settled``. It can only delay the close. (An unreadable
+        # pane on a transcript FIN with a null lastOutputAt does not raise; it equals nothing.)
         try:
             current = measure()
             last_pane = current[1]
@@ -886,9 +888,10 @@ def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
         if deps.clock() >= deadline:
             reason = (
                 "{0} never stayed quiet with {1} as its last answer line ({2} restarts; "
-                "last completed measurement {3})".format(
+                "{3})".format(
                     "pane" if fin.found is None else "transcript or pane", marker, restarts,
-                    "none succeeded" if last_pane is None else _decided_by(last_pane)))
+                    NO_MEASUREMENT if last_pane is None
+                    else "last completed measurement " + _decided_by(last_pane)))
             if failure is not None:
                 reason += "; the last measurement failed: {0}".format(failure)
             if fin.found is None:
@@ -1070,7 +1073,7 @@ def _recheck_duplicates(request: BootRequest, deps: BootDeps, own: str) -> None:
         _check_duplicates(request, deps, own)
     except DuplicatesFoundError as exc:
         raise ByHandError(NOT_MADE_FORMAT.format(exc), _DUPLICATE_AT_CLOSE) from exc
-    except (SuccessionError, OSError, ValueError) as exc:
+    except _READ_FAILURES as exc:
         command = " ".join(shlex.quote(part) for part in (
             "master-succeed", "check-duplicates", "--self-handle", own,
             "--marker", request.session_id, "--expect-predecessor", request.predecessor_handle))
@@ -1104,7 +1107,7 @@ def _close(
             try:
                 if measure() != held:
                     raise SuccessionError("the pane or transcript changed after the quiet window")
-            except (SuccessionError, OSError, ValueError) as exc:
+            except _READ_FAILURES as exc:
                 raise SuccessionError(NOT_MADE_FORMAT.format(exc)) from exc
             _recheck_duplicates(request, deps, own)
         return deps.orca(command)

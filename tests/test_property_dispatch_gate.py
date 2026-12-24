@@ -128,10 +128,11 @@ def _run(ops: Sequence[Op], prop: str) -> str | None:
             if prop == "P1":
                 after = gate.ledger_entries()
                 added = _registrations(after, job_id) - _registrations(before, job_id)
-                if added != (1 if decision.allow else 0):
+                wanted = 1 if decision.allow else 0
+                if added != wanted:
                     return (
                         f"P1: step {step}: allow={decision.allow} for {job_id} "
-                        f"added {added} ALLOW rows, want {1 if decision.allow else 0}"
+                        f"added {added} ALLOW rows, want {wanted}"
                     )
                 for known in JOB_IDS:
                     count = _registrations(after, known)

@@ -135,5 +135,8 @@ def check_property(
             f"original={list(steps)}; minimal={list(minimal)}; "
             f"minimal failure: {minimal_message}"
         )
-        raise failure from raised.get(minimal_message)
+        cause = raised.get(minimal_message)
+        if cause is None:
+            raise failure
+        raise failure from cause
     return ran

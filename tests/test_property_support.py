@@ -80,6 +80,36 @@ def test_the_chained_exception_is_the_minimal_one_not_the_first() -> None:
     assert str(caught.value.__cause__) == "steps=['b']"
 
 
+def test_a_constant_message_chains_the_last_raised_exception() -> None:
+    seen: list[BaseException] = []
+
+    def prop(steps: Sequence[str]) -> str | None:
+        if "b" in steps:
+            exc = ValueError("same message every time")
+            seen.append(exc)
+            raise exc
+        return None
+
+    with pytest.raises(AssertionError) as caught:
+        check_property(prop, [(51, ("a", "b", "a"))])
+
+    assert len(seen) > 1
+    assert caught.value.__cause__ is seen[-1]
+
+
+def test_a_failure_without_a_stored_cause_keeps_the_active_exception_context() -> None:
+    outer = RuntimeError("outer")
+    try:
+        raise outer
+    except RuntimeError:
+        with pytest.raises(AssertionError) as caught:
+            check_property(_both_b_and_a, [(61, ("b", "a"))])
+
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is outer
+    assert caught.value.__suppress_context__ is False
+
+
 def test_shrinking_does_not_drift_between_exception_types() -> None:
     def prop(steps: Sequence[str]) -> str | None:
         if "a" in steps and "b" in steps:

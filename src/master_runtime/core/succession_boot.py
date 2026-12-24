@@ -791,7 +791,7 @@ def _transcript_fact_text(wall: float, fin: Fin, facts) -> str:
         since = "how long since " + what + " is not measured (tail only: no turn outside the re-prints in view)"
     else:
         since = "no timestamp on any record in the FIN transcript outside the re-prints"
-    return ("re-prints of the FIN line {0}, each print counted once, in turns holding nothing else, "
+    return ("re-prints of the FIN line {0}, each print counted once, in turns with no other answer text, "
             "after its first print: {1}; {2}").format(
         fin.marker, count, since)
 

@@ -67,6 +67,19 @@ def test_raising_property_reports_seed_and_chains_the_exception() -> None:
     assert isinstance(caught.value.__cause__, ValueError)
 
 
+def test_the_chained_exception_is_the_minimal_one_not_the_first() -> None:
+    def prop(steps: Sequence[str]) -> str | None:
+        if "b" in steps:
+            raise ValueError(f"steps={list(steps)}")
+        return None
+
+    with pytest.raises(AssertionError) as caught:
+        check_property(prop, [(41, ("a", "b", "a"))])
+
+    assert "minimal=['b']" in str(caught.value)
+    assert str(caught.value.__cause__) == "steps=['b']"
+
+
 def test_shrinking_does_not_drift_between_exception_types() -> None:
     def prop(steps: Sequence[str]) -> str | None:
         if "a" in steps and "b" in steps:

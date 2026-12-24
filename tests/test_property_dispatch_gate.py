@@ -14,7 +14,7 @@ so a gate that denies everything cannot pass.
 from __future__ import annotations
 
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
@@ -87,11 +87,9 @@ def _request(contract: Path, runtime: str) -> DispatchRequest:
     )
 
 
-def _registrations(gate: DispatchGate, job_id: str) -> int:
+def _registrations(rows: Sequence[Mapping[str, object]], job_id: str) -> int:
     return sum(
-        1
-        for row in gate.ledger_entries()
-        if row.get("job_id") == job_id and row.get("decision") == "ALLOW"
+        1 for row in rows if row.get("job_id") == job_id and row.get("decision") == "ALLOW"
     )
 
 
@@ -128,8 +126,15 @@ def _run(ops: Sequence[Op], prop: str) -> str | None:
             if decision.allow:
                 registered.add(job_id)
             if prop == "P1":
+                after = gate.ledger_entries()
+                added = _registrations(after, job_id) - _registrations(before, job_id)
+                if added != (1 if decision.allow else 0):
+                    return (
+                        f"P1: step {step}: allow={decision.allow} for {job_id} "
+                        f"added {added} ALLOW rows, want {1 if decision.allow else 0}"
+                    )
                 for known in JOB_IDS:
-                    count = _registrations(gate, known)
+                    count = _registrations(after, known)
                     if count > 1:
                         return f"P1: step {step}: {known} has {count} registrations"
     return None

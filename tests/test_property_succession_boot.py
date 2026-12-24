@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import functools
 import itertools
+import os
 import tempfile
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -33,8 +34,15 @@ import pytest
 from master_runtime.core import succession_boot as sb
 from master_runtime.core import succession_transcript as tr
 from property_support import check_property, enumerate_sequences, seeded_sequences
-from test_succession_boot import (  # noqa: F401 - the fixture is what pytest collects here
-    ANSWER, COMPOSER, MARKER, WORKSPACE, Host, _without_fcntl_when_asked, request)
+from test_succession_boot import ANSWER, COMPOSER, MARKER, WORKSPACE, Host, request
+
+NO_FCNTL_ENV = "SUCCESSION_BOOT_TEST_NO_FCNTL"  # the same switch as test_succession_boot
+
+
+@pytest.fixture(autouse=True)
+def _without_fcntl_when_asked(monkeypatch):
+    if os.environ.get(NO_FCNTL_ENV):
+        monkeypatch.setattr(sb, "fcntl", None)
 
 QUIET = 6.0
 WINDOW = int(QUIET / sb.POLL_SECONDS) + 1

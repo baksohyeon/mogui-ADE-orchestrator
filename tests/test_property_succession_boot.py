@@ -34,23 +34,30 @@ from test_succession_boot import ANSWER, COMPOSER, MARKER, WORKSPACE, Host, requ
 
 QUIET = 6.0
 WINDOW = int(QUIET / sb.POLL_SECONDS) + 1
-LAST_POLL_FOR_CLOSE = 15  # the step 6 limit is fin_timeout + quiet = 18 polls
+# Step 6 ends at fin_timeout + quiet after it starts, and it starts at the send (poll 0). A
+# window that becomes equal late still closes on the final poll, which is at that limit.
+LAST_POLL_FOR_CLOSE = int((request(quiet=QUIET).fin_timeout + QUIET) // sb.POLL_SECONDS)
 NULL, VALUE_A, VALUE_B = None, 1, 2
 SCREEN_A, SCREEN_B, FAILED, EMPTY = "A", "B", "failed", "empty"
 # Frames that differ from A only in raw text: a trailing space, and an ANSI reset.
 TRAILING, ANSI, BLANK_ROWS = "trailing", "ansi", "blank-rows"
+# A with one more blank line, and a frame of spaces only (text, so not blank).
+EXTRA_BLANK, SPACE_ROWS = "extra-blank", "space-rows"
+RAW_ONLY = (BLANK_ROWS, SPACE_ROWS)  # shown as they are, with no prompt or composer around them
 BAD_READS = (FAILED, EMPTY, BLANK_ROWS)
-GOOD_SCREENS = (SCREEN_A, SCREEN_B, TRAILING, ANSI)
+GOOD_SCREENS = (SCREEN_A, SCREEN_B, TRAILING, ANSI, EXTRA_BLANK)
 LAST_OUTPUTS = (NULL, VALUE_A, VALUE_B)
 SCREENS = (SCREEN_A, SCREEN_B, FAILED, EMPTY)
-RAW_SCREENS = SCREENS + (TRAILING, ANSI, BLANK_ROWS)
+RAW_SCREENS = SCREENS + (TRAILING, ANSI, BLANK_ROWS, EXTRA_BLANK, SPACE_ROWS)
 ANSWER_LINE = "⏺ answer A"
 FRAMES = {
     SCREEN_A: [ANSWER_LINE] + ANSWER[1:],
     SCREEN_B: ["⏺ answer B"] + ANSWER[1:],
     TRAILING: [ANSWER_LINE + " "] + ANSWER[1:],
     ANSI: [ANSWER_LINE + "\x1b[0m"] + ANSWER[1:],
+    EXTRA_BLANK: [ANSWER_LINE, ""] + ANSWER[1:],
     BLANK_ROWS: ["", ""],
+    SPACE_ROWS: ["  "],
     FAILED: [],  # the read errors before these lines are used
 }
 TRANSCRIPT_PATH = "/t/predecessor.jsonl"
@@ -114,8 +121,8 @@ class TimelineHost(Host):
             return ["❯ " + (self.sent or "")] + NOT_YET + COMPOSER
         if self.step()[1] == EMPTY:
             return []
-        if self.step()[1] == BLANK_ROWS:
-            return FRAMES[BLANK_ROWS]
+        if self.step()[1] in RAW_ONLY:
+            return FRAMES[self.step()[1]]
         return ["❯ " + (self.sent or "")] + FRAMES[self.step()[1]] + COMPOSER
 
     def orca(self, command):
@@ -282,7 +289,7 @@ def test_the_generated_domain_reaches_a_close_and_a_stop():
     assert run_boot(((NULL, FAILED, FIRST_STAMP),), False).closed_poll is None
 
 
-@pytest.mark.parametrize("variant", [TRAILING, ANSI])
+@pytest.mark.parametrize("variant", [TRAILING, ANSI, EXTRA_BLANK])
 def test_a_screen_that_differs_only_in_raw_text_is_a_change(variant):
     # Null lastOutputAt on a transcript FIN: the raw screen is the only pane part, so a
     # frame that differs from A by one space or one escape must restart the window.
@@ -300,6 +307,37 @@ def test_a_blank_screen_never_closes_on_a_null_last_output(screen):
 
     assert out.closed_poll is None and "never stayed quiet" in out.error
     assert sb.MODE_SCREEN_LABEL + " (read failed or empty)" in out.error
+
+
+def test_a_frame_of_spaces_is_text_and_closes_on_a_null_last_output():
+    # Whitespace-only lines are compared exactly as read: this frame is not blank.
+    steps = ((NULL, SPACE_ROWS, FIRST_STAMP),)
+    out = run_boot(steps, True)
+
+    assert out.closed_poll == WINDOW - 1, out.error
+    assert sb.MODE_SCREEN_LABEL + " sha256:" not in out.error
+
+
+def late_window_steps(start: int) -> tuple[Step, ...]:
+    """A, B, A, ... for ``start`` polls, then the last frame for ever: the window begins late."""
+
+    frames = tuple((NULL, (SCREEN_A, SCREEN_B)[index % 2], FIRST_STAMP) for index in range(start))
+    return frames
+
+
+@pytest.mark.parametrize("transcript_mode", MODES.values(), ids=MODES)
+def test_a_window_that_becomes_equal_late_closes_through_the_final_poll(transcript_mode):
+    ran = 0
+    for start in range(1, LAST_POLL_FOR_CLOSE + 4):
+        steps = late_window_steps(start)
+        expected = first_expected_close(steps, transcript_mode)
+        out = run_boot(steps, transcript_mode)
+        ran += 1
+        # The window starts at poll start - 1, the first poll of the repeated last frame.
+        due = start - 1 + WINDOW - 1
+        assert expected == (due if due <= LAST_POLL_FOR_CLOSE else None), (start, expected)
+        assert out.closed_poll == expected, (start, out.closed_poll, out.error)
+    assert ran == LAST_POLL_FOR_CLOSE + 3
 
 
 def test_marker_constant_is_the_one_the_screens_end_in():

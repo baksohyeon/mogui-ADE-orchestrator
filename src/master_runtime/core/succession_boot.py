@@ -14,6 +14,7 @@ import re
 import secrets
 import shlex
 import sqlite3
+import tempfile
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -423,16 +424,28 @@ def _record_problem(record: object) -> str:
         return "it is not a JSON object"
     wrong = [
         name for name, ok in (
-            ("marker", isinstance(record.get("marker"), str) and bool(record.get("marker"))),
+            ("marker", _is_marker(record.get("marker"))),
             ("sent_at", _is_finite_number(record.get("sent_at"))),
             ("handle", isinstance(record.get("handle"), str)),
             ("pid", isinstance(record.get("pid"), int) and not isinstance(record.get("pid"), bool)),
+            ("cursor", "cursor" in record),  # an explicit null is what the writer stores
         ) if not ok]
     return "field {0} is missing or has the wrong type".format(", ".join(wrong)) if wrong else ""
 
 
+def _is_marker(value: object) -> bool:
+    """A marker boot could have generated: only such a line is trusted as the FIN."""
+
+    return isinstance(value, str) and re.fullmatch(MARKER_PREFIX + r"-[0-9A-Za-z]+", value) is not None
+
+
 def _is_finite_number(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an int too large for a float
+        return False
 
 
 def _read_record(request: BootRequest, deps: BootDeps) -> Tuple[Optional[Mapping[str, object]], str]:
@@ -475,13 +488,41 @@ def _write_record(request: BootRequest, deps: BootDeps, record: Mapping[str, obj
     if deps.record_dir is None:
         return
     path = _record_path(request, deps)
-    temporary = path.with_name(path.name + ".tmp")
+    temporary = None
     try:
-        temporary.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
+        # A temporary file of its own per call, so two writers never share one (no fcntl).
+        handle, temporary = tempfile.mkstemp(dir=deps.record_dir, prefix=path.stem + ".", suffix=".tmp")
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(json.dumps(record, sort_keys=True))
+            stream.flush()
+            os.fsync(stream.fileno())  # the marker must outlive a crash that follows the send
         os.replace(temporary, path)
+        temporary = None
+        _sync_directory(deps.record_dir)
     except OSError as exc:
         raise SuccessionError(
             "cannot write the request record {0}: {1}; nothing was sent".format(path, exc)) from exc
+    finally:
+        if temporary is not None:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+
+
+def _sync_directory(directory: Path) -> None:
+    """Make the rename durable. Best effort: a platform that cannot open a directory skips it."""
+
+    try:
+        descriptor = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError:
+        pass
+    finally:
+        os.close(descriptor)
 
 
 def _remove_record(request: BootRequest, deps: BootDeps) -> None:

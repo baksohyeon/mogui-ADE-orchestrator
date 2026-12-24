@@ -347,6 +347,7 @@ def test_marker_constant_is_the_one_the_screens_end_in():
 # handshake was not seen at step 7. The timeline here is the extra agent's presence at each
 # ``terminal list`` call, the last value repeating. P6 never closes with the extra agent in
 # the last listing before the close call; P7 closes when no listing that matters shows it.
+NO_ACK = "Run no `orca orchestration check --ack` here while the predecessor is alive"
 EXTRA_ROW = {"handle": "term-extra", "worktreeId": WORKSPACE, "connected": True,
              "agentIdentity": "claude"}
 STEP_2_LIST = 1  # step 1 lists once, step 2 is the second listing
@@ -381,6 +382,8 @@ class SeatHost(Host):
             self.pane_listed = fault != "unlisted"
             if fault == "fail":
                 return 1, "", "list broke"
+            if fault == "malformed":
+                return 0, "this is not json", ""
             self.extra_in_last_list = shown
             self.extra_rows = [EXTRA_ROW] if shown else []
         elif " ".join(command[1:3]) == "terminal close":
@@ -468,18 +471,27 @@ def test_an_agent_that_seats_in_step_7_stops_boot_before_the_close_call(where):
     assert out.measured.startswith("unexpected duplicates: term-extra")
     assert out.measured.endswith("; " + sb.CLOSE_NOT_MADE)  # the reason itself, not the by-hand text
     assert "a second agent is in the seat" in out.error and "master-succeed retire" not in out.error
+    assert "Do not retire the predecessor and do not rerun boot --execute" in out.error
+    assert NO_ACK in out.error
     if where == "last-gate":  # retire was called; the re-check at the close is before it
         assert "called retire with --execute" in out.error and "a gate stops it" in out.error
 
 
-@pytest.mark.parametrize("fault", ["fail", "unlisted"])
-def test_an_unmeasured_seat_at_the_last_gate_stops_without_claiming_a_second_agent(fault):
-    out = run_seat((False,), (clean_lists() - 1, fault))
+@pytest.mark.parametrize("fault", ["fail", "unlisted", "malformed"])
+@pytest.mark.parametrize("where", ["close-recheck", "last-gate"])
+def test_an_unmeasured_seat_stops_without_claiming_a_second_agent(where, fault):
+    # The duplicates listing is the one after the seat listing in the close, or the last one.
+    index = step_7_first_list() + 1 if where == "close-recheck" else clean_lists() - 1
+    out = run_seat((False,), (index, fault))
 
     assert not out.closed and out.exit_code == sb.EXIT_CLOSE
     assert out.measured.endswith("; " + sb.CLOSE_NOT_MADE)
-    assert ("list broke" if fault == "fail" else "is not listed") in out.measured
     assert "the duplicate re-check did not pass" in out.error
-    assert "master-succeed check-duplicates" in out.error and "Retire nothing" in out.error
+    assert "Retire nothing and do not rerun boot --execute" in out.error
+    assert NO_ACK in out.error
+    handle, own = request().predecessor_handle, "term-own"
+    assert f"master-succeed check-duplicates --self-handle {own} --marker own-session " \
+        f"--expect-predecessor {handle}" in out.error
+    assert f"master-succeed retire --self-handle {own} --target-handle {handle}" in out.error
+    assert "(dry run first, then --execute)" in out.error and "report to the owner" in out.error
     assert "a second agent is in the seat" not in out.error
-    assert "master-succeed retire" not in out.error

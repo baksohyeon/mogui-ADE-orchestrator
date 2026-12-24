@@ -94,16 +94,19 @@ _HALT = (
     "stop here: report to the owner and wait. The succession boot card halts the boot "
     "on a seat or duplicate failure; do not go on to retire"
 )
+_NO_ACK = "Run no `orca orchestration check --ack` here while the predecessor is alive"
 _DUPLICATE_AT_CLOSE = (
     "stop here: a second agent is in the seat. Do not retire the predecessor and do not rerun "
-    "boot --execute; report to the owner and wait. Run no `orca orchestration check --ack` "
-    "here while the predecessor is alive"
+    "boot --execute; report to the owner and wait. " + _NO_ACK
 )
 _SEAT_UNMEASURED_AT_CLOSE = (
     "stop here: the duplicate re-check did not pass, and the reason above says why. Retire "
-    "nothing and do not rerun boot --execute until `master-succeed check-duplicates` measures "
-    "the seat by hand and shows no extra agent; if it shows one, report to the owner. Run no "
-    "`orca orchestration check --ack` here while the predecessor is alive"
+    "nothing and do not rerun boot --execute until the seat is measured by hand with "
+    "`master-succeed check-duplicates --self-handle {own} --marker {session} "
+    "--expect-predecessor {handle}`. If that lists no duplicates and the predecessor, close by "
+    "hand only through `master-succeed retire --self-handle {own} --target-handle {handle} "
+    "--target-pid {pid} --target-tty <tty>` (dry run first, then --execute); if it lists a "
+    "duplicate or cannot measure the seat, report to the owner and wait. " + _NO_ACK
 )
 _AFTER_SEND = (
     "this terminal is already bound to Run {run} and the predecessor is still alive, so both "
@@ -866,7 +869,10 @@ def _recheck_duplicates(request: BootRequest, deps: BootDeps, own: str) -> None:
     except DuplicatesFoundError as exc:
         raise ByHandError(NOT_MADE_FORMAT.format(exc), _DUPLICATE_AT_CLOSE) from exc
     except (SuccessionError, OSError, ValueError) as exc:
-        raise ByHandError(NOT_MADE_FORMAT.format(exc), _SEAT_UNMEASURED_AT_CLOSE) from exc
+        unmeasured = _SEAT_UNMEASURED_AT_CLOSE.format(
+            own=own, session=request.session_id, handle=request.predecessor_handle,
+            pid=request.predecessor_pid)
+        raise ByHandError(NOT_MADE_FORMAT.format(exc), unmeasured) from exc
 
 
 def _close(

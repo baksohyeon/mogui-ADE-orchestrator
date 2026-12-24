@@ -244,6 +244,15 @@ def test_bad_case_makes_no_close_call(name):
     assert "terminal close" not in host.calls
 
 
+def test_a_step_2_duplicate_halts_and_does_not_point_at_retire():
+    host = Host(extra_rows=[{"handle": "term-x", "worktreeId": WORKSPACE, "connected": True,
+                             "agentIdentity": "claude"}])
+
+    message = stopped(host, sb.EXIT_DUPLICATES)
+
+    assert "do not go on to retire" in message and "master-succeed retire" not in message
+
+
 def _deps_with(host, **changes):
     return sb.BootDeps(**{**host.deps().__dict__, **changes})
 

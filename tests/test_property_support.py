@@ -83,6 +83,7 @@ def test_shrinking_does_not_drift_between_exception_types() -> None:
     assert "minimal=['a', 'b']" in text
     assert "EXCEPTION[ValueError]" in text
     assert "KeyError" not in text
+    assert isinstance(caught.value.__cause__, ValueError)
 
 
 def test_seeded_sequences_rejects_a_min_len_below_one() -> None:

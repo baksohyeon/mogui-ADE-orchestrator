@@ -95,8 +95,8 @@ def guarded(prop: Property) -> tuple[Property, list[BaseException]]:
     The exception type is part of the kind, so shrinking cannot drift from one
     exception type to another.
 
-    The second value collects the exceptions raised so far; the last one is
-    chained onto the final failure to keep its traceback.
+    The second value collects the exceptions raised so far; the one matching
+    the minimal failure is chained onto the final failure to keep its traceback.
     """
 
     raised: list[BaseException] = []
@@ -133,7 +133,16 @@ def check_property(
             f"original={list(steps)}; minimal={list(minimal)}; "
             f"minimal failure: {minimal_message}"
         )
-        if violation_kind(minimal_message).startswith(EXCEPTION_KIND) and raised:
-            raise failure from raised[-1]
+        if violation_kind(minimal_message).startswith(f"{EXCEPTION_KIND}["):
+            cause = next(
+                (
+                    exc
+                    for exc in reversed(raised)
+                    if f"{EXCEPTION_KIND}[{type(exc).__name__}]: {exc}" == minimal_message
+                ),
+                None,
+            )
+            if cause is not None:
+                raise failure from cause
         raise failure
     return ran

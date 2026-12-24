@@ -973,6 +973,7 @@ def test_a_step_6_deadline_with_no_completed_measurement_says_so():
 # --- BUG-29: one retirement request per predecessor across reruns and concurrent boots -------
 
 
+EPOCH = 1_700_000_000.0  # a wall time whose local ISO form prints on every platform (Windows has no negative ones)
 NO_FCNTL_ENV = "SUCCESSION_BOOT_TEST_NO_FCNTL"  # set it to run these files as on a platform without fcntl
 
 
@@ -1406,8 +1407,8 @@ def test_the_step_3_text_sends_the_operator_to_a_rerun_not_a_second_fin(tmp_path
 
 def test_a_dry_run_says_it_would_resume_and_changes_nothing(tmp_path):
     host = Host()
-    deps = _records(host, tmp_path, wall=lambda: 1234600.0)
-    path = _write_record_file(request(), deps, sent_at=1234567.0)
+    deps = _records(host, tmp_path, wall=lambda: EPOCH)
+    path = _write_record_file(request(), deps, sent_at=EPOCH - 33.0)
     before = path.read_text()
 
     sb.boot(request(execute=False), deps)
@@ -1663,8 +1664,8 @@ def test_a_resume_long_after_the_send_does_not_close_a_predecessor_that_moved_on
 
 def test_the_refusal_names_the_age_the_flag_and_nothing_is_waited_for(tmp_path):
     projects_free = Host()
-    deps = _records(projects_free, tmp_path, wall=lambda: 100000.0 + projects_free.now)
-    _write_record_file(request(), deps, sent_at=100000.0 - 36000.0)
+    deps = _records(projects_free, tmp_path, wall=lambda: EPOCH + projects_free.now)
+    _write_record_file(request(), deps, sent_at=EPOCH - 36000.0)
 
     message = stopped_with(projects_free, deps, sb.EXIT_CONSENT)
 
@@ -1683,8 +1684,8 @@ def test_a_resume_within_the_age_still_closes_through_the_old_transcript(tmp_pat
 def test_resume_max_age_is_the_bound_and_a_record_from_the_future_is_refused(tmp_path):
     host = Host()
     host.sent = "an earlier request"
-    deps = _records(host, tmp_path, wall=lambda: 5000.0 + host.now)
-    _write_record_file(request(), deps, sent_at=4900.0)  # 100s ago
+    deps = _records(host, tmp_path, wall=lambda: EPOCH + host.now)
+    _write_record_file(request(), deps, sent_at=EPOCH - 100.0)  # 100s ago
 
     assert "--resume-max-age 50s" in stopped_with(host, deps, sb.EXIT_CONSENT, resume_max_age=50.0)
     sb.boot(request(resume_max_age=100.0), deps)  # exactly at the bound: resumes
@@ -1692,15 +1693,15 @@ def test_resume_max_age_is_the_bound_and_a_record_from_the_future_is_refused(tmp
 
     future = Host()
     future.sent = "an earlier request"
-    deps = _records(future, tmp_path / "future", wall=lambda: 5000.0 + future.now)
-    _write_record_file(request(), deps, sent_at=5000.0 + 3600.0)
+    deps = _records(future, tmp_path / "future", wall=lambda: EPOCH + future.now)
+    _write_record_file(request(), deps, sent_at=EPOCH + 3600.0)
     assert "in the future" in stopped_with(future, deps, sb.EXIT_CONSENT)
 
 
 def test_new_request_ignores_the_age(tmp_path):
     host = Host()
-    deps = _records(host, tmp_path, wall=lambda: 100000.0 + host.now)
-    _write_record_file(request(), deps, sent_at=100000.0 - 36000.0)
+    deps = _records(host, tmp_path, wall=lambda: EPOCH + host.now)
+    _write_record_file(request(), deps, sent_at=EPOCH - 36000.0)
 
     sb.boot(request(new_request=True), deps)
 
@@ -1709,8 +1710,8 @@ def test_new_request_ignores_the_age(tmp_path):
 
 def test_a_dry_run_says_execute_would_stop_on_an_old_record(tmp_path):
     host = Host()
-    deps = _records(host, tmp_path, wall=lambda: 100000.0)
-    _write_record_file(request(), deps, sent_at=100000.0 - 36000.0)
+    deps = _records(host, tmp_path, wall=lambda: EPOCH)
+    _write_record_file(request(), deps, sent_at=EPOCH - 36000.0)
 
     sb.boot(request(execute=False), deps)
 
@@ -1789,8 +1790,8 @@ NOT_WINDOWS = pytest.mark.skipif(os.name == "nt", reason="Windows has no group a
 
 def test_a_future_dated_record_prints_in_seconds_not_a_negative_age(tmp_path):
     host = Host()
-    deps = _records(host, tmp_path, wall=lambda: 5000.0)
-    _write_record_file(request(), deps, sent_at=8600.0)
+    deps = _records(host, tmp_path, wall=lambda: EPOCH)
+    _write_record_file(request(), deps, sent_at=EPOCH + 3600.0)
 
     message = stopped_with(host, deps, sb.EXIT_CONSENT)
 
@@ -1881,8 +1882,8 @@ def test_a_failed_directory_sync_stops_boot_before_the_send(tmp_path, monkeypatc
 def test_a_failure_before_the_send_over_an_aged_record_says_a_plain_rerun_stops(tmp_path):
     host = Host()
     deps = _records(host, tmp_path, orca=_cursor_read_refused(host),
-                    wall=lambda: 100000.0 + host.now)
-    _write_record_file(request(), deps, sent_at=100000.0 - 36000.0)
+                    wall=lambda: EPOCH + host.now)
+    _write_record_file(request(), deps, sent_at=EPOCH - 36000.0)
 
     message = stopped_with(host, deps, sb.EXIT_CONSENT, new_request=True)
 

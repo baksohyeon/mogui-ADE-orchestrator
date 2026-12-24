@@ -17,6 +17,7 @@ FLOOR_FILES=(
   "$ROOT/scripts/hooks/bash-output-size-warn.sh"
   "$ROOT/scripts/hooks/orch-inbox-warn.sh"
   "$ROOT/scripts/hooks/tracker-check.sh"
+  "$ROOT/scripts/lib/hook-fire-keys.sh"
 )
 # harness-selfcheck.sh is instance-owned (template_common.py): a rendered copy
 # of the template ships none, so it is linted when present and may be absent

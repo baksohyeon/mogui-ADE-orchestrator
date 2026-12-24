@@ -276,6 +276,24 @@
       "plan": "none (grandfathered)"
     },
     {
+      "key": "scripts/lib/hook-fire-keys.sh",
+      "kind": "shared",
+      "loads": "every use",
+      "status": "untested",
+      "plan": "compare the 7-day repeat counts per (session_id, rule, target) from the new fire-log keys with the cwd-based approximation in the guard ladder unit 1 pull request, and measure the added hook time again; added with guard ladder unit 1, card mgm-6ou5",
+      "owner": "master",
+      "measure_by": "2027-01-22"
+    },
+    {
+      "key": "scripts/lib/guard_ladder.py",
+      "kind": "shared",
+      "loads": "every use",
+      "status": "untested",
+      "plan": "count would-escalate and would-relax rows in the hook fire log after one week and check each would-escalate against whether the repeat was a real mistake; added with guard ladder unit 1, card mgm-6ou5; decides whether a later unit may enforce",
+      "owner": "master",
+      "measure_by": "2027-01-22"
+    },
+    {
       "key": "scripts/dispatch",
       "kind": "dispatch",
       "loads": "every dispatch",

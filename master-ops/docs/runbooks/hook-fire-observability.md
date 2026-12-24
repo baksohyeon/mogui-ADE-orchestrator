@@ -45,6 +45,9 @@ One JSON line per hook invocation. Example:
 | `runtime_hint` | string | Runtime identifier: `claude`, `codex`, `cursor`, `grok`, `antigravity`, or `unknown` |
 | `session_kind` | string | `master` (ops repo root) or `worker` (in `.orca/worktrees`), or `unknown` |
 | `verdict` | string | Hook outcome: `pass`, `warn`, `block`, `skip`, `override` (legacy lines without this field count as `unknown` in reports) |
+| `rule` | string | Stable rule id of a warn-only hook (`bare-cd`, `output-size`, `dispatch-without-card`, `orch-inbox`, `seat-peer`, `worker-block`, `time-mask`). Set on every row of those hooks while their key helper loads (`scripts/lib/hook-fire-keys.sh` for the shell hooks; a hook that cannot load it writes the row without `rule`, `target` and `session_id`), so a later pass of the same rule is visible |
+| `target` | string | What the rule fired on, normalized so repeats compare equal, at most 200 characters: the `cd` argument, the first word of the command, a fixed name for state alerts. Empty only when no target applies: a pass row has none, and a bare `cd` has none unless the next line follows it (shlex reads a newline as a space, so the first word of that line is taken, and an assignment there is logged as `env-assignment`), while a skip row can still carry one (`worker-block-warn` logs `markers-file` when its marker file is unreadable) |
+| `session_id` | string | `session_id` from the hook payload, restricted to letters, digits, `_` and `-`, at most 64 characters. Empty when the payload carries none, and on `time-mask-warn` skip rows, which do not carry it yet |
 
 ## Log Location
 
@@ -166,3 +169,27 @@ This line confirms the harness state. If a protection is missing or logged count
 ## Further Reading
 
 - Master operations: `docs/MASTER-OPERATIONS.md`
+
+## Guard ladder shadow (unit 1, card mgm-6ou5)
+
+This unit records only. No hook output and no exit code changes.
+
+Unit 1 covers seven of the warn-only hooks this template ships: `bash-bare-cd-warn`, `bash-output-size-warn`, `bd-gap-warn`, `orch-inbox-warn`, `seat-peer-warn`, `worker-block-warn`, `time-mask-warn`. They add the three keys above to their rows. The bash hooks share `scripts/lib/hook-fire-keys.sh`; `time_mask_warn.py` writes its own row and hands it to the same function. A hook that blocks, and `reply-lint`, are outside the ladder. `bash-poll-warn` and `tracker-check`, the other warn-only hooks shipped here, are not covered either: `bash-poll-warn` because the operations repository, the source of truth for these hooks, has no copy of it to mirror.
+
+`scripts/lib/guard_ladder.py` keeps one entry per (session_id, rule, target) in `$HOME/.mogui/guard-ladder-state.json` (`MOGUI_GUARD_LADDER_STATE` overrides it):
+
+| State | Meaning | Moves on |
+|---|---|---|
+| warn | counting repeats | `maxretry` (3) warns inside `findtime` (900 s) go to violation |
+| violation | repeated | `bantime` (3600 s) of silence, or a pass row of the same rule and target (the correction), go to relaxed |
+| relaxed | has relapsed before | `relapse_maxretry` (2) warns inside `findtime` go to violation; `forgettime` (86400 s) of silence drops the entry |
+
+A warn exactly `findtime` old is outside the window. Each transition to violation writes one row `{"hook":"guard-ladder","event":"shadow","verdict":"would-escalate", ...}` to the fire log, and each relax writes `would-relax`. Nothing reads those rows back into a hook.
+
+A hook calls the function only on a warn row, or on a pass row when the state file already holds an entry for that session and rule (an empty target included, so a bare `cd` warn can be corrected). The call is detached in every hook, `time_mask_warn.py` included (a `Popen` in its own session), so no hook waits for the interpreter or for the state lock (a keyed hook that only needs `session_id` stops reading stdin after 1 second and keeps what it read, so a writer that keeps stdin open delays it by about that much; `bash-bare-cd-warn` and `bash-output-size-warn` read their payload to the end, as they did before unit 1, because their verdict reads it); a held lock delays only the detached process, which gives up after 2 seconds with one note. `MOGUI_GUARD_LADDER_SHADOW=0` turns the shadow off and keeps the keys; `MOGUI_GUARD_LADDER_SYNC=1` runs it in the foreground (the test uses it). A corrupt state file leaves one line in `ladder-notes` next to it and the state starts empty.
+
+Claude Code gives a hook its stdin as a unix socket, so `hook_keys_capture` reads a pipe, a file or a socket; a hook run with none of those has no `session_id` and the shadow does nothing. Every row is keyed by session, and an entry idle for `forgettime` is dropped on any later row, whichever session wrote it (an ended session's keys would otherwise stay forever). A dropped violation closes with one `would-relax` row under its own session. `bash-output-size-warn` (a first word holding `=`) and `bash-bare-cd-warn` (a word that starts with a variable name and `=`, so a path such as `/tmp/project=blue` keeps its target) record the fixed target `env-assignment`, never the value; no other hook's target carries command text beyond the `cd` operand (for a bare `cd`, the first word of the next line) and the masked time.
+
+Corrections today: a pass row carries an empty target, so a pass corrects only a key whose target is empty (a bare `cd`). A pass never corrects a warn that has a non-empty target (`cd /x`, `output-size` with a command word). That is the current behavior, not a decision; whether a pass should correct every target of its rule is open for unit 2.
+
+Read the rows: `jq -c 'select(.hook=="guard-ladder")' "$HOME/.mogui/hook-fire-log.jsonl"`. Run `scripts/test-guard-ladder.sh` after any change to the function or to a hook's row.

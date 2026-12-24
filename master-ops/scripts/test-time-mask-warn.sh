@@ -535,7 +535,7 @@ check_block_decision_mutant
 check_no_log_mutant() {
   local m; m=$(mktemp -d)
   cp "$D/time-mask-warn.sh" "$D/time_mask_patterns.py" "$m/"
-  sed 's/def log_event(event_name, cwd, verdict):/def log_event(event_name, cwd, verdict):\n    return/' \
+  sed -E "s/^(def log_event\(.*\):)$/\1\n    return/" \
     "$D/time_mask_warn.py" > "$m/time_mask_warn.py"
   chmod +x "$m/time-mask-warn.sh"
   rm -f "$T/fire-nolog.jsonl"

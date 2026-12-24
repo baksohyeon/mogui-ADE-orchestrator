@@ -1851,32 +1851,67 @@ def test_json_nested_deeper_than_the_parser_is_an_unreadable_record_not_a_crash(
     assert len(_sends(host)) == 1 and host.closed
 
 
-@pytest.mark.skipif(os.name == "nt", reason="a directory cannot be opened for fsync there: the sync is best effort")
-def test_a_failed_directory_sync_stops_boot_before_the_send(tmp_path, monkeypatch):
-    host = Host()
-    deps = _records(host, tmp_path)
-    real_fsync = os.fsync
-    directory_fds = []
-    real_open = os.open
+DIRECTORY_SYNC_ERRORS = [errno.EINVAL, getattr(errno, "ENOTSUP", errno.EINVAL),
+                         getattr(errno, "EOPNOTSUPP", errno.EINVAL), errno.EIO]
+
+
+def _directory_fsync_fails(monkeypatch, error):
+    """Make ``os.fsync`` raise ``error`` for every directory descriptor opened read-only."""
+
+    real_fsync, real_open, real_close, directory_fds = os.fsync, os.open, os.close, set()
 
     def open_directory(path, flags, *args, **kwargs):
         fd = real_open(path, flags, *args, **kwargs)
-        if str(path) == str(deps.record_dir) and flags == os.O_RDONLY:
-            directory_fds.append(fd)
+        if flags == os.O_RDONLY and os.path.isdir(path):
+            directory_fds.add(fd)
         return fd
+
+    def close(fd):  # a closed descriptor number is reused by the next file
+        directory_fds.discard(fd)
+        return real_close(fd)
 
     def fsync(fd):
         if fd in directory_fds:
-            raise OSError(errno.EIO, "directory sync failed")
+            raise OSError(error, os.strerror(error))
         return real_fsync(fd)
 
     monkeypatch.setattr(sb.os, "open", open_directory)
+    monkeypatch.setattr(sb.os, "close", close)
     monkeypatch.setattr(sb.os, "fsync", fsync)
 
-    message = stopped_with(host, deps, sb.EXIT_CONSENT)
 
-    assert "cannot write the request record" in message and "nothing was sent" in message
-    assert _sends(host) == []
+@pytest.mark.skipif(os.name == "nt", reason="a directory cannot be opened for fsync there: the sync is best effort")
+@pytest.mark.parametrize("error", DIRECTORY_SYNC_ERRORS)
+def test_a_failed_directory_sync_is_a_note_and_the_request_is_sent_once(tmp_path, monkeypatch, error):
+    host = Host(restarts=10**6)
+    deps = _records(host, tmp_path, nonce=_nonces("c0de", "beef"))
+    _directory_fsync_fails(monkeypatch, error)
+
+    stopped_with(host, deps, sb.EXIT_QUIET)  # the request went out, step 6 never got quiet
+    assert len(_sends(host)) == 1 and len(_record_files(tmp_path)) == 1
+    notes = [str(e.get(sb.EVENT_NOTE, "")) for e in host.events]
+    assert any("directory sync skipped for" in n and str(deps.record_dir) in n
+               and os.strerror(error) in n for n in notes)
+
+    host.restarts = 0
+    sb.boot(request(), deps)  # the record is real: a rerun resumes it and sends nothing
+
+    assert len(_sends(host)) == 1 and host.closed and _record_files(tmp_path) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a directory cannot be opened for fsync there: the sync is best effort")
+def test_new_request_still_sends_when_the_directory_sync_fails(tmp_path, monkeypatch):
+    host = Host(restarts=10**6)
+    deps = _records(host, tmp_path, nonce=_nonces("c0de", "beef"))
+    _directory_fsync_fails(monkeypatch, errno.EINVAL)
+    stopped_with(host, deps, sb.EXIT_QUIET)
+    host.restarts = 0
+
+    with pytest.raises(sb.BootStepError):  # the pane answers the first marker, not the new one
+        sb.boot(request(new_request=True), deps)
+
+    assert len(_sends(host)) == 2
+    assert json.loads(_record_files(tmp_path)[0].read_text())["marker"] == "SUCCESSOR-FIN-beef"
 
 
 def test_a_failure_before_the_send_over_an_aged_record_says_a_plain_rerun_stops(tmp_path):
@@ -1896,7 +1931,7 @@ def test_a_newly_created_record_directory_is_synced_in_its_parent_before_the_sen
     host = Host()
     deps = _records(host, tmp_path)
     synced = []
-    monkeypatch.setattr(sb, "_sync_directory", lambda directory: synced.append(directory))
+    monkeypatch.setattr(sb, "_sync_directory", lambda directory, _deps: synced.append(directory))
 
     sb.boot(request(), deps)
     first = list(synced)
@@ -1907,16 +1942,32 @@ def test_a_newly_created_record_directory_is_synced_in_its_parent_before_the_sen
     assert deps.record_dir.parent not in synced
 
 
-def test_a_failed_parent_sync_stops_boot_before_the_send(tmp_path, monkeypatch):
+def test_the_aged_stop_keeps_the_no_ack_warning_and_says_nothing_was_sent(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path, wall=lambda: EPOCH + host.now)
+    _write_record_file(request(), deps, sent_at=EPOCH - 36000.0)
+
+    message = stopped_with(host, deps, sb.EXIT_CONSENT)
+
+    assert "run no `orca orchestration check --ack` here" in message
+    assert "Boot sent nothing this run" in message and "--new-request" in message
+    assert "an earlier request" not in message
+
+
+@pytest.mark.parametrize("name,text", [
+    ("after_send", sb.BY_HAND[5]), ("step_3", sb.BY_HAND[3]),
+    ("step_7", sb.BY_HAND[7])])
+def test_the_resume_texts_say_how_long_a_rerun_resumes(name, text):
+    assert "younger than --resume-max-age" in text and "--new-request" in text
+
+
+def test_the_lock_contention_and_child_jobs_texts_say_how_long_a_rerun_resumes(tmp_path):
+    needs_lock()
     host = Host()
     deps = _records(host, tmp_path)
+    with sb._predecessor_lock(request(), deps):
+        contention = stopped_with(host, deps, sb.EXIT_LOCKED)
+    jobs = stopped(Host(table=MCP_ONLY + COPY_JOB), sb.EXIT_CLOSE)
 
-    def sync(directory):
-        if directory == deps.record_dir.parent:
-            raise OSError(errno.EIO, "parent sync failed")
-
-    monkeypatch.setattr(sb, "_sync_directory", sync)
-
-    message = stopped_with(host, deps, sb.EXIT_LOCKED)
-
-    assert "cannot create or secure the record directory" in message and host.commands == []
+    assert "younger than --resume-max-age" in contention
+    assert "younger than --resume-max-age" in jobs

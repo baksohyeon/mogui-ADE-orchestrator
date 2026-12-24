@@ -87,9 +87,17 @@ PS_TIMEOUT_SECONDS = 5
 _PANE_GLYPHS = re.compile(r"^[\s⏺●•]+")
 _TURN_SUMMARY = re.compile(r"^✻ \w+ for (\d+[hms] ?)+(·.*)?$")
 
+CLOSE_NOT_MADE = "the close call was not made"
+NOT_MADE_FORMAT = "{0}; " + CLOSE_NOT_MADE
+
 _HALT = (
     "stop here: report to the owner and wait. The succession boot card halts the boot "
     "on a seat or duplicate failure; do not go on to retire"
+)
+_DUPLICATE_AT_CLOSE = (
+    "stop here: a second agent is in the seat. Do not retire the predecessor and do not rerun "
+    "boot --execute; report to the owner and wait. Run no `orca orchestration check --ack` "
+    "here while the predecessor is alive"
 )
 _AFTER_SEND = (
     "this terminal is already bound to Run {run} and the predecessor is still alive, so both "
@@ -113,7 +121,7 @@ BY_HAND = {
     6: _AFTER_SEND + ". Many panes answer lastOutputAt as null; boot then judges quiet by the "
        "raw screen instead. By hand: two --screen reads at least {quiet:g}s apart that are "
        "identical",
-    7: "if the reason says the close call was not made: " + _AFTER_SEND + ". Otherwise measure "
+    7: "if the reason says " + CLOSE_NOT_MADE + ": " + _AFTER_SEND + ". Otherwise measure "
        "the three disappearances: handle {handle} in `orca terminal list`, `ps -p {pid}`, "
        "`ps -t <tty>`; anything still present goes to the owner",
 }
@@ -186,12 +194,16 @@ class BootStepError(SuccessionError):
     pass
 
 
-class ChildJobsError(SuccessionError):
-    """Closing would kill jobs the predecessor started; ``by_hand`` says what to do."""
+class ByHandError(SuccessionError):
+    """A step 7 stop whose ``by_hand`` text replaces the step's own by-hand text."""
 
     def __init__(self, reason: str, by_hand: str):
         super().__init__(reason)
         self.by_hand = by_hand
+
+
+class ChildJobsError(ByHandError):
+    """Closing would kill jobs the predecessor started; ``by_hand`` says what to do."""
 
 
 def retirement_request(nonce: str) -> Tuple[str, str]:
@@ -231,7 +243,7 @@ def boot(request: BootRequest, deps: BootDeps) -> None:
             elapsed = deps.clock() - began
             _emit(deps, number, name, "FAILED", str(exc), elapsed)
             reads = target is not None and _reads_transcript(deps, target)
-            by_hand = exc.by_hand if isinstance(exc, ChildJobsError) else None
+            by_hand = exc.by_hand if isinstance(exc, ByHandError) else None
             raise BootStepError(
                 _failure_text(request, deps, number, name, str(exc), done, reads, by_hand),
                 code) from exc
@@ -771,8 +783,9 @@ def _read_table(request: BootRequest, deps: BootDeps) -> Sequence[ProcessRow]:
     table = deps.process_table()
     if not any(row.pid == request.predecessor_pid for row in table):
         raise SuccessionError(
-            "the process table could not be read: it does not include predecessor pid {0}; "
-            "the close call was not made".format(request.predecessor_pid))
+            NOT_MADE_FORMAT.format(
+                "the process table could not be read: it does not include predecessor pid "
+                "{0}".format(request.predecessor_pid)))
     return table
 
 
@@ -824,8 +837,9 @@ def _check_child_jobs(request: BootRequest, deps: BootDeps, target: ProcessInfo)
             ALLOW_CHILD_JOBS_FLAG, request.predecessor_pid, listing)})
         return
     raise ChildJobsError(
-        "predecessor pid {0} has child jobs that closing its pane would kill: {1}; "
-        "the close call was not made".format(request.predecessor_pid, listing),
+        NOT_MADE_FORMAT.format(
+            "predecessor pid {0} has child jobs that closing its pane would kill: {1}".format(
+                request.predecessor_pid, listing)),
         "a listed tool shell may be a monitor the predecessor armed. A running process "
         "cannot be moved out of the pane: have the predecessor stop each one, or finish the "
         "job, or restart it outside the pane (its own terminal, or `nohup` from one that "
@@ -840,7 +854,7 @@ def _recheck_duplicates(request: BootRequest, deps: BootDeps, own: str) -> None:
     try:
         _check_duplicates(request, deps, own)
     except (SuccessionError, OSError, ValueError) as exc:
-        raise SuccessionError("{0}; the close call was not made".format(exc)) from exc
+        raise ByHandError(NOT_MADE_FORMAT.format(exc), _DUPLICATE_AT_CLOSE) from exc
 
 
 def _close(
@@ -851,9 +865,8 @@ def _close(
     # The wait was long: the pid and both handles are measured again.
     again, _measured = _measure_seat(request, deps)
     if again != own:
-        raise SuccessionError(
-            "own handle is now {0}, step 1 measured {1}; the close call was not made".format(
-                again, own))
+        raise SuccessionError(NOT_MADE_FORMAT.format(
+            "own handle is now {0}, step 1 measured {1}".format(again, own)))
     _recheck_duplicates(request, deps, own)
     current, _measured = _measure_predecessor(request, deps)
     if current != target:
@@ -863,13 +876,14 @@ def _close(
     def orca(command: Sequence[str]):
         # Measured after retire has resolved its target, with nothing left but the close.
         if tuple(command[1:3]) == ("terminal", "close"):
-            # The last gate before the close call, so nothing seats or starts between check and close.
+            # The last gate before the close call. A listing and then the close are two calls,
+            # so a window of one call remains; nothing is checked after this gate.
             _check_child_jobs(request, deps, target)
             try:
                 if measure() != held:
                     raise SuccessionError("the pane or transcript changed after the quiet window")
             except (SuccessionError, OSError, ValueError) as exc:
-                raise SuccessionError("{0}; the close call was not made".format(exc)) from exc
+                raise SuccessionError(NOT_MADE_FORMAT.format(exc)) from exc
             _recheck_duplicates(request, deps, own)
         return deps.orca(command)
 

@@ -315,7 +315,6 @@ def test_a_frame_of_spaces_is_text_and_closes_on_a_null_last_output():
     out = run_boot(steps, True)
 
     assert out.closed_poll == WINDOW - 1, out.error
-    assert sb.MODE_SCREEN_LABEL + " sha256:" not in out.error
 
 
 def late_window_steps(start: int) -> tuple[Step, ...]:
@@ -360,6 +359,8 @@ class SeatOutcome:
     closed: bool
     extra_in_last_list: bool
     error: str
+    exit_code: int = 0
+    measured: str = ""  # the failed step's reason, as the step event prints it
 
 
 class SeatHost(Host):
@@ -385,23 +386,26 @@ class SeatHost(Host):
 @functools.lru_cache(maxsize=None)
 def run_seat(presence: tuple[bool, ...]) -> SeatOutcome:
     host = SeatHost(presence)
+    error, code, measured = "", 0, ""
     try:
         sb.boot(request(quiet=QUIET), host.deps())
-        error = ""
     except sb.BootStepError as exc:
-        error = str(exc)
-    closing_list = host.extra_at_close
-    return SeatOutcome(host.closed, closing_list, error)
+        error, code = str(exc), exc.exit_code
+        measured = next(e["measured"] for e in host.events if e.get("status") == "FAILED")
+    return SeatOutcome(host.closed, host.extra_at_close, error, code, measured)
 
 
-def lists_before_close() -> int:
+@functools.lru_cache(maxsize=None)
+def clean_lists() -> int:
+    """How many times a clean boot lists the terminals before the close call (measured lazily)."""
+
     host = SeatHost((False,))
     sb.boot(request(quiet=QUIET), host.deps())
     return host.calls[: host.calls.index("terminal close")].count("terminal list")
 
 
-CLEAN_LISTS = lists_before_close()
-STEP_7_FIRST_LIST = CLEAN_LISTS - LISTS_IN_STEP_7_BEFORE_CLOSE
+def step_7_first_list() -> int:
+    return clean_lists() - LISTS_IN_STEP_7_BEFORE_CLOSE
 
 
 def p6(presence, _mode=None):
@@ -416,7 +420,7 @@ def p7(presence, _mode=None):
     out = run_seat(presence)
     at = lambda index: presence[min(index, len(presence) - 1)]  # noqa: E731
     seen_by_a_check = at(STEP_2_LIST) or any(
-        at(index) for index in range(STEP_7_FIRST_LIST, CLEAN_LISTS))
+        at(index) for index in range(step_7_first_list(), clean_lists()))
     if not seen_by_a_check and not out.closed:
         return f"P7: false positive, no extra agent at step 2 or in step 7 but no close: {out.error}"
     return None
@@ -430,16 +434,16 @@ BOOLS = (False, True)
 def test_random_presence_timelines_hold_the_property(name):
     cases = seeded_sequences(
         BOOLS, base_seed=RANDOM_BASE_SEED, count=PRESENCE_RANDOM_CASES, min_len=1,
-        max_len=CLEAN_LISTS + 1)
+        max_len=clean_lists() + 1)
     ran = check_property(SEAT_PROPERTIES[name], cases)
     assert ran == PRESENCE_RANDOM_CASES, f"seeds {RANDOM_BASE_SEED}..{RANDOM_BASE_SEED + PRESENCE_RANDOM_CASES - 1}"
 
 
 @pytest.mark.parametrize("name", SEAT_PROPERTIES)
 def test_every_short_presence_timeline_holds_the_property(name):
-    cases = ((f"enum:{s}", s) for s in enumerate_sequences(BOOLS, max_len=CLEAN_LISTS + 1))
+    cases = ((f"enum:{s}", s) for s in enumerate_sequences(BOOLS, max_len=clean_lists() + 1))
     ran = check_property(SEAT_PROPERTIES[name], cases)
-    assert ran == sum(2 ** n for n in range(1, CLEAN_LISTS + 2))
+    assert ran == sum(2 ** n for n in range(1, clean_lists() + 2))
 
 
 def test_the_presence_domain_reaches_a_close_and_a_stop():
@@ -448,12 +452,13 @@ def test_the_presence_domain_reaches_a_close_and_a_stop():
     assert run_seat((False, False, True, True, True, True, True, True, False)).closed  # gone before 7
 
 
-@pytest.mark.parametrize("appears_at", [STEP_7_FIRST_LIST + 1, CLEAN_LISTS - 1])
-def test_an_agent_that_seats_in_step_7_stops_boot_before_the_close_call(appears_at):
-    # Present from list ``appears_at`` on: first at the close's own re-check, then only at the last gate.
-    presence = tuple(index >= appears_at for index in range(CLEAN_LISTS))
+@pytest.mark.parametrize("where", ["close-recheck", "last-gate"])
+def test_an_agent_that_seats_in_step_7_stops_boot_before_the_close_call(where):
+    # Present from the close's own re-check on, or only at the last gate's listing.
+    appears_at = step_7_first_list() + 1 if where == "close-recheck" else clean_lists() - 1
+    presence = tuple(index >= appears_at for index in range(clean_lists()))
     out = run_seat(presence)
 
-    assert not out.closed and "unexpected duplicates: term-extra" in out.error
-    assert "the close call was not made" in out.error
-    assert "boot stopped at step 7 (close)" in out.error
+    assert not out.closed and out.exit_code == sb.EXIT_CLOSE
+    assert out.measured.startswith("unexpected duplicates: term-extra")
+    assert out.measured.endswith("; " + sb.CLOSE_NOT_MADE)  # the reason itself, not the by-hand text

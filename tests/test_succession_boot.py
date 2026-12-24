@@ -853,6 +853,7 @@ def test_one_unavailable_screen_after_the_send_only_delays_the_fin():
 
     sb.boot(request(), _deps_with(host, orca=orca))
 
+    assert state["left"] == 0  # the unavailable screen was served
     assert host.closed
     assert next(e for e in host.events if e.get("step") == 5)["status"] == "ok"
 
@@ -871,4 +872,5 @@ def test_one_failed_terminal_list_in_the_quiet_window_restarts_it_and_closes():
     sb.boot(request(), _deps_with(host, orca=orca))
 
     step6 = next(e for e in host.events if e.get("step") == 6)
+    assert state["lists"] >= 2  # the second listing was the one that failed
     assert host.closed and "restarts=1" in step6["measured"]

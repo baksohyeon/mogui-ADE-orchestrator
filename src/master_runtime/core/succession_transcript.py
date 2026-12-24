@@ -258,8 +258,9 @@ def _tail_records(path: str) -> Tuple[list, bool]:
     """(records, seeked): the parsed records of the file's tail in order, None for a line that does not parse."""
 
     size = os.stat(path).st_size
+    seeked = size > TAIL_BYTES  # one decision for the seek and for the flag
     with open(path, "rb") as handle:
-        if size > TAIL_BYTES:
+        if seeked:
             handle.seek(size - TAIL_BYTES)
             handle.readline()  # the seek usually lands inside a record
         text = handle.read().decode("utf-8", errors="replace")
@@ -271,7 +272,7 @@ def _tail_records(path: str) -> Tuple[list, bool]:
             found.append(None)
             continue
         found.append(record if isinstance(record, Mapping) else None)
-    return found, size > TAIL_BYTES
+    return found, seeked
 
 
 def _text_of(record: Mapping) -> Tuple[str, bool, bool, bool]:
@@ -363,5 +364,6 @@ def reprint_facts(path: str, marker: str) -> Optional[ReprintFacts]:
         if not (all(_fits_reprint_turn(r, marker) for r in rest)
                 and any(_prints_marker_alone(r, marker) for r in rest)):
             other.extend(turn)
+    # Only records that carry a timestamp can date the last other activity.
     stamps = [stamp for stamp in map(_epoch, other) if stamp is not None]
     return ReprintFacts(reprints, max(stamps) if stamps else None, seeked)

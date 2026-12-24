@@ -669,7 +669,7 @@ def expected_facts(host):
 
 def reported_facts(error):
     found = (
-        re.search(r"after its first print: (\d+); ([\d.]+)s since the last record in the FIN transcript", error),
+        re.search(r"after its first print: (\d+); ([\d.]+)s since the last timestamped record in the FIN transcript", error),
         re.search(r"; (-?[\d.]+)s since the newest write to a file boot watches", error),
         re.search(r"the pane changed in the last 6s: (yes|no)\n", error))
     if not all(found):

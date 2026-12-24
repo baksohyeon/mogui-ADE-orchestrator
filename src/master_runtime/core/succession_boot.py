@@ -689,6 +689,8 @@ RETIRE_BY_HAND_NOTE = (
 MIB = 1024 * 1024
 NS_PER_SECOND = 1e9
 NOT_MEASURED = "re-print facts not measured: "
+WATCHED_NOT_MEASURED = "watched files not measured: "
+FACTS_NOT_MEASURED = "facts at the deadline not measured: "
 PANE_UNKNOWN = "unknown (a screen read failed or was empty)"
 
 
@@ -713,11 +715,14 @@ class _PaneWatch:
         self.readable = pane
 
     def changed(self, now: float, quiet: float) -> str:
-        """yes or no, or unknown when a read failed inside the last ``quiet`` seconds."""
+        """yes when a change was measured in the last ``quiet`` seconds, else unknown when a read
+        failed in them, else no. A change that was measured stays a fact after a later failed read."""
 
+        if self.changed_at is not None and now - self.changed_at <= quiet:
+            return "yes"
         if self.unreadable_at is not None and now - self.unreadable_at <= quiet:
             return PANE_UNKNOWN
-        return "yes" if self.changed_at is not None and now - self.changed_at <= quiet else "no"
+        return "no"
 
 
 def _transcript_fact_text(deps: BootDeps, fin: Fin) -> str:
@@ -731,7 +736,7 @@ def _transcript_fact_text(deps: BootDeps, fin: Fin) -> str:
         "at least {0} (only the last {1} MiB of the FIN transcript was read, so the FIN may be "
         "out of view)".format(facts.reprints, transcript.TAIL_BYTES // MIB))
     since = (
-        "{0:.1f}s since the last record in the FIN transcript that is not part of a re-print"
+        "{0:.1f}s since the last timestamped record in the FIN transcript that is not part of a re-print"
         .format(deps.wall() - facts.last_other_at)
         if facts.last_other_at is not None
         else "no timestamp on any record in the FIN transcript outside the re-prints")
@@ -745,9 +750,9 @@ def _watched_write_text(request: BootRequest, deps: BootDeps, fin: Fin) -> str:
     try:
         stamps = transcript.quiet_stamps(fin.found.considered, fin.sent_at, request.session_id)
     except (OSError, ValueError) as exc:
-        return "watched files not measured: " + str(exc)
+        return WATCHED_NOT_MEASURED + str(exc)
     if not stamps:
-        return "no file boot watches was written since the request"
+        return "no watched file present now shows a write since the request"
     newest = max(mtime_ns for _path, _size, mtime_ns in stamps) / NS_PER_SECOND
     return ("{0:.1f}s since the newest write to a file boot watches (watched files: {1}, the FIN "
             "transcript, other candidate transcripts and subagent files)").format(
@@ -755,11 +760,18 @@ def _watched_write_text(request: BootRequest, deps: BootDeps, fin: Fin) -> str:
 
 
 def _deadline_facts(request: BootRequest, deps: BootDeps, fin: Fin, watch: _PaneWatch) -> str:
-    """The deadline facts, measured and not judged. Reading them never changes the outcome."""
+    """The deadline facts, measured and not judged. Reading them never changes the outcome.
 
-    return "facts at the deadline, not judged: {0}; {1}; the pane changed in the last {2:g}s: {3}".format(
-        _transcript_fact_text(deps, fin), _watched_write_text(request, deps, fin), request.quiet,
-        watch.changed(deps.clock(), request.quiet))
+    One broad catch: whatever the facts code raises, the step 6 failure and its exit code stay,
+    and the report names the exception class.
+    """
+
+    try:
+        return "facts at the deadline, not judged: {0}; {1}; the pane changed in the last {2:g}s: {3}".format(
+            _transcript_fact_text(deps, fin), _watched_write_text(request, deps, fin), request.quiet,
+            watch.changed(deps.clock(), request.quiet))
+    except Exception as exc:  # noqa: BLE001 the report must never replace the step 6 failure
+        return FACTS_NOT_MEASURED + type(exc).__name__
 
 
 def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):

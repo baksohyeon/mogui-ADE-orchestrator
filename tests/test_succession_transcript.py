@@ -685,7 +685,7 @@ def test_step_6_still_fails_on_the_real_shape_and_reports_facts_not_a_verdict(tm
     written = host.wall() - (GOAL_WALL0 + 2 + len(host.turns) - 1)  # the newest mtime the replay set
     assert "never stayed quiet" in text and "boot stopped at step 6 (quiet-window)" in text
     assert "re-prints of the FIN line {0} after its first print: {1};".format(GOAL_MARKER, GOAL_REPRINTS) in text
-    assert "{0:.1f}s since the last record in the FIN transcript that is not part of a re-print".format(since) in text
+    assert "{0:.1f}s since the last timestamped record in the FIN transcript that is not part of a re-print".format(since) in text
     assert "{0:.1f}s since the newest write to a file boot watches (watched files: 1".format(written) in text
     assert "the pane changed in the last 15s: " + pane_fact + "\n" in text
     assert "safe" not in text.lower()
@@ -699,7 +699,7 @@ def test_a_running_subagent_file_is_a_watched_write_and_never_looks_quiet(tmp_pa
     text = miss(host)
 
     assert "0.0s since the newest write to a file boot watches (watched files: 2" in text
-    assert "{0:.1f}s since the last record in the FIN transcript".format(host.wall() - epoch(GOAL_END)) in text
+    assert "{0:.1f}s since the last timestamped record in the FIN transcript".format(host.wall() - epoch(GOAL_END)) in text
 
 
 def test_a_failed_screen_read_is_reported_as_an_unknown_pane_not_a_change(tmp_path):
@@ -830,3 +830,112 @@ def test_a_transcript_without_the_marker_has_no_facts(tmp_path):
     seat.write(human("earlier"), assistant("no marker here"))
 
     assert st.reprint_facts(str(seat.file), MARKER) is None
+
+
+def sized_seat(tmp_path, size):
+    """A file of exactly ``size`` bytes: the FIN first, one padded record, then two re-prints."""
+
+    def lines(pad):
+        records = [
+            stamped(ANSWER_WITH_MARKER, 0), stamped(human("x" * pad), 1),
+            stamped(hook_feedback(), 20), stamped(assistant(MARKER), 20),
+            stamped(hook_feedback(), 30), stamped(assistant(MARKER), 30)]
+        return records, sum(len(json.dumps(r, ensure_ascii=False).encode()) + 1 for r in records)
+
+    seat = Seat(tmp_path)
+    records, base = lines(0)
+    records, total = lines(size - base)
+    assert total == size
+    seat.write(*records)
+    assert seat.file.stat().st_size == size
+    return seat
+
+
+def test_a_file_of_exactly_the_tail_size_is_read_whole_and_counted_exactly(tmp_path):
+    facts = st.reprint_facts(str(sized_seat(tmp_path, st.TAIL_BYTES).file), MARKER)
+
+    assert not facts.tail_only and facts.reprints == 2
+
+
+def test_a_file_one_byte_over_the_tail_size_is_a_lower_bound(tmp_path):
+    facts = st.reprint_facts(str(sized_seat(tmp_path, st.TAIL_BYTES + 1).file), MARKER)
+
+    assert facts.tail_only and facts.reprints == 1  # the FIN is the first line, and the seek drops it
+
+
+def watched_fin(seat):
+    return sb.Fin(MARKER, None, (), st.TranscriptFin(str(seat.file), "x", (str(seat.file),)), 0.0)
+
+
+def raising(error, only_in=None):
+    """A ``quiet_stamps`` that raises ``error``, only for a call made by the function ``only_in``."""
+
+    real = st.quiet_stamps
+
+    def quiet_stamps(*args):
+        if only_in is None or sys._getframe(1).f_code.co_name == only_in:
+            raise error
+        return real(*args)
+
+    return quiet_stamps
+
+
+def test_a_watched_files_read_failure_is_said_so(tmp_path, monkeypatch):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(ANSWER_WITH_MARKER)
+    monkeypatch.setattr(st, "quiet_stamps", raising(PermissionError("denied")))
+
+    text = sb._watched_write_text(request(), seat.deps(host), watched_fin(seat))
+
+    assert text == sb.WATCHED_NOT_MEASURED + "denied"
+
+
+def test_a_watched_files_read_failure_at_the_deadline_keeps_the_step_6_failure(tmp_path, monkeypatch):
+    host = GoalReplay(tmp_path)
+    monkeypatch.setattr(st, "quiet_stamps", raising(PermissionError("denied"), only_in="_watched_write_text"))
+
+    text = miss(host)  # asserts EXIT_QUIET and that nothing was closed
+
+    assert "never stayed quiet" in text and sb.WATCHED_NOT_MEASURED + "denied" in text
+    assert "re-prints of the FIN line" in text  # the other facts are still reported
+
+
+def test_no_watched_file_showing_a_write_is_worded_as_that(tmp_path, monkeypatch):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(ANSWER_WITH_MARKER)
+    monkeypatch.setattr(st, "quiet_stamps", lambda *args: ())
+
+    text = sb._watched_write_text(request(), seat.deps(host), watched_fin(seat))
+
+    assert text == "no watched file present now shows a write since the request"
+
+
+def test_whatever_the_facts_code_raises_the_step_6_failure_and_its_exit_code_stay(tmp_path, monkeypatch):
+    def broken(deps, fin):
+        raise RuntimeError("not an OSError")
+
+    monkeypatch.setattr(sb, "_transcript_fact_text", broken)
+
+    text = miss(GoalReplay(tmp_path))
+
+    assert sb.FACTS_NOT_MEASURED + "RuntimeError" in text and "never stayed quiet" in text
+    assert "after you have checked these facts and read the pane yourself" in text
+
+
+def test_a_measured_pane_change_stays_yes_after_a_later_failed_read():
+    watch = sb._PaneWatch()
+    readable, unreadable = (sb.MODE_VALUE, 1), (sb.MODE_SCREEN, object())
+    watch.see(readable, 0.0)
+    watch.see((sb.MODE_VALUE, 2), 1.0)
+    watch.see(unreadable, 2.0)
+
+    assert watch.changed(2.0, 6.0) == "yes"
+
+
+def test_a_failed_read_with_no_measured_change_is_unknown_and_an_old_one_is_not():
+    watch = sb._PaneWatch()
+    watch.see((sb.MODE_VALUE, 1), 0.0)
+    watch.see((sb.MODE_SCREEN, object()), 2.0)
+
+    assert watch.changed(2.0, 6.0) == sb.PANE_UNKNOWN
+    assert watch.changed(9.0, 6.0) == "no"

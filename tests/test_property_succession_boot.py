@@ -30,7 +30,7 @@ import pytest
 from master_runtime.core import succession_boot as sb
 from master_runtime.core import succession_transcript as tr
 from property_support import check_property, enumerate_sequences, seeded_sequences
-from test_succession_boot import ANSWER, COMPOSER, MARKER, Host, request
+from test_succession_boot import ANSWER, COMPOSER, MARKER, WORKSPACE, Host, request
 
 QUIET = 6.0
 WINDOW = int(QUIET / sb.POLL_SECONDS) + 1
@@ -304,3 +304,118 @@ def test_a_blank_screen_never_closes_on_a_null_last_output(screen):
 
 def test_marker_constant_is_the_one_the_screens_end_in():
     assert FRAMES[SCREEN_A][-1].endswith(MARKER)
+
+
+# BUG-28: boot measured duplicates once, at step 2, so an agent that seated during the
+# handshake was not seen at step 7. The timeline here is the extra agent's presence at each
+# ``terminal list`` call, the last value repeating. P6 never closes with the extra agent in
+# the last listing before the close call; P7 closes when no listing that matters shows it.
+EXTRA_ROW = {"handle": "term-extra", "worktreeId": WORKSPACE, "connected": True,
+             "agentIdentity": "claude"}
+STEP_2_LIST = 1  # step 1 lists once, step 2 is the second listing
+LISTS_IN_STEP_7_BEFORE_CLOSE = 6  # seat, duplicates, predecessor, retire, measure, last gate
+PRESENCE_RANDOM_CASES = 300
+
+
+@dataclass(frozen=True)
+class SeatOutcome:
+    closed: bool
+    extra_in_last_list: bool
+    error: str
+
+
+class SeatHost(Host):
+    """The fake pane of ``test_succession_boot`` plus an extra agent that comes and goes."""
+
+    def __init__(self, presence):
+        self.presence = presence
+        self.lists = 0
+        self.extra_in_last_list = self.extra_at_close = False
+        super().__init__()
+
+    def orca(self, command):
+        if " ".join(command[1:3]) == "terminal list":
+            shown = self.presence[min(self.lists, len(self.presence) - 1)]
+            self.lists += 1
+            self.extra_in_last_list = shown
+            self.extra_rows = [EXTRA_ROW] if shown else []
+        elif " ".join(command[1:3]) == "terminal close":
+            self.extra_at_close = self.extra_in_last_list
+        return super().orca(command)
+
+
+@functools.lru_cache(maxsize=None)
+def run_seat(presence: tuple[bool, ...]) -> SeatOutcome:
+    host = SeatHost(presence)
+    try:
+        sb.boot(request(quiet=QUIET), host.deps())
+        error = ""
+    except sb.BootStepError as exc:
+        error = str(exc)
+    closing_list = host.extra_at_close
+    return SeatOutcome(host.closed, closing_list, error)
+
+
+def lists_before_close() -> int:
+    host = SeatHost((False,))
+    sb.boot(request(quiet=QUIET), host.deps())
+    return host.calls[: host.calls.index("terminal close")].count("terminal list")
+
+
+CLEAN_LISTS = lists_before_close()
+STEP_7_FIRST_LIST = CLEAN_LISTS - LISTS_IN_STEP_7_BEFORE_CLOSE
+
+
+def p6(presence, _mode=None):
+    out = run_seat(tuple(presence))
+    if out.closed and out.extra_in_last_list:
+        return f"P6: reached the close call with an extra agent listed: {list(presence)}"
+    return None
+
+
+def p7(presence, _mode=None):
+    presence = tuple(presence)
+    out = run_seat(presence)
+    at = lambda index: presence[min(index, len(presence) - 1)]  # noqa: E731
+    seen_by_a_check = at(STEP_2_LIST) or any(
+        at(index) for index in range(STEP_7_FIRST_LIST, CLEAN_LISTS))
+    if not seen_by_a_check and not out.closed:
+        return f"P7: false positive, no extra agent at step 2 or in step 7 but no close: {out.error}"
+    return None
+
+
+SEAT_PROPERTIES = {"P6": p6, "P7": p7}
+BOOLS = (False, True)
+
+
+@pytest.mark.parametrize("name", SEAT_PROPERTIES)
+def test_random_presence_timelines_hold_the_property(name):
+    cases = seeded_sequences(
+        BOOLS, base_seed=RANDOM_BASE_SEED, count=PRESENCE_RANDOM_CASES, min_len=1,
+        max_len=CLEAN_LISTS + 1)
+    ran = check_property(SEAT_PROPERTIES[name], cases)
+    assert ran == PRESENCE_RANDOM_CASES, f"seeds {RANDOM_BASE_SEED}..{RANDOM_BASE_SEED + PRESENCE_RANDOM_CASES - 1}"
+
+
+@pytest.mark.parametrize("name", SEAT_PROPERTIES)
+def test_every_short_presence_timeline_holds_the_property(name):
+    cases = ((f"enum:{s}", s) for s in enumerate_sequences(BOOLS, max_len=CLEAN_LISTS + 1))
+    ran = check_property(SEAT_PROPERTIES[name], cases)
+    assert ran == sum(2 ** n for n in range(1, CLEAN_LISTS + 2))
+
+
+def test_the_presence_domain_reaches_a_close_and_a_stop():
+    assert run_seat((False,)).closed
+    assert not run_seat((True,)).closed
+    assert run_seat((False, False, True, True, True, True, True, True, False)).closed  # gone before 7
+
+
+@pytest.mark.parametrize("appears_at", [STEP_7_FIRST_LIST + 1, CLEAN_LISTS - 1])
+def test_an_agent_that_seats_in_step_7_stops_boot_before_the_close_call(appears_at):
+    # Present from list ``appears_at`` on: first at the close's own re-check, then only at the last gate.
+    presence = tuple(index >= appears_at for index in range(CLEAN_LISTS))
+    out = run_seat(presence)
+
+    assert not out.closed and "unexpected duplicates: term-extra" in out.error
+    assert "the close call was not made" in out.error
+    assert "boot stopped at step 7 (close)" in out.error

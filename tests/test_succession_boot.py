@@ -1500,7 +1500,7 @@ def test_a_lock_directory_that_cannot_be_created_is_exit_48_with_its_own_message
 
     message = stopped_with(host, _records(host, tmp_path, record_dir=blocker / "records"), sb.EXIT_LOCKED)
 
-    assert "cannot create the record directory" in message and "another boot holds" not in message
+    assert "cannot create or secure the record directory" in message and "another boot holds" not in message
     assert host.commands == []
 
 
@@ -1755,6 +1755,7 @@ def test_the_cli_passes_resume_max_age_to_boot_with_a_default_of_1800(monkeypatc
     assert [r.resume_max_age for r in seen] == [1800.0, 60.0]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no group and other mode bits")
 def test_the_record_directory_is_created_private_whatever_the_umask(tmp_path):
     host = Host()
     deps = _records(host, tmp_path)
@@ -1779,3 +1780,110 @@ def test_a_lock_file_that_is_a_symlink_is_refused_not_followed(tmp_path):
     message = stopped_with(host, deps, sb.EXIT_LOCKED)
 
     assert "cannot open the lock file" in message and host.commands == []
+
+
+# --- PR #564 round 2 review: the record directory, deep JSON, the directory sync, the texts ---
+
+NOT_WINDOWS = pytest.mark.skipif(os.name == "nt", reason="Windows has no group and other mode bits")
+
+
+def test_a_future_dated_record_prints_in_seconds_not_a_negative_age(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path, wall=lambda: 5000.0)
+    _write_record_file(request(), deps, sent_at=8600.0)
+
+    message = stopped_with(host, deps, sb.EXIT_CONSENT)
+
+    assert "(in 3600s)" in message and "in the future" in message
+    assert "-3600s" not in message and "3600s ago" not in message
+
+
+@NOT_WINDOWS
+def test_an_existing_record_directory_with_loose_bits_is_tightened(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path)
+    deps.record_dir.mkdir(parents=True)
+    deps.record_dir.chmod(0o755)
+
+    sb.boot(request(), deps)
+
+    assert (deps.record_dir.stat().st_mode & 0o777) == sb.RECORD_DIR_MODE
+
+
+@NOT_WINDOWS
+def test_a_record_directory_owned_by_another_user_is_refused(tmp_path, monkeypatch):
+    host = Host()
+    deps = _records(host, tmp_path)
+    deps.record_dir.mkdir(parents=True)
+    monkeypatch.setattr(sb.os, "geteuid", lambda: os.stat(deps.record_dir).st_uid + 1)
+
+    message = stopped_with(host, deps, sb.EXIT_LOCKED)
+
+    assert "owned by another user" in message and host.commands == []
+
+
+def test_a_record_directory_that_is_a_symlink_is_refused(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    deps.record_dir.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        deps.record_dir.symlink_to(elsewhere, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("the platform cannot make a symlink here")
+
+    message = stopped_with(host, deps, sb.EXIT_LOCKED)
+
+    assert "not a directory" in message and host.commands == []
+
+
+def test_json_nested_deeper_than_the_parser_is_an_unreadable_record_not_a_crash(tmp_path):
+    deep = b"[" * 200000 + b"0" + b"]" * 200000
+    host = Host()
+    deps = _records(host, tmp_path)
+    path = _write_record_file(request(), deps)
+    path.write_bytes(deep)
+
+    assert "unreadable" in stopped_with(host, deps, sb.EXIT_CONSENT)
+    sb.boot(request(new_request=True), deps)
+    assert len(_sends(host)) == 1 and host.closed
+
+
+def test_a_failed_directory_sync_stops_boot_before_the_send(tmp_path, monkeypatch):
+    host = Host()
+    deps = _records(host, tmp_path)
+    real_fsync = os.fsync
+    directory_fds = []
+    real_open = os.open
+
+    def open_directory(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if str(path) == str(deps.record_dir) and flags == os.O_RDONLY:
+            directory_fds.append(fd)
+        return fd
+
+    def fsync(fd):
+        if fd in directory_fds:
+            raise OSError(errno.EIO, "directory sync failed")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(sb.os, "open", open_directory)
+    monkeypatch.setattr(sb.os, "fsync", fsync)
+
+    message = stopped_with(host, deps, sb.EXIT_CONSENT)
+
+    assert "cannot write the request record" in message and "nothing was sent" in message
+    assert _sends(host) == []
+
+
+def test_a_failure_before_the_send_over_an_aged_record_says_a_plain_rerun_stops(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path, orca=_cursor_read_refused(host),
+                    wall=lambda: 100000.0 + host.now)
+    _write_record_file(request(), deps, sent_at=100000.0 - 36000.0)
+
+    message = stopped_with(host, deps, sb.EXIT_CONSENT, new_request=True)
+
+    assert "outside --resume-max-age" in message and "a plain rerun of boot --execute stops" in message
+    assert "resumes the old request" not in message

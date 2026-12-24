@@ -299,7 +299,7 @@ def test_a_blank_screen_never_closes_on_a_null_last_output(screen):
     out = run_boot(steps, True)
 
     assert out.closed_poll is None and "never stayed quiet" in out.error
-    assert "mode=screen (read failed or empty)" in out.error
+    assert sb.MODE_SCREEN_LABEL + " (read failed or empty)" in out.error
 
 
 def test_marker_constant_is_the_one_the_screens_end_in():

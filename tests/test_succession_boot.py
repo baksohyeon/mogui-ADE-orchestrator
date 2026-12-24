@@ -458,7 +458,7 @@ def test_null_last_output_closes_on_an_unchanged_screen_and_names_the_mode():
     sb.boot(request(), host.deps())
 
     step6 = next(e for e in host.events if e.get("step") == 6)
-    assert host.closed and "mode=screen sha256:" in step6["measured"]
+    assert host.closed and sb.MODE_SCREEN_LABEL + " sha256:" in step6["measured"]
 
 
 def test_non_null_last_output_names_the_value_mode():
@@ -466,7 +466,7 @@ def test_non_null_last_output_names_the_value_mode():
 
     sb.boot(request(), host.deps())
 
-    assert "mode=value" in next(e for e in host.events if e.get("step") == 6)["measured"]
+    assert sb.MODE_LABEL.format(sb.MODE_VALUE) in next(e for e in host.events if e.get("step") == 6)["measured"]
 
 
 def test_null_last_output_with_a_failed_screen_read_restarts_instead_of_raising():

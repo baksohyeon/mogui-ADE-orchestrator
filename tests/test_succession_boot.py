@@ -1850,6 +1850,7 @@ def test_json_nested_deeper_than_the_parser_is_an_unreadable_record_not_a_crash(
     assert len(_sends(host)) == 1 and host.closed
 
 
+@pytest.mark.skipif(os.name == "nt", reason="a directory cannot be opened for fsync there: the sync is best effort")
 def test_a_failed_directory_sync_stops_boot_before_the_send(tmp_path, monkeypatch):
     host = Host()
     deps = _records(host, tmp_path)

@@ -1299,6 +1299,11 @@ def _write_record_file(request_, deps, **fields):
 UNREADABLE_RECORDS = [
     b"{not json", b"[]", json.dumps({"marker": MARKER}).encode(),
     b"\xff\xfe\x00",  # not UTF-8: read_text raises UnicodeDecodeError, a ValueError
+    json.dumps({"marker": "an unrelated pane line", "sent_at": 1.0, "cursor": "0",
+                "handle": PRED, "pid": PID}).encode(),  # not a marker boot generates
+    json.dumps({"marker": MARKER, "sent_at": 1.0, "handle": PRED, "pid": PID}).encode(),  # no cursor
+    b'{"marker": "SUCCESSOR-FIN-c0de", "sent_at": 1' + b"0" * 309 + b', "cursor": "0", '
+    b'"handle": "term-pred", "pid": 4242}',  # an int too large for a float: OverflowError
     json.dumps({"marker": MARKER, "sent_at": None, "handle": PRED, "pid": PID}).encode(),
     json.dumps({"marker": MARKER, "sent_at": "100", "handle": PRED, "pid": PID}).encode(),
     json.dumps({"marker": MARKER, "sent_at": 1.0, "handle": PRED, "pid": "4242"}).encode(),
@@ -1575,3 +1580,32 @@ def test_the_cli_exits_48_with_a_message_on_a_bad_state_directory(capsys, monkey
 
     out = capsys.readouterr()
     assert code == sb.EXIT_LOCKED and "MOGUI_STATE_DIR" in out.err and "Traceback" not in out.err
+
+
+def test_a_record_with_an_explicit_null_cursor_is_readable(tmp_path):
+    host = Host()
+    host.sent = "an earlier request"  # the pane holds the request the record names
+    deps = _records(host, tmp_path)
+    _write_record_file(request(), deps, cursor=None)
+
+    sb.boot(request(), deps)
+
+    assert _sends(host) == [] and host.closed
+
+
+def test_each_record_write_uses_its_own_temporary_file_and_syncs_it(tmp_path, monkeypatch):
+    host = Host()
+    deps = _records(host, tmp_path)
+    (tmp_path / "records").mkdir()
+    synced, replaced = [], []
+    real_fsync, real_replace = os.fsync, os.replace
+    monkeypatch.setattr(sb.os, "fsync", lambda fd: (synced.append(fd), real_fsync(fd))[1])
+    monkeypatch.setattr(sb.os, "replace", lambda a, b: (replaced.append(a), real_replace(a, b))[1])
+
+    sb._write_record(request(), deps, {"marker": MARKER, "sent_at": 1.0, "cursor": "0",
+                                       "handle": PRED, "pid": PID})
+    sb._write_record(request(), deps, {"marker": MARKER, "sent_at": 2.0, "cursor": "0",
+                                       "handle": PRED, "pid": PID})
+
+    assert len(set(map(str, replaced))) == 2 and len(synced) >= 2
+    assert sorted(p.name for p in (tmp_path / "records").iterdir() if p.suffix == ".tmp") == []

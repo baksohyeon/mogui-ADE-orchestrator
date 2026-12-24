@@ -1961,13 +1961,17 @@ def test_the_resume_texts_say_how_long_a_rerun_resumes(name, text):
     assert "younger than --resume-max-age" in text and "--new-request" in text
 
 
-def test_the_lock_contention_and_child_jobs_texts_say_how_long_a_rerun_resumes(tmp_path):
+def test_the_lock_contention_text_says_how_long_a_rerun_resumes(tmp_path):
     needs_lock()
     host = Host()
     deps = _records(host, tmp_path)
     with sb._predecessor_lock(request(), deps):
         contention = stopped_with(host, deps, sb.EXIT_LOCKED)
-    jobs = stopped(Host(table=MCP_ONLY + COPY_JOB), sb.EXIT_CLOSE)
 
     assert "younger than --resume-max-age" in contention
+
+
+def test_the_child_jobs_text_says_how_long_a_rerun_resumes():
+    jobs = stopped(Host(table=MCP_ONLY + COPY_JOB), sb.EXIT_CLOSE)
+
     assert "younger than --resume-max-age" in jobs

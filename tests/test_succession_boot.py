@@ -907,7 +907,9 @@ def test_a_truncated_terminal_list_in_the_quiet_window_is_one_failed_read():
 
     sb.boot(request(), _deps_with(host, orca=orca))
 
+    step6 = next(e for e in host.events if e.get("step") == 6)
     assert state["lists"] >= 2 and host.closed
+    assert "restarts=1" in step6["measured"]  # the failed listing dropped the running window
 
 
 def test_a_step_5_read_that_recovered_is_not_reported_as_the_last_failure():

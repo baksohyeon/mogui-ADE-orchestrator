@@ -1,0 +1,306 @@
+"""Property tests for the step 6 quiet window of ``master-succeed boot`` (BUG-26).
+
+BUG-26: a null ``lastOutputAt`` made step 6 raise "unreadable", so boot exited 46 after
+the FIN was seen. A null is now a value: the pane part of the quiet measure is the raw
+screen, and two measurements are equal only if both lastOutputAt values are null with
+identical screens, or both are the same non-null value. A failed or empty screen read is
+unequal to everything.
+
+One step is the pane as the poll at that time sees it: (lastOutputAt, screen, stamp).
+Polls are ``POLL_SECONDS`` apart on a fake clock, step ``i`` is poll ``i``, and the last
+step repeats for ever. The FIN is seen at poll 0, so a close needs a window of
+``quiet / POLL_SECONDS + 1`` equal polls. Two FIN sources run: the screen, and a
+transcript (patched at the transcript module's edge) whose stamps come from the step.
+
+P1 close implies the last window was equal; P2 an equal window before the deadline closes,
+null or not; P3 null with a screen change inside the window blocks; P4 a failed or empty
+read inside the window blocks; P5 a null/non-null transition inside the window blocks.
+"""
+
+from __future__ import annotations
+
+import functools
+from contextlib import ExitStack
+from dataclasses import dataclass
+from typing import Optional
+from unittest import mock
+
+import pytest
+
+from master_runtime.core import succession_boot as sb
+from master_runtime.core import succession_transcript as tr
+from property_support import check_property, enumerate_sequences, seeded_sequences
+from test_succession_boot import ANSWER, COMPOSER, MARKER, Host, request
+
+QUIET = 6.0
+WINDOW = int(QUIET / sb.POLL_SECONDS) + 1
+LAST_POLL_FOR_CLOSE = 15  # the step 6 limit is fin_timeout + quiet = 18 polls
+NULL, VALUE_A, VALUE_B = None, 1, 2
+SCREEN_A, SCREEN_B, FAILED, EMPTY = "A", "B", "failed", "empty"
+# Frames that differ from A only in raw text: a trailing space, and an ANSI reset.
+TRAILING, ANSI, BLANK_ROWS = "trailing", "ansi", "blank-rows"
+BAD_READS = (FAILED, EMPTY, BLANK_ROWS)
+GOOD_SCREENS = (SCREEN_A, SCREEN_B, TRAILING, ANSI)
+LAST_OUTPUTS = (NULL, VALUE_A, VALUE_B)
+SCREENS = (SCREEN_A, SCREEN_B, FAILED, EMPTY)
+RAW_SCREENS = SCREENS + (TRAILING, ANSI, BLANK_ROWS)
+ANSWER_LINE = "⏺ answer A"
+FRAMES = {
+    SCREEN_A: [ANSWER_LINE] + ANSWER[1:],
+    SCREEN_B: ["⏺ answer B"] + ANSWER[1:],
+    TRAILING: [ANSWER_LINE + " "] + ANSWER[1:],
+    ANSI: [ANSWER_LINE + "\x1b[0m"] + ANSWER[1:],
+    BLANK_ROWS: ["", ""],
+    FAILED: [],  # the read errors before these lines are used
+}
+TRANSCRIPT_PATH = "/t/predecessor.jsonl"
+NOT_YET = ["⏺ still writing"]  # the first read in transcript mode: no marker on the screen
+FIRST_STAMP, SECOND_STAMP = 1, 2
+RANDOM_BASE_SEED = 20261225
+RANDOM_CASES = 300
+RANDOM_MAX_LEN = 9
+SCREEN_ENUM_MAX_LEN = 4
+TRANSCRIPT_ENUM_MAX_LEN = 4
+
+# One step: (lastOutputAt, screen, transcript stamp).
+Step = tuple[Optional[int], str, int]
+FULL_DOMAIN: tuple[Step, ...] = tuple(
+    (last, screen, FIRST_STAMP) for last in LAST_OUTPUTS for screen in SCREENS)
+TRANSCRIPT_DOMAIN: tuple[Step, ...] = tuple(
+    (last, screen, stamp)
+    for last in (NULL, VALUE_A)
+    for screen in SCREENS
+    for stamp in (FIRST_STAMP, SECOND_STAMP))
+RANDOM_DOMAIN: tuple[Step, ...] = tuple(
+    (last, screen, stamp)
+    for last in LAST_OUTPUTS
+    for screen in RAW_SCREENS
+    for stamp in (FIRST_STAMP, SECOND_STAMP))
+
+
+@dataclass(frozen=True)
+class Outcome:
+    closed_poll: Optional[int]  # the poll at which the close call was made
+    error: str
+
+
+class TimelineHost(Host):
+    """The fake pane of ``test_succession_boot``, driven by a list of steps."""
+
+    def __init__(self, steps, transcript_mode):
+        self.steps = steps
+        self.transcript_mode = transcript_mode
+        self.closed_poll = None
+        self.screen_reads = 0
+        super().__init__()
+
+    @property
+    def last_output(self):
+        return self.step()[0]
+
+    @last_output.setter
+    def last_output(self, _value):
+        return None
+
+    def poll(self):
+        return int((self.now - self.sent_at) // sb.POLL_SECONDS)
+
+    def step(self):
+        return self.steps[min(max(self.poll(), 0), len(self.steps) - 1)]
+
+    def screen(self):
+        self.screen_reads += 1 if self.sent else 0
+        if self.transcript_mode and self.sent and self.screen_reads == 1:
+            return ["❯ " + (self.sent or "")] + NOT_YET + COMPOSER
+        if self.step()[1] == EMPTY:
+            return []
+        if self.step()[1] == BLANK_ROWS:
+            return FRAMES[BLANK_ROWS]
+        return ["❯ " + (self.sent or "")] + FRAMES[self.step()[1]] + COMPOSER
+
+    def orca(self, command):
+        if self.sent and command[2] == "read" and "--screen" in command:
+            first_of_transcript_mode = self.transcript_mode and self.screen_reads == 0
+            if self.step()[1] == FAILED and not first_of_transcript_mode:
+                self.screen_reads += 1
+                return 1, "", "read broke"
+        if command[2] == "close":
+            self.closed_poll = int(self.now // sb.POLL_SECONDS)
+        return super().orca(command)
+
+
+@functools.lru_cache(maxsize=None)
+def run_boot(steps: tuple[Step, ...], transcript_mode: bool) -> Outcome:
+    host = TimelineHost(steps, transcript_mode)
+    deps = sb.BootDeps(**{**host.deps().__dict__, "projects": ("projects",)})
+    fin = tr.TranscriptFin(TRANSCRIPT_PATH, "answer", (TRANSCRIPT_PATH,))
+    with ExitStack() as patched:
+        if transcript_mode:
+            patched.enter_context(mock.patch.object(tr, "find_fin", lambda *a: fin))
+            patched.enter_context(mock.patch.object(tr, "read_fin", lambda *a: fin))
+            patched.enter_context(mock.patch.object(tr, "still_holds", lambda *a: True))
+            patched.enter_context(mock.patch.object(
+                tr, "quiet_stamps", lambda *a: ((TRANSCRIPT_PATH, host.step()[2], 0),)))
+        else:
+            patched.enter_context(mock.patch.object(tr, "find_fin", lambda *a: None))
+        try:
+            sb.boot(request(quiet=QUIET), deps)
+        except sb.BootStepError as exc:
+            return Outcome(host.closed_poll, str(exc))
+    return Outcome(host.closed_poll, "")
+
+
+def window_of(steps: tuple[Step, ...], poll: int) -> tuple[Step, ...]:
+    last = len(steps) - 1
+    return tuple(steps[min(index, last)] for index in range(poll - WINDOW + 1, poll + 1))
+
+
+def pane_key(step: Step):
+    """The pane part of a measurement under the rule; None is unequal to everything."""
+
+    last, screen, _stamp = step
+    if last is not None:
+        return ("value", last)
+    return None if screen in BAD_READS else ("screen", screen)
+
+
+def equal_window(window: tuple[Step, ...], transcript_mode: bool) -> bool:
+    """The step 6 rule, written out independently of the implementation."""
+
+    keys = [pane_key(step) for step in window]
+    if None in keys or len(set(keys)) != 1:
+        return False
+    if transcript_mode:
+        return len({step[2] for step in window}) == 1
+    return all(step[1] in GOOD_SCREENS for step in window) and (
+        len({step[1] for step in window}) == 1)
+
+
+def first_expected_close(steps: tuple[Step, ...], transcript_mode: bool) -> Optional[int]:
+    """The poll of the first equal window, or None when a read error ends boot before it."""
+
+    for poll in range(WINDOW - 1, LAST_POLL_FOR_CLOSE + 1):
+        before = [steps[min(i, len(steps) - 1)] for i in range(poll)]
+        if not transcript_mode and any(s[0] is not None and s[1] == FAILED for s in before):
+            return None  # a failed read with a value pane part still raises, as before
+        if equal_window(window_of(steps, poll), transcript_mode):
+            return poll
+    return None
+
+
+def p1(steps, transcript_mode):
+    out = run_boot(steps, transcript_mode)
+    if out.closed_poll is None:
+        return None
+    window = window_of(steps, out.closed_poll)
+    if not equal_window(window, transcript_mode):
+        return f"P1: closed at poll {out.closed_poll} on an unequal window {list(window)}"
+    return None
+
+
+def p2(steps, transcript_mode):
+    out = run_boot(steps, transcript_mode)
+    if "unreadable" in out.error:
+        return f"P2: raised unreadable: {out.error}"
+    if not transcript_mode and steps[0][1] not in GOOD_SCREENS:
+        return None  # no FIN at poll 0, so the windows start later
+    expected = first_expected_close(steps, transcript_mode)
+    if expected is not None and out.closed_poll is None:
+        return f"P2: equal window ending at poll {expected} did not close: {out.error}"
+    return None
+
+
+def p3(steps, transcript_mode):
+    out = run_boot(steps, transcript_mode)
+    if out.closed_poll is None:
+        return None
+    window = window_of(steps, out.closed_poll)
+    if all(s[0] is None for s in window) and len({s[1] for s in window}) > 1:
+        return f"P3: closed on null lastOutputAt with a changing screen {list(window)}"
+    return None
+
+
+def p4(steps, transcript_mode):
+    out = run_boot(steps, transcript_mode)
+    if out.closed_poll is None:
+        return None
+    for step in window_of(steps, out.closed_poll):
+        judged = not transcript_mode or step[0] is None
+        if judged and step[1] in BAD_READS:
+            return f"P4: closed with a {step[1]} read in the window {step}"
+    return None
+
+
+def p5(steps, transcript_mode):
+    out = run_boot(steps, transcript_mode)
+    if out.closed_poll is None:
+        return None
+    nulls = {s[0] is None for s in window_of(steps, out.closed_poll)}
+    if nulls == {True, False}:
+        return f"P5: closed across a null/non-null transition at poll {out.closed_poll}"
+    return None
+
+
+PROPERTIES = {"P1": p1, "P2": p2, "P3": p3, "P4": p4, "P5": p5}
+MODES = {"screen": False, "transcript": True}
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("name", PROPERTIES)
+def test_random_sequences_hold_the_property(name, mode):
+    prop = PROPERTIES[name]
+    cases = seeded_sequences(
+        RANDOM_DOMAIN, base_seed=RANDOM_BASE_SEED, count=RANDOM_CASES, min_len=1,
+        max_len=RANDOM_MAX_LEN)
+    ran = check_property(lambda steps: prop(tuple(steps), MODES[mode]), cases)
+    assert ran == RANDOM_CASES, f"seeds {RANDOM_BASE_SEED}..{RANDOM_BASE_SEED + RANDOM_CASES - 1}"
+
+
+@pytest.mark.parametrize("name", PROPERTIES)
+def test_every_short_screen_sequence_holds_the_property(name):
+    prop = PROPERTIES[name]
+    cases = ((f"enum:{s}", s) for s in enumerate_sequences(FULL_DOMAIN, max_len=SCREEN_ENUM_MAX_LEN))
+    ran = check_property(lambda steps: prop(tuple(steps), False), cases)
+    assert ran == sum(len(FULL_DOMAIN) ** n for n in range(1, SCREEN_ENUM_MAX_LEN + 1))
+
+
+@pytest.mark.parametrize("name", PROPERTIES)
+def test_every_short_transcript_sequence_holds_the_property(name):
+    prop = PROPERTIES[name]
+    cases = (
+        (f"enum:{s}", s) for s in enumerate_sequences(TRANSCRIPT_DOMAIN, max_len=TRANSCRIPT_ENUM_MAX_LEN))
+    ran = check_property(lambda steps: prop(tuple(steps), True), cases)
+    assert ran == sum(len(TRANSCRIPT_DOMAIN) ** n for n in range(1, TRANSCRIPT_ENUM_MAX_LEN + 1))
+
+
+def test_the_generated_domain_reaches_a_close_and_a_stop():
+    closing = ((NULL, SCREEN_A, FIRST_STAMP),)
+    changing = ((NULL, SCREEN_A, FIRST_STAMP), (NULL, SCREEN_B, FIRST_STAMP)) * 2
+    assert run_boot(closing, False).closed_poll == WINDOW - 1
+    assert run_boot(closing, True).closed_poll == WINDOW - 1
+    assert run_boot(changing + ((NULL, SCREEN_B, FIRST_STAMP),), False).closed_poll is not None
+    assert run_boot(((NULL, FAILED, FIRST_STAMP),), False).closed_poll is None
+
+
+@pytest.mark.parametrize("variant", [TRAILING, ANSI])
+def test_a_screen_that_differs_only_in_raw_text_is_a_change(variant):
+    # Null lastOutputAt on a transcript FIN: the raw screen is the only pane part, so a
+    # frame that differs from A by one space or one escape must restart the window.
+    steps = tuple((NULL, screen, FIRST_STAMP) for screen in (SCREEN_A, variant) * 2)
+    out = run_boot(steps, True)
+
+    assert out.closed_poll == 2 * (WINDOW - 1), out.error
+    assert p1(steps, True) is None and p3(steps, True) is None
+
+
+@pytest.mark.parametrize("screen", [EMPTY, BLANK_ROWS])
+def test_a_blank_screen_never_closes_on_a_null_last_output(screen):
+    steps = ((NULL, screen, FIRST_STAMP),)
+    out = run_boot(steps, True)
+
+    assert out.closed_poll is None and "never stayed quiet" in out.error
+    assert "mode=screen (read failed or empty)" in out.error
+
+
+def test_marker_constant_is_the_one_the_screens_end_in():
+    assert FRAMES[SCREEN_A][-1].endswith(MARKER)

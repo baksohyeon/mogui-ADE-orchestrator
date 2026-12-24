@@ -37,6 +37,7 @@ from master_runtime.core.succession import (  # noqa: E402
 )
 from master_runtime.core.succession_boot import (  # noqa: E402
     ALLOW_CHILD_JOBS_FLAG,
+    NEW_REQUEST_FLAG,
     BootRequest,
     boot,
     default_deps,
@@ -104,6 +105,7 @@ def _boot(args) -> int:
         quiet=args.quiet,
         execute=args.execute,
         allow_child_jobs=args.allow_child_jobs,
+        new_request=args.new_request,
     )
     try:
         boot(request, default_deps(emit))
@@ -233,6 +235,9 @@ def _build_parser() -> argparse.ArgumentParser:
     boot_parser.add_argument(
         ALLOW_CHILD_JOBS_FLAG, action="store_true",
         help="close even when the predecessor has child jobs; prints them")
+    boot_parser.add_argument(
+        NEW_REQUEST_FLAG, action="store_true",
+        help="send a new retirement request even when boot kept one for this predecessor")
 
     spawn = subparsers.add_parser("spawn", parents=[common])
     spawn.add_argument(

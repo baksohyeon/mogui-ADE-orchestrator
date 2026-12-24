@@ -682,7 +682,7 @@ def test_a_copy_job_stops_the_close_and_is_named():
 
     assert "pid 6001" in message and "pid 6002: " + COPY_COMMAND in message
     assert "5001" not in message and "pid 5008" not in message
-    assert "tool shell may be a monitor" in message and "sends the retirement request again" in message
+    assert "tool shell may be a monitor" in message and "sends no second one" in message
     assert sb.ALLOW_CHILD_JOBS_FLAG in message
     assert "terminal close" not in host.calls and not host.closed
 

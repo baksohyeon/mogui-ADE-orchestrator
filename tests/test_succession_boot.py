@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import threading
 import time
 from importlib.machinery import SourceFileLoader
@@ -1385,6 +1386,7 @@ def test_a_record_that_cannot_be_written_stops_before_the_send(tmp_path, monkeyp
 
     assert "cannot write the request record" in message and "nothing was sent" in message
     assert _sends(host) == []
+    assert [p for p in (tmp_path / "records").iterdir() if p.suffix == sb.TEMP_SUFFIX] == []
 
 
 def test_a_failed_send_says_it_was_sent_or_tried(tmp_path):
@@ -1601,19 +1603,36 @@ def test_a_record_with_an_explicit_null_cursor_is_readable(tmp_path):
 def test_each_record_write_uses_its_own_temporary_file_and_syncs_it(tmp_path, monkeypatch):
     host = Host()
     deps = _records(host, tmp_path)
-    (tmp_path / "records").mkdir()
-    synced, replaced = [], []
+    records = tmp_path / "records"
+    records.mkdir()
+    events, replaced = [], []
     real_fsync, real_replace = os.fsync, os.replace
-    monkeypatch.setattr(sb.os, "fsync", lambda fd: (synced.append(fd), real_fsync(fd))[1])
-    monkeypatch.setattr(sb.os, "replace", lambda a, b: (replaced.append(a), real_replace(a, b))[1])
 
-    sb._write_record(request(), deps, {"marker": MARKER, "sent_at": 1.0, "cursor": "0",
-                                       "handle": PRED, "pid": PID})
-    sb._write_record(request(), deps, {"marker": MARKER, "sent_at": 2.0, "cursor": "0",
-                                       "handle": PRED, "pid": PID})
+    def fsync(fd):
+        kind = "directory" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file"
+        events.append(("fsync", kind))
+        return real_fsync(fd)
 
-    assert len(set(map(str, replaced))) == 2 and len(synced) >= 2
-    assert sorted(p.name for p in (tmp_path / "records").iterdir() if p.suffix == sb.TEMP_SUFFIX) == []
+    def replace(source, target):
+        events.append(("replace", None))
+        replaced.append(source)
+        return real_replace(source, target)
+
+    monkeypatch.setattr(sb.os, "fsync", fsync)
+    monkeypatch.setattr(sb.os, "replace", replace)
+
+    for sent_at in (1.0, 2.0):
+        sb._write_record(request(), deps, {"marker": MARKER, "sent_at": sent_at, "cursor": "0",
+                                           "handle": PRED, "pid": PID})
+
+    # Per write: the file is synced before the rename and the directory sync is attempted after
+    # it (a platform that cannot open a directory skips that sync).
+    one_write = [("fsync", "file"), ("replace", None)]
+    if os.name != "nt":
+        one_write.append(("fsync", "directory"))
+    assert events == one_write * 2
+    assert len(set(map(str, replaced))) == 2
+    assert [p for p in records.iterdir() if p.suffix == sb.TEMP_SUFFIX] == []
 
 
 # --- BUG-29 PR #564 round 2: the age of a resumed request, the texts and the hardening --------

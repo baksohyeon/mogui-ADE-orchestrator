@@ -2056,6 +2056,7 @@ def test_a_handle_that_changed_during_the_wait_names_the_new_handle_in_the_check
     assert "--self-handle term-new --marker own-session" in by_hand
     assert OWN not in by_hand and RETIRE_LINE not in by_hand
     assert "Rerun boot --execute" in by_hand and sb._NO_ACK in by_hand
+    assert "younger than --resume-max-age" in by_hand and "--new-request" in by_hand
 
 
 def test_the_before_send_old_record_text_says_how_long_a_rerun_resumes_and_warns_on_ack():

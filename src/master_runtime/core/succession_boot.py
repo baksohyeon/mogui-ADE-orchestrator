@@ -135,11 +135,6 @@ _SEAT_UNMEASURED_AT_CLOSE = (
     "nothing and do not rerun boot --execute. Measure the seat by hand with `{command}`, "
     "then report its result and the reason above to the owner and wait. " + _NO_ACK
 )
-_SEAT_CHANGED_AT_CLOSE = (
-    "stop here: this terminal's handle changed while boot waited, so a check that names the "
-    "old handle cannot be run. Retire nothing by hand yet. Rerun boot --execute, which "
-    "measures the seat again and resumes the recorded request, or measure the seat now with "
-    "`{command}` and report its output to the owner and wait. " + _NO_ACK)
 _READ_PANE = "orca terminal read --terminal {handle} --screen"
 _RETIRE_BY_HAND = (
     "master-succeed retire --self-handle <own> --target-handle {handle} --target-pid {pid} "
@@ -147,6 +142,12 @@ _RETIRE_BY_HAND = (
 _WHILE_YOUNG = (
     "while the request is younger than " + RESUME_MAX_AGE_FLAG + " (after that a rerun stops at "
     "step 5 and names " + NEW_REQUEST_FLAG + ")")
+_SEAT_CHANGED_AT_CLOSE = (
+    "stop here: this terminal's handle changed while boot waited, so a check that names the "
+    "old handle cannot be run. Retire nothing by hand yet. Rerun boot --execute, which "
+    "measures the seat again and resumes the recorded request " + _WHILE_YOUNG + ", or "
+    "measure the seat now with `{command}` and report its output to the owner and wait. "
+    + _NO_ACK)
 # One slot for this run's duplicate check: `_failure_text` fills it, because the own handle is
 # measured at step 1 and a text raised deeper down does not carry it.
 _RECHECK_SLOT = "{recheck}"

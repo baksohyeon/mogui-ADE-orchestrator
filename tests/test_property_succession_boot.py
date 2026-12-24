@@ -21,8 +21,10 @@ from __future__ import annotations
 
 import functools
 import itertools
+import tempfile
 from contextlib import ExitStack
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional
 from unittest import mock
 
@@ -1094,3 +1096,206 @@ def test_a_null_last_output_deadline_names_the_last_read_error():
     assert "last completed measurement mode=screen (read failed or empty)" in out.error
     assert "; the last measurement failed: orca terminal read failed: " + FAULT_TEXT[SCREEN_READ] in out.error
     assert "last successful" not in out.error
+
+
+# --- BUG-29: one retirement request per predecessor across reruns and concurrent boots ---------
+#
+# One step is one boot run at the same predecessor handle: (outcome, pid offset, --new-request,
+# a second boot starts while this one runs). The pane is shared by every run of a case, and it
+# answers the newest marker it was asked for, so a resumed run finds the FIN of the request an
+# earlier run sent. A sequence ends at its first run that closes the predecessor.
+#
+# P12: without --new-request and with the handle and pid of the outstanding request, a run sends
+#      nothing, and a second boot that starts during a run sends and closes nothing (exit 48).
+# P13: no run closes before its own step 6 window has passed, a resumed run included.
+# P14: a record whose pid differs, or --new-request, never suppresses the send.
+# P15: a run that closes leaves no record and a failed run leaves one; a run that is answered
+#      and quiet closes, a resumed run included.
+
+FAIL_AT_5, FAIL_AT_6, SUCCEED = "fail5", "fail6", "succeed"
+OUTCOMES = (FAIL_AT_5, FAIL_AT_6, SUCCEED)
+PIDS = (0, 1)  # offset from the predecessor pid the request is for
+RunStep = tuple[str, int, bool, bool]
+RUN_DOMAIN: tuple[RunStep, ...] = tuple(itertools.product(OUTCOMES, PIDS, (False, True), (False, True)))
+ONCE_BASE_SEED = 20261227
+ONCE_CASES = 300
+ONCE_MAX_LEN = 6
+ONCE_ENUM_MAX_LEN = 2
+BASE_PID = 4242
+NEVER_QUIET = 10**6
+
+
+@dataclass(frozen=True)
+class RunTrace:
+    step: RunStep
+    code: int
+    sends: int  # requests this run typed into the predecessor
+    closed_at: Optional[float]  # seconds into this run when the close call was made
+    record_after: bool
+    nested_code: Optional[int]  # exit code of the boot that started during this run
+    nested_calls: int  # orca calls that second boot made
+
+
+class Pane:
+    """What the predecessor pane holds across the runs of one case."""
+
+    def __init__(self):
+        self.markers: list[str] = []
+        self.issued = itertools.count()
+        self.last_nonce = ""
+
+    def nonce(self) -> str:
+        self.last_nonce = f"n{next(self.issued):03d}"
+        return self.last_nonce
+
+
+class RunHost(Host):
+    def __init__(self, pane, step):
+        outcome, _offset, _new, concurrent = step
+        self.pane, self.outcome, self.concurrent = pane, outcome, concurrent
+        self.run_sends = 0
+        self.closed_at = None
+        self.nested_code = None
+        self.nested_calls = 0
+        self.in_nested = False
+        self.deps_for_nested = None
+        self.request_for_nested = None
+        super().__init__(
+            restarts=NEVER_QUIET if outcome == FAIL_AT_6 else 0,
+            table=tuple(sb.ProcessRow(BASE_PID + offset, 1, "claude") for offset in PIDS))
+        self.sent = "an earlier request" if pane.markers else None  # a restart needs a request out
+
+    def screen(self):
+        lines = ["❯ " + (self.sent or "")]
+        if self.pane.markers and self.outcome != FAIL_AT_5:
+            lines += ["⏺ flushed", "⏺ " + sb.MARKER_PREFIX + "-" + self.pane.markers[-1], "",
+                      "✻ Baked for 3s"]
+        return lines + COMPOSER
+
+    def orca(self, command):
+        if self.in_nested:
+            self.nested_calls += 1
+        elif self.concurrent and self.nested_code is None:
+            self.run_nested()  # the first call of this run: the lock is held from here on
+        verb = tuple(command[1:3])
+        if verb == ("terminal", "send") and not self.in_nested:
+            self.run_sends += 1
+            self.pane.markers.append(self.pane.last_nonce)
+        if verb == ("terminal", "close") and not self.in_nested:
+            self.closed_at = self.now
+        return super().orca(command)
+
+    def run_nested(self):
+        self.in_nested = True
+        try:
+            sb.boot(self.request_for_nested, self.deps_for_nested)
+            self.nested_code = 0
+        except sb.BootStepError as exc:
+            self.nested_code = exc.exit_code
+        finally:
+            self.in_nested = False
+
+
+def run_one(pane, step, record_dir) -> RunTrace:
+    outcome, offset, new_request, _concurrent = step
+    host = RunHost(pane, step)
+    deps = sb.BootDeps(**{
+        **host.deps().__dict__, "orca": host.orca, "nonce": pane.nonce,
+        "record_dir": record_dir, "wall": lambda: 1000.0 + host.now})
+    host.deps_for_nested = deps
+    host.request_for_nested = request(
+        quiet=QUIET, predecessor_pid=BASE_PID + offset, new_request=new_request)
+    code = 0
+    try:
+        sb.boot(request(quiet=QUIET, predecessor_pid=BASE_PID + offset, new_request=new_request), deps)
+    except sb.BootStepError as exc:
+        code = exc.exit_code
+    return RunTrace(
+        step, code, host.run_sends, host.closed_at, any(record_dir.glob("*.json")),
+        host.nested_code, host.nested_calls)
+
+
+@functools.lru_cache(maxsize=None)
+def run_sequence(steps: tuple[RunStep, ...]) -> tuple[RunTrace, ...]:
+    pane, traces = Pane(), []
+    with tempfile.TemporaryDirectory() as directory:
+        for step in steps:
+            traces.append(run_one(pane, step, Path(directory)))
+            if traces[-1].code == 0:
+                break
+    return tuple(traces)
+
+
+def expected_resumes(traces) -> list[bool]:
+    """Per run: does an outstanding request with this run's pid exist? Written out from the
+    contract, not from the implementation: a run that reached step 5 leaves its request's pid."""
+
+    held, resumes = None, []
+    for trace in traces:
+        outcome, offset, new_request, _concurrent = trace.step
+        resumes.append(held == offset and not new_request)
+        held = None if trace.code == 0 else offset
+    return resumes
+
+
+def p12(steps):
+    for trace, resumes in zip(run_sequence(tuple(steps)), expected_resumes(run_sequence(tuple(steps)))):
+        if resumes and trace.sends:
+            return f"P12: a second request was sent by {trace.step}"
+        if trace.step[3] and (trace.nested_code != sb.EXIT_LOCKED or trace.nested_calls):
+            return f"P12: a boot during {trace.step} exited {trace.nested_code} after {trace.nested_calls} calls"
+    return None
+
+
+def p13(steps):
+    for trace in run_sequence(tuple(steps)):
+        if trace.closed_at is not None and trace.closed_at < QUIET:
+            return f"P13: {trace.step} closed {trace.closed_at}s into the run, inside the {QUIET}s window"
+    return None
+
+
+def p14(steps):
+    traces = run_sequence(tuple(steps))
+    for trace, resumes in zip(traces, expected_resumes(traces)):
+        if not resumes and trace.sends != 1:
+            return f"P14: {trace.step} had no matching record and sent {trace.sends} requests"
+    return None
+
+
+def p15(steps):
+    for trace in run_sequence(tuple(steps)):
+        if trace.code == 0 and trace.record_after:
+            return f"P15: {trace.step} closed and left a record"
+        if trace.code != 0 and not trace.record_after:
+            return f"P15: {trace.step} failed with exit {trace.code} and left no record"
+        if trace.step[0] == SUCCEED and trace.code != 0:
+            return f"P15: {trace.step} was answered and quiet but exited {trace.code}"
+    return None
+
+
+ONCE_PROPERTIES = {"P12": p12, "P13": p13, "P14": p14, "P15": p15}
+
+
+@pytest.mark.parametrize("name", ONCE_PROPERTIES)
+def test_random_run_sequences_hold_the_once_property(name):
+    cases = seeded_sequences(
+        RUN_DOMAIN, base_seed=ONCE_BASE_SEED, count=ONCE_CASES, min_len=1, max_len=ONCE_MAX_LEN)
+    ran = check_property(ONCE_PROPERTIES[name], cases)
+    assert ran == ONCE_CASES, f"seeds {ONCE_BASE_SEED}..{ONCE_BASE_SEED + ONCE_CASES - 1}"
+
+
+@pytest.mark.parametrize("name", ONCE_PROPERTIES)
+def test_every_short_run_sequence_holds_the_once_property(name):
+    cases = ((f"enum:{s}", s) for s in enumerate_sequences(RUN_DOMAIN, max_len=ONCE_ENUM_MAX_LEN))
+    ran = check_property(ONCE_PROPERTIES[name], cases)
+    assert ran == sum(len(RUN_DOMAIN) ** n for n in range(1, ONCE_ENUM_MAX_LEN + 1))
+
+
+def test_the_run_domain_reaches_a_resume_a_stale_record_and_a_refused_second_boot():
+    resume = run_sequence(((FAIL_AT_6, 0, False, False), (SUCCEED, 0, False, False)))
+    stale = run_sequence(((FAIL_AT_6, 0, False, False), (SUCCEED, 1, False, False)))
+    refused = run_sequence(((SUCCEED, 0, False, True),))
+
+    assert [t.sends for t in resume] == [1, 0] and resume[-1].code == 0
+    assert [t.sends for t in stale] == [1, 1] and stale[-1].code == 0
+    assert refused[0].nested_code == sb.EXIT_LOCKED and refused[0].nested_calls == 0

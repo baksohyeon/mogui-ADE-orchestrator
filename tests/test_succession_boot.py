@@ -3,8 +3,10 @@ from __future__ import annotations
 import importlib.util
 import json
 import sqlite3
+import threading
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -962,3 +964,248 @@ def test_a_step_6_deadline_with_no_completed_measurement_says_so():
 
     assert caught.value.exit_code == sb.EXIT_QUIET
     assert "(0 restarts; no measurement completed)" in str(caught.value)
+
+
+# --- BUG-29: one retirement request per predecessor across reruns and concurrent boots -------
+
+
+def _records(host, tmp_path, **changes):
+    """Deps with a record directory. The base has no such seam, so the same cases run there too."""
+
+    if "record_dir" in sb.BootDeps.__dataclass_fields__:
+        changes = {"record_dir": tmp_path / "records", **changes}
+    return _deps_with(host, **changes)
+
+
+def _nonces(*values):
+    queue = iter(values)
+    return lambda: next(queue)
+
+
+def _sends(host):
+    return [c for c in host.commands if tuple(c[1:3]) == ("terminal", "send")]
+
+
+def _closes(host):
+    return [c for c in host.commands if tuple(c[1:3]) == ("terminal", "close")]
+
+
+def _record_files(tmp_path):
+    return sorted((tmp_path / "records").glob("*.json"))
+
+
+def test_retry_after_a_step_6_failure_resumes_the_request_and_closes_once(tmp_path):
+    host = Host(restarts=10**6)
+    deps = _records(host, tmp_path, nonce=_nonces("c0de", "beef"))
+    with pytest.raises(sb.BootStepError) as caught:
+        sb.boot(request(), deps)
+    assert caught.value.exit_code == sb.EXIT_QUIET
+    host.restarts = 0
+
+    sb.boot(request(), deps)
+
+    assert len(_sends(host)) == 1 and len(_closes(host)) == 1
+    assert any("no request was sent this run" in str(e.get(sb.EVENT_NOTE, "")) and MARKER in str(
+        e.get(sb.EVENT_NOTE, "")) for e in host.events)
+    assert _record_files(tmp_path) == []
+
+
+def test_two_boots_at_once_send_one_request_and_one_close(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path)
+    first_sent, second_done = threading.Event(), threading.Event()
+    real, first_thread = host.orca, []
+    codes = {}
+
+    def orca(command):
+        if tuple(command[1:3]) == ("terminal", "send") and threading.current_thread() is first_thread[0]:
+            first_sent.set()
+            assert second_done.wait(30)
+        return real(command)
+
+    def run(name):
+        try:
+            sb.boot(request(), _deps_with(host, **{**deps.__dict__, "orca": orca}))
+            codes[name] = 0
+        except sb.BootStepError as exc:
+            codes[name] = exc.exit_code
+        if name == "second":
+            second_done.set()
+
+    first = threading.Thread(target=run, args=("first",))
+    first_thread.append(first)
+
+    def run_second():
+        assert first_sent.wait(30)
+        run("second")
+
+    second = threading.Thread(target=run_second)
+    first.start()
+    second.start()
+    first.join(60)
+    second.join(60)
+
+    assert codes == {"first": 0, "second": sb.EXIT_LOCKED}
+    assert len(_sends(host)) == 1 and len(_closes(host)) == 1
+
+
+def test_a_boot_that_cannot_take_the_lock_sends_nothing_and_names_the_file(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path)
+    holder = sb._predecessor_lock(request(), deps)
+    holder.__enter__()
+    try:
+        message = stopped_with(host, deps, sb.EXIT_LOCKED)
+    finally:
+        holder.__exit__(None, None, None)
+
+    assert host.commands == []
+    assert ".lock" in message and "sent and closed nothing" in message
+
+
+def stopped_with(host, deps, code, **changes):
+    with pytest.raises(sb.BootStepError) as caught:
+        sb.boot(request(**changes), deps)
+    assert caught.value.exit_code == code, str(caught.value)
+    return str(caught.value)
+
+
+def test_the_record_is_written_before_the_send_and_a_failed_send_keeps_it(tmp_path):
+    host = Host(send_fails=True)
+    deps = _records(host, tmp_path)
+    seen = {}
+    real = host.orca
+
+    def orca(command):
+        if tuple(command[1:3]) == ("terminal", "send"):
+            seen["files"] = _record_files(tmp_path)
+        return real(command)
+
+    stopped_with(host, _deps_with(host, **{**deps.__dict__, "orca": orca}), sb.EXIT_CONSENT)
+
+    assert len(seen["files"]) == 1
+    assert json.loads(seen["files"][0].read_text())["marker"] == MARKER
+    assert len(_record_files(tmp_path)) == 1
+
+
+def test_a_resume_waits_a_fresh_quiet_window_before_the_close(tmp_path):
+    host = Host(restarts=10**6)
+    deps = _records(host, tmp_path)
+    stopped_with(host, deps, sb.EXIT_QUIET)
+    host.restarts = 0
+    began = host.now
+    real = host.orca
+    closed_at = []
+
+    def orca(command):
+        if tuple(command[1:3]) == ("terminal", "close"):
+            closed_at.append(host.now)
+        return real(command)
+
+    sb.boot(request(), _deps_with(host, **{**deps.__dict__, "orca": orca}))
+
+    assert closed_at and closed_at[0] - began >= request().quiet
+
+
+@pytest.mark.parametrize("record", [
+    {"handle": "term-other", "pid": PID},
+    {"handle": PRED, "pid": PID + 1}])
+def test_a_record_for_another_handle_or_pid_is_stale_and_a_new_request_is_sent(tmp_path, record):
+    host = Host()
+    deps = _records(host, tmp_path)
+    path = sb._record_path(request(), deps)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"marker": "SUCCESSOR-FIN-old0", "sent_at": 1.0, "cursor": "0", **record}))
+
+    sb.boot(request(), deps)
+
+    assert len(_sends(host)) == 1 and host.closed
+    assert any("replaced a stale request record" in str(e.get(sb.EVENT_NOTE, "")) for e in host.events)
+
+
+def test_a_resume_reuses_the_recorded_send_time_and_cursor(tmp_path):
+    # The FIN reached a transcript at wall time 150, after the first send at 100; a fresh sent_at
+    # (200 or later) would hide it, as transcript.find_fin keeps only files changed at or after it.
+    host = Host(answers=False)
+    wall = iter([100.0, 200.0, 200.0, 200.0])
+    fin = sb.transcript.TranscriptFin("/t/p.jsonl", "answer", ("/t/p.jsonl",))
+    seen = []
+
+    def find_fin(dirs, seat, marker, sent_at):
+        seen.append((marker, sent_at))
+        return fin if sent_at <= 150.0 and marker == MARKER else None
+
+    deps = _records(host, tmp_path, wall=lambda: next(wall), projects=("p",))
+    with mock.patch.object(sb.transcript, "find_fin", find_fin), \
+            mock.patch.object(sb.transcript, "read_fin", lambda *a: fin), \
+            mock.patch.object(sb.transcript, "still_holds", lambda *a: True), \
+            mock.patch.object(sb.transcript, "quiet_stamps", lambda *a: (("/t/p.jsonl", 1, 1),)):
+        # first run: the FIN is not found yet, so step 5 times out
+        with mock.patch.object(sb.transcript, "find_fin", lambda *a: None):
+            stopped_with(host, deps, sb.EXIT_CONSENT, fin_timeout=2.0, quiet=2.0)
+        record = json.loads(_record_files(tmp_path)[0].read_text())
+        sb.boot(request(quiet=2.0), deps)
+
+    assert record["sent_at"] == 100.0
+    assert seen and all(sent_at == 100.0 for _marker, sent_at in seen)
+    assert host.closed and len(_sends(host)) == 1
+
+
+def test_new_request_replaces_a_matching_record(tmp_path):
+    host = Host(restarts=10**6)
+    deps = _records(host, tmp_path, nonce=_nonces("c0de", "beef"))
+    stopped_with(host, deps, sb.EXIT_QUIET)
+    host.restarts = 0
+
+    with pytest.raises(sb.BootStepError):  # the pane answers the first marker, not the new one
+        sb.boot(request(new_request=True), deps)
+
+    assert len(_sends(host)) == 2
+    assert json.loads(_record_files(tmp_path)[0].read_text())["marker"] == "SUCCESSOR-FIN-beef"
+    assert any("--new-request" in str(e.get(sb.EVENT_NOTE, "")) for e in host.events)
+
+
+def test_an_unreadable_record_stops_step_5_and_names_the_flag(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path)
+    path = sb._record_path(request(), deps)
+    path.parent.mkdir(parents=True)
+    path.write_text("{not json")
+
+    message = stopped_with(host, deps, sb.EXIT_CONSENT)
+
+    assert "--new-request" in message and _sends(host) == []
+
+
+def test_without_fcntl_the_record_works_and_boot_says_the_guard_is_absent(tmp_path, monkeypatch):
+    monkeypatch.setattr(sb, "fcntl", None)
+    host = Host()
+
+    sb.boot(request(), _records(host, tmp_path))
+
+    assert host.closed
+    notes = [str(e.get(sb.EVENT_NOTE, "")) for e in host.events]
+    assert sum("no file locking on this platform" in n for n in notes) == 1
+
+
+def test_a_dry_run_takes_no_lock_and_writes_no_record(tmp_path):
+    host = Host()
+
+    sb.boot(request(execute=False), _records(host, tmp_path))
+
+    assert not (tmp_path / "records").exists()
+
+
+def test_the_cli_passes_new_request_to_boot(monkeypatch):
+    loader = SourceFileLoader("master_succeed_boot_cli", str(SCRIPT))
+    cli = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(cli)
+    seen = []
+    monkeypatch.setattr(cli, "boot", lambda req, deps: seen.append(req))
+    monkeypatch.setattr(cli, "default_deps", lambda emit: None)
+    base = ["boot", "--seat-path", SEAT, "--seat-workspace", WORKSPACE, "--run", RUN,
+            "--predecessor-handle", PRED, "--predecessor-pid", str(PID), "--session-id", "s"]
+
+    assert cli.main(base) == 0 and cli.main(base + ["--new-request"]) == 0
+
+    assert [r.new_request for r in seen] == [False, True]

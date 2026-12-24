@@ -6,8 +6,10 @@ own exit code. Nothing is closed after a failed step.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
+import stat
 from datetime import datetime
 import math
 import os
@@ -84,6 +86,7 @@ CLOCK_SLACK_SECONDS = 60.0  # a send time this far ahead of the wall clock is no
 RECORD_DIR_NAME = "succession-boot"
 RECORD_DIR_MODE = 0o700
 RECORD_FILE_MODE = 0o600
+PRIVATE_DIR_FORBIDDEN_BITS = 0o077  # group and other permissions
 LOCK_SUFFIX = ".lock"
 RECORD_SUFFIX = ".json"
 TEMP_SUFFIX = ".tmp"
@@ -158,6 +161,12 @@ _BEFORE_SEND_OLD_RECORD = (
     "old request record is still in place: a plain rerun of boot --execute resumes the old "
     "request, and a rerun with `" + NEW_REQUEST_FLAG + "` replaces it with a new one. Read the "
     "pane first with `" + _READ_PANE + "`"
+)
+_BEFORE_SEND_AGED_RECORD = (
+    "nothing was sent to {handle} by this run (the failure came before the send), and the "
+    "old request record is still in place, but it is outside " + RESUME_MAX_AGE_FLAG + ": a "
+    "plain rerun of boot --execute stops at step 5, and a rerun with `" + NEW_REQUEST_FLAG
+    + "` replaces it with a new request. Read the pane first with `" + _READ_PANE + "`"
 )
 _BEFORE_SEND_UNREADABLE_RECORD = (
     "nothing was sent to {handle} by this run (the failure came before the send), and the "
@@ -397,10 +406,11 @@ def _predecessor_lock(request: BootRequest, deps: BootDeps) -> Iterator[None]:
     path = _lock_path(request, deps)
     try:
         deps.record_dir.mkdir(mode=RECORD_DIR_MODE, parents=True, exist_ok=True)
+        _require_private_directory(deps.record_dir)
     except OSError as exc:
         raise BootStepError(
-            "cannot create the record directory {0}: {1}; nothing was sent or closed".format(
-                deps.record_dir, exc), EXIT_LOCKED) from exc
+            "cannot create or secure the record directory {0}: {1}; nothing was sent or "
+            "closed".format(deps.record_dir, exc), EXIT_LOCKED) from exc
     try:
         fd = os.open(path, os.O_RDWR | os.O_CREAT | NO_FOLLOW, RECORD_FILE_MODE)
     except OSError as exc:
@@ -416,6 +426,25 @@ def _predecessor_lock(request: BootRequest, deps: BootDeps) -> Iterator[None]:
         yield
     finally:
         os.close(fd)  # closing the descriptor releases the flock
+
+
+def _require_private_directory(directory: Path) -> None:
+    """The record directory is a real directory owned by this user and closed to group and others.
+
+    ``mkdir`` applies its mode only to a directory it creates, so a directory left by an earlier
+    version or made by someone else is checked here: another owner is refused, loose bits are
+    tightened. Windows has no such bits, and the checks that need them are skipped there.
+    """
+
+    status = directory.lstat()  # a symlink is not followed
+    if not stat.S_ISDIR(status.st_mode):
+        raise OSError(errno.ENOTDIR, "it is not a directory (a symlink is not followed)")
+    if os.name == "nt":
+        return
+    if status.st_uid != os.geteuid():
+        raise OSError(errno.EPERM, "it is owned by another user")
+    if status.st_mode & PRIVATE_DIR_FORBIDDEN_BITS:
+        directory.chmod(RECORD_DIR_MODE)
 
 
 def _take_lock(request: BootRequest, fd: int, path: Path) -> None:
@@ -479,7 +508,7 @@ def _read_record(request: BootRequest, deps: BootDeps) -> Tuple[Optional[Mapping
         return None, "cannot read it: {0}".format(exc)
     try:
         record = json.loads(text)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:  # RecursionError: JSON nested deeper than the parser
         return None, "it is not valid JSON: {0}".format(exc)
     problem = _record_problem(record)
     return (None, problem) if problem else (record, "")
@@ -535,9 +564,7 @@ def _sync_directory(directory: Path) -> None:
     except OSError:
         return
     try:
-        os.fsync(descriptor)
-    except OSError:
-        pass
+        os.fsync(descriptor)  # a failure here stops boot before the send: the marker is not durable
     finally:
         os.close(descriptor)
 
@@ -915,7 +942,9 @@ def _sent_text(sent_at: float, now: float) -> str:
         when = datetime.fromtimestamp(sent_at).astimezone().isoformat(timespec="seconds")
     except (OverflowError, OSError, ValueError):
         when = "an unprintable time"
-    return "{0} ({1:.0f}s ago)".format(when, now - sent_at)
+    age = now - sent_at
+    return "{0} ({1})".format(
+        when, "{0:.0f}s ago".format(age) if age >= 0 else "in {0:.0f}s".format(-age))
 
 
 def _age_problem(request: BootRequest, deps: BootDeps, record: Mapping[str, object]) -> str:
@@ -945,7 +974,9 @@ def _before_send_text(request: BootRequest, deps: BootDeps) -> str:
         return _BEFORE_SEND_UNREADABLE_RECORD
     matches = (record["handle"] == request.predecessor_handle
                and record["pid"] == request.predecessor_pid)
-    return _BEFORE_SEND_OLD_RECORD if matches else _BEFORE_SEND  # a stale record is replaced anyway
+    if not matches:
+        return _BEFORE_SEND  # a record for another handle or pid is replaced anyway
+    return _BEFORE_SEND_AGED_RECORD if _age_problem(request, deps, record) else _BEFORE_SEND_OLD_RECORD
 
 
 def _ask_to_retire(request: BootRequest, deps: BootDeps, done: list, target: ProcessInfo):

@@ -177,9 +177,10 @@ def test_good_path_call_order_and_step_lines():
         listed,  # 4 predecessor
         read, "terminal send", read, read,  # 5 cursor, send, marker, answer
         *[listed, read] * 4,  # 6 first snapshot and three polls
-        listed, listed,  # 7 seat and predecessor again
+        listed, listed, listed,  # 7 seat, duplicates and predecessor again
         listed,  # 7 retire resolves its target
-        listed, read, "terminal close", listed,  # 7 last measurement, close, disappearance
+        listed, read, listed,  # 7 last measurement, then duplicates at the last gate
+        "terminal close", listed,  # 7 close, disappearance
     ]
     lines = [sb.format_event(e) for e in host.events if "step" in e]
     assert [e["step"] for e in host.events if "step" in e] == [1, 2, 3, 4, 5, 6, 7, 0]
@@ -241,6 +242,15 @@ def test_bad_case_makes_no_close_call(name):
 
     assert text in message and "by hand:" in message
     assert "terminal close" not in host.calls
+
+
+def test_a_step_2_duplicate_halts_and_does_not_point_at_retire():
+    host = Host(extra_rows=[{"handle": "term-x", "worktreeId": WORKSPACE, "connected": True,
+                             "agentIdentity": "claude"}])
+
+    message = stopped(host, sb.EXIT_DUPLICATES)
+
+    assert "do not go on to retire" in message and "master-succeed retire" not in message
 
 
 def _deps_with(host, **changes):
@@ -457,7 +467,14 @@ def test_null_last_output_closes_on_an_unchanged_screen_and_names_the_mode():
     sb.boot(request(), host.deps())
 
     step6 = next(e for e in host.events if e.get("step") == 6)
-    assert host.closed and "mode=screen sha256:" in step6["measured"]
+    assert host.closed and sb.MODE_SCREEN_LABEL + " sha256:" in step6["measured"]
+
+
+def test_the_visible_mode_labels_are_pinned_as_literals():
+    # The other mode tests build their expectations from the constants, so they would follow a
+    # rename; the labels are printed on the step 6 line and read by people and tools.
+    assert sb.MODE_SCREEN_LABEL == "mode=screen"
+    assert sb.MODE_LABEL.format(sb.MODE_VALUE) == "mode=value"
 
 
 def test_non_null_last_output_names_the_value_mode():
@@ -465,7 +482,7 @@ def test_non_null_last_output_names_the_value_mode():
 
     sb.boot(request(), host.deps())
 
-    assert "mode=value" in next(e for e in host.events if e.get("step") == 6)["measured"]
+    assert sb.MODE_LABEL.format(sb.MODE_VALUE) in next(e for e in host.events if e.get("step") == 6)["measured"]
 
 
 def test_null_last_output_with_a_failed_screen_read_restarts_instead_of_raising():
@@ -731,13 +748,14 @@ def test_a_table_without_the_predecessor_fails_closed():
     assert "could not be read" in message and "terminal close" not in host.calls
 
 
-def test_the_child_job_read_is_the_last_gate_before_the_close_call():
+def test_the_child_job_read_precedes_the_pane_measurement_and_the_duplicates_gate():
     host = Host()
 
     sb.boot(request(), host.deps())
 
-    # Only the pane measurement (list, read) sits between the last table read and the close.
-    assert host.table_reads_at[-1] == host.calls.index("terminal close") - 2
+    # Only the pane measurement (list, read) and the duplicates list sit between the last
+    # table read and the close.
+    assert host.table_reads_at[-1] == host.calls.index("terminal close") - 3
 
 
 def test_allow_child_jobs_closes_and_prints_the_list():
@@ -803,3 +821,4 @@ def test_a_child_a_persisting_root_spawns_between_the_reads_is_listed():
     message = stopped(host, sb.EXIT_CLOSE)
 
     assert "pid 6201" in message and "pid 6203: cp -R /big /backup" in message
+

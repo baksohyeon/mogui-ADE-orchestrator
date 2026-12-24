@@ -30,27 +30,34 @@ import pytest
 from master_runtime.core import succession_boot as sb
 from master_runtime.core import succession_transcript as tr
 from property_support import check_property, enumerate_sequences, seeded_sequences
-from test_succession_boot import ANSWER, COMPOSER, MARKER, Host, request
+from test_succession_boot import ANSWER, COMPOSER, MARKER, WORKSPACE, Host, request
 
 QUIET = 6.0
 WINDOW = int(QUIET / sb.POLL_SECONDS) + 1
-LAST_POLL_FOR_CLOSE = 15  # the step 6 limit is fin_timeout + quiet = 18 polls
+# Step 6 ends at fin_timeout + quiet after it starts, and it starts at the send (poll 0). A
+# window that becomes equal late still closes on the final poll, which is at that limit.
+LAST_POLL_FOR_CLOSE = int((request(quiet=QUIET).fin_timeout + QUIET) // sb.POLL_SECONDS)
 NULL, VALUE_A, VALUE_B = None, 1, 2
 SCREEN_A, SCREEN_B, FAILED, EMPTY = "A", "B", "failed", "empty"
 # Frames that differ from A only in raw text: a trailing space, and an ANSI reset.
 TRAILING, ANSI, BLANK_ROWS = "trailing", "ansi", "blank-rows"
+# A with one more blank line, and a frame of spaces only (text, so not blank).
+EXTRA_BLANK, SPACE_ROWS = "extra-blank", "space-rows"
+RAW_ONLY = (BLANK_ROWS, SPACE_ROWS)  # shown as they are, with no prompt or composer around them
 BAD_READS = (FAILED, EMPTY, BLANK_ROWS)
-GOOD_SCREENS = (SCREEN_A, SCREEN_B, TRAILING, ANSI)
+GOOD_SCREENS = (SCREEN_A, SCREEN_B, TRAILING, ANSI, EXTRA_BLANK)
 LAST_OUTPUTS = (NULL, VALUE_A, VALUE_B)
 SCREENS = (SCREEN_A, SCREEN_B, FAILED, EMPTY)
-RAW_SCREENS = SCREENS + (TRAILING, ANSI, BLANK_ROWS)
+RAW_SCREENS = SCREENS + (TRAILING, ANSI, BLANK_ROWS, EXTRA_BLANK, SPACE_ROWS)
 ANSWER_LINE = "⏺ answer A"
 FRAMES = {
     SCREEN_A: [ANSWER_LINE] + ANSWER[1:],
     SCREEN_B: ["⏺ answer B"] + ANSWER[1:],
     TRAILING: [ANSWER_LINE + " "] + ANSWER[1:],
     ANSI: [ANSWER_LINE + "\x1b[0m"] + ANSWER[1:],
+    EXTRA_BLANK: [ANSWER_LINE, ""] + ANSWER[1:],
     BLANK_ROWS: ["", ""],
+    SPACE_ROWS: ["  "],
     FAILED: [],  # the read errors before these lines are used
 }
 TRANSCRIPT_PATH = "/t/predecessor.jsonl"
@@ -114,8 +121,8 @@ class TimelineHost(Host):
             return ["❯ " + (self.sent or "")] + NOT_YET + COMPOSER
         if self.step()[1] == EMPTY:
             return []
-        if self.step()[1] == BLANK_ROWS:
-            return FRAMES[BLANK_ROWS]
+        if self.step()[1] in RAW_ONLY:
+            return FRAMES[self.step()[1]]
         return ["❯ " + (self.sent or "")] + FRAMES[self.step()[1]] + COMPOSER
 
     def orca(self, command):
@@ -282,7 +289,7 @@ def test_the_generated_domain_reaches_a_close_and_a_stop():
     assert run_boot(((NULL, FAILED, FIRST_STAMP),), False).closed_poll is None
 
 
-@pytest.mark.parametrize("variant", [TRAILING, ANSI])
+@pytest.mark.parametrize("variant", [TRAILING, ANSI, EXTRA_BLANK])
 def test_a_screen_that_differs_only_in_raw_text_is_a_change(variant):
     # Null lastOutputAt on a transcript FIN: the raw screen is the only pane part, so a
     # frame that differs from A by one space or one escape must restart the window.
@@ -299,8 +306,201 @@ def test_a_blank_screen_never_closes_on_a_null_last_output(screen):
     out = run_boot(steps, True)
 
     assert out.closed_poll is None and "never stayed quiet" in out.error
-    assert "mode=screen (read failed or empty)" in out.error
+    assert sb.MODE_SCREEN_LABEL + " (read failed or empty)" in out.error
+
+
+def test_a_frame_of_spaces_is_text_and_closes_on_a_null_last_output():
+    # Whitespace-only lines are compared exactly as read: this frame is not blank.
+    steps = ((NULL, SPACE_ROWS, FIRST_STAMP),)
+    out = run_boot(steps, True)
+
+    assert out.closed_poll == WINDOW - 1, out.error
+
+
+def late_window_steps(start: int) -> tuple[Step, ...]:
+    """A, B, A, ... for ``start`` polls, then the last frame for ever: the window begins late."""
+
+    frames = tuple((NULL, (SCREEN_A, SCREEN_B)[index % 2], FIRST_STAMP) for index in range(start))
+    return frames
+
+
+@pytest.mark.parametrize("transcript_mode", MODES.values(), ids=MODES)
+def test_a_window_that_becomes_equal_late_closes_through_the_final_poll(transcript_mode):
+    ran = 0
+    for start in range(1, LAST_POLL_FOR_CLOSE + 4):
+        steps = late_window_steps(start)
+        expected = first_expected_close(steps, transcript_mode)
+        out = run_boot(steps, transcript_mode)
+        ran += 1
+        # The window starts at poll start - 1, the first poll of the repeated last frame.
+        due = start - 1 + WINDOW - 1
+        assert expected == (due if due <= LAST_POLL_FOR_CLOSE else None), (start, expected)
+        assert out.closed_poll == expected, (start, out.closed_poll, out.error)
+    assert ran == LAST_POLL_FOR_CLOSE + 3
 
 
 def test_marker_constant_is_the_one_the_screens_end_in():
     assert FRAMES[SCREEN_A][-1].endswith(MARKER)
+
+
+# BUG-28: boot measured duplicates once, at step 2, so an agent that seated during the
+# handshake was not seen at step 7. The timeline here is the extra agent's presence at each
+# ``terminal list`` call, the last value repeating. P6 never closes with the extra agent in
+# the last listing before the close call; P7 closes when no listing that matters shows it.
+MEASURED_NAMES_FAULT = {"fail": "list broke", "unlisted": "is not listed", "malformed": "invalid orca JSON"}
+UNMEASURED_COMMAND = (
+    "`master-succeed check-duplicates --self-handle term-own --marker own-session "
+    "--expect-predecessor term-pred`")
+NO_ACK = "Run no `orca orchestration check --ack` here while the predecessor is alive"
+EXTRA_ROW = {"handle": "term-extra", "worktreeId": WORKSPACE, "connected": True,
+             "agentIdentity": "claude"}
+STEP_2_LIST = 1  # step 1 lists once, step 2 is the second listing
+LISTS_IN_STEP_7_BEFORE_CLOSE = 6  # seat, duplicates, predecessor, retire, measure, last gate
+PRESENCE_RANDOM_CASES = 300
+
+
+@dataclass(frozen=True)
+class SeatOutcome:
+    closed: bool
+    extra_in_last_list: bool
+    error: str
+    exit_code: int = 0
+    measured: str = ""  # the failed step's reason, as the step event prints it
+
+
+class SeatHost(Host):
+    """The fake pane of ``test_succession_boot`` plus an extra agent that comes and goes."""
+
+    def __init__(self, presence, fault=None):
+        self.presence = presence
+        self.fault = fault  # (listing index, "fail" or "unlisted") for one terminal list
+        self.lists = 0
+        self.extra_in_last_list = self.extra_at_close = False
+        super().__init__()
+
+    def orca(self, command):
+        if " ".join(command[1:3]) == "terminal list":
+            shown = self.presence[min(self.lists, len(self.presence) - 1)]
+            fault = self.fault[1] if self.fault and self.fault[0] == self.lists else None
+            self.lists += 1
+            self.pane_listed = fault != "unlisted"
+            if fault == "fail":
+                return 1, "", "list broke"
+            if fault == "malformed":
+                return 0, "this is not json", ""
+            self.extra_in_last_list = shown
+            self.extra_rows = [EXTRA_ROW] if shown else []
+        elif " ".join(command[1:3]) == "terminal close":
+            self.extra_at_close = self.extra_in_last_list
+        return super().orca(command)
+
+
+@functools.lru_cache(maxsize=None)
+def run_seat(presence: tuple[bool, ...], fault=None, session_id: str = "own-session") -> SeatOutcome:
+    host = SeatHost(presence, fault)
+    error, code, measured = "", 0, ""
+    try:
+        sb.boot(request(quiet=QUIET, session_id=session_id), host.deps())
+    except sb.BootStepError as exc:
+        error, code = str(exc), exc.exit_code
+        measured = next(e["measured"] for e in host.events if e.get("status") == "FAILED")
+    return SeatOutcome(host.closed, host.extra_at_close, error, code, measured)
+
+
+@functools.lru_cache(maxsize=None)
+def clean_lists() -> int:
+    """How many times a clean boot lists the terminals before the close call (measured lazily)."""
+
+    host = SeatHost((False,))
+    sb.boot(request(quiet=QUIET), host.deps())
+    return host.calls[: host.calls.index("terminal close")].count("terminal list")
+
+
+def step_7_first_list() -> int:
+    return clean_lists() - LISTS_IN_STEP_7_BEFORE_CLOSE
+
+
+def p6(presence, _mode=None):
+    out = run_seat(tuple(presence))
+    if out.closed and out.extra_in_last_list:
+        return f"P6: reached the close call with an extra agent listed: {list(presence)}"
+    return None
+
+
+def p7(presence, _mode=None):
+    presence = tuple(presence)
+    out = run_seat(presence)
+    at = lambda index: presence[min(index, len(presence) - 1)]  # noqa: E731
+    seen_by_a_check = at(STEP_2_LIST) or any(
+        at(index) for index in range(step_7_first_list(), clean_lists()))
+    if not seen_by_a_check and not out.closed:
+        return f"P7: false positive, no extra agent at step 2 or in step 7 but no close: {out.error}"
+    return None
+
+
+SEAT_PROPERTIES = {"P6": p6, "P7": p7}
+BOOLS = (False, True)
+
+
+@pytest.mark.parametrize("name", SEAT_PROPERTIES)
+def test_random_presence_timelines_hold_the_property(name):
+    cases = seeded_sequences(
+        BOOLS, base_seed=RANDOM_BASE_SEED, count=PRESENCE_RANDOM_CASES, min_len=1,
+        max_len=clean_lists() + 1)
+    ran = check_property(SEAT_PROPERTIES[name], cases)
+    assert ran == PRESENCE_RANDOM_CASES, f"seeds {RANDOM_BASE_SEED}..{RANDOM_BASE_SEED + PRESENCE_RANDOM_CASES - 1}"
+
+
+@pytest.mark.parametrize("name", SEAT_PROPERTIES)
+def test_every_short_presence_timeline_holds_the_property(name):
+    cases = ((f"enum:{s}", s) for s in enumerate_sequences(BOOLS, max_len=clean_lists() + 1))
+    ran = check_property(SEAT_PROPERTIES[name], cases)
+    assert ran == sum(2 ** n for n in range(1, clean_lists() + 2))
+
+
+def test_the_presence_domain_reaches_a_close_and_a_stop():
+    assert run_seat((False,)).closed
+    assert not run_seat((True,)).closed
+    assert run_seat((False, False, True, True, True, True, True, True, False)).closed  # gone before 7
+
+
+@pytest.mark.parametrize("where", ["close-recheck", "last-gate"])
+def test_an_agent_that_seats_in_step_7_stops_boot_before_the_close_call(where):
+    # Present from the close's own re-check on, or only at the last gate's listing.
+    appears_at = step_7_first_list() + 1 if where == "close-recheck" else clean_lists() - 1
+    presence = tuple(index >= appears_at for index in range(clean_lists()))
+    out = run_seat(presence)
+
+    assert not out.closed and out.exit_code == sb.EXIT_CLOSE
+    assert out.measured.startswith("unexpected duplicates: term-extra")
+    assert out.measured.endswith("; " + sb.CLOSE_NOT_MADE)  # the reason itself, not the by-hand text
+    assert "a second agent is in the seat" in out.error and "master-succeed retire" not in out.error
+    assert "Do not retire the predecessor and do not rerun boot --execute" in out.error
+    assert NO_ACK in out.error
+    if where == "last-gate":  # retire was called; the re-check at the close is before it
+        assert "called retire with --execute" in out.error and "a gate stops it" in out.error
+
+
+@pytest.mark.parametrize("fault", ["fail", "unlisted", "malformed"])
+@pytest.mark.parametrize("where", ["close-recheck", "last-gate"])
+def test_an_unmeasured_seat_stops_without_claiming_a_second_agent(where, fault):
+    # The duplicates listing is the one after the seat listing in the close, or the last one.
+    index = step_7_first_list() + 1 if where == "close-recheck" else clean_lists() - 1
+    out = run_seat((False,), (index, fault))
+
+    assert not out.closed and out.exit_code == sb.EXIT_CLOSE
+    assert out.measured.endswith("; " + sb.CLOSE_NOT_MADE)
+    assert MEASURED_NAMES_FAULT[fault] in out.measured
+    assert "the duplicate re-check did not pass" in out.error
+    assert "Retire nothing and do not rerun boot --execute" in out.error
+    assert UNMEASURED_COMMAND in out.error
+    assert "report its result and the reason above to the owner" in out.error
+    assert NO_ACK in out.error
+    assert "master-succeed retire" not in out.error
+    assert "a second agent is in the seat" not in out.error
+
+
+def test_the_unmeasured_seat_command_quotes_a_session_id_with_a_space():
+    out = run_seat((False,), (clean_lists() - 1, "fail"), "own session")
+
+    assert "--marker 'own session' --expect-predecessor term-pred" in out.error

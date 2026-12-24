@@ -1297,12 +1297,13 @@ def _write_record_file(request_, deps, **fields):
 
 
 UNREADABLE_RECORDS = [
-    "{not json", "[]", json.dumps({"marker": MARKER}),
-    json.dumps({"marker": MARKER, "sent_at": None, "handle": PRED, "pid": PID}),
-    json.dumps({"marker": MARKER, "sent_at": "100", "handle": PRED, "pid": PID}),
-    json.dumps({"marker": MARKER, "sent_at": 1.0, "handle": PRED, "pid": "4242"}),
-    json.dumps({"marker": 7, "sent_at": 1.0, "handle": PRED, "pid": PID}),
-    json.dumps({"marker": MARKER, "sent_at": True, "handle": PRED, "pid": PID}),
+    b"{not json", b"[]", json.dumps({"marker": MARKER}).encode(),
+    b"\xff\xfe\x00",  # not UTF-8: read_text raises UnicodeDecodeError, a ValueError
+    json.dumps({"marker": MARKER, "sent_at": None, "handle": PRED, "pid": PID}).encode(),
+    json.dumps({"marker": MARKER, "sent_at": "100", "handle": PRED, "pid": PID}).encode(),
+    json.dumps({"marker": MARKER, "sent_at": 1.0, "handle": PRED, "pid": "4242"}).encode(),
+    json.dumps({"marker": 7, "sent_at": 1.0, "handle": PRED, "pid": PID}).encode(),
+    json.dumps({"marker": MARKER, "sent_at": True, "handle": PRED, "pid": PID}).encode(),
 ]
 
 
@@ -1311,19 +1312,19 @@ def test_an_unreadable_or_mistyped_record_stops_step_5_without_the_flag(tmp_path
     host = Host()
     deps = _records(host, tmp_path)
     path = _write_record_file(request(), deps)
-    path.write_text(content)
+    path.write_bytes(content)
 
     message = stopped_with(host, deps, sb.EXIT_CONSENT)
 
     assert "--new-request" in message and "unreadable" in message
-    assert _sends(host) == [] and path.read_text() == content
+    assert _sends(host) == [] and path.read_bytes() == content
 
 
 @pytest.mark.parametrize("content", UNREADABLE_RECORDS)
 def test_new_request_replaces_an_unreadable_or_mistyped_record_and_sends(tmp_path, content):
     host = Host()
     deps = _records(host, tmp_path)
-    _write_record_file(request(), deps).write_text(content)
+    _write_record_file(request(), deps).write_bytes(content)
 
     sb.boot(request(new_request=True), deps)
 
@@ -1423,15 +1424,64 @@ def test_a_dry_run_names_a_stale_record_and_the_new_request_flag(tmp_path, field
     assert words in text and "would send to" in text
 
 
-def test_a_dry_run_names_an_unreadable_record(tmp_path):
+@pytest.mark.parametrize("content", UNREADABLE_RECORDS)
+def test_a_dry_run_names_an_unreadable_record(tmp_path, content):
     host = Host()
     deps = _records(host, tmp_path)
-    _write_record_file(request(), deps).write_text("{no")
+    path = _write_record_file(request(), deps)
+    path.write_bytes(content)
 
     sb.boot(request(execute=False), deps)
 
     text = next(e["measured"] for e in host.events if e.get("step") == 5)
     assert "is unreadable" in text and "--new-request" in text
+    assert path.read_bytes() == content
+
+
+def _cursor_read_refused(host):
+    real = host.orca
+
+    def orca(command):
+        if tuple(command[1:3]) == ("terminal", "read") and "--screen" not in command:
+            return 1, "", "cursor read refused"
+        return real(command)
+
+    return orca
+
+
+def test_a_failure_before_the_send_that_replaces_a_matching_record_says_a_plain_rerun_resumes(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path, orca=_cursor_read_refused(host))
+    _write_record_file(request(), deps)
+
+    message = stopped_with(host, deps, sb.EXIT_CONSENT, new_request=True)
+
+    assert "a plain rerun of boot --execute resumes the old request" in message
+    assert "--new-request` replaces it" in message
+    assert "a rerun of boot --execute sends the request" not in message
+    assert _sends(host) == []
+
+
+def test_a_failure_before_the_send_over_a_stale_record_says_a_rerun_sends(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path, orca=_cursor_read_refused(host))
+    _write_record_file(request(), deps, pid=PID + 1)
+
+    message = stopped_with(host, deps, sb.EXIT_CONSENT)
+
+    assert "a rerun of boot --execute sends the request" in message
+    assert "resumes the old request" not in message
+
+
+def test_a_failure_before_the_send_with_an_unreadable_record_says_a_plain_rerun_stops(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path, orca=_cursor_read_refused(host))
+    _write_record_file(request(), deps).write_bytes(b"\xff\xfe\x00")
+
+    message = stopped_with(host, deps, sb.EXIT_CONSENT, new_request=True)
+
+    assert "a plain rerun of boot --execute stops at step 5" in message
+    assert "sends the request" not in message
 
 
 def test_a_lock_directory_that_cannot_be_created_is_exit_48_with_its_own_message(tmp_path):

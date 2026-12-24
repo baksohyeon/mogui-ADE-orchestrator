@@ -242,11 +242,13 @@ _TURN_ATTACHMENTS = frozenset({"deferred_tools_record", "goal_status", "hook_suc
 class ReprintFacts:
     """What the transcript tail shows after the FIN, measured and not judged.
 
-    ``reprints`` counts the assistant records after the first one that end in the marker.
+    ``reprints`` counts the records ending in the marker inside re-print turns after the first
+    record that ends in the marker; a marker printed inside a turn that is other activity is not counted.
     ``tail_only`` is true when the file was read from a seek into it: the first marker record
     in view may then be a re-print and not the FIN, so ``reprints`` is only a lower bound.
     ``last_other_at`` is the epoch time of the newest timestamped record that is not part of
-    a re-print turn, or None when no such record carries a timestamp.
+    a re-print turn, or None when no such record carries a timestamp. When ``tail_only`` it is
+    dated only from turns after the first feedback in view, so it is None when there is none.
     """
 
     reprints: int
@@ -349,8 +351,7 @@ def reprint_facts(path: str, marker: str) -> Optional[ReprintFacts]:
     fin = next((i for i, r in enumerate(records) if _ends_in_marker(r, marker)), None)
     if fin is None:
         return None
-    reprints = sum(_ends_in_marker(r, marker) for r in records[fin + 1:])
-    other = records[:fin + 1]
+    prefix = records[:fin + 1]  # the FIN, and what follows it before the first feedback
     turns: list = []
     for record in records[fin + 1:]:
         if _is_feedback(record):
@@ -358,12 +359,18 @@ def reprint_facts(path: str, marker: str) -> Optional[ReprintFacts]:
         elif turns:
             turns[-1].append(record)
         else:
-            other.append(record)
+            prefix.append(record)
+    reprints, other_turns = 0, []
     for turn in turns:
         rest = turn[1:]
-        if not (all(_fits_reprint_turn(r, marker) for r in rest)
-                and any(_prints_marker_alone(r, marker) for r in rest)):
-            other.extend(turn)
+        if all(_fits_reprint_turn(r, marker) for r in rest) and any(
+                _prints_marker_alone(r, marker) for r in rest):
+            reprints += sum(_ends_in_marker(r, marker) for r in rest)
+        else:
+            other_turns.extend(turn)
+    # When seeked, the first marker in view may be a re-print, so the prefix cannot date other
+    # activity: only the turns after it can. Records are in file order, so those are the newer ones.
+    dated = other_turns if seeked else prefix + other_turns
     # Only records that carry a timestamp can date the last other activity.
-    stamps = [stamp for stamp in map(_epoch, other) if stamp is not None]
+    stamps = [stamp for stamp in map(_epoch, dated) if stamp is not None]
     return ReprintFacts(reprints, max(stamps) if stamps else None, seeked)

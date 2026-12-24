@@ -541,7 +541,7 @@ STEP_RECORDS = {
     TOOL: (hook_feedback(), TOOL_CALL),
     PROMPT: (human("a person typed"),),
 }
-MARKER_PRINTS = {TURN: 1, BARE: 1, EXTRA: 1, OTHER_TEXT: 1}  # records ending in the marker
+MARKER_PRINTS = {TURN: 1, BARE: 1}  # marker records inside turns that qualify as re-prints; the others are other activity
 FACT_DOMAIN = REPRINT_STEPS + OTHER_STEPS
 FACT_RANDOM_CASES, FACT_MAX_LEN, FACT_ENUM_MAX_LEN = 150, 6, 3
 
@@ -658,7 +658,16 @@ def observed(host, code):
 def expected_facts(host):
     """The facts counted from the steps the host applied, not from the transcript reader."""
 
-    reprints = sum(MARKER_PRINTS.get(step, 0) for step, _at in host.log)
+    reprints, last_counted = 0, False
+    for step, _at in host.log:
+        if not STEP_RECORDS[step]:
+            continue  # nothing was written
+        if step == PROMPT:  # a prompt joins the turn before it, which then is other activity
+            reprints -= 1 if last_counted else 0
+            last_counted = False
+        else:
+            last_counted = step in MARKER_PRINTS
+            reprints += MARKER_PRINTS.get(step, 0)
     last_other = max([WALL0] + [at for step, at in host.log if step in OTHER_STEPS])
     moved = [at for step, at in host.log if step != NONE]
     changed = bool(moved) and host.wall() - max(moved) <= FACT_QUIET

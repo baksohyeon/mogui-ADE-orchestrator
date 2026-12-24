@@ -15,7 +15,7 @@ import secrets
 import shlex
 import sqlite3
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Sequence, Tuple
 
@@ -691,6 +691,7 @@ NS_PER_SECOND = 1e9
 NOT_MEASURED = "re-print facts not measured: "
 WATCHED_NOT_MEASURED = "watched files not measured: "
 FACTS_NOT_MEASURED = "facts at the deadline not measured: "
+LANDED = "a write landed during the measurement"
 PANE_UNKNOWN = "unknown (a screen read failed or was empty)"
 
 
@@ -725,53 +726,78 @@ class _PaneWatch:
         return "no"
 
 
-def _transcript_fact_text(deps: BootDeps, fin: Fin) -> str:
+def _read_transcript_facts(fin: Fin):
+    """The re-print facts read from the FIN transcript, or the not-measured text."""
+
     try:
         facts = transcript.reprint_facts(fin.found.path, fin.marker)
     except (OSError, ValueError) as exc:
         return NOT_MEASURED + str(exc)
-    if facts is None:
-        return NOT_MEASURED + "no record in the transcript tail ends in the marker"
+    return facts if facts is not None else NOT_MEASURED + "no record in the transcript tail ends in the marker"
+
+
+def _read_watched_stamps(request: BootRequest, fin: Fin):
+    """The stamps of every file step 6 watches, or the not-measured text."""
+
+    try:
+        return transcript.quiet_stamps(fin.found.considered, fin.sent_at, request.session_id)
+    except (OSError, ValueError) as exc:
+        return WATCHED_NOT_MEASURED + str(exc)
+
+
+def _since(wall: float, then: float, what: str) -> str:
+    """``wall - then`` as seconds, never negative: a later write than the reading is said so."""
+
+    gap = wall - then
+    if gap >= 0:
+        return "{0:.1f}s since {1}".format(gap, what)
+    return "0.0s since {0} ({1})".format(what, LANDED)
+
+
+def _transcript_fact_text(wall: float, fin: Fin, facts) -> str:
+    if isinstance(facts, str):
+        return facts
     count = "{0}".format(facts.reprints) if not facts.tail_only else (
         "at least {0} (only the last {1} MiB of the FIN transcript was read, so the FIN may be "
         "out of view)".format(facts.reprints, transcript.TAIL_BYTES // MIB))
-    since = (
-        "{0:.1f}s since the last timestamped record in the FIN transcript that is not part of a re-print"
-        .format(deps.wall() - facts.last_other_at)
-        if facts.last_other_at is not None
-        else "no timestamp on any record in the FIN transcript outside the re-prints")
+    what = "the last timestamped record in the FIN transcript that is not part of a re-print"
+    if facts.last_other_at is not None:
+        since = _since(wall, facts.last_other_at, what)
+    elif facts.tail_only:
+        since = "how long since " + what + " is not measured (tail only: no turn outside the re-prints in view)"
+    else:
+        since = "no timestamp on any record in the FIN transcript outside the re-prints"
     return "re-prints of the FIN line {0} after its first print: {1}; {2}".format(
         fin.marker, count, since)
 
 
-def _watched_write_text(request: BootRequest, deps: BootDeps, fin: Fin) -> str:
+def _watched_write_text(wall: float, stamps) -> str:
     """Seconds since the newest write to any file step 6 watches, subagent files included."""
 
-    try:
-        stamps = transcript.quiet_stamps(fin.found.considered, fin.sent_at, request.session_id)
-    except (OSError, ValueError) as exc:
-        return WATCHED_NOT_MEASURED + str(exc)
+    if isinstance(stamps, str):
+        return stamps
     if not stamps:
         return "no watched file present now shows a write since the request"
     newest = max(mtime_ns for _path, _size, mtime_ns in stamps) / NS_PER_SECOND
-    return ("{0:.1f}s since the newest write to a file boot watches (watched files: {1}, the FIN "
-            "transcript, other candidate transcripts and subagent files)").format(
-                deps.wall() - newest, len(stamps))
+    return "{0} (watched files: {1}, the FIN transcript, other candidate transcripts and subagent files)".format(
+        _since(wall, newest, "the newest write to a file boot watches"), len(stamps))
 
 
 def _deadline_facts(request: BootRequest, deps: BootDeps, fin: Fin, watch: _PaneWatch) -> str:
     """The deadline facts, measured and not judged. Reading them never changes the outcome.
 
-    The clocks are read once, before any fact is read, so every "seconds since" and the pane
-    window come from the same instant. One broad catch: whatever the facts code raises, the
-    step 6 failure and its exit code stay, and the report names the exception class.
+    The files are read first and the clocks are read once after them, so a write can never be
+    newer than the reading, and every "seconds since" and the pane window share one instant.
+    One broad catch: whatever the facts code raises, the step 6 failure and its exit code stay,
+    and the report names the exception class.
     """
 
     try:
+        transcript_facts = _read_transcript_facts(fin)
+        watched = _read_watched_stamps(request, fin)
         now, wall = deps.clock(), deps.wall()
-        at_deadline = replace(deps, clock=lambda: now, wall=lambda: wall)
         return "facts at the deadline, not judged: {0}; {1}; the pane changed in the last {2:g}s: {3}".format(
-            _transcript_fact_text(at_deadline, fin), _watched_write_text(request, at_deadline, fin),
+            _transcript_fact_text(wall, fin, transcript_facts), _watched_write_text(wall, watched),
             request.quiet, watch.changed(now, request.quiet))
     except Exception as exc:  # noqa: BLE001 the report must never replace the step 6 failure
         return FACTS_NOT_MEASURED + type(exc).__name__

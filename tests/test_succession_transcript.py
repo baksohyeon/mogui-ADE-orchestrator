@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -730,7 +731,7 @@ def test_a_malformed_record_makes_its_turn_other_activity_and_does_not_raise(tmp
 
     facts = st.reprint_facts(str(seat.file), MARKER)
 
-    assert facts == st.ReprintFacts(1, epoch("2026-12-23T08:00:08.000Z"))  # the whole turn is other
+    assert facts == st.ReprintFacts(0, epoch("2026-12-23T08:00:08.000Z"))  # the whole turn is other, and so is its marker
 
 
 def test_facts_that_cannot_be_read_are_said_so_and_the_step_still_fails(tmp_path, monkeypatch):
@@ -805,11 +806,15 @@ def test_a_fin_out_of_the_read_tail_leaves_the_count_a_lower_bound(tmp_path):
     assert facts.tail_only and facts.reprints == 1  # two re-prints exist; only one is after the first in view
 
 
+def fact_text(fin):
+    return sb._transcript_fact_text(epoch(EVENT_STAMP), fin, sb._read_transcript_facts(fin))
+
+
 def test_the_deadline_text_says_at_least_when_the_fin_is_out_of_view(tmp_path):
     seat, host = seeked_seat(tmp_path), scrolled_host()
     fin = sb.Fin(MARKER, None, (), st.TranscriptFin(str(seat.file), "x", ()), 0.0)
 
-    text = sb._transcript_fact_text(seat.deps(host), fin)
+    text = fact_text(fin)
 
     assert "after its first print: at least 1 (only the last 1 MiB" in text
     assert "after its first print: 1;" not in text and "after its first print: 2" not in text
@@ -820,7 +825,7 @@ def test_a_fin_inside_the_read_is_an_exact_count(tmp_path):
     seat.write(stamped(ANSWER_WITH_MARKER, 0), stamped(hook_feedback(), 5), stamped(assistant(MARKER), 5))
     fin = sb.Fin(MARKER, None, (), st.TranscriptFin(str(seat.file), "x", ()), 0.0)
 
-    text = sb._transcript_fact_text(seat.deps(host), fin)
+    text = fact_text(fin)
 
     assert "after its first print: 1;" in text and "at least" not in text
 
@@ -884,14 +889,14 @@ def test_a_watched_files_read_failure_is_said_so(tmp_path, monkeypatch):
     seat.write(ANSWER_WITH_MARKER)
     monkeypatch.setattr(st, "quiet_stamps", raising(PermissionError("denied")))
 
-    text = sb._watched_write_text(request(), seat.deps(host), watched_fin(seat))
+    text = sb._watched_write_text(epoch(EVENT_STAMP), sb._read_watched_stamps(request(), watched_fin(seat)))
 
     assert text == sb.WATCHED_NOT_MEASURED + "denied"
 
 
 def test_a_watched_files_read_failure_at_the_deadline_keeps_the_step_6_failure(tmp_path, monkeypatch):
     host = GoalReplay(tmp_path)
-    monkeypatch.setattr(st, "quiet_stamps", raising(PermissionError("denied"), only_in="_watched_write_text"))
+    monkeypatch.setattr(st, "quiet_stamps", raising(PermissionError("denied"), only_in="_read_watched_stamps"))
 
     text = miss(host)  # asserts EXIT_QUIET and that nothing was closed
 
@@ -904,7 +909,7 @@ def test_no_watched_file_showing_a_write_is_worded_as_that(tmp_path, monkeypatch
     seat.write(ANSWER_WITH_MARKER)
     monkeypatch.setattr(st, "quiet_stamps", lambda *args: ())
 
-    text = sb._watched_write_text(request(), seat.deps(host), watched_fin(seat))
+    text = sb._watched_write_text(epoch(EVENT_STAMP), sb._read_watched_stamps(request(), watched_fin(seat)))
 
     assert text == "no watched file present now shows a write since the request"
 
@@ -913,7 +918,7 @@ def test_whatever_the_facts_code_raises_the_step_6_failure_and_its_exit_code_sta
     class Odd(Exception):  # no catch that names a standard exception class can match it
         pass
 
-    def broken(deps, fin):
+    def broken(*args):
         raise Odd("not an OSError")
 
     monkeypatch.setattr(sb, "_transcript_fact_text", broken)
@@ -941,3 +946,86 @@ def test_a_failed_read_with_no_measured_change_is_unknown_and_an_old_one_is_not(
 
     assert watch.changed(2.0, 6.0) == sb.PANE_UNKNOWN
     assert watch.changed(9.0, 6.0) == "no"
+
+
+# Round 6: three facts that could mislead the operator who decides a by-hand close from them.
+NEGATIVE_SECONDS = re.compile(r"-\d+\.\d+s")
+LANDED = "a write landed during the measurement"
+EVENT_STAMP = "2026-12-23T08:30:00.000Z"
+
+
+def deadline_text(seat, host, **deps_changes):
+    return sb._deadline_facts(request(), seat.deps(host, **deps_changes), watched_fin(seat), sb._PaneWatch())
+
+
+def test_a_write_landing_during_the_clock_sample_never_gives_a_negative_elapsed(tmp_path):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(stamped(ANSWER_WITH_MARKER, 0), mtime=epoch(EVENT_STAMP) - 100)
+
+    def wall():  # a person types in the predecessor just as the clock is read, and the stamps are later
+        seat.append({**human("typed"), "timestamp": "2026-12-23T08:30:01.000Z"}, mtime=epoch(EVENT_STAMP) + 1)
+        return epoch(EVENT_STAMP)
+
+    text = deadline_text(seat, host, wall=wall, clock=lambda: 50.0)
+
+    assert not NEGATIVE_SECONDS.findall(text), text
+    assert "since the newest write to a file boot watches" in text
+
+
+def test_an_elapsed_that_would_be_negative_is_reported_as_zero_with_the_reason(tmp_path):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write({**ANSWER_WITH_MARKER, "timestamp": "2026-12-23T09:00:00.000Z"}, mtime=epoch(EVENT_STAMP) + 500)
+
+    text = deadline_text(seat, host, wall=lambda: epoch(EVENT_STAMP), clock=lambda: 50.0)
+
+    assert not NEGATIVE_SECONDS.findall(text), text
+    assert text.count(LANDED) == 2  # the record fact and the watched-file fact
+
+
+def test_the_reprint_total_counts_only_turns_that_qualify(tmp_path):
+    seat = Seat(tmp_path)
+    seat.write(
+        stamped(ANSWER_WITH_MARKER, 0),
+        stamped(hook_feedback(), 5), stamped(assistant("one more line\n" + MARKER), 5),  # text: other
+        stamped(hook_feedback(), 10), stamped(assistant(MARKER), 10),  # qualifies
+        stamped(hook_feedback(), 15), TOOL_CALL, stamped(assistant(MARKER), 15),  # a tool call: other
+        stamped(hook_feedback(), 20), stamped({"type": []}, 20), stamped(assistant(MARKER), 20))  # malformed: other
+
+    facts = st.reprint_facts(str(seat.file), MARKER)
+
+    assert facts.reprints == 1
+
+
+def seeked_with(tmp_path, *tail):
+    seat = Seat(tmp_path)
+    filler = [stamped(human("x" * FILLER_RECORD_BYTES), 1)] * (FILLER_BYTES // FILLER_RECORD_BYTES)
+    seat.write(stamped(ANSWER_WITH_MARKER, 0), *filler, *tail)
+    assert seat.file.stat().st_size > st.TAIL_BYTES
+    return seat
+
+
+def test_a_seeked_tail_with_a_later_non_reprint_turn_dates_it_exactly(tmp_path):
+    seat = seeked_with(
+        tmp_path,
+        stamped(hook_feedback(), 20), stamped(assistant(MARKER), 20),
+        stamped(hook_feedback(), 30), stamped(assistant(MARKER), 30),
+        stamped(hook_feedback(), 40), stamped(TOOL_CALL, 40))
+
+    facts = st.reprint_facts(str(seat.file), MARKER)
+
+    assert facts.tail_only and facts.last_other_at == epoch("2026-12-23T08:00:40.000Z")
+
+
+def test_a_seeked_tail_with_no_later_non_reprint_turn_is_not_dated(tmp_path):
+    # The first marker in view may itself be a re-print, so the records before the first feedback
+    # in view cannot date the last other activity.
+    seat = seeked_with(
+        tmp_path,
+        stamped(hook_feedback(), 20), stamped(assistant(MARKER), 20),
+        stamped(hook_feedback(), 30), stamped(assistant(MARKER), 30))
+
+    facts = st.reprint_facts(str(seat.file), MARKER)
+    text = deadline_text(seat, scrolled_host())
+
+    assert facts.tail_only and facts.last_other_at is None
+    assert "not measured (tail only" in text

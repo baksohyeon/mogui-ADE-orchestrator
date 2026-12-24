@@ -84,6 +84,7 @@ EVENT_NOTE = "note"
 EVENT_FROM_TRANSCRIPT = "from_transcript"
 NO_TRANSCRIPT_TEXT = "no transcript is read for a {0} predecessor"
 MAX_READ_PAGES = 50
+_READ_FAILURES = (SuccessionError, OSError, ValueError)
 PS_TIMEOUT_SECONDS = 5
 _PANE_GLYPHS = re.compile(r"^[\s⏺●•]+")
 _TURN_SUMMARY = re.compile(r"^✻ \w+ for (\d+[hms] ?)+(·.*)?$")
@@ -556,8 +557,17 @@ def _emit_answer(
     deps: BootDeps, handle: str, cursor: object, screen: Sequence[str],
     found: Optional[transcript.TranscriptFin] = None,
 ) -> None:
+    """Print the answer. Best-effort: a failed read prints a note and an empty answer, and
+    never changes whether the FIN was found, the exit code, or whether the close happens."""
+
+    answer = found.answer if found else ""
+    if not found:
+        try:
+            answer = _output_since(deps, handle, cursor)
+        except _READ_FAILURES as exc:
+            deps.emit({EVENT_NOTE: "answer not printed: " + str(exc)})
     deps.emit({
-        "answer": found.answer if found else _output_since(deps, handle, cursor),
+        "answer": answer,
         "screen": "\n".join(screen),
         EVENT_FROM_TRANSCRIPT: found is not None,
     })
@@ -590,23 +600,31 @@ def _ask_to_retire(request: BootRequest, deps: BootDeps, done: list, target: Pro
     deadline = deps.clock() + request.fin_timeout
     reads = _reads_transcript(deps, target)
 
-    def decide(frame: Tuple[str, ...]) -> Optional[Fin]:
-        if _marker_is_last(frame, marker):
+    def decide(frame: Optional[Tuple[str, ...]], shown: Tuple[str, ...]) -> Optional[Fin]:
+        if frame is not None and _marker_is_last(frame, marker):
             return Fin(marker, cursor, frame)
         found = (
             transcript.find_fin(deps.projects, request.seat_path, marker, sent_at)
             if reads else None)
-        return Fin(marker, cursor, frame, found, sent_at) if found else None
+        return Fin(marker, cursor, shown, found, sent_at) if found else None
 
-    screen = _screen(deps, handle)
-    fin = decide(screen)
-    while fin is None and deps.clock() < deadline:
+    shown: Tuple[str, ...] = ()  # the last screen that was read successfully
+    while True:
+        # A failed read only means the FIN is not on the screen at this poll.
+        try:
+            frame: Optional[Tuple[str, ...]] = _screen(deps, handle)
+            shown, failure = frame, None
+        except _READ_FAILURES as exc:
+            frame, failure = None, exc
+        fin = decide(frame, shown)
+        if fin is not None or deps.clock() >= deadline:
+            break
         deps.sleep(POLL_SECONDS)
-        screen = _screen(deps, handle)
-        fin = decide(screen)
-    _emit_answer(deps, handle, cursor, screen, fin.found if fin else None)
+    _emit_answer(deps, handle, cursor, shown, fin.found if fin else None)
     if fin is None:
-        raise SuccessionError(_no_answer_text(request, deps, target, marker))
+        text = _no_answer_text(request, deps, target, marker)
+        raise SuccessionError(text if failure is None else "{0}; the last screen read failed: {1}".format(
+            text, failure))
     source = fin.source if reads else "screen; " + NO_TRANSCRIPT_TEXT.format(
         os.path.basename(target.command))
     return fin, "marker {0} seen ({1})".format(marker, source)
@@ -714,6 +732,11 @@ class _PaneWatch:
         if self.readable is not None and pane != self.readable:
             self.changed_at = now
         self.readable = pane
+
+    def failed(self, now: float) -> None:
+        """A measurement that raised is an unreadable pane at ``now``."""
+
+        self.unreadable_at = now
 
     def changed(self, now: float, quiet: float) -> str:
         """yes when a change was measured in the last ``quiet`` seconds, else unknown when a read
@@ -826,16 +849,25 @@ def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
         settled = lambda current: transcript.still_holds(fin.found, marker)  # noqa: E731
     # A change drops the window until the marker is last again; one limit bounds it all.
     deadline = deps.clock() + request.fin_timeout + request.quiet
-    held = since = None
+    held = since = last_pane = failure = None
     restarts = 0
     watch = _PaneWatch()  # only the deadline report reads it
     while True:
-        current = measure()
-        watch.see(current[1], deps.clock())
-        if since is not None and current != held:
-            since, restarts = None, restarts + 1
-        if since is None and settled(current):
-            held, since = current, deps.clock()
+        # A failed measurement is never "unchanged": it drops a running window and can
+        # neither start one nor satisfy ``settled``. It can only delay the close.
+        try:
+            current = measure()
+            last_pane, failure = current[1], None
+            watch.see(current[1], deps.clock())
+            if since is not None and current != held:
+                since, restarts = None, restarts + 1
+            if since is None and settled(current):
+                held, since = current, deps.clock()
+        except _READ_FAILURES as exc:
+            failure = exc
+            watch.failed(deps.clock())
+            if since is not None:
+                since, restarts = None, restarts + 1
         if since is not None and deps.clock() - since >= request.quiet:
             break
         if deps.clock() >= deadline:
@@ -843,7 +875,9 @@ def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
                 "{0} never stayed quiet with {1} as its last answer line ({2} restarts; "
                 "last measurement {3})".format(
                     "pane" if fin.found is None else "transcript or pane", marker, restarts,
-                    _decided_by(current[1])))
+                    "none succeeded" if last_pane is None else _decided_by(last_pane)))
+            if failure is not None:
+                reason += "; the last measurement failed: {0}".format(failure)
             if fin.found is None:
                 raise SuccessionError(reason)
             raise QuietMissError(
@@ -851,11 +885,23 @@ def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
         deps.sleep(min(POLL_SECONDS, request.quiet))
     frame = held[0] if fin.found is None else None
     if restarts:
-        found = transcript.read_fin(fin.found.path, marker) if fin.found else None
+        found = _latest_fin(deps, fin, marker)
         _emit_answer(deps, handle, fin.cursor, frame or fin.screen, found)
     _report_composer(deps, handle, frame)
     return (measure, held), "quiet for {0:g}s, restarts={1} ({2}; {3})".format(
         request.quiet, restarts, fin.source, _decided_by(held[1]))
+
+
+def _latest_fin(deps: BootDeps, fin: Fin, marker: str) -> Optional[transcript.TranscriptFin]:
+    """The FIN transcript read again for the answer, or the FIN found at step 5 when that read fails."""
+
+    if fin.found is None:
+        return None
+    try:
+        return transcript.read_fin(fin.found.path, marker)
+    except _READ_FAILURES as exc:
+        deps.emit({EVENT_NOTE: "answer not refreshed: " + str(exc)})
+        return fin.found
 
 
 def _after_grace(probe: Callable, deps: BootDeps) -> Callable:

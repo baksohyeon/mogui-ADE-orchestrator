@@ -822,3 +822,53 @@ def test_a_child_a_persisting_root_spawns_between_the_reads_is_listed():
 
     assert "pid 6201" in message and "pid 6203: cp -R /big /backup" in message
 
+
+
+def test_a_failed_cursor_read_prints_a_note_and_the_boot_still_closes():
+    host = Host()
+    real = host.orca
+
+    def orca(command):
+        if "--cursor" in command:
+            return 1, "", "orca: cursor is older than the retained output"
+        return real(command)
+
+    sb.boot(request(), _deps_with(host, orca=orca))
+
+    assert host.closed
+    assert any("answer not printed: " in str(e.get(sb.EVENT_NOTE, "")) for e in host.events)
+    assert next(e for e in host.events if "answer" in e)["answer"] == ""
+
+
+def test_one_unavailable_screen_after_the_send_only_delays_the_fin():
+    host = Host()
+    real, state = host.orca, {"left": 1}
+
+    def orca(command):
+        if state["left"] and host.sent and "--screen" in command:
+            state["left"] -= 1
+            return 0, json.dumps({"ok": True, "result": {"terminal": {
+                "tail": ["old"], "source": "screen-unavailable", "latestCursor": "1"}}}), ""
+        return real(command)
+
+    sb.boot(request(), _deps_with(host, orca=orca))
+
+    assert host.closed
+    assert next(e for e in host.events if e.get("step") == 5)["status"] == "ok"
+
+
+def test_one_failed_terminal_list_in_the_quiet_window_restarts_it_and_closes():
+    host = Host()
+    real, state = host.orca, {"lists": 0}
+
+    def orca(command):
+        if any(e.get("step") == 5 for e in host.events) and tuple(command[1:3]) == ("terminal", "list"):
+            state["lists"] += 1
+            if state["lists"] == 2:  # the first listing of step 6 started the window
+                return 1, "", "list broke"
+        return real(command)
+
+    sb.boot(request(), _deps_with(host, orca=orca))
+
+    step6 = next(e for e in host.events if e.get("step") == 6)
+    assert host.closed and "restarts=1" in step6["measured"]

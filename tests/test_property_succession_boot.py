@@ -366,8 +366,9 @@ class SeatOutcome:
 class SeatHost(Host):
     """The fake pane of ``test_succession_boot`` plus an extra agent that comes and goes."""
 
-    def __init__(self, presence):
+    def __init__(self, presence, fault=None):
         self.presence = presence
+        self.fault = fault  # (listing index, "fail" or "unlisted") for one terminal list
         self.lists = 0
         self.extra_in_last_list = self.extra_at_close = False
         super().__init__()
@@ -375,7 +376,11 @@ class SeatHost(Host):
     def orca(self, command):
         if " ".join(command[1:3]) == "terminal list":
             shown = self.presence[min(self.lists, len(self.presence) - 1)]
+            fault = self.fault[1] if self.fault and self.fault[0] == self.lists else None
             self.lists += 1
+            self.pane_listed = fault != "unlisted"
+            if fault == "fail":
+                return 1, "", "list broke"
             self.extra_in_last_list = shown
             self.extra_rows = [EXTRA_ROW] if shown else []
         elif " ".join(command[1:3]) == "terminal close":
@@ -384,8 +389,8 @@ class SeatHost(Host):
 
 
 @functools.lru_cache(maxsize=None)
-def run_seat(presence: tuple[bool, ...]) -> SeatOutcome:
-    host = SeatHost(presence)
+def run_seat(presence: tuple[bool, ...], fault=None) -> SeatOutcome:
+    host = SeatHost(presence, fault)
     error, code, measured = "", 0, ""
     try:
         sb.boot(request(quiet=QUIET), host.deps())
@@ -462,3 +467,19 @@ def test_an_agent_that_seats_in_step_7_stops_boot_before_the_close_call(where):
     assert not out.closed and out.exit_code == sb.EXIT_CLOSE
     assert out.measured.startswith("unexpected duplicates: term-extra")
     assert out.measured.endswith("; " + sb.CLOSE_NOT_MADE)  # the reason itself, not the by-hand text
+    assert "a second agent is in the seat" in out.error and "master-succeed retire" not in out.error
+    if where == "last-gate":  # retire was called; the re-check at the close is before it
+        assert "called retire with --execute" in out.error and "a gate stops it" in out.error
+
+
+@pytest.mark.parametrize("fault", ["fail", "unlisted"])
+def test_an_unmeasured_seat_at_the_last_gate_stops_without_claiming_a_second_agent(fault):
+    out = run_seat((False,), (clean_lists() - 1, fault))
+
+    assert not out.closed and out.exit_code == sb.EXIT_CLOSE
+    assert out.measured.endswith("; " + sb.CLOSE_NOT_MADE)
+    assert ("list broke" if fault == "fail" else "is not listed") in out.measured
+    assert "the duplicate re-check did not pass" in out.error
+    assert "master-succeed check-duplicates" in out.error and "Retire nothing" in out.error
+    assert "a second agent is in the seat" not in out.error
+    assert "master-succeed retire" not in out.error

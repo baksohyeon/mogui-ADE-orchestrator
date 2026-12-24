@@ -99,6 +99,12 @@ _DUPLICATE_AT_CLOSE = (
     "boot --execute; report to the owner and wait. Run no `orca orchestration check --ack` "
     "here while the predecessor is alive"
 )
+_SEAT_UNMEASURED_AT_CLOSE = (
+    "stop here: the duplicate re-check did not pass, and the reason above says why. Retire "
+    "nothing and do not rerun boot --execute until `master-succeed check-duplicates` measures "
+    "the seat by hand and shows no extra agent; if it shows one, report to the owner. Run no "
+    "`orca orchestration check --ack` here while the predecessor is alive"
+)
 _AFTER_SEND = (
     "this terminal is already bound to Run {run} and the predecessor is still alive, so both "
     "reach the same mailbox and only one of them may drain it. The succession boot card gives "
@@ -200,6 +206,10 @@ class ByHandError(SuccessionError):
     def __init__(self, reason: str, by_hand: str):
         super().__init__(reason)
         self.by_hand = by_hand
+
+
+class DuplicatesFoundError(SuccessionError):
+    """The seat was measured and holds an agent that is neither this one nor the predecessor."""
 
 
 class ChildJobsError(ByHandError):
@@ -382,7 +392,7 @@ def _check_duplicates(request: BootRequest, deps: BootDeps, own: str):
     if result.duplicates:
         found = ", ".join(
             "{0} ({1})".format(match.session.handle, match.reason) for match in result.duplicates)
-        raise SuccessionError("unexpected duplicates: " + found)
+        raise DuplicatesFoundError("unexpected duplicates: " + found)
     if result.expected_predecessor is None:
         raise SuccessionError("predecessor {0} is not listed".format(request.predecessor_handle))
     return None, "duplicates=0, expected_predecessor=" + request.predecessor_handle
@@ -853,8 +863,10 @@ def _recheck_duplicates(request: BootRequest, deps: BootDeps, own: str) -> None:
 
     try:
         _check_duplicates(request, deps, own)
-    except (SuccessionError, OSError, ValueError) as exc:
+    except DuplicatesFoundError as exc:
         raise ByHandError(NOT_MADE_FORMAT.format(exc), _DUPLICATE_AT_CLOSE) from exc
+    except (SuccessionError, OSError, ValueError) as exc:
+        raise ByHandError(NOT_MADE_FORMAT.format(exc), _SEAT_UNMEASURED_AT_CLOSE) from exc
 
 
 def _close(
@@ -871,7 +883,8 @@ def _close(
     current, _measured = _measure_predecessor(request, deps)
     if current != target:
         raise SuccessionError("predecessor process changed since step 4")
-    done.append("called retire with --execute on " + request.predecessor_handle)
+    done.append("called retire with --execute on {0} (a gate stops it before the close call "
+                "when the reason says so)".format(request.predecessor_handle))
 
     def orca(command: Sequence[str]):
         # Measured after retire has resolved its target, with nothing left but the close.

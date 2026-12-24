@@ -1041,7 +1041,7 @@ def test_a_seeked_tail_with_no_later_non_reprint_turn_is_not_dated(tmp_path):
     text = deadline_text(seat, scrolled_host())
 
     assert facts.tail_only and facts.last_other_at is None
-    assert "not measured (tail only" in text
+    assert "not measured (tail only: no timestamped record outside the re-prints, or none in view)" in text
 
 
 def test_a_qualifying_turn_with_two_marker_records_counts_two_prints(tmp_path):

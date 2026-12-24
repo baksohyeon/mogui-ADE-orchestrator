@@ -788,7 +788,7 @@ def _transcript_fact_text(wall: float, fin: Fin, facts) -> str:
     if facts.last_other_at is not None:
         since = _since(wall, facts.last_other_at, what)
     elif facts.tail_only:
-        since = "how long since " + what + " is not measured (tail only: no turn outside the re-prints in view)"
+        since = "how long since " + what + " is not measured (tail only: no timestamped record outside the re-prints, or none in view)"
     else:
         since = "no timestamp on any record in the FIN transcript outside the re-prints"
     return ("re-prints of the FIN line {0}, each print counted once, in turns with no other answer text, "
@@ -814,7 +814,8 @@ def _deadline_facts(request: BootRequest, deps: BootDeps, fin: Fin, watch: _Pane
     The clocks are read once, before the files, so every "seconds since" and the pane window
     share one instant. A write after that reading is seen by the file read and is clamped to
     0.0s with its reason, and one after the file read is not seen at all: an elapsed time can
-    only understate how long the predecessor has been quiet, never overstate it. One broad
+    only understate how long the predecessor has been quiet as of that clock reading, never
+    overstate it. One broad
     catch: whatever the facts code raises, the step 6 failure and its exit code stay, and the
     report names the exception class.
     """

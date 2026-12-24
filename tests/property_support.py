@@ -35,13 +35,23 @@ def seeded_sequences(
     min_len: int,
     max_len: int,
 ) -> Iterator[tuple[int, tuple[Step, ...]]]:
-    """Yield ``(seed, sequence)``; the case seed alone regenerates its sequence."""
+    """Yield ``(seed, sequence)``; the case seed alone regenerates its sequence.
 
-    for index in range(count):
-        seed = base_seed + index
-        rng = random.Random(seed)
-        length = rng.randint(min_len, max_len)
-        yield seed, tuple(rng.choice(domain) for _ in range(length))
+    Raises ``ValueError`` when ``min_len < 1``: a property is only defined on
+    non-empty sequences.
+    """
+
+    if min_len < 1:
+        raise ValueError(f"min_len must be at least 1, got {min_len}")
+
+    def generate() -> Iterator[tuple[int, tuple[Step, ...]]]:
+        for index in range(count):
+            seed = base_seed + index
+            rng = random.Random(seed)
+            length = rng.randint(min_len, max_len)
+            yield seed, tuple(rng.choice(domain) for _ in range(length))
+
+    return generate()
 
 
 def enumerate_sequences(
@@ -80,7 +90,10 @@ def shrink(
 
 
 def guarded(prop: Property) -> tuple[Property, list[BaseException]]:
-    """Wrap ``prop`` so an exception becomes an ``EXCEPTION`` violation.
+    """Wrap ``prop`` so an exception becomes an ``EXCEPTION[Type]`` violation.
+
+    The exception type is part of the kind, so shrinking cannot drift from one
+    exception type to another.
 
     The second value collects the exceptions raised so far; the last one is
     chained onto the final failure to keep its traceback.
@@ -93,7 +106,7 @@ def guarded(prop: Property) -> tuple[Property, list[BaseException]]:
             return prop(steps)
         except Exception as exc:  # noqa: BLE001 - any property error is a violation
             raised.append(exc)
-            return f"{EXCEPTION_KIND}: {type(exc).__name__}: {exc}"
+            return f"{EXCEPTION_KIND}[{type(exc).__name__}]: {exc}"
 
     return wrapper, raised
 
@@ -120,7 +133,7 @@ def check_property(
             f"original={list(steps)}; minimal={list(minimal)}; "
             f"minimal failure: {minimal_message}"
         )
-        if violation_kind(minimal_message) == EXCEPTION_KIND and raised:
+        if violation_kind(minimal_message).startswith(EXCEPTION_KIND) and raised:
             raise failure from raised[-1]
         raise failure
     return ran

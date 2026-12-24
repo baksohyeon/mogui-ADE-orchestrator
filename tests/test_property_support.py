@@ -38,17 +38,15 @@ def test_shrink_keeps_the_original_kind_and_does_not_drift() -> None:
     assert message == "REAL: still failing"
 
 
-def test_check_property_reports_seed_and_minimal_sequence() -> None:
-    cases = seeded_sequences("ab", base_seed=7, count=50, min_len=4, max_len=6)
+def test_check_property_reports_the_failing_case_seed_and_minimal_sequence() -> None:
+    cases = [(11, ("a",)), (12, ("b", "a"))]
 
     with pytest.raises(AssertionError) as caught:
         check_property(_both_b_and_a, cases)
 
     text = str(caught.value)
-    assert "(seed=" in text
-    assert "minimal=" in text
-    seed = int(text.split("seed=")[1].split(")")[0])
-    assert 7 <= seed < 57
+    assert "(seed=12)" in text
+    assert "minimal=['b', 'a']" in text
 
 
 def test_raising_property_reports_seed_and_chains_the_exception() -> None:
@@ -57,16 +55,39 @@ def test_raising_property_reports_seed_and_chains_the_exception() -> None:
             raise ValueError("kaput")
         return None
 
-    cases = seeded_sequences("ab", base_seed=100, count=50, min_len=3, max_len=5)
+    cases = [(21, ("a",)), (22, ("a", "b", "a"))]
 
     with pytest.raises(AssertionError) as caught:
         check_property(boom, cases)
 
     text = str(caught.value)
-    assert "(seed=" in text
-    assert "EXCEPTION: ValueError: kaput" in text
+    assert "(seed=22)" in text
+    assert "EXCEPTION[ValueError]: kaput" in text
     assert "minimal=['b']" in text
     assert isinstance(caught.value.__cause__, ValueError)
+
+
+def test_shrinking_does_not_drift_between_exception_types() -> None:
+    def prop(steps: Sequence[str]) -> str | None:
+        if "a" in steps and "b" in steps:
+            raise ValueError("both")
+        if "b" in steps:
+            raise KeyError("only b")
+        return None
+
+    with pytest.raises(AssertionError) as caught:
+        check_property(prop, [(31, ("a", "b"))])
+
+    text = str(caught.value)
+    assert "(seed=31)" in text
+    assert "minimal=['a', 'b']" in text
+    assert "EXCEPTION[ValueError]" in text
+    assert "KeyError" not in text
+
+
+def test_seeded_sequences_rejects_a_min_len_below_one() -> None:
+    with pytest.raises(ValueError, match="min_len"):
+        seeded_sequences("ab", base_seed=1, count=1, min_len=0, max_len=2)
 
 
 def test_check_property_counts_cases_when_the_property_holds() -> None:

@@ -686,24 +686,80 @@ RETIRE_BY_HAND_NOTE = (
 )
 
 
-def _reprint_facts_text(deps: BootDeps, fin: Fin, quiet: float, pane_changed: bool) -> str:
-    """The deadline facts, measured and not judged. Reading them never changes the outcome."""
+MIB = 1024 * 1024
+NS_PER_SECOND = 1e9
+NOT_MEASURED = "re-print facts not measured: "
+PANE_UNKNOWN = "unknown (a screen read failed or was empty)"
 
+
+def _pane_unreadable(pane: tuple) -> bool:
+    """True for the pane part of a failed or empty screen read, which equals nothing."""
+
+    return pane[0] == MODE_SCREEN and not isinstance(pane[1], tuple)
+
+
+class _PaneWatch:
+    """What the deadline report says about the pane. No quiet-window rule reads it."""
+
+    def __init__(self) -> None:
+        self.readable = self.changed_at = self.unreadable_at = None
+
+    def see(self, pane: tuple, now: float) -> None:
+        if _pane_unreadable(pane):
+            self.unreadable_at = now
+            return
+        if self.readable is not None and pane != self.readable:
+            self.changed_at = now
+        self.readable = pane
+
+    def changed(self, now: float, quiet: float) -> str:
+        """yes or no, or unknown when a read failed inside the last ``quiet`` seconds."""
+
+        if self.unreadable_at is not None and now - self.unreadable_at <= quiet:
+            return PANE_UNKNOWN
+        return "yes" if self.changed_at is not None and now - self.changed_at <= quiet else "no"
+
+
+def _transcript_fact_text(deps: BootDeps, fin: Fin) -> str:
     try:
         facts = transcript.reprint_facts(fin.found.path, fin.marker)
     except (OSError, ValueError) as exc:
-        return "re-print facts not measured: {0}".format(exc)
+        return NOT_MEASURED + str(exc)
     if facts is None:
-        return "re-print facts not measured: no record in the transcript tail ends in the marker"
+        return NOT_MEASURED + "no record in the transcript tail ends in the marker"
+    count = "{0}".format(facts.reprints) if not facts.tail_only else (
+        "at least {0} (only the last {1} MiB of the FIN transcript was read, so the FIN may be "
+        "out of view)".format(facts.reprints, transcript.TAIL_BYTES // MIB))
     since = (
-        "{0:.1f}s since the last transcript record that is not part of a re-print".format(
-            deps.wall() - facts.last_other_at)
+        "{0:.1f}s since the last record in the FIN transcript that is not part of a re-print"
+        .format(deps.wall() - facts.last_other_at)
         if facts.last_other_at is not None
-        else "no timestamp on any transcript record outside the re-prints")
-    return (
-        "measured at the deadline, not judged: re-prints of the FIN line {0} after its first "
-        "print: {1}; {2}; the pane changed in the last {3:g}s: {4}").format(
-            fin.marker, facts.reprints, since, quiet, "yes" if pane_changed else "no")
+        else "no timestamp on any record in the FIN transcript outside the re-prints")
+    return "re-prints of the FIN line {0} after its first print: {1}; {2}".format(
+        fin.marker, count, since)
+
+
+def _watched_write_text(request: BootRequest, deps: BootDeps, fin: Fin) -> str:
+    """Seconds since the newest write to any file step 6 watches, subagent files included."""
+
+    try:
+        stamps = transcript.quiet_stamps(fin.found.considered, fin.sent_at, request.session_id)
+    except (OSError, ValueError) as exc:
+        return "watched files not measured: " + str(exc)
+    if not stamps:
+        return "no file boot watches was written since the request"
+    newest = max(mtime_ns for _path, _size, mtime_ns in stamps) / NS_PER_SECOND
+    return ("{0:.1f}s since the newest write to a file boot watches (watched files: {1}, the FIN "
+            "transcript, other candidate transcripts and subagent files)").format(
+                deps.wall() - newest, len(stamps))
+
+
+def _deadline_facts(request: BootRequest, deps: BootDeps, fin: Fin, watch: _PaneWatch) -> str:
+    """The deadline facts, measured and not judged. Reading them never changes the outcome."""
+
+    return "facts at the deadline, not judged: {0}; {1}; the pane changed in the last {2:g}s: {3}".format(
+        _transcript_fact_text(deps, fin), _watched_write_text(request, deps, fin), request.quiet,
+        watch.changed(deps.clock(), request.quiet))
 
 
 def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
@@ -727,12 +783,10 @@ def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
     deadline = deps.clock() + request.fin_timeout + request.quiet
     held = since = None
     restarts = 0
-    seen_pane = pane_changed_at = None  # only the deadline report reads these
+    watch = _PaneWatch()  # only the deadline report reads it
     while True:
         current = measure()
-        if seen_pane is not None and current[1] != seen_pane:
-            pane_changed_at = deps.clock()
-        seen_pane = current[1]
+        watch.see(current[1], deps.clock())
         if since is not None and current != held:
             since, restarts = None, restarts + 1
         if since is None and settled(current):
@@ -747,11 +801,8 @@ def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
                     _decided_by(current[1])))
             if fin.found is None:
                 raise SuccessionError(reason)
-            changed = (
-                pane_changed_at is not None and deps.clock() - pane_changed_at <= request.quiet)
             raise QuietMissError(
-                reason + "; " + _reprint_facts_text(deps, fin, request.quiet, changed),
-                RETIRE_BY_HAND_NOTE)
+                reason + "; " + _deadline_facts(request, deps, fin, watch), RETIRE_BY_HAND_NOTE)
         deps.sleep(min(POLL_SECONDS, request.quiet))
     frame = held[0] if fin.found is None else None
     if restarts:

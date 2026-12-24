@@ -508,28 +508,30 @@ def test_the_unmeasured_seat_command_quotes_a_session_id_with_a_space():
 
 
 # FACTS (mgm-87np.10, option B): a step 6 deadline miss on a transcript FIN reports the
-# re-print count, the seconds since the last record outside a re-print, and whether the pane
-# changed, and nothing is excused. Real transcript files, a fake clock and a fake wall clock.
-# One step is what the predecessor does at poll ``i + 1``; the FIN is on disk at poll 0.
-# F1 the three reported facts equal a count made from the steps; F2 every observable of boot
-# (exit code, step statuses, orca commands) equals dff7f240's, whose step 6 loop is copied below.
+# re-print count, the seconds since the last record outside a re-print, the seconds since the
+# newest write to any watched file, and whether the pane changed, and nothing is excused. Real
+# transcript files, a fake clock and a fake wall clock. One step is what the predecessor does
+# at poll ``i + 1``; the FIN is on disk at poll 0. F1 the reported facts equal a count made
+# from the steps; F2 every observable of boot (exit code, step statuses, orca commands) equals
+# 43a8a63e's, whose step 6 loop is copied below.
 import re  # noqa: E402
 from datetime import datetime, timezone  # noqa: E402
 
-from test_succession_transcript import SCROLLED, Seat, assistant, hook_feedback, human  # noqa: E402
+from test_succession_transcript import (  # noqa: E402
+    OTHER_MARKER, SCROLLED, THINKING, TOOL_CALL, Seat, assistant, hook_feedback, human)
 
 FACT_QUIET, FACT_FIN_TIMEOUT = 6.0, 4.0
 WALL0 = 1_800_000_000.0  # the FIN's time on the fake wall clock
 NONE, TURN, BARE, PANE_ONLY = "none", "turn", "bare", "pane-only"
 EXTRA, OTHER_NONCE, OTHER_TEXT, TOOL, PROMPT = "extra", "other-nonce", "other-text", "tool", "prompt"
+FEEDBACK, THINKING_TURN = "feedback", "thinking-turn"  # a turn with no marker printed yet
 REPRINT_STEPS = (NONE, TURN, BARE, PANE_ONLY)
-OTHER_STEPS = (EXTRA, OTHER_NONCE, OTHER_TEXT, TOOL, PROMPT)
-OTHER_MARKER = "SUCCESSOR-FIN-beef"
+OTHER_STEPS = (EXTRA, OTHER_NONCE, OTHER_TEXT, TOOL, PROMPT, FEEDBACK, THINKING_TURN)
 GOAL_STATUS = {"type": "attachment", "attachment": {"type": "goal_status"}}
 HOOK_SUMMARY = {"type": "system", "subtype": "stop_hook_summary"}
-TOOL_CALL = {"type": "assistant", "message": {"role": "assistant", "content": [
-    {"type": "tool_use", "id": "t1", "name": "Tool", "input": {}}]}}
 STEP_RECORDS = {
+    FEEDBACK: (hook_feedback(),),
+    THINKING_TURN: (hook_feedback(), THINKING),
     NONE: (), PANE_ONLY: (),
     TURN: (hook_feedback(), GOAL_STATUS, HOOK_SUMMARY, assistant(MARKER)),
     BARE: (hook_feedback(), assistant(MARKER)),
@@ -554,7 +556,8 @@ class FactsHost(Host):
     def __init__(self, tmp_path, steps):
         super().__init__(frames=SCROLLED)
         self.steps, self.applied, self.log, self.seat = steps, 0, [], Seat(tmp_path)
-        self.seat.write({**assistant("workers: none\n" + MARKER), "timestamp": iso(WALL0)}, mtime=WALL0 + 1)
+        self.newest_mtime = WALL0  # the newest write to the only watched file
+        self.seat.write({**assistant("workers: none\n" + MARKER), "timestamp": iso(WALL0)}, mtime=self.newest_mtime)
 
     def wall(self):
         return WALL0 + self.now
@@ -566,7 +569,8 @@ class FactsHost(Host):
             self.applied += 1
             self.log.append((step, self.wall()))
             for record in STEP_RECORDS[step]:
-                self.seat.append({**record, "timestamp": iso(self.wall())}, mtime=self.wall() + 1)
+                self.newest_mtime = self.wall()
+                self.seat.append({**record, "timestamp": iso(self.wall())}, mtime=self.newest_mtime)
             self.last_output += 0 if step == NONE else 1
 
     def facts_deps(self):
@@ -578,7 +582,7 @@ class FactsHost(Host):
 
 
 def reference_wait_quiet(request, deps, fin):
-    """Step 6 of dff7f240, copied: the unmodified loop the facts change must leave as it is."""
+    """Step 6 of 43a8a63e (on main), copied: the unmodified loop the facts change must leave as it is."""
 
     handle, marker = request.predecessor_handle, fin.marker
     measure = sb._measurer(request, deps, fin)
@@ -652,22 +656,25 @@ def observed(host, code):
 
 
 def expected_facts(host):
-    """The three facts counted from the steps the host applied, not from the transcript reader."""
+    """The facts counted from the steps the host applied, not from the transcript reader."""
 
     reprints = sum(MARKER_PRINTS.get(step, 0) for step, _at in host.log)
     last_other = max([WALL0] + [at for step, at in host.log if step in OTHER_STEPS])
     moved = [at for step, at in host.log if step != NONE]
     changed = bool(moved) and host.wall() - max(moved) <= FACT_QUIET
-    return reprints, "{0:.1f}".format(host.wall() - last_other), "yes" if changed else "no"
+    return (
+        reprints, "{0:.1f}".format(host.wall() - last_other),
+        "{0:.1f}".format(host.wall() - host.newest_mtime), "yes" if changed else "no")
 
 
 def reported_facts(error):
     found = (
-        re.search(r"after its first print: (\d+); ([\d.]+)s since the last transcript record", error),
-        re.search(r"the pane changed in the last 6s: (yes|no)", error))
+        re.search(r"after its first print: (\d+); ([\d.]+)s since the last record in the FIN transcript", error),
+        re.search(r"; (-?[\d.]+)s since the newest write to a file boot watches", error),
+        re.search(r"the pane changed in the last 6s: (yes|no)\n", error))
     if not all(found):
         return None
-    return int(found[0].group(1)), found[0].group(2), found[1].group(1)
+    return int(found[0].group(1)), found[0].group(2), found[1].group(1), found[2].group(1)
 
 
 def f1(steps, tmp_path):
@@ -683,7 +690,7 @@ def f2(steps, tmp_path, mutant=False):
     new = run_facts(tmp_path / "new", steps, mutant=mutant)
     old = run_facts(tmp_path / "old", steps, reference=True)
     if observed(new[0], new[2]) != observed(old[0], old[2]):
-        return f"F2: outcome differs from dff7f240: {observed(new[0], new[2])[0]} vs {observed(old[0], old[2])[0]}"
+        return f"F2: outcome differs from 43a8a63e: {observed(new[0], new[2])[0]} vs {observed(old[0], old[2])[0]}"
     return None
 
 
@@ -706,19 +713,11 @@ def test_deadline_facts_match_an_independent_count_and_the_outcome_is_unchanged(
     assert ran >= FACT_RANDOM_CASES
 
 
-def test_the_generated_timelines_reach_both_a_close_and_a_deadline_miss():
-    closes = run_facts_in_memory((NONE,))
-    misses = run_facts_in_memory((TURN, TURN, TURN))
+def test_the_generated_timelines_reach_both_a_close_and_a_deadline_miss(tmp_path):
+    closes = run_facts(tmp_path / "closes", (NONE,))
+    misses = run_facts(tmp_path / "misses", (TURN, TURN, TURN))
 
     assert closes[2] is None and misses[2] == sb.EXIT_QUIET
-
-
-def run_facts_in_memory(steps):
-    import tempfile
-    from pathlib import Path
-
-    with tempfile.TemporaryDirectory() as folder:
-        return run_facts(Path(folder), steps)
 
 
 def test_a_mutant_that_excuses_reprints_changes_the_outcome_and_fails_the_identity_property(tmp_path):
@@ -728,5 +727,5 @@ def test_a_mutant_that_excuses_reprints_changes_the_outcome_and_fails_the_identi
 
     assert kept[2] == sb.EXIT_QUIET and "terminal close" not in kept[0].calls
     assert excused[2] is None and "terminal close" in excused[0].calls
-    with pytest.raises(AssertionError, match="F2: outcome differs from dff7f240"):
+    with pytest.raises(AssertionError, match="F2: outcome differs from 43a8a63e"):
         check_property(per_case_dirs(tmp_path / "mutant", lambda s, d: f2(s, d, mutant=True)), fact_cases())

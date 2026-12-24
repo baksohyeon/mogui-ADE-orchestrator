@@ -243,16 +243,19 @@ class ReprintFacts:
     """What the transcript tail shows after the FIN, measured and not judged.
 
     ``reprints`` counts the assistant records after the first one that end in the marker.
+    ``tail_only`` is true when the file was read from a seek into it: the first marker record
+    in view may then be a re-print and not the FIN, so ``reprints`` is only a lower bound.
     ``last_other_at`` is the epoch time of the newest timestamped record that is not part of
     a re-print turn, or None when no such record carries a timestamp.
     """
 
     reprints: int
     last_other_at: Optional[float]
+    tail_only: bool = False
 
 
-def _tail_records(path: str) -> list:
-    """The parsed records of the file's tail in order; None stands for a line that does not parse."""
+def _tail_records(path: str) -> Tuple[list, bool]:
+    """(records, seeked): the parsed records of the file's tail in order, None for a line that does not parse."""
 
     size = os.stat(path).st_size
     with open(path, "rb") as handle:
@@ -268,7 +271,7 @@ def _tail_records(path: str) -> list:
             found.append(None)
             continue
         found.append(record if isinstance(record, Mapping) else None)
-    return found
+    return found, size > TAIL_BYTES
 
 
 def _text_of(record: Mapping) -> Tuple[str, bool, bool, bool]:
@@ -308,6 +311,14 @@ def _fits_reprint_turn(record: Optional[Mapping], marker: str) -> bool:
     return lines == [marker] if lines else thinking
 
 
+def _prints_marker_alone(record: Optional[Mapping], marker: str) -> bool:
+    if record is None or record.get("type") != ASSISTANT or record.get("isSidechain"):
+        return False
+    text, tool_use, tool_result, _thinking = _text_of(record)
+    lines = [line.strip() for line in text.split("\n") if line.strip()]
+    return lines == [marker] and not (tool_use or tool_result)
+
+
 def _epoch(record: Optional[Mapping]) -> Optional[float]:
     stamp = record.get("timestamp") if record else None
     if not isinstance(stamp, str):
@@ -322,13 +333,15 @@ def reprint_facts(path: str, marker: str) -> Optional[ReprintFacts]:
     """The re-print count and the newest non-re-print record time, or None without a FIN in the tail.
 
     The first record ending in ``marker`` is the FIN. A re-print turn starts at a Stop hook
-    feedback record and runs to the next one; it is a re-print only when every other record
-    in it fits (``_fits_reprint_turn``). The FIN and what follows it up to the first feedback,
-    and every turn that holds anything else, are other activity. This report feeds the
-    operator only: no rule of the quiet window reads it.
+    feedback record and runs to the next one; it is a re-print only when it holds a record
+    that prints the marker alone and every other record in it fits (``_fits_reprint_turn``),
+    so a turn the model is still working on is other activity. The FIN and what follows it
+    up to the first feedback, and every turn that holds anything else, are other activity.
+    When the read was seeked the FIN may be out of view, so the count is flagged
+    ``tail_only``. This report feeds the operator only: no rule of the quiet window reads it.
     """
 
-    records = _tail_records(path)
+    records, seeked = _tail_records(path)
     fin = next((i for i, r in enumerate(records) if _ends_in_marker(r, marker)), None)
     if fin is None:
         return None
@@ -343,7 +356,9 @@ def reprint_facts(path: str, marker: str) -> Optional[ReprintFacts]:
         else:
             other.append(record)
     for turn in turns:
-        if not all(_fits_reprint_turn(r, marker) for r in turn[1:]):
+        rest = turn[1:]
+        if not (all(_fits_reprint_turn(r, marker) for r in rest)
+                and any(_prints_marker_alone(r, marker) for r in rest)):
             other.extend(turn)
     stamps = [stamp for stamp in map(_epoch, other) if stamp is not None]
-    return ReprintFacts(reprints, max(stamps) if stamps else None)
+    return ReprintFacts(reprints, max(stamps) if stamps else None, seeked)

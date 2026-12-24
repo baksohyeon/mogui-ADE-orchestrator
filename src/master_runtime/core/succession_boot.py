@@ -405,8 +405,11 @@ def _predecessor_lock(request: BootRequest, deps: BootDeps) -> Iterator[None]:
         return
     path = _lock_path(request, deps)
     try:
+        created = not deps.record_dir.exists()
         deps.record_dir.mkdir(mode=RECORD_DIR_MODE, parents=True, exist_ok=True)
         _require_private_directory(deps.record_dir)
+        if created:
+            _sync_directory(deps.record_dir.parent)  # the new entry must outlive a crash too
     except OSError as exc:
         raise BootStepError(
             "cannot create or secure the record directory {0}: {1}; nothing was sent or "

@@ -1,10 +1,16 @@
 from __future__ import annotations
 
 import importlib.util
+import errno
 import json
+import os
+import re
 import sqlite3
+import threading
+import time
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -682,7 +688,7 @@ def test_a_copy_job_stops_the_close_and_is_named():
 
     assert "pid 6001" in message and "pid 6002: " + COPY_COMMAND in message
     assert "5001" not in message and "pid 5008" not in message
-    assert "tool shell may be a monitor" in message and "sends the retirement request again" in message
+    assert "tool shell may be a monitor" in message and "sends no second one" in message
     assert sb.ALLOW_CHILD_JOBS_FLAG in message
     assert "terminal close" not in host.calls and not host.closed
 
@@ -962,3 +968,1010 @@ def test_a_step_6_deadline_with_no_completed_measurement_says_so():
 
     assert caught.value.exit_code == sb.EXIT_QUIET
     assert "(0 restarts; no measurement completed)" in str(caught.value)
+
+
+# --- BUG-29: one retirement request per predecessor across reruns and concurrent boots -------
+
+
+EPOCH = 1_700_000_000.0  # a wall time whose local ISO form prints on every platform (Windows has no negative ones)
+NO_FCNTL_ENV = "SUCCESSION_BOOT_TEST_NO_FCNTL"  # set it to run these files as on a platform without fcntl
+
+
+@pytest.fixture(autouse=True)
+def _without_fcntl_when_asked(monkeypatch):
+    if os.environ.get(NO_FCNTL_ENV):
+        monkeypatch.setattr(sb, "fcntl", None)
+
+
+def needs_lock():
+    """Skip a lock assertion where fcntl is missing: the guard is absent there, the record is not."""
+
+    if getattr(sb, "fcntl", "not imported") is None:  # the base has no such name: run, and fail on the bug
+        pytest.skip("no fcntl: the concurrency guard is absent on this platform")
+
+
+def _records(host, tmp_path, **changes):
+    """Deps with a record directory. The base has no such seam, so the same cases run there too."""
+
+    if "record_dir" in sb.BootDeps.__dataclass_fields__:
+        changes = {"record_dir": tmp_path / "records", **changes}
+    return _deps_with(host, **changes)
+
+
+def _nonces(*values):
+    queue = iter(values)
+    return lambda: next(queue)
+
+
+def _sends(host):
+    return [c for c in host.commands if tuple(c[1:3]) == ("terminal", "send")]
+
+
+def _closes(host):
+    return [c for c in host.commands if tuple(c[1:3]) == ("terminal", "close")]
+
+
+def _record_files(tmp_path):
+    return sorted((tmp_path / "records").glob("*" + sb.RECORD_SUFFIX))
+
+
+def test_retry_after_a_step_6_failure_resumes_the_request_and_closes_once(tmp_path):
+    host = Host(restarts=10**6)
+    deps = _records(host, tmp_path, nonce=_nonces("c0de", "beef"))
+    with pytest.raises(sb.BootStepError) as caught:
+        sb.boot(request(), deps)
+    assert caught.value.exit_code == sb.EXIT_QUIET
+    host.restarts = 0
+
+    try:
+        sb.boot(request(), deps)
+        rerun_code = 0
+    except sb.BootStepError as exc:
+        rerun_code = exc.exit_code
+
+    assert len(_sends(host)) == 1 and len(_closes(host)) == 1  # the base typed a second request
+    assert rerun_code == 0
+    assert any("no request was sent this run" in str(e.get(sb.EVENT_NOTE, "")) and MARKER in str(
+        e.get(sb.EVENT_NOTE, "")) for e in host.events)
+    assert _record_files(tmp_path) == []
+
+
+def test_two_boots_at_once_send_one_request_and_one_close(tmp_path):
+    needs_lock()
+    host = Host()
+    deps = _records(host, tmp_path)
+    first_sent, second_done = threading.Event(), threading.Event()
+    real, first_thread = host.orca, []
+    codes = {}
+
+    def orca(command):
+        if tuple(command[1:3]) == ("terminal", "send") and threading.current_thread() is first_thread[0]:
+            first_sent.set()
+            assert second_done.wait(30)
+        return real(command)
+
+    def run(name):
+        try:
+            sb.boot(request(), _deps_with(host, **{**deps.__dict__, "orca": orca}))
+            codes[name] = 0
+        except sb.BootStepError as exc:
+            codes[name] = exc.exit_code
+        if name == "second":
+            second_done.set()
+
+    first = threading.Thread(target=run, args=("first",))
+    first_thread.append(first)
+
+    def run_second():
+        assert first_sent.wait(30)
+        run("second")
+
+    second = threading.Thread(target=run_second)
+    first.start()
+    second.start()
+    first.join(60)
+    second.join(60)
+
+    assert len(_sends(host)) == 1 and len(_closes(host)) == 1
+    assert codes == {"first": 0, "second": sb.EXIT_LOCKED}
+
+
+def test_a_boot_that_cannot_take_the_lock_sends_nothing_and_names_the_file(tmp_path):
+    needs_lock()
+    host = Host()
+    deps = _records(host, tmp_path)
+    holder = sb._predecessor_lock(request(), deps)
+    holder.__enter__()
+    try:
+        message = stopped_with(host, deps, sb.EXIT_LOCKED)
+    finally:
+        holder.__exit__(None, None, None)
+
+    assert host.commands == []
+    assert sb.LOCK_SUFFIX in message and "sent and closed nothing" in message
+
+
+def stopped_with(host, deps, code, **changes):
+    with pytest.raises(sb.BootStepError) as caught:
+        sb.boot(request(**changes), deps)
+    assert caught.value.exit_code == code, str(caught.value)
+    return str(caught.value)
+
+
+def test_the_record_is_written_before_the_send_and_a_failed_send_keeps_it(tmp_path):
+    host = Host(send_fails=True)
+    deps = _records(host, tmp_path)
+    seen = {}
+    real = host.orca
+
+    def orca(command):
+        if tuple(command[1:3]) == ("terminal", "send"):
+            seen["files"] = _record_files(tmp_path)
+        return real(command)
+
+    stopped_with(host, _deps_with(host, **{**deps.__dict__, "orca": orca}), sb.EXIT_CONSENT)
+
+    assert len(seen["files"]) == 1
+    assert json.loads(seen["files"][0].read_text())["marker"] == MARKER
+    assert len(_record_files(tmp_path)) == 1
+
+
+def test_a_resume_waits_a_fresh_quiet_window_before_the_close(tmp_path):
+    host = Host(restarts=10**6)
+    deps = _records(host, tmp_path)
+    stopped_with(host, deps, sb.EXIT_QUIET)
+    host.restarts = 0
+    began = host.now
+    real = host.orca
+    closed_at = []
+
+    def orca(command):
+        if tuple(command[1:3]) == ("terminal", "close"):
+            closed_at.append(host.now)
+        return real(command)
+
+    sb.boot(request(), _deps_with(host, **{**deps.__dict__, "orca": orca}))
+
+    assert closed_at and closed_at[0] - began >= request().quiet
+
+
+@pytest.mark.parametrize("record", [
+    {"handle": "term-other", "pid": PID},
+    {"handle": PRED, "pid": PID + 1}])
+def test_a_record_for_another_handle_or_pid_is_stale_and_a_new_request_is_sent(tmp_path, record):
+    host = Host()
+    deps = _records(host, tmp_path)
+    path = sb._record_path(request(), deps)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"marker": "SUCCESSOR-FIN-old0", "sent_at": time.time() - 10.0, "cursor": "0", **record}))
+
+    sb.boot(request(), deps)
+
+    assert len(_sends(host)) == 1 and host.closed
+    assert any("replaced a stale request record" in str(e.get(sb.EVENT_NOTE, "")) for e in host.events)
+
+
+def test_a_resume_reuses_the_recorded_send_time(tmp_path):
+    # The FIN reached a transcript at wall time 150, after the first send at 100; a fresh sent_at
+    # (200 or later) would hide it, as transcript.find_fin keeps only files changed at or after it.
+    host = Host(answers=False)
+    wall = iter([100.0, 200.0, 200.0, 200.0])
+    fin = sb.transcript.TranscriptFin("/t/p.jsonl", "answer", ("/t/p.jsonl",))
+    seen = []
+
+    def find_fin(dirs, seat, marker, sent_at):
+        seen.append((marker, sent_at))
+        return fin if sent_at <= 150.0 and marker == MARKER else None
+
+    deps = _records(host, tmp_path, wall=lambda: next(wall), projects=("p",))
+    with mock.patch.object(sb.transcript, "find_fin", find_fin), \
+            mock.patch.object(sb.transcript, "read_fin", lambda *a: fin), \
+            mock.patch.object(sb.transcript, "still_holds", lambda *a: True), \
+            mock.patch.object(sb.transcript, "quiet_stamps", lambda *a: (("/t/p.jsonl", 1, 1),)):
+        # first run: the FIN is not found yet, so step 5 times out
+        with mock.patch.object(sb.transcript, "find_fin", lambda *a: None):
+            stopped_with(host, deps, sb.EXIT_CONSENT, fin_timeout=2.0, quiet=2.0)
+        record = json.loads(_record_files(tmp_path)[0].read_text())
+        sb.boot(request(quiet=2.0), deps)
+
+    assert record["sent_at"] == 100.0
+    assert seen and all(sent_at == 100.0 for _marker, sent_at in seen)
+    assert host.closed and len(_sends(host)) == 1
+
+
+def test_new_request_replaces_a_matching_record(tmp_path):
+    host = Host(restarts=10**6)
+    deps = _records(host, tmp_path, nonce=_nonces("c0de", "beef"))
+    stopped_with(host, deps, sb.EXIT_QUIET)
+    host.restarts = 0
+
+    with pytest.raises(sb.BootStepError):  # the pane answers the first marker, not the new one
+        sb.boot(request(new_request=True), deps)
+
+    assert len(_sends(host)) == 2
+    assert json.loads(_record_files(tmp_path)[0].read_text())["marker"] == "SUCCESSOR-FIN-beef"
+    assert any("--new-request" in str(e.get(sb.EVENT_NOTE, "")) for e in host.events)
+
+
+def test_an_unreadable_record_stops_step_5_and_names_the_flag(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path)
+    path = sb._record_path(request(), deps)
+    path.parent.mkdir(parents=True)
+    path.write_text("{not json")
+
+    message = stopped_with(host, deps, sb.EXIT_CONSENT)
+
+    assert "--new-request" in message and _sends(host) == []
+
+
+def test_without_fcntl_the_record_works_and_boot_says_the_guard_is_absent(tmp_path, monkeypatch):
+    monkeypatch.setattr(sb, "fcntl", None)
+    host = Host()
+
+    sb.boot(request(), _records(host, tmp_path))
+
+    assert host.closed
+    notes = [str(e.get(sb.EVENT_NOTE, "")) for e in host.events]
+    assert sum("no file locking on this platform" in n for n in notes) == 1
+
+
+def test_a_dry_run_takes_no_lock_and_writes_no_record(tmp_path):
+    host = Host()
+
+    sb.boot(request(execute=False), _records(host, tmp_path))
+
+    assert not (tmp_path / "records").exists()
+
+
+def test_the_cli_passes_new_request_to_boot(monkeypatch):
+    loader = SourceFileLoader("master_succeed_boot_cli", str(SCRIPT))
+    cli = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(cli)
+    seen = []
+    monkeypatch.setattr(cli, "boot", lambda req, deps: seen.append(req))
+    monkeypatch.setattr(cli, "default_deps", lambda emit: None)
+    base = ["boot", "--seat-path", SEAT, "--seat-workspace", WORKSPACE, "--run", RUN,
+            "--predecessor-handle", PRED, "--predecessor-pid", str(PID), "--session-id", "s"]
+
+    assert cli.main(base) == 0 and cli.main(base + ["--new-request"]) == 0
+
+    assert [r.new_request for r in seen] == [False, True]
+
+
+# --- BUG-29 round 2 ---------------------------------------------------------------------------
+
+
+def _refused_second_boot(deps):
+    """Start a second boot now: it must exit 48 and make no orca call."""
+
+    def orca(command):
+        raise AssertionError("the second boot made an orca call: {0}".format(command))
+
+    with pytest.raises(sb.BootStepError) as caught:
+        sb.boot(request(), sb.BootDeps(**{**deps.__dict__, "orca": orca}))
+    assert caught.value.exit_code == sb.EXIT_LOCKED, str(caught.value)
+
+
+def _boot_with_second_boot_at(host, deps, should_start):
+    """Run boot; ``should_start(host, command)`` says when to start the second one."""
+
+    real, started = host.orca, []
+
+    def orca(command):
+        if not started and should_start(host, command):
+            started.append(command)
+            _refused_second_boot(deps)
+        return real(command)
+
+    sb.boot(request(), _deps_with(host, **{**deps.__dict__, "orca": orca}))
+    assert started, "the second boot was never started"
+
+
+def test_the_lock_is_held_at_the_close_call(tmp_path):
+    needs_lock()
+    host = Host()
+    deps = _records(host, tmp_path)
+
+    _boot_with_second_boot_at(host, deps, lambda h, command: tuple(command[1:3]) == ("terminal", "close"))
+
+    assert host.closed and len(_sends(host)) == 1
+
+
+def test_the_lock_is_held_at_the_last_step_7_gate(tmp_path):
+    needs_lock()
+    probe = Host()
+    sb.boot(request(), _records(probe, tmp_path / "probe"))
+    last_gate = probe.calls.index("terminal close") - 1  # the call just before the close
+    host = Host()
+    deps = _records(host, tmp_path)
+
+    _boot_with_second_boot_at(host, deps, lambda h, command: len(h.calls) == last_gate)
+
+    assert host.closed and len(_sends(host)) == 1
+
+
+def _write_record_file(request_, deps, **fields):
+    path = sb._record_path(request_, deps)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    values = {"marker": MARKER, "sent_at": time.time() - 10.0, "cursor": "0", "handle": PRED,
+              "pid": PID, **fields}
+    path.write_text(json.dumps(values))
+    return path
+
+
+UNREADABLE_RECORDS = [
+    b"{not json", b"[]", json.dumps({"marker": MARKER}).encode(),
+    b"\xff\xfe\x00",  # not UTF-8: read_text raises UnicodeDecodeError, a ValueError
+    json.dumps({"marker": "an unrelated pane line", "sent_at": 1.0, "cursor": "0",
+                "handle": PRED, "pid": PID}).encode(),  # not a marker boot generates
+    json.dumps({"marker": MARKER, "sent_at": 1.0, "handle": PRED, "pid": PID}).encode(),  # no cursor
+    b'{"marker": "SUCCESSOR-FIN-c0de", "sent_at": 1' + b"0" * 309 + b', "cursor": "0", '
+    b'"handle": "term-pred", "pid": 4242}',  # an int too large for a float: OverflowError
+    json.dumps({"marker": MARKER, "sent_at": None, "handle": PRED, "pid": PID}).encode(),
+    json.dumps({"marker": MARKER, "sent_at": "100", "handle": PRED, "pid": PID}).encode(),
+    json.dumps({"marker": MARKER, "sent_at": 1.0, "handle": PRED, "pid": "4242"}).encode(),
+    json.dumps({"marker": 7, "sent_at": 1.0, "handle": PRED, "pid": PID}).encode(),
+    json.dumps({"marker": MARKER, "sent_at": True, "handle": PRED, "pid": PID}).encode(),
+]
+
+
+@pytest.mark.parametrize("content", UNREADABLE_RECORDS)
+def test_an_unreadable_or_mistyped_record_stops_step_5_without_the_flag(tmp_path, content):
+    host = Host()
+    deps = _records(host, tmp_path)
+    path = _write_record_file(request(), deps)
+    path.write_bytes(content)
+
+    message = stopped_with(host, deps, sb.EXIT_CONSENT)
+
+    assert "--new-request" in message and "unreadable" in message
+    assert _sends(host) == [] and path.read_bytes() == content
+
+
+@pytest.mark.parametrize("content", UNREADABLE_RECORDS)
+def test_new_request_replaces_an_unreadable_or_mistyped_record_and_sends(tmp_path, content):
+    host = Host()
+    deps = _records(host, tmp_path)
+    _write_record_file(request(), deps).write_bytes(content)
+
+    sb.boot(request(new_request=True), deps)
+
+    assert len(_sends(host)) == 1 and host.closed
+    assert any("replacing the unreadable request record" in str(e.get(sb.EVENT_NOTE, ""))
+               for e in host.events)
+
+
+def test_a_resume_reads_the_answer_from_the_recorded_cursor(tmp_path):
+    host = Host(repaints=["inline repaint"])
+    host.sent = "an earlier request"
+    deps = _records(host, tmp_path)
+    _write_record_file(request(), deps, cursor="0")
+
+    sb.boot(request(), deps)
+
+    cursors = [c[c.index("--cursor") + 1] for c in host.commands if "--cursor" in c]
+    assert cursors and cursors[0] == "0"
+    assert STREAM[0] in next(e for e in host.events if "answer" in e)["answer"]
+    assert len(_sends(host)) == 0 and host.closed
+
+
+def test_a_failure_before_the_send_does_not_say_a_request_was_sent(tmp_path):
+    host = Host()
+    real = host.orca
+
+    def orca(command):
+        if tuple(command[1:3]) == ("terminal", "read") and "--screen" not in command:
+            return 1, "", "cursor read refused"
+        return real(command)
+
+    message = stopped_with(
+        host, _records(host, tmp_path, orca=orca), sb.EXIT_CONSENT)
+
+    assert "nothing was sent" in message and "a rerun of boot --execute sends the request" in message
+    assert "waits for it" not in message and "sent (or tried to send)" not in message
+    assert _sends(host) == []
+
+
+def test_a_record_that_cannot_be_written_stops_before_the_send(tmp_path, monkeypatch):
+    host = Host()
+    deps = _records(host, tmp_path)
+
+    def broken(*_args):
+        raise OSError(errno.EROFS, "read-only file system")
+
+    monkeypatch.setattr(sb.os, "replace", broken)
+    message = stopped_with(host, deps, sb.EXIT_CONSENT)
+
+    assert "cannot write the request record" in message and "nothing was sent" in message
+    assert _sends(host) == []
+
+
+def test_a_failed_send_says_it_was_sent_or_tried(tmp_path):
+    host = Host(send_fails=True)
+
+    message = stopped_with(host, _records(host, tmp_path), sb.EXIT_CONSENT)
+
+    assert "sent (or tried to send) the CLOSE_WAIT request" in message
+    assert "The request was sent (or boot tried to send it)" in message
+
+
+def test_the_step_3_text_sends_the_operator_to_a_rerun_not_a_second_fin(tmp_path):
+    host = Host(run_answer="run-2")
+
+    message = stopped_with(host, _records(host, tmp_path), sb.EXIT_RUN)
+
+    assert "rerun boot --execute, which resumes a request an earlier run recorded" in message
+    assert "type no FIN request" in message and "follow the card's handshake" not in message
+
+
+def test_a_dry_run_says_it_would_resume_and_changes_nothing(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path, wall=lambda: EPOCH)
+    path = _write_record_file(request(), deps, sent_at=EPOCH - 33.0)
+    before = path.read_text()
+
+    sb.boot(request(execute=False), deps)
+
+    text = next(e["measured"] for e in host.events if e.get("step") == 5)
+    assert "would resume the outstanding request" in text and MARKER in text
+    assert "(33s ago)" in text and "sent (or tried to send)" in text
+    assert "send nothing" in text and "would send to" not in text
+    assert path.read_text() == before and not list(path.parent.glob("*" + sb.LOCK_SUFFIX))
+
+
+@pytest.mark.parametrize("fields,words", [
+    ({"pid": PID + 1}, "stale request record"),
+    ({}, "replace the outstanding request")])
+def test_a_dry_run_names_a_stale_record_and_the_new_request_flag(tmp_path, fields, words):
+    host = Host()
+    deps = _records(host, tmp_path)
+    _write_record_file(request(), deps, **fields)
+
+    sb.boot(request(execute=False, new_request=not fields), deps)
+
+    text = next(e["measured"] for e in host.events if e.get("step") == 5)
+    assert words in text and "would send to" in text
+
+
+@pytest.mark.parametrize("content", UNREADABLE_RECORDS)
+def test_a_dry_run_names_an_unreadable_record(tmp_path, content):
+    host = Host()
+    deps = _records(host, tmp_path)
+    path = _write_record_file(request(), deps)
+    path.write_bytes(content)
+
+    sb.boot(request(execute=False), deps)
+
+    text = next(e["measured"] for e in host.events if e.get("step") == 5)
+    assert "is unreadable" in text and "--new-request" in text
+    assert path.read_bytes() == content
+
+
+def _cursor_read_refused(host):
+    real = host.orca
+
+    def orca(command):
+        if tuple(command[1:3]) == ("terminal", "read") and "--screen" not in command:
+            return 1, "", "cursor read refused"
+        return real(command)
+
+    return orca
+
+
+def test_a_failure_before_the_send_that_replaces_a_matching_record_says_a_plain_rerun_resumes(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path, orca=_cursor_read_refused(host))
+    _write_record_file(request(), deps)
+
+    message = stopped_with(host, deps, sb.EXIT_CONSENT, new_request=True)
+
+    assert "a plain rerun of boot --execute resumes the old request" in message
+    assert "--new-request` replaces it" in message
+    assert "a rerun of boot --execute sends the request" not in message
+    assert _sends(host) == []
+
+
+def test_a_failure_before_the_send_over_a_stale_record_says_a_rerun_sends(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path, orca=_cursor_read_refused(host))
+    _write_record_file(request(), deps, pid=PID + 1)
+
+    message = stopped_with(host, deps, sb.EXIT_CONSENT)
+
+    assert "a rerun of boot --execute sends the request" in message
+    assert "resumes the old request" not in message
+
+
+def test_a_failure_before_the_send_with_an_unreadable_record_says_a_plain_rerun_stops(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path, orca=_cursor_read_refused(host))
+    _write_record_file(request(), deps).write_bytes(b"\xff\xfe\x00")
+
+    message = stopped_with(host, deps, sb.EXIT_CONSENT, new_request=True)
+
+    assert "a plain rerun of boot --execute stops at step 5" in message
+    assert "sends the request" not in message
+
+
+def test_a_lock_directory_that_cannot_be_created_is_exit_48_with_its_own_message(tmp_path):
+    host = Host()
+    blocker = tmp_path / "afile"
+    blocker.write_text("x")
+
+    message = stopped_with(host, _records(host, tmp_path, record_dir=blocker / "records"), sb.EXIT_LOCKED)
+
+    assert "cannot create or secure the record directory" in message and "another boot holds" not in message
+    assert host.commands == []
+
+
+def test_a_lock_file_that_cannot_be_opened_is_exit_48_with_its_own_message(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path)
+    sb._lock_path(request(), deps).mkdir(parents=True)  # a directory where the lock file belongs
+
+    message = stopped_with(host, deps, sb.EXIT_LOCKED)
+
+    assert "cannot open the lock file" in message and "another boot holds" not in message
+    assert host.commands == []
+
+
+def test_a_flock_error_other_than_contention_is_exit_48_with_its_own_message(tmp_path, monkeypatch):
+    class BrokenFcntl:
+        LOCK_EX, LOCK_NB = 2, 4
+
+        @staticmethod
+        def flock(_fd, _operation):
+            raise OSError(errno.ENOLCK, "no locks available")
+
+    monkeypatch.setattr(sb, "fcntl", BrokenFcntl)
+    host = Host()
+
+    message = stopped_with(host, _records(host, tmp_path), sb.EXIT_LOCKED)
+
+    assert "cannot lock the file" in message and "another boot holds" not in message
+    assert host.commands == []
+
+
+def test_contention_names_the_lock_file_and_says_what_is_true_when_the_first_boot_succeeds(tmp_path):
+    needs_lock()
+    host = Host()
+    deps = _records(host, tmp_path)
+    with sb._predecessor_lock(request(), deps):
+        message = stopped_with(host, deps, sb.EXIT_LOCKED)
+
+    assert str(sb._lock_path(request(), deps)) in message
+    assert "nothing is left to do" in message and "wait for it to finish" not in message.lower()
+
+
+def test_a_bad_state_directory_stops_execute_cleanly_before_any_orca_call(tmp_path, monkeypatch):
+    monkeypatch.setenv("MOGUI_STATE_DIR", "relative/not-absolute")
+    host = Host()
+    defaults = sb.default_deps(host.events.append)
+    deps = _deps_with(host, record_dir=defaults.record_dir, record_dir_error=defaults.record_dir_error)
+
+    message = stopped_with(host, deps, sb.EXIT_LOCKED)
+
+    assert "MOGUI_STATE_DIR" in message and "Traceback" not in message
+    assert host.commands == []
+
+
+def test_a_bad_state_directory_only_notes_on_a_dry_run(tmp_path, monkeypatch):
+    monkeypatch.setenv("MOGUI_STATE_DIR", "relative/not-absolute")
+    host = Host()
+    defaults = sb.default_deps(host.events.append)
+    deps = _deps_with(host, record_dir=defaults.record_dir, record_dir_error=defaults.record_dir_error)
+
+    sb.boot(request(execute=False), deps)
+
+    assert any("request record not read" in str(e.get(sb.EVENT_NOTE, "")) for e in host.events)
+    assert any(e.get("step") == 5 and "would send to" in e["measured"] for e in host.events)
+
+
+def test_the_cli_exits_48_with_a_message_on_a_bad_state_directory(capsys, monkeypatch):
+    loader = SourceFileLoader("master_succeed_boot_cli", str(SCRIPT))
+    cli = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(cli)
+    monkeypatch.setenv("MOGUI_STATE_DIR", "relative/not-absolute")
+    host = Host()
+    real_default = cli.default_deps
+    monkeypatch.setattr(cli, "default_deps", lambda emit: sb.BootDeps(**{
+        **host.deps().__dict__, "emit": emit, **{
+            k: getattr(real_default(emit), k) for k in ("record_dir", "record_dir_error")}}))
+
+    code = cli.main([
+        "boot", "--seat-path", SEAT, "--seat-workspace", WORKSPACE, "--run", RUN,
+        "--predecessor-handle", PRED, "--predecessor-pid", str(PID), "--session-id", "s", "--execute"])
+
+    out = capsys.readouterr()
+    assert code == sb.EXIT_LOCKED and "MOGUI_STATE_DIR" in out.err and "Traceback" not in out.err
+
+
+def test_a_record_with_an_explicit_null_cursor_is_readable(tmp_path):
+    host = Host()
+    host.sent = "an earlier request"  # the pane holds the request the record names
+    deps = _records(host, tmp_path)
+    _write_record_file(request(), deps, cursor=None)
+
+    sb.boot(request(), deps)
+
+    assert _sends(host) == [] and host.closed
+
+
+def test_each_record_write_uses_its_own_temporary_file_and_syncs_it(tmp_path, monkeypatch):
+    host = Host()
+    deps = _records(host, tmp_path)
+    (tmp_path / "records").mkdir()
+    synced, replaced = [], []
+    real_fsync, real_replace = os.fsync, os.replace
+    monkeypatch.setattr(sb.os, "fsync", lambda fd: (synced.append(fd), real_fsync(fd))[1])
+    monkeypatch.setattr(sb.os, "replace", lambda a, b: (replaced.append(a), real_replace(a, b))[1])
+
+    sb._write_record(request(), deps, {"marker": MARKER, "sent_at": 1.0, "cursor": "0",
+                                       "handle": PRED, "pid": PID})
+    sb._write_record(request(), deps, {"marker": MARKER, "sent_at": 2.0, "cursor": "0",
+                                       "handle": PRED, "pid": PID})
+
+    assert len(set(map(str, replaced))) == 2 and len(synced) >= 2
+    assert sorted(p.name for p in (tmp_path / "records").iterdir() if p.suffix == sb.TEMP_SUFFIX) == []
+
+
+# --- BUG-29 PR #564 round 2: the age of a resumed request, the texts and the hardening --------
+
+
+def _jsonl(role, text):
+    return json.dumps({"type": role, "message": {"role": role, "content": [
+        {"type": "text", "text": text}]}}) + "\n"
+
+
+def _stale_fin_case(tmp_path, first_run_age, **second_run):
+    """The reviewer's case: run 1 sends and exits 45, the FIN lands late in old.jsonl, later work
+    goes into new.jsonl of the same seat (a /clear), and run 2 comes ``first_run_age`` seconds
+    after the send. Returns (second host, exit code or 0)."""
+
+    projects = tmp_path / "projects"
+    folder = projects / sb.transcript.workspace_dir_name(SEAT)
+    folder.mkdir(parents=True)
+    now = time.time()
+    clock = {"base": now - first_run_age}
+
+    def deps_for(host):
+        return _records(host, tmp_path, projects=(str(projects),),
+                        wall=lambda: clock["base"] + host.now)
+
+    first = Host(answers=False)
+    stopped_with(first, deps_for(first), sb.EXIT_CONSENT, session_id="succ")
+    old, new = folder / "old.jsonl", folder / "new.jsonl"
+    old.write_text(_jsonl("user", "fin request") + _jsonl("assistant", "flushed\n" + MARKER))
+    os.utime(old, (now - first_run_age / 2, now - first_run_age / 2))
+    new.write_text(_jsonl("user", "new task from the owner") + _jsonl("assistant", "Shall I push?"))
+    os.utime(new, (now - 5, now - 5))
+    clock["base"] = now
+    second = Host(answers=False)
+    try:
+        sb.boot(request(session_id="succ", **second_run), deps_for(second))
+        return second, 0
+    except sb.BootStepError as exc:
+        return second, exc.exit_code
+
+
+def test_a_resume_long_after_the_send_does_not_close_a_predecessor_that_moved_on(tmp_path):
+    second, code = _stale_fin_case(tmp_path, first_run_age=36000)
+
+    assert (_sends(second), _closes(second)) == ([], [])  # the base of this round closed here
+    assert code == sb.EXIT_CONSENT
+
+
+def test_the_refusal_names_the_age_the_flag_and_nothing_is_waited_for(tmp_path):
+    projects_free = Host()
+    deps = _records(projects_free, tmp_path, wall=lambda: EPOCH + projects_free.now)
+    _write_record_file(request(), deps, sent_at=EPOCH - 36000.0)
+
+    message = stopped_with(projects_free, deps, sb.EXIT_CONSENT)
+
+    assert "36000s ago" in message and "--resume-max-age 1800s" in message
+    assert "--new-request" in message and re.search(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", message)
+    assert projects_free.now == 0.0  # no poll, no wait
+    assert _sends(projects_free) == [] and not projects_free.closed
+
+
+def test_a_resume_within_the_age_still_closes_through_the_old_transcript(tmp_path):
+    second, code = _stale_fin_case(tmp_path, first_run_age=600)
+
+    assert code == 0 and second.closed and _sends(second) == []
+
+
+def test_resume_max_age_is_the_bound_and_a_record_from_the_future_is_refused(tmp_path):
+    host = Host()
+    host.sent = "an earlier request"
+    deps = _records(host, tmp_path, wall=lambda: EPOCH + host.now)
+    _write_record_file(request(), deps, sent_at=EPOCH - 100.0)  # 100s ago
+
+    assert "--resume-max-age 50s" in stopped_with(host, deps, sb.EXIT_CONSENT, resume_max_age=50.0)
+    sb.boot(request(resume_max_age=100.0), deps)  # exactly at the bound: resumes
+    assert host.closed
+
+    future = Host()
+    future.sent = "an earlier request"
+    deps = _records(future, tmp_path / "future", wall=lambda: EPOCH + future.now)
+    _write_record_file(request(), deps, sent_at=EPOCH + 3600.0)
+    assert "in the future" in stopped_with(future, deps, sb.EXIT_CONSENT)
+
+
+def test_new_request_ignores_the_age(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path, wall=lambda: EPOCH + host.now)
+    _write_record_file(request(), deps, sent_at=EPOCH - 36000.0)
+
+    sb.boot(request(new_request=True), deps)
+
+    assert len(_sends(host)) == 1 and host.closed
+
+
+def test_a_dry_run_says_execute_would_stop_on_an_old_record(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path, wall=lambda: EPOCH)
+    _write_record_file(request(), deps, sent_at=EPOCH - 36000.0)
+
+    sb.boot(request(execute=False), deps)
+
+    text = next(e["measured"] for e in host.events if e.get("step") == 5)
+    assert "--execute would stop at step 5" in text and "--new-request" in text
+
+
+def test_a_resume_note_says_sent_or_tried_names_the_flag_and_prints_iso_and_age(tmp_path):
+    host = Host()
+    host.sent = "an earlier request"
+    deps = _records(host, tmp_path)
+    _write_record_file(request(), deps)
+
+    sb.boot(request(), deps)
+
+    notes = [str(e.get(sb.EVENT_NOTE, "")) for e in host.events]
+    note = next(n for n in notes if "no request was sent this run" in n)
+    assert "recorded as sent (or tried to send)" in note and "--new-request" in note
+    assert re.search(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d \(\d+s ago\)", note)
+    assert "wall time" not in note
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "nan", "inf"])
+def test_resume_max_age_must_be_positive_and_finite(value):
+    with pytest.raises(sb.SuccessionError) as caught:
+        sb.boot(request(resume_max_age=float(value)), Host().deps())
+    assert sb.RESUME_MAX_AGE_FLAG in str(caught.value)
+
+
+def test_the_cli_passes_resume_max_age_to_boot_with_a_default_of_1800(monkeypatch):
+    loader = SourceFileLoader("master_succeed_boot_cli", str(SCRIPT))
+    cli = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(cli)
+    seen = []
+    monkeypatch.setattr(cli, "boot", lambda req, deps: seen.append(req))
+    monkeypatch.setattr(cli, "default_deps", lambda emit: None)
+    base = ["boot", "--seat-path", SEAT, "--seat-workspace", WORKSPACE, "--run", RUN,
+            "--predecessor-handle", PRED, "--predecessor-pid", str(PID), "--session-id", "s"]
+
+    assert cli.main(base) == 0 and cli.main(base + [sb.RESUME_MAX_AGE_FLAG, "60"]) == 0
+
+    assert [r.resume_max_age for r in seen] == [1800.0, 60.0]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no group and other mode bits")
+def test_the_record_directory_is_created_private_whatever_the_umask(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path)
+    previous = os.umask(0)
+    try:
+        sb.boot(request(), deps)
+    finally:
+        os.umask(previous)
+
+    assert (deps.record_dir.stat().st_mode & 0o777) == sb.RECORD_DIR_MODE
+
+
+@pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="the platform has no O_NOFOLLOW")
+def test_a_lock_file_that_is_a_symlink_is_refused_not_followed(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path)
+    deps.record_dir.mkdir(parents=True)
+    target = tmp_path / "elsewhere"
+    target.write_text("")
+    sb._lock_path(request(), deps).symlink_to(target)
+
+    message = stopped_with(host, deps, sb.EXIT_LOCKED)
+
+    assert "cannot open the lock file" in message and host.commands == []
+
+
+# --- PR #564 round 2 review: the record directory, deep JSON, the directory sync, the texts ---
+
+NOT_WINDOWS = pytest.mark.skipif(os.name == "nt", reason="Windows has no group and other mode bits")
+
+
+def test_a_future_dated_record_prints_in_seconds_not_a_negative_age(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path, wall=lambda: EPOCH)
+    _write_record_file(request(), deps, sent_at=EPOCH + 3600.0)
+
+    message = stopped_with(host, deps, sb.EXIT_CONSENT)
+
+    assert "(in 3600s)" in message and "in the future" in message
+    assert "-3600s" not in message and "3600s ago" not in message
+
+
+@NOT_WINDOWS
+def test_an_existing_record_directory_with_loose_bits_is_tightened(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path)
+    deps.record_dir.mkdir(parents=True)
+    deps.record_dir.chmod(0o755)
+
+    sb.boot(request(), deps)
+
+    assert (deps.record_dir.stat().st_mode & 0o777) == sb.RECORD_DIR_MODE
+
+
+@NOT_WINDOWS
+def test_a_record_directory_owned_by_another_user_is_refused(tmp_path, monkeypatch):
+    host = Host()
+    deps = _records(host, tmp_path)
+    deps.record_dir.mkdir(parents=True)
+    monkeypatch.setattr(sb.os, "geteuid", lambda: os.stat(deps.record_dir).st_uid + 1)
+
+    message = stopped_with(host, deps, sb.EXIT_LOCKED)
+
+    assert "owned by another user" in message and host.commands == []
+
+
+def test_a_record_directory_that_is_a_symlink_is_refused(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    deps.record_dir.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        deps.record_dir.symlink_to(elsewhere, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("the platform cannot make a symlink here")
+
+    message = stopped_with(host, deps, sb.EXIT_LOCKED)
+
+    assert "not a directory" in message and host.commands == []
+
+
+def test_json_nested_deeper_than_the_parser_is_an_unreadable_record_not_a_crash(tmp_path):
+    deep = b"[" * 200000 + b"0" + b"]" * 200000
+    host = Host()
+    deps = _records(host, tmp_path)
+    path = _write_record_file(request(), deps)
+    path.write_bytes(deep)
+
+    assert "unreadable" in stopped_with(host, deps, sb.EXIT_CONSENT)
+    sb.boot(request(new_request=True), deps)
+    assert len(_sends(host)) == 1 and host.closed
+
+
+DIRECTORY_SYNC_ERRORS = [errno.EINVAL, getattr(errno, "ENOTSUP", errno.EINVAL),
+                         getattr(errno, "EOPNOTSUPP", errno.EINVAL), errno.EIO]
+
+
+def _directory_fsync_fails(monkeypatch, error):
+    """Make ``os.fsync`` raise ``error`` for every directory descriptor opened read-only."""
+
+    real_fsync, real_open, real_close, directory_fds = os.fsync, os.open, os.close, set()
+
+    def open_directory(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if flags == os.O_RDONLY and os.path.isdir(path):
+            directory_fds.add(fd)
+        return fd
+
+    def close(fd):  # a closed descriptor number is reused by the next file
+        directory_fds.discard(fd)
+        return real_close(fd)
+
+    def fsync(fd):
+        if fd in directory_fds:
+            raise OSError(error, os.strerror(error))
+        return real_fsync(fd)
+
+    monkeypatch.setattr(sb.os, "open", open_directory)
+    monkeypatch.setattr(sb.os, "close", close)
+    monkeypatch.setattr(sb.os, "fsync", fsync)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a directory cannot be opened for fsync there: the sync is best effort")
+@pytest.mark.parametrize("error", DIRECTORY_SYNC_ERRORS)
+def test_a_failed_directory_sync_is_a_note_and_the_request_is_sent_once(tmp_path, monkeypatch, error):
+    host = Host(restarts=10**6)
+    deps = _records(host, tmp_path, nonce=_nonces("c0de", "beef"))
+    _directory_fsync_fails(monkeypatch, error)
+
+    stopped_with(host, deps, sb.EXIT_QUIET)  # the request went out, step 6 never got quiet
+    assert len(_sends(host)) == 1 and len(_record_files(tmp_path)) == 1
+    notes = [str(e.get(sb.EVENT_NOTE, "")) for e in host.events]
+    assert any("directory sync skipped for" in n and str(deps.record_dir) in n
+               and os.strerror(error) in n for n in notes)
+
+    host.restarts = 0
+    sb.boot(request(), deps)  # the record is real: a rerun resumes it and sends nothing
+
+    assert len(_sends(host)) == 1 and host.closed and _record_files(tmp_path) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a directory cannot be opened for fsync there: the sync is best effort")
+def test_new_request_still_sends_when_the_directory_sync_fails(tmp_path, monkeypatch):
+    host = Host(restarts=10**6)
+    deps = _records(host, tmp_path, nonce=_nonces("c0de", "beef"))
+    _directory_fsync_fails(monkeypatch, errno.EINVAL)
+    stopped_with(host, deps, sb.EXIT_QUIET)
+    host.restarts = 0
+
+    with pytest.raises(sb.BootStepError):  # the pane answers the first marker, not the new one
+        sb.boot(request(new_request=True), deps)
+
+    assert len(_sends(host)) == 2
+    assert json.loads(_record_files(tmp_path)[0].read_text())["marker"] == "SUCCESSOR-FIN-beef"
+
+
+def test_a_failure_before_the_send_over_an_aged_record_says_a_plain_rerun_stops(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path, orca=_cursor_read_refused(host),
+                    wall=lambda: EPOCH + host.now)
+    _write_record_file(request(), deps, sent_at=EPOCH - 36000.0)
+
+    message = stopped_with(host, deps, sb.EXIT_CONSENT, new_request=True)
+
+    assert "outside --resume-max-age" in message and "a plain rerun of boot --execute stops" in message
+    assert "resumes the old request" not in message
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a directory cannot be opened for fsync there: the sync is best effort")
+def test_a_newly_created_record_directory_is_synced_in_its_parent_before_the_send(tmp_path, monkeypatch):
+    host = Host()
+    deps = _records(host, tmp_path)
+    synced = []
+    monkeypatch.setattr(sb, "_sync_directory", lambda directory, _deps: synced.append(directory))
+
+    sb.boot(request(), deps)
+    first = list(synced)
+    synced.clear()
+    sb.boot(request(), _records(Host(), tmp_path))  # the directory exists now
+
+    assert deps.record_dir.parent in first
+    assert deps.record_dir.parent not in synced
+
+
+def test_the_aged_stop_keeps_the_no_ack_warning_and_says_nothing_was_sent(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path, wall=lambda: EPOCH + host.now)
+    _write_record_file(request(), deps, sent_at=EPOCH - 36000.0)
+
+    message = stopped_with(host, deps, sb.EXIT_CONSENT)
+
+    assert "run no `orca orchestration check --ack` here" in message
+    assert "Boot sent nothing this run" in message and "--new-request" in message
+    assert "an earlier request" not in message
+
+
+@pytest.mark.parametrize("name,text", [
+    ("after_send", sb.BY_HAND[5]), ("step_3", sb.BY_HAND[3]),
+    ("step_7", sb.BY_HAND[7])])
+def test_the_resume_texts_say_how_long_a_rerun_resumes(name, text):
+    assert "younger than --resume-max-age" in text and "--new-request" in text
+
+
+def test_the_lock_contention_text_says_how_long_a_rerun_resumes(tmp_path):
+    needs_lock()
+    host = Host()
+    deps = _records(host, tmp_path)
+    with sb._predecessor_lock(request(), deps):
+        contention = stopped_with(host, deps, sb.EXIT_LOCKED)
+
+    assert "younger than --resume-max-age" in contention
+
+
+def test_the_child_jobs_text_says_how_long_a_rerun_resumes():
+    jobs = stopped(Host(table=MCP_ONLY + COPY_JOB), sb.EXIT_CLOSE)
+
+    assert "younger than --resume-max-age" in jobs

@@ -37,6 +37,9 @@ from master_runtime.core.succession import (  # noqa: E402
 )
 from master_runtime.core.succession_boot import (  # noqa: E402
     ALLOW_CHILD_JOBS_FLAG,
+    DEFAULT_RESUME_MAX_AGE_SECONDS,
+    NEW_REQUEST_FLAG,
+    RESUME_MAX_AGE_FLAG,
     BootRequest,
     boot,
     default_deps,
@@ -104,6 +107,8 @@ def _boot(args) -> int:
         quiet=args.quiet,
         execute=args.execute,
         allow_child_jobs=args.allow_child_jobs,
+        new_request=args.new_request,
+        resume_max_age=args.resume_max_age,
     )
     try:
         boot(request, default_deps(emit))
@@ -233,6 +238,13 @@ def _build_parser() -> argparse.ArgumentParser:
     boot_parser.add_argument(
         ALLOW_CHILD_JOBS_FLAG, action="store_true",
         help="close even when the predecessor has child jobs; prints them")
+    boot_parser.add_argument(
+        NEW_REQUEST_FLAG, action="store_true",
+        help="send a new retirement request even when boot kept one for this predecessor")
+    boot_parser.add_argument(
+        RESUME_MAX_AGE_FLAG, type=float, default=DEFAULT_RESUME_MAX_AGE_SECONDS,
+        help="seconds after the send within which boot resumes its recorded request; an older "
+             "one stops step 5 (a value to tune, not a measured one)")
 
     spawn = subparsers.add_parser("spawn", parents=[common])
     spawn.add_argument(

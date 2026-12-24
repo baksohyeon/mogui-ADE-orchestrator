@@ -6,21 +6,27 @@ own exit code. Nothing is closed after a failed step.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
+import stat
+from datetime import datetime
 import math
 import os
 import re
 import secrets
 import shlex
 import sqlite3
+import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Mapping, Optional, Sequence, Tuple
+from typing import Callable, Iterator, Mapping, Optional, Sequence, Tuple
 
 from master_runtime.core import succession_transcript as transcript
 from master_runtime.core.acceptance.process import run_process
+from master_runtime.core.paths import StateDirectoryError, state_dir
 from master_runtime.core.succession import (
     PROBE_PRESENT,
     STATUS_CLOSED,
@@ -37,6 +43,11 @@ from master_runtime.core.succession import (
     retire_predecessor,
 )
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows: the request record works, the lock does not
+    fcntl = None
+
 EXIT_SEAT = 41
 EXIT_DUPLICATES = 42
 EXIT_RUN = 43
@@ -44,6 +55,7 @@ EXIT_PREDECESSOR = 44
 EXIT_CONSENT = 45
 EXIT_QUIET = 46
 EXIT_CLOSE = 47
+EXIT_LOCKED = 48  # another boot holds this predecessor's lock; this one sent and closed nothing
 
 # Process names accepted as a live agent. An agent that runs under `node` is
 # refused, which fails closed: close that pane by hand.
@@ -65,6 +77,22 @@ SHELL_COMMANDS = frozenset({"sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh"})
 TOOL_SHELL_SNAPSHOT = "shell-snapshots/"
 TOOL_SHELL_EVAL = "eval"
 MARKER_PREFIX = "SUCCESSOR-FIN"
+NEW_REQUEST_FLAG = "--new-request"
+RESUME_MAX_AGE_FLAG = "--resume-max-age"
+# A value to tune, not a measured one: a resume longer after the send than this is refused,
+# because the pane may have moved to a new session (/clear, /resume) since the request.
+DEFAULT_RESUME_MAX_AGE_SECONDS = 1800.0
+CLOCK_SLACK_SECONDS = 60.0  # a send time this far ahead of the wall clock is not a past send
+RECORD_DIR_NAME = "succession-boot"
+RECORD_DIR_MODE = 0o700
+RECORD_FILE_MODE = 0o600
+PRIVATE_DIR_FORBIDDEN_BITS = 0o077  # group and other permissions
+LOCK_SUFFIX = ".lock"
+RECORD_SUFFIX = ".json"
+TEMP_SUFFIX = ".tmp"
+NO_FOLLOW = getattr(os, "O_NOFOLLOW", 0)  # a lock file that is a symlink is refused where known
+HANDLE_NAME_CHARS = 40
+HANDLE_HASH_CHARS = 12
 POLL_SECONDS = 2.0
 MODE_VALUE = "value"
 MODE_SCREEN = "screen"
@@ -107,22 +135,73 @@ _SEAT_UNMEASURED_AT_CLOSE = (
     "nothing and do not rerun boot --execute. Measure the seat by hand with `{command}`, "
     "then report its result and the reason above to the owner and wait. " + _NO_ACK
 )
+_READ_PANE = "orca terminal read --terminal {handle} --screen"
+_RETIRE_BY_HAND = (
+    "master-succeed retire --self-handle <own> --target-handle {handle} --target-pid {pid} "
+    "--target-tty <tty>")
+_WHILE_YOUNG = (
+    "while the request is younger than " + RESUME_MAX_AGE_FLAG + " (after that a rerun stops at "
+    "step 5 and names " + NEW_REQUEST_FLAG + ")")
 _AFTER_SEND = (
     "this terminal is already bound to Run {run} and the predecessor is still alive, so both "
     "reach the same mailbox and only one of them may drain it. The succession boot card gives "
     "the drain to this successor and has the predecessor send no --ack; until the pane shows "
     "it took the request, run no `orca orchestration check --ack` here. Read the pane with "
-    "`orca terminal read --terminal {handle} --screen`{hint}; do not send the request again "
-    "and do not rerun boot --execute. Close "
+    "`" + _READ_PANE + "`{hint}. The request was sent (or boot "
+    "tried to send it), and a rerun of boot --execute sends no second one: it waits for it "
+    "with the marker and send time boot kept " + _WHILE_YOUNG + ", and `" + NEW_REQUEST_FLAG
+    + "` sends a fresh one. Or close "
     "only when its FIN line is the last line of its latest answer and the pane is quiet, with "
-    "`master-succeed retire --self-handle <own> --target-handle {handle} --target-pid {pid} "
-    "--target-tty <tty>` (dry run first, then --execute)"
+    "`" + _RETIRE_BY_HAND + "` (dry run first, then --execute)"
+)
+_BEFORE_SEND = (
+    "nothing was sent to {handle} by this run (the failure came before the send), so a rerun "
+    "of boot --execute sends the request. If an earlier run may have sent one, read the pane "
+    "first with `" + _READ_PANE + "`"
+)
+_BEFORE_SEND_OLD_RECORD = (
+    "nothing was sent to {handle} by this run (the failure came before the send), and the "
+    "old request record is still in place: a plain rerun of boot --execute resumes the old "
+    "request, and a rerun with `" + NEW_REQUEST_FLAG + "` replaces it with a new one. Read the "
+    "pane first with `" + _READ_PANE + "`"
+)
+_BEFORE_SEND_AGED_RECORD = (
+    "nothing was sent to {handle} by this run (the failure came before the send), and the "
+    "old request record is still in place, but it is outside " + RESUME_MAX_AGE_FLAG + ": a "
+    "plain rerun of boot --execute stops at step 5, and a rerun with `" + NEW_REQUEST_FLAG
+    + "` replaces it with a new request. Read the pane first with `" + _READ_PANE + "`"
+)
+_BEFORE_SEND_UNREADABLE_RECORD = (
+    "nothing was sent to {handle} by this run (the failure came before the send), and the "
+    "unreadable request record is still in place: a plain rerun of boot --execute stops at "
+    "step 5, and a rerun with `" + NEW_REQUEST_FLAG + "` replaces it with a new request. Read "
+    "the pane first with `" + _READ_PANE + "`"
+)
+_REQUEST_TOO_OLD = (
+    "this terminal is already bound to Run {run} and the predecessor is still alive, so both "
+    "reach the same mailbox and only one of them may drain it. The succession boot card gives "
+    "the drain to this successor and has the predecessor send no --ack; until the pane shows "
+    "it took the request, run no `orca orchestration check --ack` here. Boot sent nothing this "
+    "run. Read the pane with `" + _READ_PANE + "` to see whether the recorded request was "
+    "answered. Rerun with `" + NEW_REQUEST_FLAG + "` to replace the record and send a new "
+    "request (the earlier one may still be answered), or close by hand when its FIN line is "
+    "the last line of the latest answer and the pane is quiet, with `" + _RETIRE_BY_HAND
+    + "` (dry run first, then --execute)"
+)
+_RECORD_NOT_TRUSTED = (
+    "read the pane with `" + _READ_PANE + "` to see whether a "
+    "request is outstanding. Boot sent nothing. Rerun with `" + NEW_REQUEST_FLAG + "` to "
+    "replace the record and send a new request (an earlier one may still be answered), or "
+    "close by hand when its FIN line is the last line of the latest answer and the pane is "
+    "quiet, with `" + _RETIRE_BY_HAND + "` (dry run first, then --execute)"
 )
 BY_HAND = {
     1: _HALT,
     2: _HALT,
     3: "read `orca orchestration run-current --from <own>`, bind with `orca orchestration "
-       "run-use --id {run} --from <own>`, then follow the card's handshake",
+       "run-use --id {run} --from <own>`, then rerun boot --execute, which resumes a request an "
+       "earlier run recorded and sends no second one " + _WHILE_YOUNG + "; type no FIN request "
+       "into the predecessor by hand",
     4: "measure the predecessor again (`ps -o pid,tty,comm -p {pid}`, `orca terminal list`); "
        "send nothing and close nothing until handle {handle} and pid {pid} are one live agent",
     5: _AFTER_SEND,
@@ -147,6 +226,8 @@ class BootRequest:
     quiet: float = 15.0
     execute: bool = False
     allow_child_jobs: bool = False
+    new_request: bool = False  # send a new request even when a matching record exists
+    resume_max_age: float = DEFAULT_RESUME_MAX_AGE_SECONDS  # seconds after the send
 
 
 @dataclass(frozen=True)
@@ -196,6 +277,10 @@ class BootDeps:
     # Where a Claude predecessor's transcripts can be; empty means the screen only.
     projects: Sequence[str] = ()
     wall: Callable[[], float] = time.time
+    # Where the per-predecessor lock and request record live. None: no lock and no record.
+    record_dir: Optional[Path] = None
+    # Why record_dir is None when the state directory is unusable; --execute stops on it.
+    record_dir_error: str = ""
 
 
 class BootStepError(SuccessionError):
@@ -246,11 +331,22 @@ def retirement_request(nonce: str) -> Tuple[str, str]:
 
 
 def boot(request: BootRequest, deps: BootDeps) -> None:
-    """Run the seven steps. Raises ``BootStepError`` at the first that fails."""
+    """Run the seven steps. Raises ``BootStepError`` at the first that fails.
 
+    ``--execute`` holds one lock per predecessor handle for the whole run, so a second boot at
+    the same predecessor sends and closes nothing; see ``_predecessor_lock``.
+    """
+
+    with _predecessor_lock(request, deps):
+        _boot_steps(request, deps)
+
+
+def _boot_steps(request: BootRequest, deps: BootDeps) -> None:
     # nan and inf compare so that a window never ends or a time limit never comes.
-    if not all(math.isfinite(v) and v > 0 for v in (request.quiet, request.fin_timeout)):
-        raise SuccessionError("--quiet and --fin-timeout must be positive finite numbers")
+    if not all(math.isfinite(v) and v > 0 for v in (
+            request.quiet, request.fin_timeout, request.resume_max_age)):
+        raise SuccessionError(
+            "--quiet, --fin-timeout and {0} must be positive finite numbers".format(RESUME_MAX_AGE_FLAG))
     done: list[str] = []
     started = deps.clock()
     target: Optional[ProcessInfo] = None
@@ -283,7 +379,236 @@ def boot(request: BootRequest, deps: BootDeps) -> None:
         5, "retirement-request", EXIT_CONSENT, lambda: _ask_to_retire(request, deps, done, target))
     quiet = step(6, "quiet-window", EXIT_QUIET, lambda: _wait_quiet(request, deps, fin))
     step(7, "close", EXIT_CLOSE, lambda: _close(request, deps, own, target, quiet, done))
+    _remove_record(request, deps)
     _emit(deps, 0, "boot", "ok", "predecessor closed", deps.clock() - started)
+
+
+def _record_stem(handle: str) -> str:
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", handle)[:HANDLE_NAME_CHARS]
+    digest = hashlib.sha256(handle.encode("utf-8", "surrogatepass")).hexdigest()[:HANDLE_HASH_CHARS]
+    return "{0}-{1}".format(safe, digest)
+
+
+def _lock_path(request: BootRequest, deps: BootDeps) -> Path:
+    return deps.record_dir / (_record_stem(request.predecessor_handle) + LOCK_SUFFIX)
+
+
+def _record_path(request: BootRequest, deps: BootDeps) -> Path:
+    return deps.record_dir / (_record_stem(request.predecessor_handle) + RECORD_SUFFIX)
+
+
+@contextmanager
+def _predecessor_lock(request: BootRequest, deps: BootDeps) -> Iterator[None]:
+    """A non-blocking ``flock`` on one file per predecessor handle, held for the whole run.
+
+    ``flock``, not ``lockf``: two boots in one process (threads, as the BUG-29 repro runs them)
+    hold different open file descriptions, which ``flock`` keeps apart and POSIX record locks do
+    not. The lock file is never replaced or removed, so every boot locks the same inode; the
+    request record is a sibling file that is replaced atomically. Without ``fcntl`` (the Windows
+    runner) the record still works and the concurrency guard is absent: boot says so once.
+    """
+
+    if not request.execute:
+        yield
+        return
+    if deps.record_dir is None:
+        if deps.record_dir_error:
+            raise BootStepError(
+                "{0}; nothing was sent or closed".format(deps.record_dir_error), EXIT_LOCKED)
+        yield
+        return
+    path = _lock_path(request, deps)
+    try:
+        created = not deps.record_dir.exists()
+        deps.record_dir.mkdir(mode=RECORD_DIR_MODE, parents=True, exist_ok=True)
+        _require_private_directory(deps.record_dir)
+        if created:
+            _sync_directory(deps.record_dir.parent, deps)  # the new entry should outlive a crash too
+    except OSError as exc:
+        raise BootStepError(
+            "cannot create or secure the record directory {0}: {1}; nothing was sent or "
+            "closed".format(deps.record_dir, exc), EXIT_LOCKED) from exc
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | NO_FOLLOW, RECORD_FILE_MODE)
+    except OSError as exc:
+        raise BootStepError(
+            "cannot open the lock file {0}: {1}; nothing was sent or closed".format(path, exc),
+            EXIT_LOCKED) from exc
+    try:
+        if fcntl is None:
+            deps.emit({EVENT_NOTE: "no file locking on this platform: two boots at the same "
+                                   "predecessor are not kept apart, only the request record is kept"})
+        else:
+            _take_lock(request, fd, path)
+        yield
+    finally:
+        os.close(fd)  # closing the descriptor releases the flock
+
+
+def _require_private_directory(directory: Path) -> None:
+    """The record directory is a real directory owned by this user and closed to group and others.
+
+    ``mkdir`` applies its mode only to a directory it creates, so a directory left by an earlier
+    version or made by someone else is checked here: another owner is refused, loose bits are
+    tightened. Windows has no such bits, and the checks that need them are skipped there.
+    """
+
+    status = directory.lstat()  # a symlink is not followed
+    if not stat.S_ISDIR(status.st_mode):
+        raise OSError(errno.ENOTDIR, "it is not a directory (a symlink is not followed)")
+    if os.name == "nt":
+        return
+    if status.st_uid != os.geteuid():
+        raise OSError(errno.EPERM, "it is owned by another user")
+    if status.st_mode & PRIVATE_DIR_FORBIDDEN_BITS:
+        directory.chmod(RECORD_DIR_MODE)
+
+
+def _take_lock(request: BootRequest, fd: int, path: Path) -> None:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as exc:
+        raise BootStepError(
+            "another boot holds the lock file {0} for predecessor {1}; this boot sent and "
+            "closed nothing. If that boot closes the predecessor, nothing is left to do; if it "
+            "stops, rerun boot --execute, which resumes the request it recorded {2}".format(
+                path, request.predecessor_handle, _WHILE_YOUNG),
+            EXIT_LOCKED) from exc
+    except OSError as exc:
+        raise BootStepError(
+            "cannot lock the file {0}: {1}; nothing was sent or closed".format(path, exc),
+            EXIT_LOCKED) from exc
+
+
+def _record_problem(record: object) -> str:
+    """Why a parsed record cannot be trusted, or "" when every field has its type."""
+
+    if not isinstance(record, Mapping):
+        return "it is not a JSON object"
+    wrong = [
+        name for name, ok in (
+            ("marker", _is_marker(record.get("marker"))),
+            ("sent_at", _is_finite_number(record.get("sent_at"))),
+            ("handle", isinstance(record.get("handle"), str)),
+            ("pid", isinstance(record.get("pid"), int) and not isinstance(record.get("pid"), bool)),
+            ("cursor", "cursor" in record),  # an explicit null is what the writer stores
+        ) if not ok]
+    return "field {0} is missing or has the wrong type".format(", ".join(wrong)) if wrong else ""
+
+
+def _is_marker(value: object) -> bool:
+    """A marker boot could have generated: only such a line is trusted as the FIN."""
+
+    return isinstance(value, str) and re.fullmatch(MARKER_PREFIX + r"-[0-9A-Za-z]+", value) is not None
+
+
+def _is_finite_number(value: object) -> bool:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an int too large for a float
+        return False
+
+
+def _read_record(request: BootRequest, deps: BootDeps) -> Tuple[Optional[Mapping[str, object]], str]:
+    """(record, "") for a usable record, (None, "") for none, (None, problem) for one that cannot
+    be read or parsed or has a missing or wrongly typed field. Reads only."""
+
+    if deps.record_dir is None:
+        return None, ""
+    try:
+        text = _record_path(request, deps).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None, ""
+    except (OSError, ValueError) as exc:  # ValueError: UnicodeDecodeError, bytes that are not UTF-8
+        return None, "cannot read it: {0}".format(exc)
+    try:
+        record = json.loads(text)
+    except (ValueError, RecursionError) as exc:  # RecursionError: JSON nested deeper than the parser
+        return None, "it is not valid JSON: {0}".format(exc)
+    problem = _record_problem(record)
+    return (None, problem) if problem else (record, "")
+
+
+def _load_record(request: BootRequest, deps: BootDeps) -> Optional[Mapping[str, object]]:
+    record, problem = _read_record(request, deps)
+    if not problem:
+        return record
+    path = _record_path(request, deps)
+    if request.new_request:
+        deps.emit({EVENT_NOTE: "{0}: replacing the unreadable request record {1} ({2})".format(
+            NEW_REQUEST_FLAG, path, problem)})
+        return None
+    raise ByHandError(
+        "the request record {0} is unreadable ({1}), so boot cannot tell whether a request is "
+        "outstanding; rerun with {2} to replace it".format(path, problem, NEW_REQUEST_FLAG),
+        _RECORD_NOT_TRUSTED.format(
+            handle=request.predecessor_handle, pid=request.predecessor_pid))
+
+
+def _write_record(request: BootRequest, deps: BootDeps, record: Mapping[str, object]) -> None:
+    if deps.record_dir is None:
+        return
+    path = _record_path(request, deps)
+    temporary = None
+    try:
+        # A temporary file of its own per call, so two writers never share one (no fcntl).
+        handle, temporary = tempfile.mkstemp(dir=deps.record_dir, prefix=path.stem + ".", suffix=TEMP_SUFFIX)
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(json.dumps(record, sort_keys=True))
+            stream.flush()
+            os.fsync(stream.fileno())  # the marker must outlive a crash that follows the send
+        os.replace(temporary, path)
+        temporary = None
+        _sync_directory(deps.record_dir, deps)
+    except OSError as exc:
+        raise SuccessionError(
+            "cannot write the request record {0}: {1}; nothing was sent".format(path, exc)) from exc
+    finally:
+        if temporary is not None:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+
+
+def _sync_directory(directory: Path, deps: BootDeps) -> None:
+    """Make a rename or a new directory entry durable, as far as the platform and file system allow.
+
+    Best effort, with a note on a failed sync and never a stop: this runs after the record was
+    renamed into place, and a stop then would leave a record for a request that was never sent
+    (a rerun would resume it and wait for a marker nobody got, and ``--new-request`` would
+    fail at the same sync). Some file systems refuse ``fsync`` on a directory (EINVAL, ENOTSUP,
+    EOPNOTSUPP); another error, such as EIO, is no safer to stop on once the rename happened.
+    The record file itself is synced before the rename, and that failure does stop boot.
+    A platform that cannot open a directory (Windows) skips the sync silently.
+    """
+
+    try:
+        descriptor = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError as exc:
+        deps.emit({EVENT_NOTE: "directory sync skipped for {0}: {1}; the request record is "
+                               "written but may not survive a crash".format(directory, exc)})
+    finally:
+        os.close(descriptor)
+
+
+def _remove_record(request: BootRequest, deps: BootDeps) -> None:
+    """Called after step 7 measured the close; a failed run never gets here."""
+
+    if deps.record_dir is None:
+        return
+    try:
+        _record_path(request, deps).unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        deps.emit({EVENT_NOTE: "request record not removed: {0}".format(exc)})
 
 
 def _emit(deps: BootDeps, number: int, name: str, status: str, measured: str, elapsed: float) -> None:
@@ -293,11 +618,39 @@ def _emit(deps: BootDeps, number: int, name: str, status: str, measured: str, el
     )
 
 
-def _emit_plan(request: BootRequest, deps: BootDeps) -> None:
+def _plan_request(request: BootRequest, deps: BootDeps) -> str:
+    """What step 5 would do. A dry run only reads the record: no lock, no write."""
+
+    handle = request.predecessor_handle
     text, _marker = retirement_request("<code>")
+    would_send = "would send to {0}: {1}".format(handle, text)
+    if deps.record_dir is None and deps.record_dir_error:
+        deps.emit({EVENT_NOTE: "request record not read: " + deps.record_dir_error})
+    record, problem = _read_record(request, deps)
+    if problem:
+        return ("the request record {0} is unreadable ({1}): --execute stops at step 5 unless "
+                "{2} is given, which replaces it and sends a new request".format(
+                    _record_path(request, deps), problem, NEW_REQUEST_FLAG))
+    if record is None:
+        return would_send
+    held = "marker {0}, recorded as sent (or tried to send) at {1}".format(
+        record["marker"], _sent_text(float(record["sent_at"]), deps.wall()))
+    if record["handle"] != handle or record["pid"] != request.predecessor_pid:
+        return "a stale request record exists (handle {0}, pid {1}), so it {2}".format(
+            record["handle"], record["pid"], would_send)
+    if request.new_request:
+        return "with {0} it would replace the outstanding request ({1}) and {2}".format(
+            NEW_REQUEST_FLAG, held, would_send)
+    too_old = _age_problem(request, deps, record)
+    if too_old:
+        return "--execute would stop at step 5: " + too_old
+    return "would resume the outstanding request ({0}) and send nothing".format(held)
+
+
+def _emit_plan(request: BootRequest, deps: BootDeps) -> None:
     plan = (
         (3, "run", "would run run-use --id " + request.run_id + " and read run-current back"),
-        (5, "retirement-request", "would send to {0}: {1}".format(request.predecessor_handle, text)),
+        (5, "retirement-request", _plan_request(request, deps)),
         (6, "quiet-window", "would require the marker as the last answer line (screen, or a "
                             "Claude predecessor's transcript) and {0:g}s without a change in the "
                             "watched transcripts or in the pane's lastOutputAt, and, when "
@@ -589,15 +942,97 @@ def _no_answer_text(request: BootRequest, deps: BootDeps, target: ProcessInfo, m
         head, transcript.searched_dirs(request.seat_path, deps.projects))
 
 
+def _outstanding_request(request: BootRequest, deps: BootDeps) -> Optional[Mapping[str, object]]:
+    """The record to resume, or None to send a new request (a stale or overridden record is said so)."""
+
+    record = _load_record(request, deps)
+    if record is None:
+        return None
+    if record["handle"] != request.predecessor_handle or record["pid"] != request.predecessor_pid:
+        deps.emit({EVENT_NOTE: "replaced a stale request record: it was for handle {0}, pid {1}; "
+                               "this boot measured handle {2}, pid {3}".format(
+            record["handle"], record["pid"], request.predecessor_handle, request.predecessor_pid)})
+        return None
+    if request.new_request:
+        deps.emit({EVENT_NOTE: "{0}: replacing the outstanding request, marker {1}".format(
+            NEW_REQUEST_FLAG, record["marker"])})
+        return None
+    too_old = _age_problem(request, deps, record)
+    if too_old:
+        raise ByHandError(too_old, _REQUEST_TOO_OLD.format(
+            run=request.run_id, handle=request.predecessor_handle, pid=request.predecessor_pid))
+    return record
+
+
+def _sent_text(sent_at: float, now: float) -> str:
+    """A send time for a person: local ISO time and the age in seconds."""
+
+    try:
+        when = datetime.fromtimestamp(sent_at).astimezone().isoformat(timespec="seconds")
+    except (OverflowError, OSError, ValueError):
+        when = "an unprintable time"
+    age = now - sent_at
+    return "{0} ({1})".format(
+        when, "{0:.0f}s ago".format(age) if age >= 0 else "in {0:.0f}s".format(-age))
+
+
+def _age_problem(request: BootRequest, deps: BootDeps, record: Mapping[str, object]) -> str:
+    """Why a matching record must not be resumed, or "". The record only says a request was
+    sent; the FIN it waits for may belong to an earlier session of the pane if too much time
+    passed (/clear or /resume start a new transcript with the same pid)."""
+
+    now = deps.wall()
+    age = now - float(record["sent_at"])
+    if -CLOCK_SLACK_SECONDS <= age <= request.resume_max_age:
+        return ""
+    why = ("is dated in the future" if age < 0
+           else "is older than {0} {1:g}s".format(RESUME_MAX_AGE_FLAG, request.resume_max_age))
+    return ("the request recorded as sent (or tried to send) at {0}, marker {1}, {2}; its FIN "
+            "may belong to an earlier session of the predecessor, so boot waits for nothing. "
+            "Rerun with {3} to send a new request".format(
+                _sent_text(float(record["sent_at"]), now), record["marker"], why, NEW_REQUEST_FLAG))
+
+
+def _before_send_text(request: BootRequest, deps: BootDeps) -> str:
+    """The by-hand text for a failure before the send: says what a plain rerun will do now."""
+
+    if deps.record_dir is None or not _record_path(request, deps).exists():
+        return _BEFORE_SEND
+    record, problem = _read_record(request, deps)
+    if problem or record is None:
+        return _BEFORE_SEND_UNREADABLE_RECORD
+    matches = (record["handle"] == request.predecessor_handle
+               and record["pid"] == request.predecessor_pid)
+    if not matches:
+        return _BEFORE_SEND  # a record for another handle or pid is replaced anyway
+    return _BEFORE_SEND_AGED_RECORD if _age_problem(request, deps, record) else _BEFORE_SEND_OLD_RECORD
+
+
 def _ask_to_retire(request: BootRequest, deps: BootDeps, done: list, target: ProcessInfo):
     handle = request.predecessor_handle
-    text, marker = retirement_request(deps.nonce())
-    cursor = _read(deps, handle).get("latestCursor")
-    # Recorded before the call: a failed send may still have reached the pane.
-    done.append("sent (or tried to send) the CLOSE_WAIT request to {0}, marker {1}".format(
-        handle, marker))
-    sent_at = deps.wall()
-    _orca_result(deps, "terminal", "send", "--terminal", handle, "--text", text, "--enter")
+    record = _outstanding_request(request, deps)
+    if record is not None:
+        marker, sent_at, cursor = str(record["marker"]), float(record["sent_at"]), record.get("cursor")
+        done.append("sent no request this run: waits for the CLOSE_WAIT request recorded as sent "
+                    "(or tried to send) to {0}, marker {1}".format(handle, marker))
+        deps.emit({EVENT_NOTE: "no request was sent this run: waiting for the request recorded as "
+                               "sent (or tried to send) at {0}, marker {1}; {2} sends a new "
+                               "one".format(_sent_text(sent_at, deps.wall()), marker, NEW_REQUEST_FLAG)})
+    else:
+        text, marker = retirement_request(deps.nonce())
+        try:
+            cursor = _read(deps, handle).get("latestCursor")
+            sent_at = deps.wall()
+            # Recorded before the call: a failed send may still have reached the pane.
+            _write_record(request, deps, {
+                "marker": marker, "sent_at": sent_at, "cursor": cursor, "handle": handle,
+                "pid": request.predecessor_pid})
+        except _READ_FAILURES as exc:
+            raise ByHandError(
+                str(exc), _before_send_text(request, deps).format(handle=handle)) from exc
+        done.append("sent (or tried to send) the CLOSE_WAIT request to {0}, marker {1}".format(
+            handle, marker))
+        _orca_result(deps, "terminal", "send", "--terminal", handle, "--text", text, "--enter")
     deadline = deps.clock() + request.fin_timeout
     reads = _reads_transcript(deps, target)
 
@@ -1061,8 +1496,9 @@ def _check_child_jobs(request: BootRequest, deps: BootDeps, target: ProcessInfo)
         "a listed tool shell may be a monitor the predecessor armed. A running process "
         "cannot be moved out of the pane: have the predecessor stop each one, or finish the "
         "job, or restart it outside the pane (its own terminal, or `nohup` from one that "
-        "stays open), then run boot again, which sends the retirement request again; to "
-        "close anyway, run boot again with {0}".format(ALLOW_CHILD_JOBS_FLAG),
+        "stays open), then run boot again, which waits for the request already sent and sends no "
+        "second one {1}; to close anyway, run boot again with {0}".format(
+            ALLOW_CHILD_JOBS_FLAG, _WHILE_YOUNG),
     )
 
 
@@ -1195,6 +1631,11 @@ def default_registry() -> Sequence[Mapping[str, object]]:
 
 
 def default_deps(emit: Callable[[Mapping[str, object]], None]) -> BootDeps:
+    record_dir, record_dir_error = None, ""
+    try:
+        record_dir = state_dir(os.environ) / RECORD_DIR_NAME
+    except StateDirectoryError as exc:
+        record_dir_error = str(exc)
     return BootDeps(
         orca=_default_orca_runner,
         process_info=default_process_info,
@@ -1203,6 +1644,8 @@ def default_deps(emit: Callable[[Mapping[str, object]], None]) -> BootDeps:
         emit=emit,
         environ=os.environ,
         projects=transcript.projects_dirs(os.environ, str(Path.home())),
+        record_dir=record_dir,
+        record_dir_error=record_dir_error,
     )
 
 

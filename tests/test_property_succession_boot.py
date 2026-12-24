@@ -992,17 +992,18 @@ HOSTILE = {
 
 
 def p11(faults, transcript_mode, last):
-    out = run_faults(faults, ALL_FAULTS, transcript_mode, last)
+    out = run_faults(faults, ALL_FAULTS, transcript_mode, last, answer_fails=True)  # every read fails
     found_at = fin_poll(faults, ALL_FAULTS, transcript_mode)
     code = sb.EXIT_CONSENT if found_at is None else sb.EXIT_QUIET
     if out.closed_poll is not None or out.code != code:
         return f"P11: every read failed, but the boot ended {out.code} (closed at {out.closed_poll}): {out.error}"
     if not any(text in out.error for text in (*FAULT_TEXT.values(), STAMPS_TEXT, HOLDS_TEXT)):
         return f"P11: the failure text is not in the message: {out.error}"
-    # Boot stops at the deadline, one poll later at most: a failure never extends a deadline.
+    # Boot stops at the deadline, to the second: polls are whole multiples of POLL_SECONDS from
+    # the send and both deadlines are, so no slack is needed. A failure never extends a deadline.
     limit = (STEP_5_SECONDS if found_at is None else found_at * sb.POLL_SECONDS + STEP_6_SECONDS)
-    if out.stopped_at > limit + sb.POLL_SECONDS:
-        return f"P11: stopped at {out.stopped_at}s, after the {limit}s deadline plus one poll"
+    if out.stopped_at > limit:
+        return f"P11: stopped at {out.stopped_at}s, after the {limit}s deadline"
     if transcript_mode and sb.PANE_UNKNOWN not in out.error:
         return f"P11: the deadline report does not call the pane fact unknown: {out.error}"
     return None
@@ -1081,3 +1082,15 @@ def test_a_failed_measurement_makes_the_pane_fact_unknown(last):
     out = run_faults((NO_FAULT,), frozenset({LIST}), True, last)
 
     assert out.code == sb.EXIT_QUIET and "the pane changed in the last 6s: " + sb.PANE_UNKNOWN in out.error
+
+
+def test_a_null_last_output_deadline_names_the_last_read_error():
+    # A null lastOutputAt turns a failed screen read into an unreadable pane part, not an
+    # exception: the report still names the read error and calls the measurement completed.
+    broken = frozenset({SCREEN_READ})
+    out = run_faults((NO_FAULT,), broken, True, NULL)
+
+    assert out.code == sb.EXIT_QUIET
+    assert "last completed measurement mode=screen (read failed or empty)" in out.error
+    assert "; the last measurement failed: orca terminal read failed: " + FAULT_TEXT[SCREEN_READ] in out.error
+    assert "last successful" not in out.error

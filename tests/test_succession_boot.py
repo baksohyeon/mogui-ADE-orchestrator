@@ -470,6 +470,13 @@ def test_null_last_output_closes_on_an_unchanged_screen_and_names_the_mode():
     assert host.closed and sb.MODE_SCREEN_LABEL + " sha256:" in step6["measured"]
 
 
+def test_the_visible_mode_labels_are_pinned_as_literals():
+    # The other mode tests build their expectations from the constants, so they would follow a
+    # rename; the labels are printed on the step 6 line and read by people and tools.
+    assert sb.MODE_SCREEN_LABEL == "mode=screen"
+    assert sb.MODE_LABEL.format(sb.MODE_VALUE) == "mode=value"
+
+
 def test_non_null_last_output_names_the_value_mode():
     host = Host()
 

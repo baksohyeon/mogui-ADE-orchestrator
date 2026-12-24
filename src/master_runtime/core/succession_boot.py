@@ -648,11 +648,22 @@ def _pane_state(
         return frame, (MODE_VALUE, last_output)
     try:
         frame = _screen(deps, handle)
-    except (SuccessionError, OSError, ValueError):
-        return (), (MODE_SCREEN, object())
+    except (SuccessionError, OSError, ValueError) as exc:
+        return (), (MODE_SCREEN, _Unreadable(str(exc)))
     if not any(frame):
-        return frame, (MODE_SCREEN, object())
+        return frame, (MODE_SCREEN, _Unreadable("the screen read was empty"))
     return frame, (MODE_SCREEN, frame)
+
+
+class _Unreadable:
+    """The pane part of a failed or empty screen read. It compares by identity, so it equals
+    no other measurement, and it keeps the reason for the deadline report."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+
+    def __str__(self) -> str:
+        return self.reason
 
 
 def _decided_by(pane: tuple) -> str:
@@ -858,7 +869,8 @@ def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
         # neither start one nor satisfy ``settled``. It can only delay the close.
         try:
             current = measure()
-            last_pane, failure = current[1], None
+            last_pane = current[1]
+            failure = last_pane[1] if _pane_unreadable(last_pane) else None  # completed, but read nothing
             watch.see(current[1], deps.clock())
             if since is not None and current != held:
                 since, restarts = None, restarts + 1
@@ -874,7 +886,7 @@ def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
         if deps.clock() >= deadline:
             reason = (
                 "{0} never stayed quiet with {1} as its last answer line ({2} restarts; "
-                "last successful measurement {3})".format(
+                "last completed measurement {3})".format(
                     "pane" if fin.found is None else "transcript or pane", marker, restarts,
                     "none succeeded" if last_pane is None else _decided_by(last_pane)))
             if failure is not None:

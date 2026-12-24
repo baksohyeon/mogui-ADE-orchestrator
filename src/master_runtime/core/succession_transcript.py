@@ -11,6 +11,7 @@ import json
 import os
 import re
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Mapping, Optional, Sequence, Tuple
 
@@ -226,3 +227,150 @@ def read_fin(path: str, marker: str) -> Optional[TranscriptFin]:
 
 def still_holds(fin: TranscriptFin, marker: str) -> bool:
     return read_fin(fin.path, marker) is not None
+
+
+# Records a Stop hook turn writes next to its feedback and its answer. A turn that holds
+# anything else (a prompt, a tool call, other text, a queued command) is other activity.
+_BOOKKEEPING_TYPES = frozenset({
+    "api-request", "api-request-blob", "api-request-route", "api-request-shape", "ai-title",
+    "atis-latch", "call-started", "cost-state", "data-flow-records", "last-prompt", "mode",
+    "permission-mode", "session-owner", "tools-used"})
+_TURN_ATTACHMENTS = frozenset({"deferred_tools_record", "goal_status", "hook_success"})
+
+
+@dataclass(frozen=True)
+class ReprintFacts:
+    """What the transcript tail shows after the FIN, measured and not judged.
+
+    ``reprints`` counts the records ending in the marker inside re-print turns after the first
+    record that ends in the marker; a marker printed inside a turn that is other activity is not counted.
+    ``tail_only`` is true when the file was read from a seek into it: the first marker record
+    in view may then be a re-print and not the FIN, so ``reprints`` is only a lower bound.
+    ``last_other_at`` is the epoch time of the newest timestamped record that is not part of
+    a re-print turn, or None when no such record carries a timestamp. When ``tail_only`` it is
+    dated only from turns after the first feedback in view, so it is None when there is none.
+    """
+
+    reprints: int
+    last_other_at: Optional[float]
+    tail_only: bool = False
+
+
+def _tail_records(path: str) -> Tuple[list, bool]:
+    """(records, seeked): the parsed records of the file's tail in order, None for a line that does not parse."""
+
+    size = os.stat(path).st_size
+    seeked = size > TAIL_BYTES  # one decision for the seek and for the flag
+    with open(path, "rb") as handle:
+        if seeked:
+            handle.seek(size - TAIL_BYTES)
+            handle.readline()  # the seek usually lands inside a record
+        text = handle.read().decode("utf-8", errors="replace")
+    found: list = []
+    for raw in (line for line in text.split("\n") if line.strip()):
+        try:
+            record = json.loads(raw)
+        except ValueError:
+            found.append(None)
+            continue
+        found.append(record if isinstance(record, Mapping) else None)
+    return found, seeked
+
+
+def _text_of(record: Mapping) -> Tuple[str, bool, bool, bool]:
+    message = record.get("message")
+    return _blocks(message.get("content")) if isinstance(message, Mapping) else ("", False, False, False)
+
+
+def _ends_in_marker(record: Optional[Mapping], marker: str) -> bool:
+    if record is None or record.get("type") != ASSISTANT or record.get("isSidechain"):
+        return False
+    return ends_with_marker(_text_of(record)[0], marker)
+
+
+def _is_feedback(record: Optional[Mapping]) -> bool:
+    if record is None or record.get("type") != "user" or record.get("isSidechain"):
+        return False
+    return _text_of(record)[0].lstrip().startswith(_HOOK_FEEDBACK)
+
+
+def _fits_reprint_turn(record: Optional[Mapping], marker: str) -> bool:
+    """True for a record a re-print turn may hold besides its feedback; unknown kinds do not fit."""
+
+    if record is None or record.get("isSidechain"):
+        return False
+    kind = record.get("type")
+    if not isinstance(kind, str):
+        return False  # a malformed record is other activity, and must not raise
+    if kind in _BOOKKEEPING_TYPES or kind == "system":
+        return True
+    if kind == "attachment":
+        attachment = record.get("attachment")
+        attached = attachment.get("type") if isinstance(attachment, Mapping) else None
+        return isinstance(attached, str) and attached in _TURN_ATTACHMENTS
+    if kind != ASSISTANT:
+        return False
+    text, tool_use, tool_result, thinking = _text_of(record)
+    if tool_use or tool_result:
+        return False
+    lines = [line.strip() for line in text.split("\n") if line.strip()]
+    return lines == [marker] if lines else thinking
+
+
+def _prints_marker_alone(record: Optional[Mapping], marker: str) -> bool:
+    if record is None or record.get("type") != ASSISTANT or record.get("isSidechain"):
+        return False
+    text, tool_use, tool_result, _thinking = _text_of(record)
+    lines = [line.strip() for line in text.split("\n") if line.strip()]
+    return lines == [marker] and not (tool_use or tool_result)
+
+
+def _epoch(record: Optional[Mapping]) -> Optional[float]:
+    stamp = record.get("timestamp") if record else None
+    if not isinstance(stamp, str):
+        return None
+    try:
+        return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def reprint_facts(path: str, marker: str) -> Optional[ReprintFacts]:
+    """The re-print count and the newest non-re-print record time, or None without a FIN in the tail.
+
+    The first record ending in ``marker`` is the FIN. A re-print turn starts at a Stop hook
+    feedback record and runs to the next one; it is a re-print only when it holds a record
+    that prints the marker alone and every other record in it fits (``_fits_reprint_turn``),
+    so a turn the model is still working on is other activity. The FIN and what follows it
+    up to the first feedback, and every turn that holds anything else, are other activity.
+    When the read was seeked the FIN may be out of view, so the count is flagged
+    ``tail_only``. This report feeds the operator only: no rule of the quiet window reads it.
+    """
+
+    records, seeked = _tail_records(path)
+    fin = next((i for i, r in enumerate(records) if _ends_in_marker(r, marker)), None)
+    if fin is None:
+        return None
+    prefix = records[:fin + 1]  # the FIN, and what follows it before the first feedback
+    turns: list = []
+    for record in records[fin + 1:]:
+        if _is_feedback(record):
+            turns.append([record])
+        elif turns:
+            turns[-1].append(record)
+        else:
+            prefix.append(record)
+    reprints, other_turns = 0, []
+    for turn in turns:
+        rest = turn[1:]
+        if all(_fits_reprint_turn(r, marker) for r in rest) and any(
+                _prints_marker_alone(r, marker) for r in rest):
+            reprints += sum(_ends_in_marker(r, marker) for r in rest)
+        else:
+            other_turns.extend(turn)
+    # When seeked, the first marker in view may be a re-print, so the prefix cannot date other
+    # activity: only the turns after it can. Records are in file order, so those are the newer ones.
+    dated = other_turns if seeked else prefix + other_turns
+    # Only records that carry a timestamp can date the last other activity.
+    stamps = [stamp for stamp in map(_epoch, dated) if stamp is not None]
+    return ReprintFacts(reprints, max(stamps) if stamps else None, seeked)

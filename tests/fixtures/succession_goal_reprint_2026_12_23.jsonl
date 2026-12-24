@@ -1,0 +1,151 @@
+{"timestamp": "2026-12-23T08:24:39.924Z", "type": "queue-operation"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:24:26.252Z", "type": "attachment"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:24:26.257Z", "type": "attachment"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:24:26.295Z", "type": "attachment"}
+{"isSidechain": false, "message": {"content": [{"content": "[redacted]", "tool_use_id": "toolu_placeholder", "type": "tool_result"}], "role": "user"}, "timestamp": "2026-12-23T08:24:42.954Z", "type": "user"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:24:42.109Z", "type": "attachment"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:24:42.113Z", "type": "attachment"}
+{"timestamp": "2026-12-23T08:24:42.990Z", "type": "queue-operation"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:24:42.984Z", "type": "attachment"}
+{"attachment": {"type": "queued_command"}, "isSidechain": false, "timestamp": "2026-12-23T08:24:39.471Z", "type": "attachment"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:24:39.541Z", "type": "attachment"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:24:39.555Z", "type": "attachment"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:24:39.882Z", "type": "attachment"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:24:39.923Z", "type": "attachment"}
+{"attachment": {"type": "environment"}, "isSidechain": false, "timestamp": "2026-12-23T08:24:42.990Z", "type": "attachment"}
+{"type": "api-request-blob"}
+{"type": "api-request-blob"}
+{"timestamp": "2026-12-23T08:24:43.013Z", "type": "api-request"}
+{"type": "last-prompt"}
+{"type": "ai-title"}
+{"type": "mode"}
+{"type": "permission-mode"}
+{"type": "session-owner"}
+{"type": "atis-latch"}
+{"type": "api-request-route"}
+{"isSidechain": false, "message": {"content": [{"thinking": "[redacted]", "type": "thinking"}], "role": "assistant"}, "timestamp": "2026-12-23T08:24:46.462Z", "type": "assistant"}
+{"isSidechain": false, "message": {"content": [{"id": "toolu_placeholder", "input": {}, "name": "Tool", "type": "tool_use"}], "role": "assistant"}, "timestamp": "2026-12-23T08:24:49.264Z", "type": "assistant"}
+{"timestamp": "2026-12-23T08:24:50.151Z", "type": "call-started"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:24:49.305Z", "type": "attachment"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:24:49.314Z", "type": "attachment"}
+{"isSidechain": false, "message": {"content": [{"content": "[redacted]", "tool_use_id": "toolu_placeholder", "type": "tool_result"}], "role": "user"}, "timestamp": "2026-12-23T08:24:51.372Z", "type": "user"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:24:50.538Z", "type": "attachment"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:24:50.543Z", "type": "attachment"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:24:51.401Z", "type": "attachment"}
+{"type": "api-request-blob"}
+{"timestamp": "2026-12-23T08:24:51.446Z", "type": "api-request"}
+{"attachment": {"type": "deferred_tools_record"}, "isSidechain": false, "timestamp": "2026-12-23T08:25:04.993Z", "type": "attachment"}
+{"isSidechain": false, "message": {"content": [{"text": "[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]\nSUCCESSOR-FIN-b39653f2", "type": "text"}], "role": "assistant"}, "timestamp": "2026-12-23T08:25:04.992Z", "type": "assistant"}
+{"type": "last-prompt"}
+{"type": "ai-title"}
+{"type": "mode"}
+{"type": "permission-mode"}
+{"type": "session-owner"}
+{"type": "atis-latch"}
+{"type": "api-request-route"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:25:05.034Z", "type": "attachment"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:25:05.045Z", "type": "attachment"}
+{"isMeta": true, "isSidechain": false, "message": {"content": "Stop hook feedback:\n[redacted]", "role": "user"}, "timestamp": "2026-12-23T08:25:10.766Z", "type": "user"}
+{"attachment": {"type": "goal_status"}, "isSidechain": false, "timestamp": "2026-12-23T08:25:10.767Z", "type": "attachment"}
+{"isSidechain": false, "subtype": "stop_hook_summary", "timestamp": "2026-12-23T08:25:10.767Z", "type": "system"}
+{"type": "api-request-blob"}
+{"timestamp": "2026-12-23T08:25:10.801Z", "type": "api-request"}
+{"isSidechain": false, "message": {"content": [{"thinking": "[redacted]", "type": "thinking"}], "role": "assistant"}, "timestamp": "2026-12-23T08:25:13.573Z", "type": "assistant"}
+{"isSidechain": false, "message": {"content": [{"text": "SUCCESSOR-FIN-b39653f2", "type": "text"}], "role": "assistant"}, "timestamp": "2026-12-23T08:25:13.702Z", "type": "assistant"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:25:13.782Z", "type": "attachment"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:25:13.792Z", "type": "attachment"}
+{"isMeta": true, "isSidechain": false, "message": {"content": "Stop hook feedback:\n[redacted]", "role": "user"}, "timestamp": "2026-12-23T08:25:17.353Z", "type": "user"}
+{"attachment": {"type": "goal_status"}, "isSidechain": false, "timestamp": "2026-12-23T08:25:17.354Z", "type": "attachment"}
+{"isSidechain": false, "subtype": "stop_hook_summary", "timestamp": "2026-12-23T08:25:17.354Z", "type": "system"}
+{"type": "api-request-blob"}
+{"timestamp": "2026-12-23T08:25:17.376Z", "type": "api-request"}
+{"type": "last-prompt"}
+{"type": "ai-title"}
+{"type": "mode"}
+{"type": "permission-mode"}
+{"type": "session-owner"}
+{"type": "atis-latch"}
+{"type": "api-request-route"}
+{"isSidechain": false, "message": {"content": [{"text": "SUCCESSOR-FIN-b39653f2", "type": "text"}], "role": "assistant"}, "timestamp": "2026-12-23T08:25:18.110Z", "type": "assistant"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:25:18.154Z", "type": "attachment"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:25:18.164Z", "type": "attachment"}
+{"isMeta": true, "isSidechain": false, "message": {"content": "Stop hook feedback:\n[redacted]", "role": "user"}, "timestamp": "2026-12-23T08:25:23.537Z", "type": "user"}
+{"attachment": {"type": "goal_status"}, "isSidechain": false, "timestamp": "2026-12-23T08:25:23.537Z", "type": "attachment"}
+{"isSidechain": false, "subtype": "stop_hook_summary", "timestamp": "2026-12-23T08:25:23.537Z", "type": "system"}
+{"type": "api-request-blob"}
+{"timestamp": "2026-12-23T08:25:23.580Z", "type": "api-request"}
+{"isSidechain": false, "message": {"content": [{"thinking": "[redacted]", "type": "thinking"}], "role": "assistant"}, "timestamp": "2026-12-23T08:25:28.484Z", "type": "assistant"}
+{"isSidechain": false, "message": {"content": [{"text": "SUCCESSOR-FIN-b39653f2", "type": "text"}], "role": "assistant"}, "timestamp": "2026-12-23T08:25:28.603Z", "type": "assistant"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:25:28.672Z", "type": "attachment"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:25:28.684Z", "type": "attachment"}
+{"isMeta": true, "isSidechain": false, "message": {"content": "Stop hook feedback:\n[redacted]", "role": "user"}, "timestamp": "2026-12-23T08:25:33.677Z", "type": "user"}
+{"attachment": {"type": "goal_status"}, "isSidechain": false, "timestamp": "2026-12-23T08:25:33.678Z", "type": "attachment"}
+{"isSidechain": false, "subtype": "stop_hook_summary", "timestamp": "2026-12-23T08:25:33.678Z", "type": "system"}
+{"type": "api-request-blob"}
+{"timestamp": "2026-12-23T08:25:33.701Z", "type": "api-request"}
+{"type": "last-prompt"}
+{"type": "ai-title"}
+{"type": "mode"}
+{"type": "permission-mode"}
+{"type": "session-owner"}
+{"type": "atis-latch"}
+{"type": "api-request-route"}
+{"isSidechain": false, "message": {"content": [{"text": "SUCCESSOR-FIN-b39653f2", "type": "text"}], "role": "assistant"}, "timestamp": "2026-12-23T08:25:34.574Z", "type": "assistant"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:25:34.618Z", "type": "attachment"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:25:34.625Z", "type": "attachment"}
+{"isMeta": true, "isSidechain": false, "message": {"content": "Stop hook feedback:\n[redacted]", "role": "user"}, "timestamp": "2026-12-23T08:25:38.872Z", "type": "user"}
+{"attachment": {"type": "goal_status"}, "isSidechain": false, "timestamp": "2026-12-23T08:25:38.873Z", "type": "attachment"}
+{"isSidechain": false, "subtype": "stop_hook_summary", "timestamp": "2026-12-23T08:25:38.873Z", "type": "system"}
+{"type": "api-request-blob"}
+{"timestamp": "2026-12-23T08:25:38.918Z", "type": "api-request"}
+{"isSidechain": false, "message": {"content": [{"text": "SUCCESSOR-FIN-b39653f2", "type": "text"}], "role": "assistant"}, "timestamp": "2026-12-23T08:25:39.806Z", "type": "assistant"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:25:39.854Z", "type": "attachment"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:25:39.866Z", "type": "attachment"}
+{"isMeta": true, "isSidechain": false, "message": {"content": "Stop hook feedback:\n[redacted]", "role": "user"}, "timestamp": "2026-12-23T08:25:43.168Z", "type": "user"}
+{"attachment": {"type": "goal_status"}, "isSidechain": false, "timestamp": "2026-12-23T08:25:43.168Z", "type": "attachment"}
+{"isSidechain": false, "subtype": "stop_hook_summary", "timestamp": "2026-12-23T08:25:43.169Z", "type": "system"}
+{"type": "api-request-blob"}
+{"timestamp": "2026-12-23T08:25:43.191Z", "type": "api-request"}
+{"type": "last-prompt"}
+{"type": "ai-title"}
+{"type": "mode"}
+{"type": "permission-mode"}
+{"type": "session-owner"}
+{"type": "atis-latch"}
+{"type": "api-request-route"}
+{"isSidechain": false, "message": {"content": [{"text": "SUCCESSOR-FIN-b39653f2", "type": "text"}], "role": "assistant"}, "timestamp": "2026-12-23T08:25:44.084Z", "type": "assistant"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:25:44.131Z", "type": "attachment"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:25:44.138Z", "type": "attachment"}
+{"isMeta": true, "isSidechain": false, "message": {"content": "Stop hook feedback:\n[redacted]", "role": "user"}, "timestamp": "2026-12-23T08:25:51.330Z", "type": "user"}
+{"attachment": {"type": "goal_status"}, "isSidechain": false, "timestamp": "2026-12-23T08:25:51.331Z", "type": "attachment"}
+{"isSidechain": false, "subtype": "stop_hook_summary", "timestamp": "2026-12-23T08:25:51.331Z", "type": "system"}
+{"type": "api-request-blob"}
+{"timestamp": "2026-12-23T08:25:51.355Z", "type": "api-request"}
+{"isSidechain": false, "message": {"content": [{"text": "SUCCESSOR-FIN-b39653f2", "type": "text"}], "role": "assistant"}, "timestamp": "2026-12-23T08:25:52.192Z", "type": "assistant"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:25:52.228Z", "type": "attachment"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:25:52.238Z", "type": "attachment"}
+{"isMeta": true, "isSidechain": false, "message": {"content": "Stop hook feedback:\n[redacted]", "role": "user"}, "timestamp": "2026-12-23T08:25:57.153Z", "type": "user"}
+{"attachment": {"type": "goal_status"}, "isSidechain": false, "timestamp": "2026-12-23T08:25:57.154Z", "type": "attachment"}
+{"isSidechain": false, "subtype": "stop_hook_summary", "timestamp": "2026-12-23T08:25:57.154Z", "type": "system"}
+{"type": "api-request-blob"}
+{"timestamp": "2026-12-23T08:25:57.222Z", "type": "api-request"}
+{"type": "last-prompt"}
+{"type": "ai-title"}
+{"type": "mode"}
+{"type": "permission-mode"}
+{"type": "session-owner"}
+{"type": "atis-latch"}
+{"type": "api-request-route"}
+{"isSidechain": false, "message": {"content": [{"text": "SUCCESSOR-FIN-b39653f2", "type": "text"}], "role": "assistant"}, "timestamp": "2026-12-23T08:25:57.958Z", "type": "assistant"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:25:58.030Z", "type": "attachment"}
+{"attachment": {"type": "hook_success"}, "isSidechain": false, "timestamp": "2026-12-23T08:25:58.041Z", "type": "attachment"}
+{"isMeta": true, "isSidechain": false, "message": {"content": "Stop hook feedback:\n[redacted]", "role": "user"}, "timestamp": "2026-12-23T08:26:02.343Z", "type": "user"}
+{"attachment": {"type": "goal_status"}, "isSidechain": false, "timestamp": "2026-12-23T08:26:02.344Z", "type": "attachment"}
+{"isSidechain": false, "subtype": "stop_hook_summary", "timestamp": "2026-12-23T08:26:02.344Z", "type": "system"}
+{"isMeta": false, "isSidechain": false, "subtype": "informational", "timestamp": "2026-12-23T08:26:02.344Z", "type": "system"}
+{"isMeta": false, "isSidechain": false, "subtype": "informational", "timestamp": "2026-12-23T08:26:02.345Z", "type": "system"}
+{"isMeta": false, "isSidechain": false, "subtype": "turn_duration", "timestamp": "2026-12-23T08:26:02.351Z", "type": "system"}
+{"type": "cost-state"}
+{"type": "last-prompt"}
+{"type": "api-request-route"}
+{"type": "cost-state"}

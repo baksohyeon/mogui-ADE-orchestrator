@@ -208,6 +208,14 @@ class ByHandError(SuccessionError):
         self.by_hand = by_hand
 
 
+class QuietMissError(SuccessionError):
+    """Step 6 reached its deadline; ``by_hand_note`` adds to the step's own by-hand text."""
+
+    def __init__(self, reason: str, by_hand_note: str):
+        super().__init__(reason)
+        self.by_hand_note = by_hand_note
+
+
 class DuplicatesFoundError(SuccessionError):
     """The seat was measured and holds an agent that is neither this one nor the predecessor."""
 
@@ -254,8 +262,9 @@ def boot(request: BootRequest, deps: BootDeps) -> None:
             _emit(deps, number, name, "FAILED", str(exc), elapsed)
             reads = target is not None and _reads_transcript(deps, target)
             by_hand = exc.by_hand if isinstance(exc, ByHandError) else None
+            note = exc.by_hand_note if isinstance(exc, QuietMissError) else ""
             raise BootStepError(
-                _failure_text(request, deps, number, name, str(exc), done, reads, by_hand),
+                _failure_text(request, deps, number, name, str(exc), done, reads, by_hand, note),
                 code) from exc
         _emit(deps, number, name, "ok", measured, deps.clock() - began)
         return value
@@ -303,6 +312,7 @@ def _emit_plan(request: BootRequest, deps: BootDeps) -> None:
 def _failure_text(
     request: BootRequest, deps: BootDeps, number: int, name: str, reason: str,
     done: Sequence[str], reads_transcript: bool, by_hand_text: Optional[str] = None,
+    by_hand_note: str = "",
 ) -> str:
     hint = (
         "; a scrolled screen can hide the FIN, so also read the predecessor's transcript (the "
@@ -314,6 +324,8 @@ def _failure_text(
     by_hand = by_hand_text or BY_HAND[number].format(
         handle=request.predecessor_handle, pid=request.predecessor_pid, run=request.run_id,
         quiet=request.quiet, hint=hint)
+    if by_hand_note:
+        by_hand += ". " + by_hand_note
     return "boot stopped at step {0} ({1}): {2}\ndone so far: {3}\nby hand: {4}".format(
         number, name, reason, "; ".join(done) or "nothing changed", by_hand
     )
@@ -667,6 +679,134 @@ def _report_composer(deps: BootDeps, handle: str, screen: Optional[Sequence[str]
         deps.emit({EVENT_NOTE: "predecessor composer holds unsent text: " + text})
 
 
+RETIRE_BY_HAND_NOTE = (
+    "boot excuses nothing and has closed nothing; it treats none of these facts as a reason "
+    "to close. If you close by hand with the retire command above, do it after you have "
+    "checked these facts and read the pane yourself"
+)
+
+
+MIB = 1024 * 1024
+NS_PER_SECOND = 1e9
+NOT_MEASURED = "re-print facts not measured: "
+WATCHED_NOT_MEASURED = "watched files not measured: "
+FACTS_NOT_MEASURED = "facts at the deadline not measured: "
+LANDED = "a write landed during the measurement"
+PANE_UNKNOWN = "unknown (a screen read failed or was empty)"
+
+
+def _pane_unreadable(pane: tuple) -> bool:
+    """True for the pane part of a failed or empty screen read, which equals nothing."""
+
+    return pane[0] == MODE_SCREEN and not isinstance(pane[1], tuple)
+
+
+class _PaneWatch:
+    """What the deadline report says about the pane. No quiet-window rule reads it."""
+
+    def __init__(self) -> None:
+        self.readable = self.changed_at = self.unreadable_at = None
+
+    def see(self, pane: tuple, now: float) -> None:
+        if _pane_unreadable(pane):
+            self.unreadable_at = now
+            return
+        if self.readable is not None and pane != self.readable:
+            self.changed_at = now
+        self.readable = pane
+
+    def changed(self, now: float, quiet: float) -> str:
+        """yes when a change was measured in the last ``quiet`` seconds, else unknown when a read
+        failed in them, else no. A change that was measured stays a fact after a later failed read."""
+
+        if self.changed_at is not None and now - self.changed_at <= quiet:
+            return "yes"
+        if self.unreadable_at is not None and now - self.unreadable_at <= quiet:
+            return PANE_UNKNOWN
+        return "no"
+
+
+def _read_transcript_facts(fin: Fin):
+    """The re-print facts read from the FIN transcript, or the not-measured text."""
+
+    try:
+        facts = transcript.reprint_facts(fin.found.path, fin.marker)
+    except (OSError, ValueError) as exc:
+        return NOT_MEASURED + str(exc)
+    return facts if facts is not None else NOT_MEASURED + "no record in the transcript tail ends in the marker"
+
+
+def _read_watched_stamps(request: BootRequest, fin: Fin):
+    """The stamps of every file step 6 watches, or the not-measured text."""
+
+    try:
+        return transcript.quiet_stamps(fin.found.considered, fin.sent_at, request.session_id)
+    except (OSError, ValueError) as exc:
+        return WATCHED_NOT_MEASURED + str(exc)
+
+
+def _since(wall: float, then: float, what: str) -> str:
+    """``wall - then`` as seconds, never negative: a stamp after the clock reading means a write
+    landed between that reading and the file read, and is said so."""
+
+    gap = wall - then
+    if gap >= 0:
+        return "{0:.1f}s since {1}".format(gap, what)
+    return "0.0s since {0} ({1})".format(what, LANDED)
+
+
+def _transcript_fact_text(wall: float, fin: Fin, facts) -> str:
+    if isinstance(facts, str):
+        return facts
+    count = "{0}".format(facts.reprints) if not facts.tail_only else (
+        "at least {0} (only the last {1} MiB of the FIN transcript was read, so the FIN may be "
+        "out of view)".format(facts.reprints, transcript.TAIL_BYTES // MIB))
+    what = "the last timestamped record in the FIN transcript that is not part of a re-print"
+    if facts.last_other_at is not None:
+        since = _since(wall, facts.last_other_at, what)
+    elif facts.tail_only:
+        since = "how long since " + what + " is not measured (tail only: no turn outside the re-prints in view)"
+    else:
+        since = "no timestamp on any record in the FIN transcript outside the re-prints"
+    return ("re-prints of the FIN line {0}, each print counted once, in turns holding nothing else, "
+            "after its first print: {1}; {2}").format(
+        fin.marker, count, since)
+
+
+def _watched_write_text(wall: float, stamps) -> str:
+    """Seconds since the newest write to any file step 6 watches, subagent files included."""
+
+    if isinstance(stamps, str):
+        return stamps
+    if not stamps:
+        return "no watched file present now shows a write since the request"
+    newest = max(mtime_ns for _path, _size, mtime_ns in stamps) / NS_PER_SECOND
+    return "{0} (watched files: {1}, the FIN transcript, other candidate transcripts and subagent files)".format(
+        _since(wall, newest, "the newest write to a file boot watches"), len(stamps))
+
+
+def _deadline_facts(request: BootRequest, deps: BootDeps, fin: Fin, watch: _PaneWatch) -> str:
+    """The deadline facts, measured and not judged. Reading them never changes the outcome.
+
+    The clocks are read once, before the files, so every "seconds since" and the pane window
+    share one instant. A write after that reading is seen by the file read and is clamped to
+    0.0s with its reason, and one after the file read is not seen at all: an elapsed time can
+    only understate how long the predecessor has been quiet, never overstate it. One broad
+    catch: whatever the facts code raises, the step 6 failure and its exit code stay, and the
+    report names the exception class.
+    """
+
+    try:
+        now, wall = deps.clock(), deps.wall()
+        transcript_facts = _read_transcript_facts(fin)
+        watched = _read_watched_stamps(request, fin)
+        return "facts at the deadline, not judged: {0}; {1}; the pane changed in the last {2:g}s: {3}".format(
+            _transcript_fact_text(wall, fin, transcript_facts), _watched_write_text(wall, watched),
+            request.quiet, watch.changed(now, request.quiet))
+    except Exception as exc:  # noqa: BLE001 the report must never replace the step 6 failure
+        return FACTS_NOT_MEASURED + type(exc).__name__
+
+
 def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
     """Return (measure, state) of the state that stayed unchanged for ``quiet`` seconds.
 
@@ -688,8 +828,10 @@ def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
     deadline = deps.clock() + request.fin_timeout + request.quiet
     held = since = None
     restarts = 0
+    watch = _PaneWatch()  # only the deadline report reads it
     while True:
         current = measure()
+        watch.see(current[1], deps.clock())
         if since is not None and current != held:
             since, restarts = None, restarts + 1
         if since is None and settled(current):
@@ -697,11 +839,15 @@ def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
         if since is not None and deps.clock() - since >= request.quiet:
             break
         if deps.clock() >= deadline:
-            raise SuccessionError(
+            reason = (
                 "{0} never stayed quiet with {1} as its last answer line ({2} restarts; "
                 "last measurement {3})".format(
                     "pane" if fin.found is None else "transcript or pane", marker, restarts,
                     _decided_by(current[1])))
+            if fin.found is None:
+                raise SuccessionError(reason)
+            raise QuietMissError(
+                reason + "; " + _deadline_facts(request, deps, fin, watch), RETIRE_BY_HAND_NOTE)
         deps.sleep(min(POLL_SECONDS, request.quiet))
     frame = held[0] if fin.found is None else None
     if restarts:

@@ -20,6 +20,7 @@ read inside the window blocks; P5 a null/non-null transition inside the window b
 from __future__ import annotations
 
 import functools
+import itertools
 from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import Optional
@@ -504,3 +505,269 @@ def test_the_unmeasured_seat_command_quotes_a_session_id_with_a_space():
     out = run_seat((False,), (clean_lists() - 1, "fail"), "own session")
 
     assert "--marker 'own session' --expect-predecessor term-pred" in out.error
+
+
+# FACTS (mgm-87np.10, option B): a step 6 deadline miss on a transcript FIN reports the
+# re-print count, the seconds since the last record outside a re-print, the seconds since the
+# newest write to any watched file, and whether the pane changed, and nothing is excused. Real
+# transcript files, a fake clock and a fake wall clock. One step is what the predecessor does
+# at poll ``i + 1``; the FIN is on disk at poll 0. F1 the reported facts equal a count made
+# from the steps; F2 every observable of boot (exit code, step statuses, orca commands) equals
+# 43a8a63e's, whose step 6 loop is copied below.
+import re  # noqa: E402
+from datetime import datetime, timezone  # noqa: E402
+
+from test_succession_transcript import (  # noqa: E402
+    OTHER_MARKER, SCROLLED, THINKING, TOOL_CALL, Seat, assistant, hook_feedback, human)
+
+FACT_QUIET, FACT_FIN_TIMEOUT = 6.0, 4.0
+WALL0 = 1_800_000_000.0  # the FIN's time on the fake wall clock
+NONE, TURN, BARE, PANE_ONLY = "none", "turn", "bare", "pane-only"
+EXTRA, OTHER_NONCE, OTHER_TEXT, TOOL, PROMPT = "extra", "other-nonce", "other-text", "tool", "prompt"
+FEEDBACK, THINKING_TURN = "feedback", "thinking-turn"  # a turn with no marker printed yet
+REPRINT_STEPS = (NONE, TURN, BARE, PANE_ONLY)
+OTHER_STEPS = (EXTRA, OTHER_NONCE, OTHER_TEXT, TOOL, PROMPT, FEEDBACK, THINKING_TURN)
+GOAL_STATUS = {"type": "attachment", "attachment": {"type": "goal_status"}}
+HOOK_SUMMARY = {"type": "system", "subtype": "stop_hook_summary"}
+STEP_RECORDS = {
+    FEEDBACK: (hook_feedback(),),
+    THINKING_TURN: (hook_feedback(), THINKING),
+    NONE: (), PANE_ONLY: (),
+    TURN: (hook_feedback(), GOAL_STATUS, HOOK_SUMMARY, assistant(MARKER)),
+    BARE: (hook_feedback(), assistant(MARKER)),
+    EXTRA: (hook_feedback(), assistant("one more line\n" + MARKER)),
+    OTHER_NONCE: (hook_feedback(), assistant(OTHER_MARKER)),
+    OTHER_TEXT: (hook_feedback(), assistant("still working"), assistant(MARKER)),
+    TOOL: (hook_feedback(), TOOL_CALL),
+    PROMPT: (human("a person typed"),),
+}
+MARKER_PRINTS = {TURN: 1, BARE: 1}  # marker records inside turns that qualify as re-prints; the others are other activity
+FACT_DOMAIN = REPRINT_STEPS + OTHER_STEPS
+FACT_RANDOM_CASES, FACT_MAX_LEN, FACT_ENUM_MAX_LEN = 150, 6, 3
+
+
+def iso(seconds):
+    return datetime.fromtimestamp(seconds, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+class FactsHost(Host):
+    """The scrolled pane, a transcript that grows by step, and a wall clock that follows the fake clock."""
+
+    def __init__(self, tmp_path, steps):
+        super().__init__(frames=SCROLLED)
+        self.steps, self.applied, self.log, self.seat = steps, 0, [], Seat(tmp_path)
+        self.newest_mtime = WALL0  # the newest write to the only watched file
+        self.seat.write({**assistant("workers: none\n" + MARKER), "timestamp": iso(WALL0)}, mtime=self.newest_mtime)
+
+    def wall(self):
+        return WALL0 + self.now
+
+    def apply_due(self):
+        due = int((self.now - self.sent_at) // sb.POLL_SECONDS) if self.sent else 0
+        while self.applied < min(due, len(self.steps)):
+            step = self.steps[self.applied]
+            self.applied += 1
+            self.log.append((step, self.wall()))
+            for record in STEP_RECORDS[step]:
+                self.newest_mtime = self.wall()
+                self.seat.append({**record, "timestamp": iso(self.wall())}, mtime=self.newest_mtime)
+            self.last_output += 0 if step == NONE else 1
+
+    def facts_deps(self):
+        def sleep(seconds):
+            self.now += seconds
+            self.apply_due()
+
+        return self.seat.deps(self, wall=self.wall, sleep=sleep)
+
+
+def reference_wait_quiet(request, deps, fin):
+    """Step 6 of 43a8a63e (on main), copied: the unmodified loop the facts change must leave as it is."""
+
+    handle, marker = request.predecessor_handle, fin.marker
+    measure = sb._measurer(request, deps, fin)
+    if fin.found is None:
+        settled = lambda current: sb._marker_is_last(current[0], marker)  # noqa: E731
+    else:
+        settled = lambda current: tr.still_holds(fin.found, marker)  # noqa: E731
+    deadline = deps.clock() + request.fin_timeout + request.quiet
+    held = since = None
+    restarts = 0
+    while True:
+        current = measure()
+        if since is not None and current != held:
+            since, restarts = None, restarts + 1
+        if since is None and settled(current):
+            held, since = current, deps.clock()
+        if since is not None and deps.clock() - since >= request.quiet:
+            break
+        if deps.clock() >= deadline:
+            raise sb.SuccessionError(
+                "{0} never stayed quiet with {1} as its last answer line ({2} restarts; "
+                "last measurement {3})".format(
+                    "pane" if fin.found is None else "transcript or pane", marker, restarts,
+                    sb._decided_by(current[1])))
+        deps.sleep(min(sb.POLL_SECONDS, request.quiet))
+    frame = held[0] if fin.found is None else None
+    if restarts:
+        found = tr.read_fin(fin.found.path, marker) if fin.found else None
+        sb._emit_answer(deps, handle, fin.cursor, frame or fin.screen, found)
+    sb._report_composer(deps, handle, frame)
+    return (measure, held), "quiet for {0:g}s, restarts={1} ({2}; {3})".format(
+        request.quiet, restarts, fin.source, sb._decided_by(held[1]))
+
+
+ORIGINAL_MEASURER = sb._measurer
+
+
+def excusing_measurer(request, deps, fin):
+    """The mutant: a transcript that holds only re-prints after the FIN counts as unchanged."""
+
+    real = ORIGINAL_MEASURER(request, deps, fin)
+
+    def measure():
+        stamps, pane = real()
+        facts = tr.reprint_facts(fin.found.path, fin.marker)
+        if facts is not None and facts.last_other_at == WALL0:
+            return ("excused",), (sb.MODE_VALUE, 0)
+        return stamps, pane
+
+    return measure
+
+
+def run_facts(tmp_path, steps, mutant=False, reference=False):
+    host = FactsHost(tmp_path, tuple(steps))
+    error, code = "", None
+    with ExitStack() as patched:
+        if reference:
+            patched.enter_context(mock.patch.object(sb, "_wait_quiet", reference_wait_quiet))
+        if mutant:
+            patched.enter_context(mock.patch.object(sb, "_measurer", excusing_measurer))
+        try:
+            sb.boot(request(quiet=FACT_QUIET, fin_timeout=FACT_FIN_TIMEOUT), host.facts_deps())
+        except sb.BootStepError as exc:
+            error, code = str(exc), exc.exit_code
+    return host, error, code
+
+
+def observed(host, code):
+    statuses = tuple((e["step"], e["status"]) for e in host.events if "step" in e)
+    return code, statuses, tuple(host.commands)
+
+
+def expected_facts(host):
+    """The facts counted from the steps the host applied, not from the transcript reader."""
+
+    reprints, last_counted = 0, False
+    for step, _at in host.log:
+        if not STEP_RECORDS[step]:
+            continue  # nothing was written
+        if step == PROMPT:  # a prompt joins the turn before it, which then is other activity
+            reprints -= 1 if last_counted else 0
+            last_counted = False
+        else:
+            last_counted = step in MARKER_PRINTS
+            reprints += MARKER_PRINTS.get(step, 0)
+    last_other = max([WALL0] + [at for step, at in host.log if step in OTHER_STEPS])
+    moved = [at for step, at in host.log if step != NONE]
+    changed = bool(moved) and host.wall() - max(moved) <= FACT_QUIET
+    return (
+        reprints, "{0:.1f}".format(host.wall() - last_other),
+        "{0:.1f}".format(host.wall() - host.newest_mtime), "yes" if changed else "no")
+
+
+def reported_facts(error):
+    found = (
+        re.search(r"after its first print: (\d+); ([\d.]+)s since the last timestamped record in the FIN transcript", error),
+        re.search(r"; (-?[\d.]+)s since the newest write to a file boot watches", error),
+        re.search(r"the pane changed in the last 6s: (yes|no)\n", error))
+    if not all(found):
+        return None
+    return int(found[0].group(1)), found[0].group(2), found[1].group(1), found[2].group(1)
+
+
+def f1(steps, tmp_path):
+    host, error, code = run_facts(tmp_path, steps)
+    if code != sb.EXIT_QUIET:
+        return None  # closed, or stopped elsewhere: no deadline report to compare
+    if reported_facts(error) != expected_facts(host):
+        return f"F1: reported {reported_facts(error)}, counted {expected_facts(host)}: {error}"
+    return None
+
+
+def f2(steps, tmp_path, mutant=False):
+    new = run_facts(tmp_path / "new", steps, mutant=mutant)
+    old = run_facts(tmp_path / "old", steps, reference=True)
+    if observed(new[0], new[2]) != observed(old[0], old[2]):
+        return f"F2: outcome differs from 43a8a63e: {observed(new[0], new[2])[0]} vs {observed(old[0], old[2])[0]}"
+    return None
+
+
+def fact_cases():
+    random_cases = seeded_sequences(
+        FACT_DOMAIN, base_seed=RANDOM_BASE_SEED, count=FACT_RANDOM_CASES, min_len=1, max_len=FACT_MAX_LEN)
+    enumerated = ((f"enum:{s}", s) for s in enumerate_sequences(FACT_DOMAIN, max_len=FACT_ENUM_MAX_LEN))
+    return itertools.chain(random_cases, enumerated)
+
+
+def per_case_dirs(tmp_path, prop):
+    counter = itertools.count()
+    return lambda steps: prop(tuple(steps), tmp_path / str(next(counter)))
+
+
+@pytest.mark.parametrize("prop", [f1, f2], ids=["F1", "F2"])
+def test_deadline_facts_match_an_independent_count_and_the_outcome_is_unchanged(prop, tmp_path):
+    ran = check_property(per_case_dirs(tmp_path, prop), fact_cases())
+
+    assert ran >= FACT_RANDOM_CASES
+
+
+def test_the_generated_timelines_reach_both_a_close_and_a_deadline_miss(tmp_path):
+    closes = run_facts(tmp_path / "closes", (NONE,))
+    misses = run_facts(tmp_path / "misses", (TURN, TURN, TURN))
+
+    assert closes[2] is None and misses[2] == sb.EXIT_QUIET
+
+
+def test_a_mutant_that_excuses_reprints_changes_the_outcome_and_fails_the_identity_property(tmp_path):
+    reprints_only = (TURN, TURN, TURN)
+    kept = run_facts(tmp_path / "kept", reprints_only)
+    excused = run_facts(tmp_path / "excused", reprints_only, mutant=True)
+
+    assert kept[2] == sb.EXIT_QUIET and "terminal close" not in kept[0].calls
+    assert excused[2] is None and "terminal close" in excused[0].calls
+    with pytest.raises(AssertionError, match="F2: outcome differs from 43a8a63e"):
+        check_property(per_case_dirs(tmp_path / "mutant", lambda s, d: f2(s, d, mutant=True)), fact_cases())
+
+
+TICK = 10.0  # the fake clocks advance by this much at every read
+
+
+class TickingClock:
+    def __init__(self, first):
+        self.next = first
+        self.first = first
+
+    def __call__(self):
+        value, self.next = self.next, self.next + TICK
+        return value
+
+
+def test_the_deadline_facts_all_come_from_one_clock_reading(tmp_path):
+    """Both clocks advance at every read. Facts read per fact would disagree with each other."""
+
+    seat, host = Seat(tmp_path), Host(frames=SCROLLED)
+    seat.write({**assistant("workers: none\n" + MARKER), "timestamp": iso(WALL0)}, mtime=WALL0 + TICK)
+    clock, wall = TickingClock(500.0), TickingClock(WALL0 + 100.0)
+    deps = seat.deps(host, clock=clock, wall=wall)
+    fin = sb.Fin(MARKER, None, (), tr.TranscriptFin(str(seat.file), "x", (str(seat.file),)), 0.0)
+    watch = sb._PaneWatch()
+    watch.changed_at = clock.first - FACT_QUIET + 1.0  # a change inside the window at the first reading
+
+    text = sb._deadline_facts(request(quiet=FACT_QUIET), deps, fin, watch)
+
+    # The wall reading is WALL0 + 100: the record is dated at WALL0, the file was written at WALL0 + TICK.
+    assert "100.0s since the last timestamped record" in text
+    assert "90.0s since the newest write to a file boot watches" in text
+    assert "the pane changed in the last 6s: yes" in text
+    assert wall.next == WALL0 + 100.0 + TICK and clock.next == 500.0 + TICK  # each was read once

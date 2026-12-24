@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -47,6 +49,11 @@ def hook_feedback():
 
 
 ANSWER_WITH_MARKER = assistant("workers: none\n" + MARKER)
+OTHER_MARKER = "SUCCESSOR-FIN-beef"  # another nonce: not this run's FIN
+TOOL_CALL = {"type": "assistant", "message": {"role": "assistant", "content": [
+    {"type": "tool_use", "id": "t1", "name": "Tool", "input": {}}]}}
+THINKING = {"type": "assistant", "message": {"role": "assistant", "content": [
+    {"type": "thinking", "thinking": "x"}]}}
 
 
 class Seat:
@@ -555,3 +562,497 @@ def test_an_unreadable_subagents_folder_stops_the_boot(tmp_path, monkeypatch):
     monkeypatch.setattr(st.os, "listdir", listdir)
 
     refused(host, seat.deps(host), code=sb.EXIT_QUIET)
+
+
+# Step 6 deadline facts (mgm-87np.10, option B). Nothing is excused: a miss reports what the
+# transcript and the pane show, and the operator decides by hand.
+GOAL_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "succession_goal_reprint_2026_12_23.jsonl"
+GOAL_MARKER = "SUCCESSOR-FIN-b39653f2"
+GOAL_NONCE = "b39653f2"
+GOAL_REPRINTS = 8
+GOAL_RECORDS = 151
+GOAL_FIN_HOOK = "2026-12-23T08:25:05.045Z"  # the FIN's own hook record, before the first re-print turn
+GOAL_END = "2026-12-23T08:26:02.351Z"  # the last turn has feedback and no marker yet: other activity
+FACT_QUIET = 15.0
+FACT_FIN_TIMEOUT = 6.0
+
+
+def epoch(stamp):
+    return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+
+
+GOAL_WALL0 = epoch(GOAL_END)
+
+
+def goal_head_and_turns():
+    """The fixture split into what is on disk at the FIN and one list per Stop hook feedback."""
+
+    head, turns = [], []
+    for line in GOAL_FIXTURE.read_text(encoding="utf-8").splitlines():
+        record = json.loads(line)
+        if record["type"] == "user" and record.get("isMeta"):
+            turns.append([record])
+        elif turns:
+            turns[-1].append(record)
+        else:
+            head.append(record)
+    return head, turns
+
+
+class GoalReplay(Host):
+    """The fixture's turns arrive one per poll; the fake wall clock starts at the fixture's last record."""
+
+    def __init__(self, tmp_path, moves_pane=True, subagent=False, screen_fails=False, **options):
+        super().__init__(frames=SCROLLED, **options)
+        head, self.turns = goal_head_and_turns()
+        self.seat, self.applied, self.moves_pane = Seat(tmp_path), 0, moves_pane
+        self.subagent, self.screen_fails, self.subagent_mtime = subagent, screen_fails, None
+        self.seat.write(*head, mtime=GOAL_WALL0 + 1)
+
+    def wall(self):
+        return GOAL_WALL0 + self.now
+
+    def orca(self, command):
+        if self.screen_fails and self.applied and command[2] == "read" and "--screen" in command:
+            return 1, "", "read broke"
+        return super().orca(command)
+
+    def apply_due(self):
+        due = int((self.now - self.sent_at) // sb.POLL_SECONDS) if self.sent else 0
+        while self.applied < min(due, len(self.turns)):
+            for record in self.turns[self.applied]:
+                self.seat.append(record, mtime=GOAL_WALL0 + 2 + self.applied)
+            self.applied += 1
+            if self.moves_pane and self.last_output is not None:
+                self.last_output += 1
+        if self.subagent and self.sent:  # a running subagent writes at every poll
+            folder = self.seat.file.with_suffix("") / "subagents"
+            folder.mkdir(parents=True, exist_ok=True)
+            file = folder / "agent-1.jsonl"
+            with file.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps({"type": "assistant"}) + "\n")
+            self.subagent_mtime = self.wall()
+            os.utime(file, (self.subagent_mtime, self.subagent_mtime))
+
+    def replay_deps(self):
+        def sleep(seconds):
+            self.now += seconds
+            self.apply_due()
+
+        return self.seat.deps(self, wall=self.wall, sleep=sleep, nonce=lambda: GOAL_NONCE)
+
+
+def miss(host, **changes):
+    with pytest.raises(sb.BootStepError) as caught:
+        sb.boot(request(quiet=FACT_QUIET, fin_timeout=FACT_FIN_TIMEOUT, **changes), host.replay_deps())
+    assert caught.value.exit_code == sb.EXIT_QUIET and "terminal close" not in host.calls
+    return str(caught.value)
+
+
+def test_the_fixture_is_the_anonymized_tail_of_the_real_transcript():
+    lines = GOAL_FIXTURE.read_text(encoding="utf-8").splitlines()
+    records = [json.loads(line) for line in lines]
+
+    assert len(records) == GOAL_RECORDS
+    kept = {"type", "subtype", "timestamp", "isMeta", "isSidechain", "attachment", "message"}
+    assert all(set(record) <= kept for record in records)
+    assert sum(GOAL_MARKER in line for line in lines) == GOAL_REPRINTS + 1  # the FIN and its re-prints
+    assert "/Users" not in "".join(lines) and "sessionId" not in "".join(lines)
+
+
+def test_the_real_shape_is_eight_reprints_and_its_open_last_turn_is_other_activity():
+    facts = st.reprint_facts(str(GOAL_FIXTURE), GOAL_MARKER)
+
+    assert facts == st.ReprintFacts(GOAL_REPRINTS, epoch(GOAL_END))
+
+
+def test_without_the_open_last_turn_the_fin_hook_is_the_last_other_record(tmp_path):
+    head, turns = goal_head_and_turns()
+    seat = Seat(tmp_path)
+    seat.write(*head, *[record for turn in turns[:-1] for record in turn])
+
+    facts = st.reprint_facts(str(seat.file), GOAL_MARKER)
+
+    assert facts == st.ReprintFacts(GOAL_REPRINTS, epoch(GOAL_FIN_HOOK))
+
+
+@pytest.mark.parametrize("moves_pane,pane_fact", [(True, "yes"), (False, "no")])
+def test_step_6_still_fails_on_the_real_shape_and_reports_facts_not_a_verdict(tmp_path, moves_pane, pane_fact):
+    host = GoalReplay(tmp_path, moves_pane)
+
+    text = miss(host)
+
+    since = host.wall() - epoch(GOAL_END)
+    written = host.wall() - (GOAL_WALL0 + 2 + len(host.turns) - 1)  # the newest mtime the replay set
+    assert "never stayed quiet" in text and "boot stopped at step 6 (quiet-window)" in text
+    assert "re-prints of the FIN line {0}, each print counted once, in turns holding nothing else, after its first print: {1};".format(GOAL_MARKER, GOAL_REPRINTS) in text
+    assert "{0:.1f}s since the last timestamped record in the FIN transcript that is not part of a re-print".format(since) in text
+    assert "{0:.1f}s since the newest write to a file boot watches (watched files: 1".format(written) in text
+    assert "the pane changed in the last 15s: " + pane_fact + "\n" in text
+    assert "safe" not in text.lower()
+    assert "after you have checked these facts and read the pane yourself" in text
+    assert "master-succeed retire" in text
+
+
+def test_a_running_subagent_file_is_a_watched_write_and_never_looks_quiet(tmp_path):
+    host = GoalReplay(tmp_path, subagent=True)
+
+    text = miss(host)
+
+    assert "0.0s since the newest write to a file boot watches (watched files: 2" in text
+    assert "{0:.1f}s since the last timestamped record in the FIN transcript".format(host.wall() - epoch(GOAL_END)) in text
+
+
+def test_a_failed_screen_read_is_reported_as_an_unknown_pane_not_a_change(tmp_path):
+    host = GoalReplay(tmp_path, last_output=None, screen_fails=True)  # a null lastOutputAt: the screen is the pane
+
+    text = miss(host)
+
+    assert "the pane changed in the last 15s: " + sb.PANE_UNKNOWN in text
+    assert "the pane changed in the last 15s: yes" not in text
+
+
+def test_a_screen_fin_deadline_miss_carries_no_transcript_facts():
+    # The marker is the last line at every poll, and the line above it changes: step 6 never settles.
+    host = Host(frames=lambda seconds: ["⏺ tick {0}".format(seconds), "⏺ " + MARKER])
+
+    text = refused(host, host.deps(), code=sb.EXIT_QUIET)
+
+    assert "boot stopped at step 6 (quiet-window)" in text and "never stayed quiet" in text
+    assert "re-prints" not in text and "checked these facts" not in text
+
+
+@pytest.mark.parametrize("malformed", [{"type": []}, {"type": "attachment", "attachment": {"type": []}}])
+def test_a_malformed_record_makes_its_turn_other_activity_and_does_not_raise(tmp_path, malformed):
+    seat = Seat(tmp_path)
+    seat.write(
+        stamped(ANSWER_WITH_MARKER, 0), stamped(hook_feedback(), 5), stamped(malformed, 7),
+        stamped(assistant(MARKER), 8))
+
+    facts = st.reprint_facts(str(seat.file), MARKER)
+
+    assert facts == st.ReprintFacts(0, epoch("2026-12-23T08:00:08.000Z"))  # the whole turn is other, and so is its marker
+
+
+def test_facts_that_cannot_be_read_are_said_so_and_the_step_still_fails(tmp_path, monkeypatch):
+    def broken(path, marker):
+        raise OSError("transcript vanished")
+
+    monkeypatch.setattr(st, "reprint_facts", broken)
+
+    text = miss(GoalReplay(tmp_path))
+
+    assert sb.NOT_MEASURED + "transcript vanished" in text and "never stayed quiet" in text
+
+
+def stamped(record, second):
+    return {**record, "timestamp": "2026-12-23T08:00:{0:02d}.000Z".format(second)}
+
+
+@pytest.mark.parametrize("other", [
+    lambda: [hook_feedback(), TOOL_CALL],
+    lambda: [hook_feedback(), assistant("one more line\n" + MARKER)],
+    lambda: [hook_feedback(), assistant(OTHER_MARKER)],
+    lambda: [human("a person typed")],
+    lambda: [{"type": "queue-operation"}],
+    lambda: [{"type": "attachment", "attachment": {"type": "queued_command"}}],
+    lambda: [{"type": "a-kind-nobody-has-seen"}],
+    lambda: [hook_feedback()],  # a turn the model has not answered yet
+    lambda: [hook_feedback(), THINKING],  # still thinking: no marker printed yet
+])
+def test_activity_other_than_a_reprint_is_the_last_other_record(tmp_path, other):
+    seat = Seat(tmp_path)
+    seat.write(
+        stamped(ANSWER_WITH_MARKER, 0), stamped(hook_feedback(), 5), stamped(assistant(MARKER), 5),
+        *[stamped(r, 10) for r in other()])
+
+    facts = st.reprint_facts(str(seat.file), MARKER)
+
+    assert facts.last_other_at == epoch("2026-12-23T08:00:10.000Z")
+
+
+def test_a_reprint_turn_with_thinking_and_hook_records_is_not_other_activity(tmp_path):
+    seat = Seat(tmp_path)
+    hook = {"type": "attachment", "attachment": {"type": "hook_success"}}
+    seat.write(
+        stamped(ANSWER_WITH_MARKER, 0), stamped(hook_feedback(), 5), stamped(THINKING, 6),
+        stamped(assistant(MARKER), 7), stamped(hook, 8))
+
+    facts = st.reprint_facts(str(seat.file), MARKER)
+
+    assert facts == st.ReprintFacts(1, epoch("2026-12-23T08:00:00.000Z"))
+
+
+FILLER_BYTES = int(1.4 * 1024 * 1024)
+FILLER_RECORD_BYTES = 4096
+
+
+def seeked_seat(tmp_path):
+    """The FIN, about 1.4 MB of other records, then two re-prints: the FIN is before the 1 MiB read."""
+
+    seat = Seat(tmp_path)
+    filler = [stamped(human("x" * FILLER_RECORD_BYTES), 1)] * (FILLER_BYTES // FILLER_RECORD_BYTES)
+    seat.write(
+        stamped(ANSWER_WITH_MARKER, 0), *filler,
+        stamped(hook_feedback(), 20), stamped(assistant(MARKER), 20),
+        stamped(hook_feedback(), 30), stamped(assistant(MARKER), 30))
+    assert seat.file.stat().st_size > st.TAIL_BYTES
+    return seat
+
+
+def test_a_fin_out_of_the_read_tail_leaves_the_count_a_lower_bound(tmp_path):
+    facts = st.reprint_facts(str(seeked_seat(tmp_path).file), MARKER)
+
+    assert facts.tail_only and facts.reprints == 1  # two re-prints exist; only one is after the first in view
+
+
+def fact_text(fin):
+    return sb._transcript_fact_text(epoch(EVENT_STAMP), fin, sb._read_transcript_facts(fin))
+
+
+def test_the_deadline_text_says_at_least_when_the_fin_is_out_of_view(tmp_path):
+    seat, host = seeked_seat(tmp_path), scrolled_host()
+    fin = sb.Fin(MARKER, None, (), st.TranscriptFin(str(seat.file), "x", ()), 0.0)
+
+    text = fact_text(fin)
+
+    assert "after its first print: at least 1 (only the last 1 MiB" in text
+    assert "after its first print: 1;" not in text and "after its first print: 2" not in text
+
+
+def test_a_fin_inside_the_read_is_an_exact_count(tmp_path):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(stamped(ANSWER_WITH_MARKER, 0), stamped(hook_feedback(), 5), stamped(assistant(MARKER), 5))
+    fin = sb.Fin(MARKER, None, (), st.TranscriptFin(str(seat.file), "x", ()), 0.0)
+
+    text = fact_text(fin)
+
+    assert "after its first print: 1;" in text and "at least" not in text
+
+
+def test_a_transcript_without_the_marker_has_no_facts(tmp_path):
+    seat = Seat(tmp_path)
+    seat.write(human("earlier"), assistant("no marker here"))
+
+    assert st.reprint_facts(str(seat.file), MARKER) is None
+
+
+def sized_seat(tmp_path, size):
+    """A file of exactly ``size`` bytes: the FIN first, one padded record, then two re-prints."""
+
+    def data(pad):
+        records = [
+            stamped(ANSWER_WITH_MARKER, 0), stamped(human("x" * pad), 1),
+            stamped(hook_feedback(), 20), stamped(assistant(MARKER), 20),
+            stamped(hook_feedback(), 30), stamped(assistant(MARKER), 30)]
+        return b"".join(json.dumps(r, ensure_ascii=False).encode("utf-8") + b"\n" for r in records)
+
+    seat = Seat(tmp_path)
+    content = data(size - len(data(0)))
+    assert len(content) == size
+    seat.file.write_bytes(content)  # binary: a text-mode write turns each newline into two bytes on Windows
+    assert seat.file.stat().st_size == size  # the size is the boundary under test
+    return seat
+
+
+def test_a_file_of_exactly_the_tail_size_is_read_whole_and_counted_exactly(tmp_path):
+    facts = st.reprint_facts(str(sized_seat(tmp_path, st.TAIL_BYTES).file), MARKER)
+
+    assert not facts.tail_only and facts.reprints == 2
+
+
+def test_a_file_one_byte_over_the_tail_size_is_a_lower_bound(tmp_path):
+    facts = st.reprint_facts(str(sized_seat(tmp_path, st.TAIL_BYTES + 1).file), MARKER)
+
+    assert facts.tail_only and facts.reprints == 1  # the FIN is the first line, and the seek drops it
+
+
+def watched_fin(seat):
+    return sb.Fin(MARKER, None, (), st.TranscriptFin(str(seat.file), "x", (str(seat.file),)), 0.0)
+
+
+def raising(error, only_in=None):
+    """A ``quiet_stamps`` that raises ``error``, only for a call made by the function ``only_in``."""
+
+    real = st.quiet_stamps
+
+    def quiet_stamps(*args):
+        if only_in is None or sys._getframe(1).f_code.co_name == only_in:
+            raise error
+        return real(*args)
+
+    return quiet_stamps
+
+
+def test_a_watched_files_read_failure_is_said_so(tmp_path, monkeypatch):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(ANSWER_WITH_MARKER)
+    monkeypatch.setattr(st, "quiet_stamps", raising(PermissionError("denied")))
+
+    text = sb._watched_write_text(epoch(EVENT_STAMP), sb._read_watched_stamps(request(), watched_fin(seat)))
+
+    assert text == sb.WATCHED_NOT_MEASURED + "denied"
+
+
+def test_a_watched_files_read_failure_at_the_deadline_keeps_the_step_6_failure(tmp_path, monkeypatch):
+    host = GoalReplay(tmp_path)
+    monkeypatch.setattr(st, "quiet_stamps", raising(PermissionError("denied"), only_in="_read_watched_stamps"))
+
+    text = miss(host)  # asserts EXIT_QUIET and that nothing was closed
+
+    assert "never stayed quiet" in text and sb.WATCHED_NOT_MEASURED + "denied" in text
+    assert "re-prints of the FIN line" in text  # the other facts are still reported
+
+
+def test_no_watched_file_showing_a_write_is_worded_as_that(tmp_path, monkeypatch):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(ANSWER_WITH_MARKER)
+    monkeypatch.setattr(st, "quiet_stamps", lambda *args: ())
+
+    text = sb._watched_write_text(epoch(EVENT_STAMP), sb._read_watched_stamps(request(), watched_fin(seat)))
+
+    assert text == "no watched file present now shows a write since the request"
+
+
+def test_whatever_the_facts_code_raises_the_step_6_failure_and_its_exit_code_stay(tmp_path, monkeypatch):
+    class Odd(Exception):  # no catch that names a standard exception class can match it
+        pass
+
+    def broken(*args):
+        raise Odd("not an OSError")
+
+    monkeypatch.setattr(sb, "_transcript_fact_text", broken)
+
+    text = miss(GoalReplay(tmp_path))
+
+    assert sb.FACTS_NOT_MEASURED + "Odd" in text and "never stayed quiet" in text
+    assert "after you have checked these facts and read the pane yourself" in text
+
+
+def test_a_measured_pane_change_stays_yes_after_a_later_failed_read():
+    watch = sb._PaneWatch()
+    readable, unreadable = (sb.MODE_VALUE, 1), (sb.MODE_SCREEN, object())
+    watch.see(readable, 0.0)
+    watch.see((sb.MODE_VALUE, 2), 1.0)
+    watch.see(unreadable, 2.0)
+
+    assert watch.changed(2.0, 6.0) == "yes"
+
+
+def test_a_failed_read_with_no_measured_change_is_unknown_and_an_old_one_is_not():
+    watch = sb._PaneWatch()
+    watch.see((sb.MODE_VALUE, 1), 0.0)
+    watch.see((sb.MODE_SCREEN, object()), 2.0)
+
+    assert watch.changed(2.0, 6.0) == sb.PANE_UNKNOWN
+    assert watch.changed(9.0, 6.0) == "no"
+
+
+# Round 6: three facts that could mislead the operator who decides a by-hand close from them.
+NEGATIVE_SECONDS = re.compile(r"-\d+\.\d+s")
+LANDED = "a write landed during the measurement"
+EVENT_STAMP = "2026-12-23T08:30:00.000Z"
+
+
+def deadline_text(seat, host, **deps_changes):
+    return sb._deadline_facts(request(), seat.deps(host, **deps_changes), watched_fin(seat), sb._PaneWatch())
+
+
+def test_a_write_between_the_clock_reading_and_the_file_read_is_clamped_with_the_reason(tmp_path):
+    # The clock is read first, so a write that lands after that reading is seen by the file read,
+    # stamped later than the reading. Read the other way round the write would be missed and the
+    # elapsed time would overstate how long the predecessor has been quiet.
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(stamped(ANSWER_WITH_MARKER, 0), mtime=epoch(EVENT_STAMP) - 100)
+
+    def wall():  # the write lands right after this reading is taken
+        seat.append({**human("typed"), "timestamp": "2026-12-23T08:30:01.000Z"}, mtime=epoch(EVENT_STAMP) + 1)
+        return epoch(EVENT_STAMP)
+
+    text = deadline_text(seat, host, wall=wall, clock=lambda: 50.0)
+
+    assert not NEGATIVE_SECONDS.findall(text), text
+    assert text.count(LANDED) == 2  # the record fact and the watched-file fact both see the later stamp
+
+
+def test_a_quiet_transcript_reports_its_age_without_the_clamp_reason(tmp_path):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(stamped(ANSWER_WITH_MARKER, 0), mtime=epoch(EVENT_STAMP) - 100)
+
+    text = deadline_text(seat, host, wall=lambda: epoch(EVENT_STAMP), clock=lambda: 50.0)
+
+    assert LANDED not in text and "since the newest write to a file boot watches" in text
+
+
+def test_an_elapsed_that_would_be_negative_is_reported_as_zero_with_the_reason(tmp_path):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write({**ANSWER_WITH_MARKER, "timestamp": "2026-12-23T09:00:00.000Z"}, mtime=epoch(EVENT_STAMP) + 500)
+
+    text = deadline_text(seat, host, wall=lambda: epoch(EVENT_STAMP), clock=lambda: 50.0)
+
+    assert not NEGATIVE_SECONDS.findall(text), text
+    assert text.count(LANDED) == 2  # the record fact and the watched-file fact
+
+
+def test_the_reprint_total_counts_only_turns_that_qualify(tmp_path):
+    seat = Seat(tmp_path)
+    seat.write(
+        stamped(ANSWER_WITH_MARKER, 0),
+        stamped(hook_feedback(), 5), stamped(assistant("one more line\n" + MARKER), 5),  # text: other
+        stamped(hook_feedback(), 10), stamped(assistant(MARKER), 10),  # qualifies
+        stamped(hook_feedback(), 15), TOOL_CALL, stamped(assistant(MARKER), 15),  # a tool call: other
+        stamped(hook_feedback(), 20), stamped({"type": []}, 20), stamped(assistant(MARKER), 20))  # malformed: other
+
+    facts = st.reprint_facts(str(seat.file), MARKER)
+
+    assert facts.reprints == 1
+
+
+def seeked_with(tmp_path, *tail):
+    seat = Seat(tmp_path)
+    filler = [stamped(human("x" * FILLER_RECORD_BYTES), 1)] * (FILLER_BYTES // FILLER_RECORD_BYTES)
+    seat.write(stamped(ANSWER_WITH_MARKER, 0), *filler, *tail)
+    assert seat.file.stat().st_size > st.TAIL_BYTES
+    return seat
+
+
+def test_a_seeked_tail_with_a_later_non_reprint_turn_dates_it_exactly(tmp_path):
+    seat = seeked_with(
+        tmp_path,
+        stamped(hook_feedback(), 20), stamped(assistant(MARKER), 20),
+        stamped(hook_feedback(), 30), stamped(assistant(MARKER), 30),
+        stamped(hook_feedback(), 40), stamped(TOOL_CALL, 40))
+
+    facts = st.reprint_facts(str(seat.file), MARKER)
+
+    assert facts.tail_only and facts.last_other_at == epoch("2026-12-23T08:00:40.000Z")
+
+
+def test_a_seeked_tail_with_no_later_non_reprint_turn_is_not_dated(tmp_path):
+    # The first marker in view may itself be a re-print, so the records before the first feedback
+    # in view cannot date the last other activity.
+    seat = seeked_with(
+        tmp_path,
+        stamped(hook_feedback(), 20), stamped(assistant(MARKER), 20),
+        stamped(hook_feedback(), 30), stamped(assistant(MARKER), 30))
+
+    facts = st.reprint_facts(str(seat.file), MARKER)
+    text = deadline_text(seat, scrolled_host())
+
+    assert facts.tail_only and facts.last_other_at is None
+    assert "not measured (tail only" in text
+
+
+def test_a_qualifying_turn_with_two_marker_records_counts_two_prints(tmp_path):
+    # The unit is the marker record, not the turn: each print of the line counts once.
+    seat = Seat(tmp_path)
+    seat.write(
+        stamped(ANSWER_WITH_MARKER, 0),
+        stamped(hook_feedback(), 5), stamped(assistant(MARKER), 5), stamped(assistant(MARKER), 6),
+        stamped(hook_feedback(), 10), stamped(assistant(MARKER), 10))
+
+    facts = st.reprint_facts(str(seat.file), MARKER)
+    text = fact_text(sb.Fin(MARKER, None, (), st.TranscriptFin(str(seat.file), "x", (str(seat.file),)), 0.0))
+
+    assert facts.reprints == 3  # two in the first turn, one in the second; `+= 1` per turn would say 2
+    assert "each print counted once, in turns holding nothing else, after its first print: 3;" in text

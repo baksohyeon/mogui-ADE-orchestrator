@@ -685,7 +685,7 @@ def test_step_6_still_fails_on_the_real_shape_and_reports_facts_not_a_verdict(tm
     since = host.wall() - epoch(GOAL_END)
     written = host.wall() - (GOAL_WALL0 + 2 + len(host.turns) - 1)  # the newest mtime the replay set
     assert "never stayed quiet" in text and "boot stopped at step 6 (quiet-window)" in text
-    assert "re-prints of the FIN line {0}, each print counted once, in turns holding nothing else, after its first print: {1};".format(GOAL_MARKER, GOAL_REPRINTS) in text
+    assert "re-prints of the FIN line {0}, each print counted once, in turns with no other answer text, after its first print: {1};".format(GOAL_MARKER, GOAL_REPRINTS) in text
     assert "{0:.1f}s since the last timestamped record in the FIN transcript that is not part of a re-print".format(since) in text
     assert "{0:.1f}s since the newest write to a file boot watches (watched files: 1".format(written) in text
     assert "the pane changed in the last 15s: " + pane_fact + "\n" in text
@@ -982,6 +982,7 @@ def test_a_quiet_transcript_reports_its_age_without_the_clamp_reason(tmp_path):
     text = deadline_text(seat, host, wall=lambda: epoch(EVENT_STAMP), clock=lambda: 50.0)
 
     assert LANDED not in text and "since the newest write to a file boot watches" in text
+    assert "1800.0s since the last timestamped record" in text
 
 
 def test_an_elapsed_that_would_be_negative_is_reported_as_zero_with_the_reason(tmp_path):
@@ -1040,7 +1041,7 @@ def test_a_seeked_tail_with_no_later_non_reprint_turn_is_not_dated(tmp_path):
     text = deadline_text(seat, scrolled_host())
 
     assert facts.tail_only and facts.last_other_at is None
-    assert "not measured (tail only" in text
+    assert "not measured (tail only: no timestamped record outside the re-prints, or none in view)" in text
 
 
 def test_a_qualifying_turn_with_two_marker_records_counts_two_prints(tmp_path):
@@ -1055,4 +1056,4 @@ def test_a_qualifying_turn_with_two_marker_records_counts_two_prints(tmp_path):
     text = fact_text(sb.Fin(MARKER, None, (), st.TranscriptFin(str(seat.file), "x", (str(seat.file),)), 0.0))
 
     assert facts.reprints == 3  # two in the first turn, one in the second; `+= 1` per turn would say 2
-    assert "each print counted once, in turns holding nothing else, after its first print: 3;" in text
+    assert "each print counted once, in turns with no other answer text, after its first print: 3;" in text

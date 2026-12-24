@@ -84,6 +84,8 @@ EVENT_NOTE = "note"
 EVENT_FROM_TRANSCRIPT = "from_transcript"
 NO_TRANSCRIPT_TEXT = "no transcript is read for a {0} predecessor"
 MAX_READ_PAGES = 50
+_READ_FAILURES = (SuccessionError, OSError, ValueError)  # ValueError: truncated orca JSON
+NO_MEASUREMENT = "no measurement completed"
 PS_TIMEOUT_SECONDS = 5
 _PANE_GLYPHS = re.compile(r"^[\s⏺●•]+")
 _TURN_SUMMARY = re.compile(r"^✻ \w+ for (\d+[hms] ?)+(·.*)?$")
@@ -556,8 +558,17 @@ def _emit_answer(
     deps: BootDeps, handle: str, cursor: object, screen: Sequence[str],
     found: Optional[transcript.TranscriptFin] = None,
 ) -> None:
+    """Print the answer. Best-effort: a failed read prints a note and an empty answer, and
+    never changes whether the FIN was found, the exit code, or whether the close happens."""
+
+    answer = found.answer if found else ""
+    if not found:
+        try:
+            answer = _output_since(deps, handle, cursor)
+        except _READ_FAILURES as exc:
+            deps.emit({EVENT_NOTE: "answer not printed: " + str(exc)})
     deps.emit({
-        "answer": found.answer if found else _output_since(deps, handle, cursor),
+        "answer": answer,
         "screen": "\n".join(screen),
         EVENT_FROM_TRANSCRIPT: found is not None,
     })
@@ -590,23 +601,31 @@ def _ask_to_retire(request: BootRequest, deps: BootDeps, done: list, target: Pro
     deadline = deps.clock() + request.fin_timeout
     reads = _reads_transcript(deps, target)
 
-    def decide(frame: Tuple[str, ...]) -> Optional[Fin]:
-        if _marker_is_last(frame, marker):
+    def decide(frame: Optional[Tuple[str, ...]], shown: Tuple[str, ...]) -> Optional[Fin]:
+        if frame is not None and _marker_is_last(frame, marker):
             return Fin(marker, cursor, frame)
         found = (
             transcript.find_fin(deps.projects, request.seat_path, marker, sent_at)
             if reads else None)
-        return Fin(marker, cursor, frame, found, sent_at) if found else None
+        return Fin(marker, cursor, shown, found, sent_at) if found else None
 
-    screen = _screen(deps, handle)
-    fin = decide(screen)
-    while fin is None and deps.clock() < deadline:
+    shown: Tuple[str, ...] = ()  # the last screen that was read successfully
+    while True:
+        # A failed read only means the FIN is not on the screen at this poll.
+        try:
+            frame: Optional[Tuple[str, ...]] = _screen(deps, handle)
+            shown, failure = frame, None
+        except _READ_FAILURES as exc:
+            frame, failure = None, exc
+        fin = decide(frame, shown)
+        if fin is not None or deps.clock() >= deadline:
+            break
         deps.sleep(POLL_SECONDS)
-        screen = _screen(deps, handle)
-        fin = decide(screen)
-    _emit_answer(deps, handle, cursor, screen, fin.found if fin else None)
+    _emit_answer(deps, handle, cursor, shown, fin.found if fin else None)
     if fin is None:
-        raise SuccessionError(_no_answer_text(request, deps, target, marker))
+        text = _no_answer_text(request, deps, target, marker)
+        raise SuccessionError(text if failure is None else "{0}; the last screen read failed: {1}".format(
+            text, failure))
     source = fin.source if reads else "screen; " + NO_TRANSCRIPT_TEXT.format(
         os.path.basename(target.command))
     return fin, "marker {0} seen ({1})".format(marker, source)
@@ -630,11 +649,22 @@ def _pane_state(
         return frame, (MODE_VALUE, last_output)
     try:
         frame = _screen(deps, handle)
-    except (SuccessionError, OSError, ValueError):
-        return (), (MODE_SCREEN, object())
+    except _READ_FAILURES as exc:
+        return (), (MODE_SCREEN, _Unreadable(str(exc)))
     if not any(frame):
-        return frame, (MODE_SCREEN, object())
+        return frame, (MODE_SCREEN, _Unreadable("the screen read was empty"))
     return frame, (MODE_SCREEN, frame)
+
+
+class _Unreadable:
+    """The pane part of a failed or empty screen read. It compares by identity, so it equals
+    no other measurement, and it keeps the reason for the deadline report."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+
+    def __str__(self) -> str:
+        return self.reason
 
 
 def _decided_by(pane: tuple) -> str:
@@ -672,7 +702,7 @@ def _report_composer(deps: BootDeps, handle: str, screen: Optional[Sequence[str]
 
     try:
         frame = screen if screen is not None else _screen(deps, handle)
-    except (SuccessionError, OSError, ValueError):
+    except _READ_FAILURES:
         return
     text = composer_text(frame)
     if text:
@@ -692,7 +722,7 @@ NOT_MEASURED = "re-print facts not measured: "
 WATCHED_NOT_MEASURED = "watched files not measured: "
 FACTS_NOT_MEASURED = "facts at the deadline not measured: "
 LANDED = "a write landed during the measurement"
-PANE_UNKNOWN = "unknown (a screen read failed or was empty)"
+PANE_UNKNOWN = "unknown (a pane measurement failed or was empty)"
 
 
 def _pane_unreadable(pane: tuple) -> bool:
@@ -714,6 +744,11 @@ class _PaneWatch:
         if self.readable is not None and pane != self.readable:
             self.changed_at = now
         self.readable = pane
+
+    def failed(self, now: float) -> None:
+        """A measurement that raised is an unreadable pane at ``now``."""
+
+        self.unreadable_at = now
 
     def changed(self, now: float, quiet: float) -> str:
         """yes when a change was measured in the last ``quiet`` seconds, else unknown when a read
@@ -765,10 +800,10 @@ def _transcript_fact_text(wall: float, fin: Fin, facts) -> str:
     if facts.last_other_at is not None:
         since = _since(wall, facts.last_other_at, what)
     elif facts.tail_only:
-        since = "how long since " + what + " is not measured (tail only: no turn outside the re-prints in view)"
+        since = "how long since " + what + " is not measured (tail only: no timestamped record outside the re-prints, or none in view)"
     else:
         since = "no timestamp on any record in the FIN transcript outside the re-prints"
-    return ("re-prints of the FIN line {0}, each print counted once, in turns holding nothing else, "
+    return ("re-prints of the FIN line {0}, each print counted once, in turns with no other answer text, "
             "after its first print: {1}; {2}").format(
         fin.marker, count, since)
 
@@ -791,7 +826,8 @@ def _deadline_facts(request: BootRequest, deps: BootDeps, fin: Fin, watch: _Pane
     The clocks are read once, before the files, so every "seconds since" and the pane window
     share one instant. A write after that reading is seen by the file read and is clamped to
     0.0s with its reason, and one after the file read is not seen at all: an elapsed time can
-    only understate how long the predecessor has been quiet, never overstate it. One broad
+    only understate how long the predecessor has been quiet as of that clock reading, never
+    overstate it. One broad
     catch: whatever the facts code raises, the step 6 failure and its exit code stay, and the
     report names the exception class.
     """
@@ -826,24 +862,38 @@ def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
         settled = lambda current: transcript.still_holds(fin.found, marker)  # noqa: E731
     # A change drops the window until the marker is last again; one limit bounds it all.
     deadline = deps.clock() + request.fin_timeout + request.quiet
-    held = since = None
+    held = since = last_pane = failure = None
     restarts = 0
     watch = _PaneWatch()  # only the deadline report reads it
     while True:
-        current = measure()
-        watch.see(current[1], deps.clock())
-        if since is not None and current != held:
-            since, restarts = None, restarts + 1
-        if since is None and settled(current):
-            held, since = current, deps.clock()
+        # A measurement that raises is never "unchanged": it drops a running window and can
+        # neither start one nor satisfy ``settled``. It can only delay the close. (An unreadable
+        # pane on a transcript FIN with a null lastOutputAt does not raise; it equals nothing.)
+        try:
+            current = measure()
+            last_pane = current[1]
+            failure = last_pane[1] if _pane_unreadable(last_pane) else None  # completed, but read nothing
+            watch.see(current[1], deps.clock())
+            if since is not None and current != held:
+                since, restarts = None, restarts + 1
+            if since is None and settled(current):
+                held, since = current, deps.clock()
+        except _READ_FAILURES as exc:
+            failure = exc
+            watch.failed(deps.clock())
+            if since is not None:
+                since, restarts = None, restarts + 1
         if since is not None and deps.clock() - since >= request.quiet:
             break
         if deps.clock() >= deadline:
             reason = (
                 "{0} never stayed quiet with {1} as its last answer line ({2} restarts; "
-                "last measurement {3})".format(
+                "{3})".format(
                     "pane" if fin.found is None else "transcript or pane", marker, restarts,
-                    _decided_by(current[1])))
+                    NO_MEASUREMENT if last_pane is None
+                    else "last completed measurement " + _decided_by(last_pane)))
+            if failure is not None:
+                reason += "; the last measurement failed: {0}".format(failure)
             if fin.found is None:
                 raise SuccessionError(reason)
             raise QuietMissError(
@@ -851,11 +901,23 @@ def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
         deps.sleep(min(POLL_SECONDS, request.quiet))
     frame = held[0] if fin.found is None else None
     if restarts:
-        found = transcript.read_fin(fin.found.path, marker) if fin.found else None
+        found = _latest_fin(deps, fin, marker)
         _emit_answer(deps, handle, fin.cursor, frame or fin.screen, found)
     _report_composer(deps, handle, frame)
     return (measure, held), "quiet for {0:g}s, restarts={1} ({2}; {3})".format(
         request.quiet, restarts, fin.source, _decided_by(held[1]))
+
+
+def _latest_fin(deps: BootDeps, fin: Fin, marker: str) -> Optional[transcript.TranscriptFin]:
+    """The FIN transcript read again for the answer, or the FIN found at step 5 when that read fails."""
+
+    if fin.found is None:
+        return None
+    try:
+        return transcript.read_fin(fin.found.path, marker)
+    except _READ_FAILURES as exc:
+        deps.emit({EVENT_NOTE: "answer not refreshed: " + str(exc)})
+        return fin.found
 
 
 def _after_grace(probe: Callable, deps: BootDeps) -> Callable:
@@ -1011,7 +1073,7 @@ def _recheck_duplicates(request: BootRequest, deps: BootDeps, own: str) -> None:
         _check_duplicates(request, deps, own)
     except DuplicatesFoundError as exc:
         raise ByHandError(NOT_MADE_FORMAT.format(exc), _DUPLICATE_AT_CLOSE) from exc
-    except (SuccessionError, OSError, ValueError) as exc:
+    except _READ_FAILURES as exc:
         command = " ".join(shlex.quote(part) for part in (
             "master-succeed", "check-duplicates", "--self-handle", own,
             "--marker", request.session_id, "--expect-predecessor", request.predecessor_handle))
@@ -1045,7 +1107,7 @@ def _close(
             try:
                 if measure() != held:
                     raise SuccessionError("the pane or transcript changed after the quiet window")
-            except (SuccessionError, OSError, ValueError) as exc:
+            except _READ_FAILURES as exc:
                 raise SuccessionError(NOT_MADE_FORMAT.format(exc)) from exc
             _recheck_duplicates(request, deps, own)
         return deps.orca(command)

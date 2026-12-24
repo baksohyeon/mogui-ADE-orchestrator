@@ -226,7 +226,9 @@ BAD_CASES = {
     "send fails": (dict(send_fails=True), sb.EXIT_CONSENT, "send refused"),
     "predecessor never answers": (dict(answers=False), sb.EXIT_CONSENT, "no answer ending"),
     "output never stops": (dict(restarts=10**6), sb.EXIT_QUIET, "never stayed quiet"),
-    "lastOutputAt unreadable": (dict(last_output=None), sb.EXIT_QUIET, "unreadable"),
+    "null lastOutputAt and a screen that never stops changing": (
+        dict(last_output=None, frames=lambda seconds: [str(seconds)] + ANSWER),
+        sb.EXIT_QUIET, "never stayed quiet"),
 }
 
 
@@ -440,12 +442,49 @@ def test_screen_that_cannot_be_rendered_is_not_consent():
 
 
 @pytest.mark.parametrize("options,code", [
-    (dict(answers=False), sb.EXIT_CONSENT), (dict(last_output=None), sb.EXIT_QUIET)])
+    (dict(answers=False), sb.EXIT_CONSENT),
+    (dict(restarts=10**6), sb.EXIT_QUIET)])
 def test_by_hand_text_after_the_send_names_the_shared_mailbox(options, code):
     message = stopped(Host(**options), code)
 
     assert "already bound to Run " + RUN in message and "only one of them may drain" in message
     assert ("lastOutputAt as null" in message) == (code == sb.EXIT_QUIET)
+
+
+def test_null_last_output_closes_on_an_unchanged_screen_and_names_the_mode():
+    host = Host(last_output=None)
+
+    sb.boot(request(), host.deps())
+
+    step6 = next(e for e in host.events if e.get("step") == 6)
+    assert host.closed and "mode=screen sha256:" in step6["measured"]
+
+
+def test_non_null_last_output_names_the_value_mode():
+    host = Host()
+
+    sb.boot(request(), host.deps())
+
+    assert "mode=value" in next(e for e in host.events if e.get("step") == 6)["measured"]
+
+
+def test_null_last_output_with_a_failed_screen_read_restarts_instead_of_raising():
+    host = Host(last_output=None)
+    real = host.orca
+    state = {"reads": 0}
+
+    def orca(command):
+        in_quiet = any(e.get("step") == 5 for e in host.events)
+        if in_quiet and command[2] == "read" and "--screen" in command:
+            state["reads"] += 1
+            if state["reads"] == 2:
+                return 1, "", "read broke"
+        return real(command)
+
+    sb.boot(request(), _deps_with(host, orca=orca))
+
+    step6 = next(e for e in host.events if e.get("step") == 6)
+    assert host.closed and "restarts=1" in step6["measured"]
 
 
 def test_process_alive_after_close_is_not_success():

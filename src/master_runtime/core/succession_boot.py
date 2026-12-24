@@ -6,6 +6,7 @@ own exit code. Nothing is closed after a failed step.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -64,6 +65,11 @@ TOOL_SHELL_SNAPSHOT = "shell-snapshots/"
 TOOL_SHELL_EVAL = "eval"
 MARKER_PREFIX = "SUCCESSOR-FIN"
 POLL_SECONDS = 2.0
+MODE_VALUE = "value"
+MODE_SCREEN = "screen"
+MODE_LABEL = "mode={0}"
+MODE_SCREEN_LABEL = MODE_LABEL.format(MODE_SCREEN)
+HASH_CHARS = 8
 EXIT_GRACE_SECONDS = 5.0
 # A job root counts only when two reads of the process table this far apart both hold it, with
 # the same pid and command: a hook or statusline shell lives for less than this.
@@ -104,8 +110,9 @@ BY_HAND = {
     4: "measure the predecessor again (`ps -o pid,tty,comm -p {pid}`, `orca terminal list`); "
        "send nothing and close nothing until handle {handle} and pid {pid} are one live agent",
     5: _AFTER_SEND,
-    6: _AFTER_SEND + ". Many panes answer lastOutputAt as null, and boot never closes on a "
-       "null: judge quiet by two --screen reads at least {quiet:g}s apart that are identical",
+    6: _AFTER_SEND + ". Many panes answer lastOutputAt as null; boot then judges quiet by the "
+       "raw screen instead. By hand: two --screen reads at least {quiet:g}s apart that are "
+       "identical",
     7: "if the reason says the close call was not made: " + _AFTER_SEND + ". Otherwise measure "
        "the three disappearances: handle {handle} in `orca terminal list`, `ps -p {pid}`, "
        "`ps -t <tty>`; anything still present goes to the owner",
@@ -259,8 +266,9 @@ def _emit_plan(request: BootRequest, deps: BootDeps) -> None:
         (3, "run", "would run run-use --id " + request.run_id + " and read run-current back"),
         (5, "retirement-request", "would send to {0}: {1}".format(request.predecessor_handle, text)),
         (6, "quiet-window", "would require the marker as the last answer line (screen, or a "
-                            "Claude predecessor's transcript) and {0:g}s without pane or "
-                            "watched transcript and lastOutputAt change".format(request.quiet)),
+                            "Claude predecessor's transcript) and {0:g}s without a change in the "
+                            "watched transcripts or in the pane's lastOutputAt (when that is "
+                            "null, in the raw screen)".format(request.quiet)),
         (7, "close", "would stop if pid {1} has child jobs (unless {2}), else "
                      "close {0} and measure pane, pid {1}, tty".format(
             request.predecessor_handle, request.predecessor_pid, ALLOW_CHILD_JOBS_FLAG)),
@@ -569,29 +577,59 @@ def _ask_to_retire(request: BootRequest, deps: BootDeps, done: list, target: Pro
     return fin, "marker {0} seen ({1})".format(marker, source)
 
 
-def _last_output(deps: BootDeps, handle: str) -> object:
+def _pane_state(
+    deps: BootDeps, handle: str, judge_screen: bool = True
+) -> Tuple[Tuple[str, ...], tuple]:
+    """(screen, pane part of the quiet measure) for one measurement.
+
+    A non-null lastOutputAt is the pane part, and the screen is read only when
+    ``judge_screen``. A null one is a value too, and the raw screen text, exactly as read,
+    stands in for it. A failed or empty screen read (no line holds any text) then carries a
+    fresh object, which is unequal to every other measurement. A line of spaces is text and
+    is compared as read.
+    """
+
     last_output = _row(_rows(deps), handle).get("lastOutputAt")
-    if last_output is None:
-        raise SuccessionError("lastOutputAt is unreadable, quiet cannot be measured")
-    return last_output
+    if last_output is not None:
+        frame = _screen(deps, handle) if judge_screen else ()
+        return frame, (MODE_VALUE, last_output)
+    try:
+        frame = _screen(deps, handle)
+    except (SuccessionError, OSError, ValueError):
+        return (), (MODE_SCREEN, object())
+    if not any(frame):
+        return frame, (MODE_SCREEN, object())
+    return frame, (MODE_SCREEN, frame)
 
 
-def _snapshot(deps: BootDeps, handle: str) -> Tuple[Tuple[str, ...], object]:
-    last_output = _last_output(deps, handle)
-    return _screen(deps, handle), last_output
+def _decided_by(pane: tuple) -> str:
+    """Which mode decided a quiet measurement, for the boot output."""
+
+    if pane[0] == MODE_VALUE:
+        return MODE_LABEL.format(MODE_VALUE)
+    if not isinstance(pane[1], tuple):
+        return MODE_SCREEN_LABEL + " (read failed or empty)"
+    return MODE_SCREEN_LABEL + " sha256:" + hashlib.sha256(
+        "\n".join(pane[1]).encode("utf-8", "surrogatepass")).hexdigest()[:HASH_CHARS]
 
 
 def _measurer(request: BootRequest, deps: BootDeps, fin: Fin) -> Callable[[], tuple]:
-    """What must stay unchanged: the screen, or the watched transcripts' sizes and mtimes."""
+    """What must stay unchanged: the screen, or the watched transcripts' sizes and mtimes.
+
+    Either way the second part is the pane part: lastOutputAt, or the raw screen when it is null.
+    """
 
     handle = request.predecessor_handle
 
     if fin.found is None:
-        return lambda: _snapshot(deps, handle)
+        return lambda: _pane_state(deps, handle)
     considered = fin.found.considered
-    return lambda: (
-        transcript.quiet_stamps(considered, fin.sent_at, request.session_id),
-        _last_output(deps, handle))
+
+    def measure() -> tuple:
+        stamps = transcript.quiet_stamps(considered, fin.sent_at, request.session_id)
+        return stamps, _pane_state(deps, handle, judge_screen=False)[1]
+
+    return measure
 
 
 def _report_composer(deps: BootDeps, handle: str, screen: Optional[Sequence[str]]) -> None:
@@ -611,7 +649,9 @@ def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
 
     On a screen FIN the marker must stay last on the screen. On a transcript FIN the
     transcript must still end in the marker, and ``transcript.quiet_stamps`` and the pane's
-    lastOutputAt must not change; the screen may be scrolled and is not judged.
+    lastOutputAt must not change; the screen may be scrolled and is not judged while
+    lastOutputAt has a value. When lastOutputAt is null the raw screen is the pane part and is
+    judged on either FIN source: a change, or a failed or empty read, restarts the window.
     """
 
     handle, marker = request.predecessor_handle, fin.marker
@@ -634,16 +674,18 @@ def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
             break
         if deps.clock() >= deadline:
             raise SuccessionError(
-                "{0} never stayed quiet with {1} as its last answer line ({2} restarts)".format(
-                    "pane" if fin.found is None else "transcript or pane", marker, restarts))
+                "{0} never stayed quiet with {1} as its last answer line ({2} restarts; "
+                "last measurement {3})".format(
+                    "pane" if fin.found is None else "transcript or pane", marker, restarts,
+                    _decided_by(current[1])))
         deps.sleep(min(POLL_SECONDS, request.quiet))
     frame = held[0] if fin.found is None else None
     if restarts:
         found = transcript.read_fin(fin.found.path, marker) if fin.found else None
         _emit_answer(deps, handle, fin.cursor, frame or fin.screen, found)
     _report_composer(deps, handle, frame)
-    return (measure, held), "quiet for {0:g}s, restarts={1} ({2})".format(
-        request.quiet, restarts, fin.source)
+    return (measure, held), "quiet for {0:g}s, restarts={1} ({2}; {3})".format(
+        request.quiet, restarts, fin.source, _decided_by(held[1]))
 
 
 def _after_grace(probe: Callable, deps: BootDeps) -> Callable:

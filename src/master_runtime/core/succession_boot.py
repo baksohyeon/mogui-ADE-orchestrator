@@ -15,7 +15,7 @@ import secrets
 import shlex
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Sequence, Tuple
 
@@ -762,14 +762,17 @@ def _watched_write_text(request: BootRequest, deps: BootDeps, fin: Fin) -> str:
 def _deadline_facts(request: BootRequest, deps: BootDeps, fin: Fin, watch: _PaneWatch) -> str:
     """The deadline facts, measured and not judged. Reading them never changes the outcome.
 
-    One broad catch: whatever the facts code raises, the step 6 failure and its exit code stay,
-    and the report names the exception class.
+    The clocks are read once, before any fact is read, so every "seconds since" and the pane
+    window come from the same instant. One broad catch: whatever the facts code raises, the
+    step 6 failure and its exit code stay, and the report names the exception class.
     """
 
     try:
+        now, wall = deps.clock(), deps.wall()
+        at_deadline = replace(deps, clock=lambda: now, wall=lambda: wall)
         return "facts at the deadline, not judged: {0}; {1}; the pane changed in the last {2:g}s: {3}".format(
-            _transcript_fact_text(deps, fin), _watched_write_text(request, deps, fin), request.quiet,
-            watch.changed(deps.clock(), request.quiet))
+            _transcript_fact_text(at_deadline, fin), _watched_write_text(request, at_deadline, fin),
+            request.quiet, watch.changed(now, request.quiet))
     except Exception as exc:  # noqa: BLE001 the report must never replace the step 6 failure
         return FACTS_NOT_MEASURED + type(exc).__name__
 

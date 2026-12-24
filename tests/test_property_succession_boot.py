@@ -729,3 +729,36 @@ def test_a_mutant_that_excuses_reprints_changes_the_outcome_and_fails_the_identi
     assert excused[2] is None and "terminal close" in excused[0].calls
     with pytest.raises(AssertionError, match="F2: outcome differs from 43a8a63e"):
         check_property(per_case_dirs(tmp_path / "mutant", lambda s, d: f2(s, d, mutant=True)), fact_cases())
+
+
+TICK = 10.0  # the fake clocks advance by this much at every read
+
+
+class TickingClock:
+    def __init__(self, first):
+        self.next = first
+        self.first = first
+
+    def __call__(self):
+        value, self.next = self.next, self.next + TICK
+        return value
+
+
+def test_the_deadline_facts_all_come_from_one_clock_reading(tmp_path):
+    """Both clocks advance at every read. Facts read per fact would disagree with each other."""
+
+    seat, host = Seat(tmp_path), Host(frames=SCROLLED)
+    seat.write({**assistant("workers: none\n" + MARKER), "timestamp": iso(WALL0)}, mtime=WALL0 + TICK)
+    clock, wall = TickingClock(500.0), TickingClock(WALL0 + 100.0)
+    deps = seat.deps(host, clock=clock, wall=wall)
+    fin = sb.Fin(MARKER, None, (), tr.TranscriptFin(str(seat.file), "x", (str(seat.file),)), 0.0)
+    watch = sb._PaneWatch()
+    watch.changed_at = clock.first - FACT_QUIET + 1.0  # a change inside the window at the first reading
+
+    text = sb._deadline_facts(request(quiet=FACT_QUIET), deps, fin, watch)
+
+    # The wall reading is WALL0 + 100: the record is dated at WALL0, the file was written at WALL0 + TICK.
+    assert "100.0s since the last timestamped record" in text
+    assert "90.0s since the newest write to a file boot watches" in text
+    assert "the pane changed in the last 6s: yes" in text
+    assert wall.next == WALL0 + 100.0 + TICK and clock.next == 500.0 + TICK  # each was read once

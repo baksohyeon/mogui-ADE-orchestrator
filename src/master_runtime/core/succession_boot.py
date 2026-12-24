@@ -142,17 +142,23 @@ _RETIRE_BY_HAND = (
 _WHILE_YOUNG = (
     "while the request is younger than " + RESUME_MAX_AGE_FLAG + " (after that a rerun stops at "
     "step 5 and names " + NEW_REQUEST_FLAG + ")")
-_AFTER_SEND = (
+# One slot for this run's duplicate check: `_failure_text` fills it, because the own handle is
+# measured at step 1 and a text raised deeper down does not carry it.
+_RECHECK_SLOT = "{recheck}"
+_RETIRE_AFTER_RECHECK = (
+    "close by hand only after `" + _RECHECK_SLOT + "` reports no duplicate (a second agent may "
+    "have seated since boot looked), with `" + _RETIRE_BY_HAND + "` (dry run first, then --execute)")
+_MAILBOX = (
     "this terminal is already bound to Run {run} and the predecessor is still alive, so both "
     "reach the same mailbox and only one of them may drain it. The succession boot card gives "
     "the drain to this successor and has the predecessor send no --ack; until the pane shows "
-    "it took the request, run no `orca orchestration check --ack` here. Read the pane with "
-    "`" + _READ_PANE + "`{hint}. The request was sent (or boot "
-    "tried to send it), and a rerun of boot --execute sends no second one: it waits for it "
-    "with the marker and send time boot kept " + _WHILE_YOUNG + ", and `" + NEW_REQUEST_FLAG
-    + "` sends a fresh one. Or close "
-    "only when its FIN line is the last line of its latest answer and the pane is quiet, with "
-    "`" + _RETIRE_BY_HAND + "` (dry run first, then --execute)"
+    "it took the request, run no `orca orchestration check --ack` here.")
+_AFTER_SEND = (
+    _MAILBOX + " Read the pane with `" + _READ_PANE + "`{hint}. The request was sent (or boot "
+    "tried to send it). Rerun boot --execute first: it re-checks duplicates and sends no "
+    "second request, but waits for it with the marker and send time boot kept " + _WHILE_YOUNG
+    + ", and `" + NEW_REQUEST_FLAG + "` sends a fresh one. Or " + _RETIRE_AFTER_RECHECK
+    + ", and only when its FIN line is the last line of its latest answer and the pane is quiet"
 )
 _BEFORE_SEND = (
     "nothing was sent to {handle} by this run (the failure came before the send), so a rerun "
@@ -162,38 +168,35 @@ _BEFORE_SEND = (
 _BEFORE_SEND_OLD_RECORD = (
     "nothing was sent to {handle} by this run (the failure came before the send), and the "
     "old request record is still in place: a plain rerun of boot --execute resumes the old "
-    "request, and a rerun with `" + NEW_REQUEST_FLAG + "` replaces it with a new one. Read the "
-    "pane first with `" + _READ_PANE + "`"
+    "request " + _WHILE_YOUNG + ", and a rerun with `" + NEW_REQUEST_FLAG + "` replaces it "
+    "with a new one. Read the pane first with `" + _READ_PANE + "`. " + _NO_ACK
 )
 _BEFORE_SEND_AGED_RECORD = (
     "nothing was sent to {handle} by this run (the failure came before the send), and the "
     "old request record is still in place, but it is outside " + RESUME_MAX_AGE_FLAG + ": a "
     "plain rerun of boot --execute stops at step 5, and a rerun with `" + NEW_REQUEST_FLAG
-    + "` replaces it with a new request. Read the pane first with `" + _READ_PANE + "`"
+    + "` replaces it with a new request. Read the pane first with `" + _READ_PANE + "`. "
+    + _NO_ACK
 )
 _BEFORE_SEND_UNREADABLE_RECORD = (
     "nothing was sent to {handle} by this run (the failure came before the send), and the "
     "unreadable request record is still in place: a plain rerun of boot --execute stops at "
     "step 5, and a rerun with `" + NEW_REQUEST_FLAG + "` replaces it with a new request. Read "
-    "the pane first with `" + _READ_PANE + "`"
+    "the pane first with `" + _READ_PANE + "`. " + _NO_ACK
 )
 _REQUEST_TOO_OLD = (
-    "this terminal is already bound to Run {run} and the predecessor is still alive, so both "
-    "reach the same mailbox and only one of them may drain it. The succession boot card gives "
-    "the drain to this successor and has the predecessor send no --ack; until the pane shows "
-    "it took the request, run no `orca orchestration check --ack` here. Boot sent nothing this "
-    "run. Read the pane with `" + _READ_PANE + "` to see whether the recorded request was "
-    "answered. Rerun with `" + NEW_REQUEST_FLAG + "` to replace the record and send a new "
-    "request (the earlier one may still be answered), or close by hand when its FIN line is "
-    "the last line of the latest answer and the pane is quiet, with `" + _RETIRE_BY_HAND
-    + "` (dry run first, then --execute)"
+    _MAILBOX + " Boot sent nothing this run. Read the pane with `" + _READ_PANE + "` to see "
+    "whether the recorded request was answered. Rerun with `" + NEW_REQUEST_FLAG + "` first, "
+    "which re-checks duplicates, to replace the record and send a new request (the earlier "
+    "one may still be answered). Or " + _RETIRE_AFTER_RECHECK + ", and only when its FIN line "
+    "is the last line of the latest answer and the pane is quiet"
 )
 _RECORD_NOT_TRUSTED = (
     "read the pane with `" + _READ_PANE + "` to see whether a "
-    "request is outstanding. Boot sent nothing. Rerun with `" + NEW_REQUEST_FLAG + "` to "
-    "replace the record and send a new request (an earlier one may still be answered), or "
-    "close by hand when its FIN line is the last line of the latest answer and the pane is "
-    "quiet, with `" + _RETIRE_BY_HAND + "` (dry run first, then --execute)"
+    "request is outstanding. Boot sent nothing. Rerun with `" + NEW_REQUEST_FLAG + "` first, "
+    "which re-checks duplicates, to replace the record and send a new request (an earlier one "
+    "may still be answered). Or " + _RETIRE_AFTER_RECHECK + ", and only when its FIN line is "
+    "the last line of the latest answer and the pane is quiet. " + _NO_ACK
 )
 BY_HAND = {
     1: _HALT,
@@ -348,6 +351,7 @@ def _boot_steps(request: BootRequest, deps: BootDeps) -> None:
         raise SuccessionError(
             "--quiet, --fin-timeout and {0} must be positive finite numbers".format(RESUME_MAX_AGE_FLAG))
     done: list[str] = []
+    seat: list[str] = []  # the own handle, once step 1 measured it
     started = deps.clock()
     target: Optional[ProcessInfo] = None
 
@@ -362,12 +366,13 @@ def _boot_steps(request: BootRequest, deps: BootDeps) -> None:
             by_hand = exc.by_hand if isinstance(exc, ByHandError) else None
             note = exc.by_hand_note if isinstance(exc, QuietMissError) else ""
             raise BootStepError(
-                _failure_text(request, deps, number, name, str(exc), done, reads, by_hand, note),
+                _failure_text(request, deps, number, name, str(exc), done, reads, by_hand, note, *seat),
                 code) from exc
         _emit(deps, number, name, "ok", measured, deps.clock() - began)
         return value
 
     own = step(1, "own-handle-and-seat", EXIT_SEAT, lambda: _measure_seat(request, deps))
+    seat.append(own)
     step(2, "duplicates", EXIT_DUPLICATES, lambda: _check_duplicates(request, deps, own))
     step(3, "run", EXIT_RUN, lambda: _bind_run(request, deps, own, done))
     target = step(4, "predecessor", EXIT_PREDECESSOR, lambda: _measure_predecessor(request, deps))
@@ -423,7 +428,8 @@ def _predecessor_lock(request: BootRequest, deps: BootDeps) -> Iterator[None]:
         deps.record_dir.mkdir(mode=RECORD_DIR_MODE, parents=True, exist_ok=True)
         _require_private_directory(deps.record_dir)
         if created:
-            _sync_directory(deps.record_dir.parent, deps)  # the new entry should outlive a crash too
+            # the new entry should outlive a crash too
+            _sync_directory(deps.record_dir.parent, deps, _PARENT_SYNC_OUTCOME)
     except OSError as exc:
         raise BootStepError(
             "cannot create or secure the record directory {0}: {1}; nothing was sent or "
@@ -544,7 +550,8 @@ def _load_record(request: BootRequest, deps: BootDeps) -> Optional[Mapping[str, 
         "the request record {0} is unreadable ({1}), so boot cannot tell whether a request is "
         "outstanding; rerun with {2} to replace it".format(path, problem, NEW_REQUEST_FLAG),
         _RECORD_NOT_TRUSTED.format(
-            handle=request.predecessor_handle, pid=request.predecessor_pid))
+            handle=request.predecessor_handle, pid=request.predecessor_pid,
+            recheck=_RECHECK_SLOT))
 
 
 def _write_record(request: BootRequest, deps: BootDeps, record: Mapping[str, object]) -> None:
@@ -561,7 +568,7 @@ def _write_record(request: BootRequest, deps: BootDeps, record: Mapping[str, obj
             os.fsync(stream.fileno())  # the marker must outlive a crash that follows the send
         os.replace(temporary, path)
         temporary = None
-        _sync_directory(deps.record_dir, deps)
+        _sync_directory(deps.record_dir, deps, _RECORD_SYNC_OUTCOME)
     except OSError as exc:
         raise SuccessionError(
             "cannot write the request record {0}: {1}; nothing was sent".format(path, exc)) from exc
@@ -573,7 +580,11 @@ def _write_record(request: BootRequest, deps: BootDeps, record: Mapping[str, obj
                 pass
 
 
-def _sync_directory(directory: Path, deps: BootDeps) -> None:
+_RECORD_SYNC_OUTCOME = "the request record is written but may not survive a crash"
+_PARENT_SYNC_OUTCOME = "the new record directory may not survive a crash"
+
+
+def _sync_directory(directory: Path, deps: BootDeps, outcome: str) -> None:
     """Make a rename or a new directory entry durable, as far as the platform and file system allow.
 
     Best effort, with a note on a failed sync and never a stop: this runs after the record was
@@ -592,8 +603,8 @@ def _sync_directory(directory: Path, deps: BootDeps) -> None:
     try:
         os.fsync(descriptor)
     except OSError as exc:
-        deps.emit({EVENT_NOTE: "directory sync skipped for {0}: {1}; the request record is "
-                               "written but may not survive a crash".format(directory, exc)})
+        deps.emit({EVENT_NOTE: "directory sync skipped for {0}: {1}; {2}".format(
+            directory, exc, outcome)})
     finally:
         os.close(descriptor)
 
@@ -667,7 +678,7 @@ def _emit_plan(request: BootRequest, deps: BootDeps) -> None:
 def _failure_text(
     request: BootRequest, deps: BootDeps, number: int, name: str, reason: str,
     done: Sequence[str], reads_transcript: bool, by_hand_text: Optional[str] = None,
-    by_hand_note: str = "",
+    by_hand_note: str = "", own: Optional[str] = None,
 ) -> str:
     hint = (
         "; a scrolled screen can hide the FIN, so also read the predecessor's transcript (the "
@@ -678,7 +689,8 @@ def _failure_text(
     )
     by_hand = by_hand_text or BY_HAND[number].format(
         handle=request.predecessor_handle, pid=request.predecessor_pid, run=request.run_id,
-        quiet=request.quiet, hint=hint)
+        quiet=request.quiet, hint=hint, recheck=_RECHECK_SLOT)
+    by_hand = by_hand.replace(_RECHECK_SLOT, _duplicate_check_command(request, own or "<own>"))
     if by_hand_note:
         by_hand += ". " + by_hand_note
     return "boot stopped at step {0} ({1}): {2}\ndone so far: {3}\nby hand: {4}".format(
@@ -960,7 +972,8 @@ def _outstanding_request(request: BootRequest, deps: BootDeps) -> Optional[Mappi
     too_old = _age_problem(request, deps, record)
     if too_old:
         raise ByHandError(too_old, _REQUEST_TOO_OLD.format(
-            run=request.run_id, handle=request.predecessor_handle, pid=request.predecessor_pid))
+            run=request.run_id, handle=request.predecessor_handle, pid=request.predecessor_pid,
+            recheck=_RECHECK_SLOT))
     return record
 
 
@@ -1502,6 +1515,14 @@ def _check_child_jobs(request: BootRequest, deps: BootDeps, target: ProcessInfo)
     )
 
 
+def _duplicate_check_command(request: BootRequest, own: str) -> str:
+    """The by-hand duplicate check with this run's values, for every text that offers a retire."""
+
+    return " ".join(shlex.quote(part) for part in (
+        "master-succeed", "check-duplicates", "--self-handle", own,
+        "--marker", request.session_id, "--expect-predecessor", request.predecessor_handle))
+
+
 def _recheck_duplicates(request: BootRequest, deps: BootDeps, own: str) -> None:
     """Step 2's measure again, so an agent that seated during the handshake is seen."""
 
@@ -1510,10 +1531,8 @@ def _recheck_duplicates(request: BootRequest, deps: BootDeps, own: str) -> None:
     except DuplicatesFoundError as exc:
         raise ByHandError(NOT_MADE_FORMAT.format(exc), _DUPLICATE_AT_CLOSE) from exc
     except _READ_FAILURES as exc:
-        command = " ".join(shlex.quote(part) for part in (
-            "master-succeed", "check-duplicates", "--self-handle", own,
-            "--marker", request.session_id, "--expect-predecessor", request.predecessor_handle))
-        unmeasured = _SEAT_UNMEASURED_AT_CLOSE.format(command=command)
+        unmeasured = _SEAT_UNMEASURED_AT_CLOSE.format(
+            command=_duplicate_check_command(request, own))
         raise ByHandError(NOT_MADE_FORMAT.format(exc), unmeasured) from exc
 
 

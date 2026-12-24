@@ -1786,6 +1786,8 @@ def test_a_lock_file_that_is_a_symlink_is_refused_not_followed(tmp_path):
 # --- PR #564 round 2 review: the record directory, deep JSON, the directory sync, the texts ---
 
 NOT_WINDOWS = pytest.mark.skipif(os.name == "nt", reason="Windows has no group and other mode bits")
+NO_DIRECTORY_FSYNC = pytest.mark.skipif(
+    os.name == "nt", reason="a directory cannot be opened for fsync there: the sync is best effort")
 
 
 def test_a_future_dated_record_prints_in_seconds_not_a_negative_age(tmp_path):
@@ -1880,7 +1882,7 @@ def _directory_fsync_fails(monkeypatch, error):
     monkeypatch.setattr(sb.os, "fsync", fsync)
 
 
-@pytest.mark.skipif(os.name == "nt", reason="a directory cannot be opened for fsync there: the sync is best effort")
+@NO_DIRECTORY_FSYNC
 @pytest.mark.parametrize("error", DIRECTORY_SYNC_ERRORS)
 def test_a_failed_directory_sync_is_a_note_and_the_request_is_sent_once(tmp_path, monkeypatch, error):
     host = Host(restarts=10**6)
@@ -1899,7 +1901,7 @@ def test_a_failed_directory_sync_is_a_note_and_the_request_is_sent_once(tmp_path
     assert len(_sends(host)) == 1 and host.closed and _record_files(tmp_path) == []
 
 
-@pytest.mark.skipif(os.name == "nt", reason="a directory cannot be opened for fsync there: the sync is best effort")
+@NO_DIRECTORY_FSYNC
 def test_new_request_still_sends_when_the_directory_sync_fails(tmp_path, monkeypatch):
     host = Host(restarts=10**6)
     deps = _records(host, tmp_path, nonce=_nonces("c0de", "beef"))
@@ -1926,12 +1928,12 @@ def test_a_failure_before_the_send_over_an_aged_record_says_a_plain_rerun_stops(
     assert "resumes the old request" not in message
 
 
-@pytest.mark.skipif(os.name == "nt", reason="a directory cannot be opened for fsync there: the sync is best effort")
+@NO_DIRECTORY_FSYNC
 def test_a_newly_created_record_directory_is_synced_in_its_parent_before_the_send(tmp_path, monkeypatch):
     host = Host()
     deps = _records(host, tmp_path)
     synced = []
-    monkeypatch.setattr(sb, "_sync_directory", lambda directory, _deps: synced.append(directory))
+    monkeypatch.setattr(sb, "_sync_directory", lambda directory, _deps, _outcome: synced.append(directory))
 
     sb.boot(request(), deps)
     first = list(synced)
@@ -1975,3 +1977,82 @@ def test_the_child_jobs_text_says_how_long_a_rerun_resumes():
     jobs = stopped(Host(table=MCP_ONLY + COPY_JOB), sb.EXIT_CLOSE)
 
     assert "younger than --resume-max-age" in jobs
+
+
+# --- mgm-87np.9.1 and mgm-ktlj: every by-hand retire re-checks duplicates first ---
+
+RETIRE_LINE = "master-succeed retire --self-handle <own>"
+RECHECK_COMMAND = ("master-succeed check-duplicates --self-handle {0} --marker own-session "
+                   "--expect-predecessor {1}".format(OWN, PRED))
+
+
+def _assert_rechecks_before_retire(message):
+    assert RECHECK_COMMAND in message and RETIRE_LINE in message
+    assert message.index(RECHECK_COMMAND) < message.index(RETIRE_LINE)
+    assert "reports no duplicate" in message and "{recheck}" not in message
+
+
+@pytest.mark.parametrize("number", [5, 6, 7])
+def test_each_step_text_that_offers_a_retire_names_the_duplicate_check_first(number):
+    message = sb._failure_text(request(), Host().deps(), number, "step", "reason", [], False,
+                               own=OWN)
+
+    _assert_rechecks_before_retire(message)
+    assert message.index("Rerun boot --execute first") < message.index(RETIRE_LINE)
+
+
+def test_the_too_old_record_text_names_the_duplicate_check_before_the_retire(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path, wall=lambda: EPOCH + host.now)
+    _write_record_file(request(), deps, sent_at=EPOCH - 36000.0)
+
+    message = stopped_with(host, deps, sb.EXIT_CONSENT)
+
+    _assert_rechecks_before_retire(message)
+    assert "run no `orca orchestration check --ack` here" in message
+
+
+def test_the_unreadable_record_text_names_the_duplicate_check_before_the_retire(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path)
+    _write_record_file(request(), deps).write_text("{not json")
+
+    message = stopped_with(host, deps, sb.EXIT_CONSENT)
+
+    _assert_rechecks_before_retire(message)
+    assert sb._NO_ACK in message
+
+
+def test_the_check_command_quotes_this_runs_values():
+    message = sb._duplicate_check_command(request(session_id="a b"), "own's")
+
+    assert "'a b'" in message and "'own'\"'\"'s'" in message
+
+
+def test_the_mailbox_paragraph_is_one_constant_in_both_texts():
+    assert sb._MAILBOX in sb._AFTER_SEND and sb._MAILBOX in sb._REQUEST_TOO_OLD
+
+
+def test_the_before_send_old_record_text_says_how_long_a_rerun_resumes_and_warns_on_ack():
+    for text in (sb._BEFORE_SEND_OLD_RECORD, sb._BEFORE_SEND_AGED_RECORD,
+                 sb._BEFORE_SEND_UNREADABLE_RECORD):
+        assert sb._NO_ACK in text
+    assert sb._WHILE_YOUNG in sb._BEFORE_SEND_OLD_RECORD
+    assert sb._NO_ACK not in sb._BEFORE_SEND
+
+
+@NO_DIRECTORY_FSYNC
+def test_each_directory_sync_note_says_what_may_not_survive(tmp_path, monkeypatch):
+    host = Host()
+    deps = _records(host, tmp_path)
+    _directory_fsync_fails(monkeypatch, errno.EINVAL)
+
+    sb.boot(request(), deps)
+
+    notes = [str(e.get(sb.EVENT_NOTE, "")) for e in host.events]
+    parent = [n for n in notes if "directory sync skipped for {0}:".format(deps.record_dir.parent) in n]
+    assert parent
+    assert any("the new record directory may not survive a crash" in n for n in parent)
+    assert not any("request record is written" in n for n in parent)
+    assert any("the request record is written but may not survive a crash" in n
+               for n in notes if "skipped for {0}:".format(deps.record_dir) in n)

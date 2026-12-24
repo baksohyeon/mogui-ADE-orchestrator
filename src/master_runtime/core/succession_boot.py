@@ -137,6 +137,18 @@ _BEFORE_SEND = (
     "of boot --execute sends the request. If an earlier run may have sent one, read the pane "
     "first with `orca terminal read --terminal {handle} --screen`"
 )
+_BEFORE_SEND_OLD_RECORD = (
+    "nothing was sent to {handle} by this run (the failure came before the send), and the "
+    "old request record is still in place: a plain rerun of boot --execute resumes the old "
+    "request, and a rerun with `" + NEW_REQUEST_FLAG + "` replaces it with a new one. Read the "
+    "pane first with `orca terminal read --terminal {handle} --screen`"
+)
+_BEFORE_SEND_UNREADABLE_RECORD = (
+    "nothing was sent to {handle} by this run (the failure came before the send), and the "
+    "unreadable request record is still in place: a plain rerun of boot --execute stops at "
+    "step 5, and a rerun with `" + NEW_REQUEST_FLAG + "` replaces it with a new request. Read "
+    "the pane first with `orca terminal read --terminal {handle} --screen`"
+)
 _UNREADABLE_RECORD = (
     "read the pane with `orca terminal read --terminal {handle} --screen` to see whether a "
     "request is outstanding. Boot sent nothing. Rerun with `" + NEW_REQUEST_FLAG + "` to "
@@ -433,7 +445,7 @@ def _read_record(request: BootRequest, deps: BootDeps) -> Tuple[Optional[Mapping
         text = _record_path(request, deps).read_text(encoding="utf-8")
     except FileNotFoundError:
         return None, ""
-    except OSError as exc:
+    except (OSError, ValueError) as exc:  # ValueError: UnicodeDecodeError, bytes that are not UTF-8
         return None, "cannot read it: {0}".format(exc)
     try:
         record = json.loads(text)
@@ -830,6 +842,19 @@ def _outstanding_request(request: BootRequest, deps: BootDeps) -> Optional[Mappi
     return record
 
 
+def _before_send_text(request: BootRequest, deps: BootDeps) -> str:
+    """The by-hand text for a failure before the send: says what a plain rerun will do now."""
+
+    if deps.record_dir is None or not _record_path(request, deps).exists():
+        return _BEFORE_SEND
+    record, problem = _read_record(request, deps)
+    if problem or record is None:
+        return _BEFORE_SEND_UNREADABLE_RECORD
+    matches = (record["handle"] == request.predecessor_handle
+               and record["pid"] == request.predecessor_pid)
+    return _BEFORE_SEND_OLD_RECORD if matches else _BEFORE_SEND  # a stale record is replaced anyway
+
+
 def _ask_to_retire(request: BootRequest, deps: BootDeps, done: list, target: ProcessInfo):
     handle = request.predecessor_handle
     record = _outstanding_request(request, deps)
@@ -849,7 +874,8 @@ def _ask_to_retire(request: BootRequest, deps: BootDeps, done: list, target: Pro
                 "marker": marker, "sent_at": sent_at, "cursor": cursor, "handle": handle,
                 "pid": request.predecessor_pid})
         except _READ_FAILURES as exc:
-            raise ByHandError(str(exc), _BEFORE_SEND.format(handle=handle)) from exc
+            raise ByHandError(
+                str(exc), _before_send_text(request, deps).format(handle=handle)) from exc
         done.append("sent (or tried to send) the CLOSE_WAIT request to {0}, marker {1}".format(
             handle, marker))
         _orca_result(deps, "terminal", "send", "--terminal", handle, "--text", text, "--enter")

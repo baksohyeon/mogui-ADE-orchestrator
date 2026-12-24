@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -555,3 +556,173 @@ def test_an_unreadable_subagents_folder_stops_the_boot(tmp_path, monkeypatch):
     monkeypatch.setattr(st.os, "listdir", listdir)
 
     refused(host, seat.deps(host), code=sb.EXIT_QUIET)
+
+
+# Step 6 deadline facts (mgm-87np.10, option B). Nothing is excused: a miss reports what the
+# transcript and the pane show, and the operator decides by hand.
+GOAL_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "succession_goal_reprint_2026_12_23.jsonl"
+GOAL_MARKER = "SUCCESSOR-FIN-b39653f2"
+GOAL_NONCE = "b39653f2"
+GOAL_REPRINTS = 8
+GOAL_RECORDS = 151
+GOAL_LAST_OTHER = "2026-12-23T08:25:05.045Z"  # the FIN's own hook record: newest outside the re-prints
+GOAL_END = "2026-12-23T08:26:02.351Z"
+FACT_QUIET = 15.0
+FACT_FIN_TIMEOUT = 6.0
+
+
+def epoch(stamp):
+    return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+
+
+GOAL_WALL0 = epoch(GOAL_END)
+
+
+def goal_head_and_turns():
+    """The fixture split into what is on disk at the FIN and one list per Stop hook feedback."""
+
+    head, turns = [], []
+    for line in GOAL_FIXTURE.read_text(encoding="utf-8").splitlines():
+        record = json.loads(line)
+        if record["type"] == "user" and record.get("isMeta"):
+            turns.append([record])
+        elif turns:
+            turns[-1].append(record)
+        else:
+            head.append(record)
+    return head, turns
+
+
+class GoalReplay(Host):
+    """The fixture's turns arrive one per poll; the fake wall clock starts at the fixture's last record."""
+
+    def __init__(self, tmp_path, moves_pane=True):
+        super().__init__(frames=SCROLLED)
+        head, self.turns = goal_head_and_turns()
+        self.seat, self.applied, self.moves_pane = Seat(tmp_path), 0, moves_pane
+        self.seat.write(*head, mtime=GOAL_WALL0 + 1)
+
+    def wall(self):
+        return GOAL_WALL0 + self.now
+
+    def apply_due(self):
+        due = int((self.now - self.sent_at) // sb.POLL_SECONDS) if self.sent else 0
+        while self.applied < min(due, len(self.turns)):
+            for record in self.turns[self.applied]:
+                self.seat.append(record, mtime=GOAL_WALL0 + 2 + self.applied)
+            self.applied += 1
+            self.last_output += 1 if self.moves_pane else 0
+
+    def replay_deps(self):
+        def sleep(seconds):
+            self.now += seconds
+            self.apply_due()
+
+        return self.seat.deps(self, wall=self.wall, sleep=sleep, nonce=lambda: GOAL_NONCE)
+
+
+def miss(host, **changes):
+    with pytest.raises(sb.BootStepError) as caught:
+        sb.boot(request(quiet=FACT_QUIET, fin_timeout=FACT_FIN_TIMEOUT, **changes), host.replay_deps())
+    assert caught.value.exit_code == sb.EXIT_QUIET and "terminal close" not in host.calls
+    return str(caught.value)
+
+
+def test_the_fixture_is_the_anonymized_tail_of_the_real_transcript():
+    lines = GOAL_FIXTURE.read_text(encoding="utf-8").splitlines()
+    records = [json.loads(line) for line in lines]
+
+    assert len(records) == GOAL_RECORDS
+    kept = {"type", "subtype", "timestamp", "isMeta", "isSidechain", "attachment", "message"}
+    assert all(set(record) <= kept for record in records)
+    assert sum(GOAL_MARKER in line for line in lines) == GOAL_REPRINTS + 1  # the FIN and its re-prints
+    assert "/Users" not in "".join(lines) and "sessionId" not in "".join(lines)
+
+
+def test_the_real_shape_is_reported_as_eight_reprints_and_the_fin_hook_as_the_last_other_record():
+    facts = st.reprint_facts(str(GOAL_FIXTURE), GOAL_MARKER)
+
+    assert facts == st.ReprintFacts(GOAL_REPRINTS, epoch(GOAL_LAST_OTHER))
+
+
+@pytest.mark.parametrize("moves_pane,pane_fact", [(True, "yes"), (False, "no")])
+def test_step_6_still_fails_on_the_real_shape_and_reports_facts_not_a_verdict(tmp_path, moves_pane, pane_fact):
+    host = GoalReplay(tmp_path, moves_pane)
+
+    text = miss(host)
+
+    since = host.wall() - epoch(GOAL_LAST_OTHER)
+    assert "never stayed quiet" in text and "boot stopped at step 6 (quiet-window)" in text
+    assert "re-prints of the FIN line {0} after its first print: {1}".format(GOAL_MARKER, GOAL_REPRINTS) in text
+    assert "{0:.1f}s since the last transcript record that is not part of a re-print".format(since) in text
+    assert "the pane changed in the last 15s: " + pane_fact in text
+    assert "safe" not in text.lower()
+    assert "after you have checked these facts and read the pane yourself" in text
+    assert "master-succeed retire" in text
+
+
+def test_a_screen_fin_deadline_miss_carries_no_transcript_facts():
+    host = Host(frames=lambda seconds: ["⏺ still writing"])  # the marker never shows
+    with pytest.raises(sb.BootStepError) as caught:
+        sb.boot(request(fin_timeout=SHORT_FIN_TIMEOUT), host.deps())
+
+    assert "re-prints" not in str(caught.value) and "checked these facts" not in str(caught.value)
+
+
+def test_facts_that_cannot_be_read_are_said_so_and_the_step_still_fails(tmp_path, monkeypatch):
+    def broken(path, marker):
+        raise OSError("transcript vanished")
+
+    monkeypatch.setattr(st, "reprint_facts", broken)
+
+    text = miss(GoalReplay(tmp_path))
+
+    assert "re-print facts not measured: transcript vanished" in text and "never stayed quiet" in text
+
+
+def stamped(record, second):
+    return {**record, "timestamp": "2026-12-23T08:00:{0:02d}.000Z".format(second)}
+
+
+@pytest.mark.parametrize("other,seconds_since_fin", [
+    (lambda: [hook_feedback(), {"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "t1", "name": "Tool", "input": {}}]}}], 10),
+    (lambda: [hook_feedback(), assistant("one more line\n" + MARKER)], 10),
+    (lambda: [hook_feedback(), assistant("SUCCESSOR-FIN-beef")], 10),
+    (lambda: [human("a person typed")], 10),
+    (lambda: [{"type": "queue-operation"}], 10),
+    (lambda: [{"type": "attachment", "attachment": {"type": "queued_command"}}], 10),
+    (lambda: [{"type": "a-kind-nobody-has-seen"}], 10),
+])
+def test_activity_other_than_a_reprint_is_the_last_other_record(tmp_path, other, seconds_since_fin):
+    seat = Seat(tmp_path)
+    reprint = [hook_feedback(), assistant(MARKER)]
+    seat.write(
+        *[stamped(r, 0) for r in [ANSWER_WITH_MARKER]],
+        *[stamped(r, 5) for r in reprint],
+        *[stamped(r, seconds_since_fin) for r in other()])
+
+    facts = st.reprint_facts(str(seat.file), MARKER)
+
+    assert facts.last_other_at == epoch("2026-12-23T08:00:{0:02d}.000Z".format(seconds_since_fin))
+
+
+def test_a_reprint_turn_with_thinking_and_hook_records_is_not_other_activity(tmp_path):
+    seat = Seat(tmp_path)
+    thinking = {"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "thinking", "thinking": "x"}]}}
+    hook = {"type": "attachment", "attachment": {"type": "hook_success"}}
+    seat.write(
+        stamped(ANSWER_WITH_MARKER, 0), stamped(hook_feedback(), 5), stamped(thinking, 6),
+        stamped(assistant(MARKER), 7), stamped(hook, 8))
+
+    facts = st.reprint_facts(str(seat.file), MARKER)
+
+    assert facts == st.ReprintFacts(1, epoch("2026-12-23T08:00:00.000Z"))
+
+
+def test_a_transcript_without_the_marker_has_no_facts(tmp_path):
+    seat = Seat(tmp_path)
+    seat.write(human("earlier"), assistant("no marker here"))
+
+    assert st.reprint_facts(str(seat.file), MARKER) is None

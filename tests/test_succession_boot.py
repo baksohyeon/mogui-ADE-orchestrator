@@ -874,3 +874,89 @@ def test_one_failed_terminal_list_in_the_quiet_window_restarts_it_and_closes():
     step6 = next(e for e in host.events if e.get("step") == 6)
     assert state["lists"] >= 2  # the second listing was the one that failed
     assert host.closed and "restarts=1" in step6["measured"]
+
+
+TRUNCATED_JSON = '{"ok": tr'
+
+
+def test_a_truncated_screen_answer_at_exit_zero_is_one_failed_read():
+    host = Host()
+    real, state = host.orca, {"left": 1}
+
+    def orca(command):
+        if state["left"] and host.sent and "--screen" in command:
+            state["left"] -= 1
+            return 0, TRUNCATED_JSON, ""  # json.loads raises ValueError
+        return real(command)
+
+    sb.boot(request(), _deps_with(host, orca=orca))
+
+    assert state["left"] == 0 and host.closed
+
+
+def test_a_truncated_terminal_list_in_the_quiet_window_is_one_failed_read():
+    host = Host()
+    real, state = host.orca, {"lists": 0}
+
+    def orca(command):
+        if any(e.get("step") == 5 for e in host.events) and tuple(command[1:3]) == ("terminal", "list"):
+            state["lists"] += 1
+            if state["lists"] == 2:
+                return 0, TRUNCATED_JSON, ""
+        return real(command)
+
+    sb.boot(request(), _deps_with(host, orca=orca))
+
+    assert state["lists"] >= 2 and host.closed
+
+
+def test_a_step_5_read_that_recovered_is_not_reported_as_the_last_failure():
+    host = Host(answers=False)  # the FIN never comes, so step 5 misses its deadline
+    real, state = host.orca, {"left": 1}
+
+    def orca(command):
+        if state["left"] and host.sent and "--screen" in command:
+            state["left"] -= 1
+            return 1, "", "read broke once"
+        return real(command)
+
+    with pytest.raises(sb.BootStepError) as caught:
+        sb.boot(request(), _deps_with(host, orca=orca))
+
+    assert caught.value.exit_code == sb.EXIT_CONSENT and state["left"] == 0
+    assert "the last screen read failed" not in str(caught.value)
+
+
+def test_a_step_6_measurement_that_recovered_is_not_reported_as_the_last_failure():
+    host = Host(restarts=10**6)  # the pane keeps changing, so step 6 misses its deadline
+    real, state = host.orca, {"lists": 0}
+
+    def orca(command):
+        if any(e.get("step") == 5 for e in host.events) and tuple(command[1:3]) == ("terminal", "list"):
+            state["lists"] += 1
+            if state["lists"] == 1:
+                return 1, "", "list broke once"
+        return real(command)
+
+    with pytest.raises(sb.BootStepError) as caught:
+        sb.boot(request(), _deps_with(host, orca=orca))
+
+    assert caught.value.exit_code == sb.EXIT_QUIET and state["lists"] > 1
+    assert "the last measurement failed" not in str(caught.value)
+    assert "last completed measurement" in str(caught.value)
+
+
+def test_a_step_6_deadline_with_no_completed_measurement_says_so():
+    host = Host()
+    real = host.orca
+
+    def orca(command):
+        if any(e.get("step") == 5 for e in host.events) and tuple(command[1:3]) == ("terminal", "list"):
+            return 1, "", "list broke"
+        return real(command)
+
+    with pytest.raises(sb.BootStepError) as caught:
+        sb.boot(request(), _deps_with(host, orca=orca))
+
+    assert caught.value.exit_code == sb.EXIT_QUIET
+    assert "(0 restarts; no measurement completed)" in str(caught.value)

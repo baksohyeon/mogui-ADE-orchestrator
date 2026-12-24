@@ -712,11 +712,25 @@ def test_a_failed_screen_read_is_reported_as_an_unknown_pane_not_a_change(tmp_pa
 
 
 def test_a_screen_fin_deadline_miss_carries_no_transcript_facts():
-    host = Host(frames=lambda seconds: ["⏺ still writing"])  # the marker never shows
-    with pytest.raises(sb.BootStepError) as caught:
-        sb.boot(request(fin_timeout=SHORT_FIN_TIMEOUT), host.deps())
+    # The marker is the last line at every poll, and the line above it changes: step 6 never settles.
+    host = Host(frames=lambda seconds: ["⏺ tick {0}".format(seconds), "⏺ " + MARKER])
 
-    assert "re-prints" not in str(caught.value) and "checked these facts" not in str(caught.value)
+    text = refused(host, host.deps(), code=sb.EXIT_QUIET)
+
+    assert "boot stopped at step 6 (quiet-window)" in text and "never stayed quiet" in text
+    assert "re-prints" not in text and "checked these facts" not in text
+
+
+@pytest.mark.parametrize("malformed", [{"type": []}, {"type": "attachment", "attachment": {"type": []}}])
+def test_a_malformed_record_makes_its_turn_other_activity_and_does_not_raise(tmp_path, malformed):
+    seat = Seat(tmp_path)
+    seat.write(
+        stamped(ANSWER_WITH_MARKER, 0), stamped(hook_feedback(), 5), stamped(malformed, 7),
+        stamped(assistant(MARKER), 8))
+
+    facts = st.reprint_facts(str(seat.file), MARKER)
+
+    assert facts == st.ReprintFacts(1, epoch("2026-12-23T08:00:08.000Z"))  # the whole turn is other
 
 
 def test_facts_that_cannot_be_read_are_said_so_and_the_step_still_fails(tmp_path, monkeypatch):

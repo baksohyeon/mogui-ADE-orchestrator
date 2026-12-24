@@ -297,11 +297,14 @@ def _fits_reprint_turn(record: Optional[Mapping], marker: str) -> bool:
     if record is None or record.get("isSidechain"):
         return False
     kind = record.get("type")
+    if not isinstance(kind, str):
+        return False  # a malformed record is other activity, and must not raise
     if kind in _BOOKKEEPING_TYPES or kind == "system":
         return True
     if kind == "attachment":
         attachment = record.get("attachment")
-        return isinstance(attachment, Mapping) and attachment.get("type") in _TURN_ATTACHMENTS
+        attached = attachment.get("type") if isinstance(attachment, Mapping) else None
+        return isinstance(attached, str) and attached in _TURN_ATTACHMENTS
     if kind != ASSISTANT:
         return False
     text, tool_use, tool_result, thinking = _text_of(record)

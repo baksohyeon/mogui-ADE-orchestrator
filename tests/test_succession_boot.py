@@ -983,7 +983,7 @@ def _without_fcntl_when_asked(monkeypatch):
 def needs_lock():
     """Skip a lock assertion where fcntl is missing: the guard is absent there, the record is not."""
 
-    if sb.fcntl is None:
+    if getattr(sb, "fcntl", "not imported") is None:  # the base has no such name: run, and fail on the bug
         pytest.skip("no fcntl: the concurrency guard is absent on this platform")
 
 
@@ -1020,9 +1020,14 @@ def test_retry_after_a_step_6_failure_resumes_the_request_and_closes_once(tmp_pa
     assert caught.value.exit_code == sb.EXIT_QUIET
     host.restarts = 0
 
-    sb.boot(request(), deps)
+    try:
+        sb.boot(request(), deps)
+        rerun_code = 0
+    except sb.BootStepError as exc:
+        rerun_code = exc.exit_code
 
-    assert len(_sends(host)) == 1 and len(_closes(host)) == 1
+    assert len(_sends(host)) == 1 and len(_closes(host)) == 1  # the base typed a second request
+    assert rerun_code == 0
     assert any("no request was sent this run" in str(e.get(sb.EVENT_NOTE, "")) and MARKER in str(
         e.get(sb.EVENT_NOTE, "")) for e in host.events)
     assert _record_files(tmp_path) == []

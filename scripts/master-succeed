@@ -38,6 +38,7 @@ from master_runtime.core.succession import (  # noqa: E402
 from master_runtime.core.succession_boot import (  # noqa: E402
     ALLOW_CHILD_JOBS_FLAG,
     DEFAULT_RESUME_MAX_AGE_SECONDS,
+    EXIT_DUPLICATES,
     NEW_REQUEST_FLAG,
     RESUME_MAX_AGE_FLAG,
     BootRequest,
@@ -88,6 +89,8 @@ def main(argv=None) -> int:
         and payload.get("status") == "REFUSED"
     ):
         return RETIRE_REFUSED_EXIT
+    if args.command == "check-duplicates" and payload.get("duplicates"):
+        return EXIT_DUPLICATES
     return 0
 
 

@@ -177,9 +177,10 @@ def test_good_path_call_order_and_step_lines():
         listed,  # 4 predecessor
         read, "terminal send", read, read,  # 5 cursor, send, marker, answer
         *[listed, read] * 4,  # 6 first snapshot and three polls
-        listed, listed,  # 7 seat and predecessor again
+        listed, listed, listed,  # 7 seat, duplicates and predecessor again
         listed,  # 7 retire resolves its target
-        listed, read, "terminal close", listed,  # 7 last measurement, close, disappearance
+        listed, read, listed,  # 7 last measurement, then duplicates at the last gate
+        "terminal close", listed,  # 7 close, disappearance
     ]
     lines = [sb.format_event(e) for e in host.events if "step" in e]
     assert [e["step"] for e in host.events if "step" in e] == [1, 2, 3, 4, 5, 6, 7, 0]
@@ -736,8 +737,9 @@ def test_the_child_job_read_is_the_last_gate_before_the_close_call():
 
     sb.boot(request(), host.deps())
 
-    # Only the pane measurement (list, read) sits between the last table read and the close.
-    assert host.table_reads_at[-1] == host.calls.index("terminal close") - 2
+    # Only the pane measurement (list, read) and the duplicates list sit between the last
+    # table read and the close.
+    assert host.table_reads_at[-1] == host.calls.index("terminal close") - 3
 
 
 def test_allow_child_jobs_closes_and_prints_the_list():

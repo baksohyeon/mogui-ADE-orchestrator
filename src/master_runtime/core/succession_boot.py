@@ -832,6 +832,15 @@ def _check_child_jobs(request: BootRequest, deps: BootDeps, target: ProcessInfo)
     )
 
 
+def _recheck_duplicates(request: BootRequest, deps: BootDeps, own: str) -> None:
+    """Step 2's measure again, so an agent that seated during the handshake is seen."""
+
+    try:
+        _check_duplicates(request, deps, own)
+    except (SuccessionError, OSError, ValueError) as exc:
+        raise SuccessionError("{0}; the close call was not made".format(exc)) from exc
+
+
 def _close(
     request: BootRequest, deps: BootDeps, own: str, target: ProcessInfo,
     quiet: Tuple[Callable[[], tuple], tuple], done: list,
@@ -843,6 +852,7 @@ def _close(
         raise SuccessionError(
             "own handle is now {0}, step 1 measured {1}; the close call was not made".format(
                 again, own))
+    _recheck_duplicates(request, deps, own)
     current, _measured = _measure_predecessor(request, deps)
     if current != target:
         raise SuccessionError("predecessor process changed since step 4")
@@ -851,13 +861,14 @@ def _close(
     def orca(command: Sequence[str]):
         # Measured after retire has resolved its target, with nothing left but the close.
         if tuple(command[1:3]) == ("terminal", "close"):
-            # The last gate before the close call, so no job starts between check and close.
+            # The last gate before the close call, so nothing seats or starts between check and close.
             _check_child_jobs(request, deps, target)
             try:
                 if measure() != held:
                     raise SuccessionError("the pane or transcript changed after the quiet window")
             except (SuccessionError, OSError, ValueError) as exc:
                 raise SuccessionError("{0}; the close call was not made".format(exc)) from exc
+            _recheck_duplicates(request, deps, own)
         return deps.orca(command)
 
     report = retire_predecessor(

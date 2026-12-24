@@ -1,4 +1,4 @@
-# Boot re-checks duplicates before every by-hand retire
+# Boot names the duplicate re-check before every by-hand retire
 
 Every text that `master-succeed boot` prints to offer a by-hand retire now names the full `master-succeed check-duplicates` command with this run's values before the retire line, says to retire only when it reports no duplicate, and names a rerun of boot as the first choice. Before, those texts offered the retire with no re-check, while boot's own close re-checks duplicates at the last gate.
 

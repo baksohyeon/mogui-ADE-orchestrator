@@ -710,7 +710,7 @@ NOT_MEASURED = "re-print facts not measured: "
 WATCHED_NOT_MEASURED = "watched files not measured: "
 FACTS_NOT_MEASURED = "facts at the deadline not measured: "
 LANDED = "a write landed during the measurement"
-PANE_UNKNOWN = "unknown (a screen read failed or was empty)"
+PANE_UNKNOWN = "unknown (a pane measurement failed or was empty)"
 
 
 def _pane_unreadable(pane: tuple) -> bool:
@@ -874,7 +874,7 @@ def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
         if deps.clock() >= deadline:
             reason = (
                 "{0} never stayed quiet with {1} as its last answer line ({2} restarts; "
-                "last measurement {3})".format(
+                "last successful measurement {3})".format(
                     "pane" if fin.found is None else "transcript or pane", marker, restarts,
                     "none succeeded" if last_pane is None else _decided_by(last_pane)))
             if failure is not None:

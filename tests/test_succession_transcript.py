@@ -835,19 +835,18 @@ def test_a_transcript_without_the_marker_has_no_facts(tmp_path):
 def sized_seat(tmp_path, size):
     """A file of exactly ``size`` bytes: the FIN first, one padded record, then two re-prints."""
 
-    def lines(pad):
+    def data(pad):
         records = [
             stamped(ANSWER_WITH_MARKER, 0), stamped(human("x" * pad), 1),
             stamped(hook_feedback(), 20), stamped(assistant(MARKER), 20),
             stamped(hook_feedback(), 30), stamped(assistant(MARKER), 30)]
-        return records, sum(len(json.dumps(r, ensure_ascii=False).encode()) + 1 for r in records)
+        return b"".join(json.dumps(r, ensure_ascii=False).encode("utf-8") + b"\n" for r in records)
 
     seat = Seat(tmp_path)
-    records, base = lines(0)
-    records, total = lines(size - base)
-    assert total == size
-    seat.write(*records)
-    assert seat.file.stat().st_size == size
+    content = data(size - len(data(0)))
+    assert len(content) == size
+    seat.file.write_bytes(content)  # binary: a text-mode write turns each newline into two bytes on Windows
+    assert seat.file.stat().st_size == size  # the size is the boundary under test
     return seat
 
 
@@ -911,14 +910,17 @@ def test_no_watched_file_showing_a_write_is_worded_as_that(tmp_path, monkeypatch
 
 
 def test_whatever_the_facts_code_raises_the_step_6_failure_and_its_exit_code_stay(tmp_path, monkeypatch):
+    class Odd(Exception):  # no catch that names a standard exception class can match it
+        pass
+
     def broken(deps, fin):
-        raise RuntimeError("not an OSError")
+        raise Odd("not an OSError")
 
     monkeypatch.setattr(sb, "_transcript_fact_text", broken)
 
     text = miss(GoalReplay(tmp_path))
 
-    assert sb.FACTS_NOT_MEASURED + "RuntimeError" in text and "never stayed quiet" in text
+    assert sb.FACTS_NOT_MEASURED + "Odd" in text and "never stayed quiet" in text
     assert "after you have checked these facts and read the pane yourself" in text
 
 

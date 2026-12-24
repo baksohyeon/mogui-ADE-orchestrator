@@ -135,6 +135,11 @@ _SEAT_UNMEASURED_AT_CLOSE = (
     "nothing and do not rerun boot --execute. Measure the seat by hand with `{command}`, "
     "then report its result and the reason above to the owner and wait. " + _NO_ACK
 )
+_SEAT_CHANGED_AT_CLOSE = (
+    "stop here: this terminal's handle changed while boot waited, so a check that names the "
+    "old handle cannot be run. Retire nothing by hand yet. Rerun boot --execute, which "
+    "measures the seat again and resumes the recorded request, or measure the seat now with "
+    "`{command}` and report its output to the owner and wait. " + _NO_ACK)
 _READ_PANE = "orca terminal read --terminal {handle} --screen"
 _RETIRE_BY_HAND = (
     "master-succeed retire --self-handle <own> --target-handle {handle} --target-pid {pid} "
@@ -146,8 +151,11 @@ _WHILE_YOUNG = (
 # measured at step 1 and a text raised deeper down does not carry it.
 _RECHECK_SLOT = "{recheck}"
 _RETIRE_AFTER_RECHECK = (
-    "close by hand only after `" + _RECHECK_SLOT + "` reports no duplicate (a second agent may "
-    "have seated since boot looked), with `" + _RETIRE_BY_HAND + "` (dry run first, then --execute)")
+    "close by hand only after `" + _RECHECK_SLOT + "` prints an empty `duplicates` list (a second "
+    "agent may have seated since boot looked). Read that list, whatever the exit code: the "
+    "command exits 0 even when it finds duplicates, so never chain the retire on its exit code. "
+    "Close only when the predecessor's FIN line is the last line of its latest answer and the "
+    "pane is quiet, with `" + _RETIRE_BY_HAND + "` (dry run first, then --execute)")
 _MAILBOX = (
     "this terminal is already bound to Run {run} and the predecessor is still alive, so both "
     "reach the same mailbox and only one of them may drain it. The succession boot card gives "
@@ -158,7 +166,6 @@ _AFTER_SEND = (
     "tried to send it). Rerun boot --execute first: it re-checks duplicates and sends no "
     "second request, but waits for it with the marker and send time boot kept " + _WHILE_YOUNG
     + ", and `" + NEW_REQUEST_FLAG + "` sends a fresh one. Or " + _RETIRE_AFTER_RECHECK
-    + ", and only when its FIN line is the last line of its latest answer and the pane is quiet"
 )
 _BEFORE_SEND = (
     "nothing was sent to {handle} by this run (the failure came before the send), so a rerun "
@@ -188,15 +195,13 @@ _REQUEST_TOO_OLD = (
     _MAILBOX + " Boot sent nothing this run. Read the pane with `" + _READ_PANE + "` to see "
     "whether the recorded request was answered. Rerun with `" + NEW_REQUEST_FLAG + "` first, "
     "which re-checks duplicates, to replace the record and send a new request (the earlier "
-    "one may still be answered). Or " + _RETIRE_AFTER_RECHECK + ", and only when its FIN line "
-    "is the last line of the latest answer and the pane is quiet"
+    "one may still be answered). Or " + _RETIRE_AFTER_RECHECK
 )
 _RECORD_NOT_TRUSTED = (
     "read the pane with `" + _READ_PANE + "` to see whether a "
     "request is outstanding. Boot sent nothing. Rerun with `" + NEW_REQUEST_FLAG + "` first, "
     "which re-checks duplicates, to replace the record and send a new request (an earlier one "
-    "may still be answered). Or " + _RETIRE_AFTER_RECHECK + ", and only when its FIN line is "
-    "the last line of the latest answer and the pane is quiet. " + _NO_ACK
+    "may still be answered). Or " + _RETIRE_AFTER_RECHECK + ". " + _NO_ACK
 )
 BY_HAND = {
     1: _HALT,
@@ -1544,8 +1549,9 @@ def _close(
     # The wait was long: the pid and both handles are measured again.
     again, _measured = _measure_seat(request, deps)
     if again != own:
-        raise SuccessionError(NOT_MADE_FORMAT.format(
-            "own handle is now {0}, step 1 measured {1}".format(again, own)))
+        raise ByHandError(
+            NOT_MADE_FORMAT.format("own handle is now {0}, step 1 measured {1}".format(again, own)),
+            _SEAT_CHANGED_AT_CLOSE.format(command=_duplicate_check_command(request, again)))
     _recheck_duplicates(request, deps, own)
     current, _measured = _measure_predecessor(request, deps)
     if current != target:

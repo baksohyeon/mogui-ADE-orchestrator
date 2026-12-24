@@ -1756,7 +1756,10 @@ def test_the_cli_passes_resume_max_age_to_boot_with_a_default_of_1800(monkeypatc
     assert [r.resume_max_age for r in seen] == [1800.0, 60.0]
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows has no group and other mode bits")
+NOT_WINDOWS = pytest.mark.skipif(os.name == "nt", reason="Windows has no group and other mode bits")
+
+
+@NOT_WINDOWS
 def test_the_record_directory_is_created_private_whatever_the_umask(tmp_path):
     host = Host()
     deps = _records(host, tmp_path)
@@ -1785,7 +1788,6 @@ def test_a_lock_file_that_is_a_symlink_is_refused_not_followed(tmp_path):
 
 # --- PR #564 round 2 review: the record directory, deep JSON, the directory sync, the texts ---
 
-NOT_WINDOWS = pytest.mark.skipif(os.name == "nt", reason="Windows has no group and other mode bits")
 NO_DIRECTORY_FSYNC = pytest.mark.skipif(
     os.name == "nt", reason="a directory cannot be opened for fsync there: the sync is best effort")
 
@@ -1989,7 +1991,11 @@ RECHECK_COMMAND = ("master-succeed check-duplicates --self-handle {0} --marker o
 def _assert_rechecks_before_retire(message):
     assert RECHECK_COMMAND in message and RETIRE_LINE in message
     assert message.index(RECHECK_COMMAND) < message.index(RETIRE_LINE)
-    assert "reports no duplicate" in message and "{recheck}" not in message
+    assert "{recheck}" not in message
+    assert "prints an empty `duplicates` list" in message
+    assert "whatever the exit code" in message and "exits 0 even when it finds duplicates" in message
+    assert "never chain the retire on its exit code" in message
+    assert message.count("FIN line is the last line of its latest answer") == 1
 
 
 @pytest.mark.parametrize("number", [5, 6, 7])
@@ -2031,6 +2037,25 @@ def test_the_check_command_quotes_this_runs_values():
 
 def test_the_mailbox_paragraph_is_one_constant_in_both_texts():
     assert sb._MAILBOX in sb._AFTER_SEND and sb._MAILBOX in sb._REQUEST_TOO_OLD
+
+
+def test_a_handle_that_changed_during_the_wait_names_the_new_handle_in_the_check(monkeypatch):
+    real = sb._measure_seat
+    calls = []
+
+    def seat(request_, deps):
+        calls.append(1)
+        return real(request_, deps) if len(calls) == 1 else ("term-new", "measured")
+
+    monkeypatch.setattr(sb, "_measure_seat", seat)
+
+    message = stopped(Host(), sb.EXIT_CLOSE)
+
+    by_hand = message.split("by hand: ", 1)[1]
+    assert "own handle is now term-new, step 1 measured " + OWN in message
+    assert "--self-handle term-new --marker own-session" in by_hand
+    assert OWN not in by_hand and RETIRE_LINE not in by_hand
+    assert "Rerun boot --execute" in by_hand and sb._NO_ACK in by_hand
 
 
 def test_the_before_send_old_record_text_says_how_long_a_rerun_resumes_and_warns_on_ack():

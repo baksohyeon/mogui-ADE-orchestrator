@@ -1889,3 +1889,34 @@ def test_a_failure_before_the_send_over_an_aged_record_says_a_plain_rerun_stops(
 
     assert "outside --resume-max-age" in message and "a plain rerun of boot --execute stops" in message
     assert "resumes the old request" not in message
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a directory cannot be opened for fsync there: the sync is best effort")
+def test_a_newly_created_record_directory_is_synced_in_its_parent_before_the_send(tmp_path, monkeypatch):
+    host = Host()
+    deps = _records(host, tmp_path)
+    synced = []
+    monkeypatch.setattr(sb, "_sync_directory", lambda directory: synced.append(directory))
+
+    sb.boot(request(), deps)
+    first = list(synced)
+    synced.clear()
+    sb.boot(request(), _records(Host(), tmp_path))  # the directory exists now
+
+    assert deps.record_dir.parent in first
+    assert deps.record_dir.parent not in synced
+
+
+def test_a_failed_parent_sync_stops_boot_before_the_send(tmp_path, monkeypatch):
+    host = Host()
+    deps = _records(host, tmp_path)
+
+    def sync(directory):
+        if directory == deps.record_dir.parent:
+            raise OSError(errno.EIO, "parent sync failed")
+
+    monkeypatch.setattr(sb, "_sync_directory", sync)
+
+    message = stopped_with(host, deps, sb.EXIT_LOCKED)
+
+    assert "cannot create or secure the record directory" in message and host.commands == []

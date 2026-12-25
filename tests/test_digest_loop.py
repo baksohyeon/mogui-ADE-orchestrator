@@ -446,7 +446,8 @@ def test_save_follows_symlink_and_keeps_mode(tmp_path: Path) -> None:
 
     assert link.is_symlink()
     assert load_baseline(target) == {"a": 1}
-    assert target.stat().st_mode & 0o777 == 0o640
+    if os.name == "posix":
+        assert target.stat().st_mode & 0o777 == 0o640
 
 
 def test_second_quarantine_in_same_second_keeps_both_files(tmp_path: Path) -> None:

@@ -16,8 +16,9 @@ the top of `check.sh`; override them with `TLA_JAVA_TOOL` and `TLA2TOOLS_JAR`.
 
 ## Model-checked, not proven
 
-TLC searched every reachable state of each configuration below. That is a
-model check, not a proof: a result holds only for this model's fixed set of
+A patched run explores the whole bounded state space; an unpatched run stops at
+the first counterexample. That is a model check, not a proof: a result holds
+only for this model's fixed set of
 sessions, branches and waiters (it has no size constants to raise), and says
 nothing about behavior the model leaves out (see Limits).
 
@@ -50,17 +51,19 @@ commit `09e6e91a`:
   `ok` false as a failure; the model has no such answer, so it still matches.
 - `src/master_runtime/core/worker_reap.py` (`WorkerReaper.reap`,
   `_remove_worktree`, `PROTECTED_BRANCHES`): changed by `5e8053be` (#533),
-  `fdb0ffaa` (#538) and `170d50fc` (#571). `5e8053be` refuses a protected
-  branch in `_plan_branch_deletion` (both call sites) and in the current-branch
-  check, which is the `Reap` fix. `fdb0ffaa` and `170d50fc` change which panes
+  `fdb0ffaa` (#538) and `170d50fc` (#571). `cd9b1fa9` already refused a
+  protected branch in `_plan_branch_deletion` (near line 596); `5e8053be` added
+  only the current-branch check, which is the `Reap` fix. `fdb0ffaa` and `170d50fc` change which panes
   are judged and how a failed orca answer is read, which the model does not
   represent. The model still matches the delete-branch decision.
 - `master-ops/scripts/worker-wait` (`_acquire_lock`, `_release_lock`): changed
   by `58f5a0b6` (#539). `_acquire_lock` now takes an exclusive `fcntl.flock` for
   the waiter's lifetime and has no read-pid-then-unlink step, which is the
-  mechanism the `Unlink` bullet below names as one that works. The sentence in
-  The fixes that says the `Unlink` fix is not implemented is out of date;
-  `Patched = TRUE` now describes the code.
+  mechanism the `Unlink` bullet below names as one that works. The model does
+  not model `flock`: it keeps the unlink and create steps, so its `Patched =
+  TRUE` variant is the earlier fix design (an atomic read-check-remove), not
+  today's `worker-wait` code. The sentence in The fixes that says the `Unlink`
+  fix is not implemented is out of date.
 
 Line numbers in the sections below are from `cd9b1fa9` and are not refreshed
 here; this unit does not change the model.

@@ -14,8 +14,9 @@ Needs `mise` with `java@temurin-25` and the `http-tla2tools` jar
 
 ## Model-checked, not proven
 
-TLC searched every reachable state of each configuration below. That is a
-model check, not a proof: a result holds only at the constants listed, and says
+A patched run explores the whole bounded state space; an unpatched run stops at
+the first counterexample. That is a model check, not a proof: a result holds
+only at the constants listed, and says
 nothing about more dispatches (`N`), a higher cap (`Cap`), or any behavior the
 model leaves out (see Not modelled).
 
@@ -38,9 +39,21 @@ trace lengths, not a full search.
 | `patched.cfg` | 2 | 1 | T | T | T | T | no violation, 49 distinct states |
 | `patched-cap2.cfg` | 3 | 2 | T | T | T | T | no violation, 901 distinct states |
 | `patched-settle-only.cfg` | 2 | 2 | F | F | T | F | no violation, 770 distinct states |
+| `patched-current-code.cfg` | 2 | 1 | T | T | F | T | no violation, 49 distinct states |
 
-`patched.cfg` and `patched-cap2.cfg` check all four invariants;
-`patched-settle-only.cfg` checks `NoSplitSettlement` only.
+`patched.cfg`, `patched-cap2.cfg` and `patched-current-code.cfg` check all four
+invariants; `patched-settle-only.cfg` checks `NoSplitSettlement` only.
+
+Which code each configuration models (today's code: `LockFix`, `UniqueJob` and
+`NoUnclaimLive` `TRUE`, `SettleAll` `FALSE`; `cd9b1fa9`: all four `FALSE`):
+
+- `patched-current-code.cfg`: today's code.
+- `unpatched.cfg`: `cd9b1fa9`, on all four switches.
+- `unpatched-fanout`, `unpatched-split-brain`, `unpatched-registry`,
+  `unpatched-single-registration`, `patched`, `patched-cap2` and
+  `patched-settle-only`: neither. Each isolates one switch or turns on all
+  four, and each sets at least one switch differently from both code states
+  (for example `SettleAll = TRUE`, which the code does not do).
 
 ### Code the model abstracts, and whether it changed
 
@@ -51,9 +64,9 @@ commit `3157eb19`, and then since `cd9b1fa9`:
   `settle_usage`): unchanged since the model. Since `cd9b1fa9`, `0468a026`
   (#532, merged before the model commit) holds the ledger lock across the
   cap read and the append, which is `LockFix`, and denies a repeated `job_id`
-  at register, which is `UniqueJob`. The `patched` configurations therefore
-  describe this file for those two switches, and the `unpatched` ones describe
-  `cd9b1fa9`. `settle_usage` still marks only the first row of a job (`SettleAll`
+  at register, which is `UniqueJob`. `LockFix = TRUE` and `UniqueJob = TRUE`
+  therefore describe this file, and `FALSE` describes `cd9b1fa9`; the
+  configuration list above says which configuration models which code. `settle_usage` still marks only the first row of a job (`SettleAll`
   is still `FALSE` in code); with `UniqueJob` in place a job has one row, so
   `NoSplitSettlement` holds through `UniqueJob`. That holds only for ledgers
   with no duplicate rows from before `0468a026`: the model starts with no rows,
@@ -63,9 +76,14 @@ commit `3157eb19`, and then since `cd9b1fa9`:
   changed since the model by `58f5a0b6`, `d524e76f`, `d5b9a1de`, `596fe0d9`,
   `ea119783`, `2998ab69` and `8f3fa1b0`. `58f5a0b6` adds `fail_post_inject`,
   which keeps the tracker claim once a worker is live, so the model's
-  `NoUnclaimLive = TRUE` now matches the code. The others add runtime and model
-  checks before inject and a cleanup for a rejected model; the model's
-  steps still match, though I did not re-trace each of them against the model.
+  `NoUnclaimLive = TRUE` now matches the code. The others, one line each:
+  `d524e76f` accepts the openclaude (deepseek) runtime, not related to the
+  model; `d5b9a1de` refuses a model the runtime does not offer before any task
+  or pane exists; `596fe0d9` warns on such a model again; `ea119783` cleans up
+  after a model the CLI rejects; `2998ab69` stops before inject on the claude
+  cloud-memory dialog; `8f3fa1b0` names owner memories in the brief of a
+  gate-changing contract, not related to the model. I did not re-trace the
+  four that touch the pre-inject steps against the model.
   The `template:<line>` numbers below are from `cd9b1fa9` and have moved
   (`fail_after_tracker_claim` is now at `:1599`, the inject call at `:4625`).
 - `scripts/dispatch` in the private `mogui-master-ops` repository is not part

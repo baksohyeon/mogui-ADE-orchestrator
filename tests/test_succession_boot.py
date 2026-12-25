@@ -1711,6 +1711,24 @@ def test_a_fresh_boot_stops_when_a_newer_transcript_does_not_end_in_the_marker(t
     assert code == sb.EXIT_CONSENT and not host.closed
     assert "old.jsonl" in message and "new.jsonl" in message
     assert "new session after its FIN" in message and "by hand" in message
+    assert ("If new.jsonl is this session's own transcript, rerun boot --execute with "
+            "--session-id new, which is its file name without .jsonl") in message
+    assert "Rerun boot --execute first" not in message
+    assert "Rerun boot --execute only in the --session-id case above; otherwise close by hand" in message
+    assert "check-duplicates" in message
+
+
+def test_a_wrong_session_id_makes_the_live_own_transcript_stop_boot_and_the_text_names_the_fix(tmp_path):
+    host, code, message = _fresh_seat_case(
+        tmp_path, [("old.jsonl", _FIN_TEXT, 50), ("live-own.jsonl", _OTHER_TEXT, 5)])
+    assert code == sb.EXIT_CONSENT and not host.closed
+
+    projects = tmp_path / "projects"
+    rerun = Host(answers=False)
+    deps = _records(rerun, tmp_path, projects=(str(projects),), wall=lambda: time.time() + rerun.now)
+    sb.boot(request(session_id="live-own"), deps)
+
+    assert "--session-id live-own," in message and rerun.closed
 
 
 def test_a_fresh_boot_closes_when_the_newest_transcript_holds_the_fin(tmp_path):

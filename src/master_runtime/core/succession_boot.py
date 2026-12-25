@@ -972,28 +972,39 @@ def _reads_transcript(deps: BootDeps, target: ProcessInfo) -> bool:
 SUPERSEDED_TEXT = (
     "; the transcript {older} ends in the marker, but the newer transcript {newer} does not, so "
     "the predecessor pane may have started a new session after its FIN and is not safe to close "
-    "on that FIN. Retire it by hand only after checking it")
+    "on that FIN. If {newer_name} is this session's own transcript, rerun boot --execute with "
+    "--session-id {stem}, which is its file name without " + transcript.JSONL_SUFFIX + ". "
+    "Otherwise a rerun stops here again while that file stays the newest")
+# The by-hand text for this stop: a rerun helps only in the --session-id case said above.
+_SUPERSEDED_BY_HAND = (
+    _MAILBOX + " Read the pane with `" + _READ_PANE + "`. Rerun boot --execute only in the "
+    "--session-id case above; otherwise " + _RETIRE_AFTER_RECHECK)
 
 
-def _superseded_text(request: BootRequest, deps: BootDeps, sent_at: float, marker: str) -> str:
+def _superseded(
+    request: BootRequest, deps: BootDeps, sent_at: float, marker: str
+) -> Optional[Tuple[str, str]]:
     try:
-        found = transcript.superseded_fin(
+        return transcript.superseded_fin(
             deps.projects, request.seat_path, marker, sent_at, request.session_id)
     except OSError:
-        return ""
-    return SUPERSEDED_TEXT.format(older=found[0], newer=found[1]) if found else ""
+        return None
 
 
-def _no_answer_text(
-    request: BootRequest, deps: BootDeps, target: ProcessInfo, marker: str, sent_at: float
-) -> str:
+def _superseded_text(found: Tuple[str, str]) -> str:
+    newer_name = os.path.basename(found[1])
+    return SUPERSEDED_TEXT.format(
+        older=found[0], newer=found[1], newer_name=newer_name,
+        stem=newer_name[:-len(transcript.JSONL_SUFFIX)])
+
+
+def _no_answer_text(request: BootRequest, deps: BootDeps, target: ProcessInfo, marker: str) -> str:
     head = "no answer ending in the line {0} within {1:g}s".format(marker, request.fin_timeout)
     if not _reads_transcript(deps, target):
         return "{0} (screen only: {1})".format(
             head, NO_TRANSCRIPT_TEXT.format(os.path.basename(target.command)))
-    return "{0} (screen, or a transcript changed since the request; searched: {1}){2}".format(
-        head, transcript.searched_dirs(request.seat_path, deps.projects),
-        _superseded_text(request, deps, sent_at, marker))
+    return "{0} (screen, or a transcript changed since the request; searched: {1})".format(
+        head, transcript.searched_dirs(request.seat_path, deps.projects))
 
 
 def _outstanding_request(request: BootRequest, deps: BootDeps) -> Optional[Mapping[str, object]]:
@@ -1117,9 +1128,15 @@ def _ask_to_retire(request: BootRequest, deps: BootDeps, done: list, target: Pro
         deps, handle, cursor, shown, fin.found if fin else None,
         _screen_age(deps, shown_at, current=failure is None))
     if fin is None:
-        text = _no_answer_text(request, deps, target, marker, sent_at)
-        raise SuccessionError(text if failure is None else "{0}; the last screen read failed: {1}".format(
-            text, failure))
+        text = _no_answer_text(request, deps, target, marker)
+        if failure is not None:
+            text = "{0}; the last screen read failed: {1}".format(text, failure)
+        newer = _superseded(request, deps, sent_at, marker) if reads else None
+        if newer is None:
+            raise SuccessionError(text)
+        raise ByHandError(text + _superseded_text(newer), _SUPERSEDED_BY_HAND.format(
+            run=request.run_id, handle=handle, pid=request.predecessor_pid,
+            recheck=_RECHECK_SLOT))
     source = fin.source if reads else "screen; " + NO_TRANSCRIPT_TEXT.format(
         os.path.basename(target.command))
     return fin, "marker {0} seen ({1})".format(marker, source)

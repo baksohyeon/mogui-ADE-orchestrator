@@ -3625,7 +3625,7 @@ def test_cli_check_duplicates_outputs_json() -> None:
         text=True,
     )
 
-    assert result.returncode == 0
+    assert result.returncode == 42
     payload = json.loads(result.stdout)
     assert [item["handle"] for item in payload["duplicates"]] == ["term-u8-shadow"]
     assert payload["duplicates"][0]["worktree_id"] == "repo:u8"
@@ -3726,7 +3726,7 @@ def test_check_duplicates_seat_axis_rows_against_stub_orca(tmp_path: Path) -> No
         ),
     )
     result = _run_check_duplicates_via_path(tmp_path, bin_dir, "term-self", "no-match")
-    assert result.returncode == 0
+    assert result.returncode == 42
     handles = [item["handle"] for item in json.loads(result.stdout)["duplicates"]]
     assert handles == ["term-predecessor"]
     assert "term-self" not in handles
@@ -3897,7 +3897,7 @@ def test_cli_check_duplicates_marker_match_with_worktree_id_is_reported(tmp_path
         tmp_path, bin_dir, "term-self", "shared-session-marker"
     )
 
-    assert result.returncode == 0
+    assert result.returncode == 42
     payload = json.loads(result.stdout)
     assert [item["handle"] for item in payload["duplicates"]] == ["term-other-seat"]
     assert payload["duplicates"][0]["reason"] == "marker"

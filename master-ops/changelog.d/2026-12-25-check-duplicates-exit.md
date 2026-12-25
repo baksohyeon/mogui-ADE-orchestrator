@@ -1,0 +1,3 @@
+# check-duplicates exits 42 when it finds a duplicate
+
+`master-succeed check-duplicates` now exits 42, the code boot step 2 uses for duplicates, whenever its `duplicates` list is non-empty, and still exits 0 when the list is empty. The JSON on stdout is unchanged. Before, it exited 0 either way, so `check-duplicates && retire` closed the predecessor with a second agent seated. The by-hand texts that boot prints no longer tell the operator to ignore the exit code; they still say to retire only when `duplicates` is empty. A caller that treats any non-zero exit as a failed measurement now sees a duplicate as one, so read stdout first when the exit code is 42.

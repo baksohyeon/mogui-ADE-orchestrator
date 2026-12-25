@@ -2012,8 +2012,7 @@ def _assert_rechecks_before_retire(message):
     assert message.index(RECHECK_COMMAND) < message.index(RETIRE_LINE)
     assert "{recheck}" not in message
     assert "prints an empty `duplicates` list" in message
-    assert "whatever the exit code" in message and "exits 0 even when it finds duplicates" in message
-    assert "never chain the retire on its exit code" in message
+    assert "exit code" not in message and "exits 0" not in message
     assert message.count("FIN line is the last line of its latest answer") == 1
 
 

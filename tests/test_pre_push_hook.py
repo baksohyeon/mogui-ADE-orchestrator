@@ -64,7 +64,7 @@ class Fixture:
 
     def add_bare(self, name: str, remote: bool = True) -> Path:
         bare = self.base / f"{name}.git"
-        subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
         self.bares[name] = bare
         if remote:
             git(self.repo, "remote", "add", name, str(bare))
@@ -220,7 +220,9 @@ def test_push_by_url_scans_everything_the_url_lacks(tmp_path):
 def test_advertised_tip_absent_locally_is_not_known(tmp_path):
     fx = populated(tmp_path)
     other = tmp_path / "other"
-    subprocess.run(["git", "clone", "-q", str(fx.bares["origin"]), str(other)], check=True)
+    subprocess.run(
+        ["git", "clone", "-q", "-b", "main", str(fx.bares["origin"]), str(other)], check=True
+    )
     git(other, "config", "user.email", "o@example.invalid")
     git(other, "config", "user.name", "o")
     commit(other, "theirs.txt", "theirs\n")

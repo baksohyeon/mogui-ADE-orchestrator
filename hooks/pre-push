@@ -20,9 +20,10 @@
 # known. When $2 could be read as the name of another configured remote, or any
 # url.*.insteadOf is set (ls-remote would rewrite the address a second time),
 # the listing is skipped and only the stdin remote sha counts as known, which
-# can only widen the scan. When ls-remote fails the hook exits 2 and names the
-# remote without its userinfo (user:password@ or user@, also after one or more
-# helper:: prefixes); the listing runs with GIT_TERMINAL_PROMPT=0, which turns
+# can only widen the scan. When ls-remote fails the hook exits 2 without naming
+# the remote (the hook prints no remote name or URL at all: text after a
+# helper:: prefix is defined by the helper, so no pattern could strip a
+# credential from it); the listing runs with GIT_TERMINAL_PROMPT=0, which turns
 # git's own credential prompt off (ssh may still ask), so a remote that needs
 # credentials typed at git's prompt fails here, and there is no unscanned way
 # through. Whether an object is present is checked with GIT_NO_LAZY_FETCH=1
@@ -60,7 +61,10 @@ set -euo pipefail
 repo_root=$(git rev-parse --show-toplevel)
 scanner="$repo_root/scripts/redaction-scan.sh"
 zero=0000000000000000000000000000000000000000
-remote_name=${1:-} # never printed: messages use remote_label
+# $1 and $2 can carry a credential in a form only a remote helper defines, so no
+# output of this hook is derived from them, and every command that takes them
+# has its stderr silenced.
+remote_name=${1:-}
 remote_url=${2:-}
 status=0
 saw_pushed_ref=false
@@ -72,16 +76,6 @@ raise_status() {
 advertised_loaded=false
 advertised_tips=""
 advertised_missing=0
-
-# Prints a remote name or URL without its userinfo (user:password@ or user@),
-# also after a helper:: prefix (helper::scheme://user:password@host/...). Every
-# remote name or URL a message prints goes through it, so no message carries one.
-without_userinfo() {
-  printf '%s' "$1" | sed \
-    -e 's#^\(\([A-Za-z0-9+.-]*::\)*[A-Za-z][A-Za-z0-9+.-]*://\)[^/]*@#\1#' \
-    -e '/:\/\//!s#^\(\([A-Za-z0-9+.-]*::\)*\)[^@]*@#\1#'
-}
-remote_label=$(without_userinfo "${1:-the remote}")
 
 # Prints "<id> <type>" for each argument followed by $1 (a revision suffix, or
 # nothing for the object itself); "missing" when this clone lacks it. A partial
@@ -134,7 +128,7 @@ load_advertised_tips() {
   # again, so it might list another repository than the one git pushes to. When
   # that cannot be ruled out nothing but the stdin remote sha counts as known.
   if [ -d "$remote_url" ]; then
-    remote_url=$(cd "$remote_url" && pwd)
+    remote_url=$(cd "$remote_url" 2>/dev/null && pwd)
   elif [ -n "$(git config --get "remote.$remote_url.url" 2>/dev/null || true)" ]; then
     return 0
   fi
@@ -142,7 +136,7 @@ load_advertised_tips() {
     return 0
   fi
   if [ -z "$remote_url" ] || ! listing=$(GIT_TERMINAL_PROMPT=0 git ls-remote -- "$remote_url" 2>/dev/null); then
-    echo "pre-push: cannot list the refs of $remote_label, so what it already has is unknown; the listing turns git's own credential prompt off (GIT_TERMINAL_PROMPT=0; ssh may still ask), so a remote that needs credentials typed at git's prompt fails here; check that the remote is reachable, then push again" >&2
+    echo "pre-push: cannot list the refs of the remote this push goes to, so what it already has is unknown; the listing turns git's own credential prompt off (GIT_TERMINAL_PROMPT=0; ssh may still ask), so a remote that needs credentials typed at git's prompt fails here; check that the remote is reachable, then push again" >&2
     exit 2
   fi
   advertised_tips=$(
@@ -191,7 +185,7 @@ while read -r _local_ref local_sha remote_ref remote_sha; do
     raise_status "$scan_rc"
     # A clone behind the remote may scan commits the remote already has; fetching can shrink the range.
     if [ -n "$base" ] && [ "$advertised_missing" -gt 0 ]; then
-      echo "pre-push: the scan of $remote_ref covered $(git rev-list --count "$scan_arg") commits, and $remote_label has $advertised_missing fetchable ref tip(s) this clone lacks; 'git fetch $remote_label' may reduce the range when those tips cover scanned commits" >&2
+      echo "pre-push: the scan of $remote_ref covered $(git rev-list --count "$scan_arg") commits, and the remote this push goes to has $advertised_missing fetchable ref tip(s) this clone lacks; fetching from that remote ('git fetch <remote>') may reduce the range when those tips cover scanned commits" >&2
     fi
   fi
 done

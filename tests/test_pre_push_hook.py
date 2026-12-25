@@ -358,7 +358,7 @@ def test_no_message_carries_the_password_of_a_push_by_url(tmp_path):
     assert done.returncode != 0
     assert "cannot list the refs of" in done.stderr
     assert direct.returncode == 2
-    assert "localhost" in direct.stderr
+    assert "localhost" not in direct.stderr
     for text in (done.stdout, done.stderr, direct.stdout, direct.stderr):
         assert PASSWORD not in text
 
@@ -373,7 +373,7 @@ def test_password_after_a_helper_prefix_is_not_printed(tmp_path):
     )
 
     assert direct.returncode == 2
-    assert "localhost" in direct.stderr
+    assert "localhost" not in direct.stderr
     assert PASSWORD not in direct.stdout + direct.stderr
 
 
@@ -429,16 +429,25 @@ def test_no_credential_form_is_printed_by_a_real_push(tmp_path, destination):
         "GIT_SSH_COMMAND": str(ssh),
     }
 
-    done = fx.push(destination, "feat", env=env)
-
-    # Git prints its own error line (for the nested URL form it keeps the userinfo); only the hook's lines are ours.
-    hook_lines = "\n".join(
-        x for x in (done.stdout + done.stderr).splitlines() if x.startswith("pre-push:")
+    # Git prints its own error line (for the nested URL form it keeps the userinfo).
+    # The hook's whole output is captured by a wrapper, and only that is asserted on.
+    hook_out = tmp_path / "hook-output.txt"
+    real = fx.repo / "hooks" / "pre-push-real"
+    (fx.repo / "hooks" / "pre-push").rename(real)
+    wrapper = fx.repo / "hooks" / "pre-push"
+    wrapper.write_text(
+        '#!/bin/bash\nbash "$(dirname "$0")/pre-push-real" "$@" >"$HOOK_OUT" 2>&1\nrc=$?\n'
+        'cat "$HOOK_OUT" >&2\nexit $rc\n'
     )
+    wrapper.chmod(0o755)
+
+    done = fx.push(destination, "feat", env={**env, "HOOK_OUT": str(hook_out)})
+
+    output = hook_out.read_text()
     assert done.returncode != 0
-    assert "cannot list the refs of" in hook_lines
-    assert "127.0.0.1" in hook_lines
-    assert PASSWORD not in hook_lines
+    assert "cannot list the refs of the remote this push goes to" in output
+    assert PASSWORD not in output
+    assert "127.0.0.1" not in output
 
 
 def test_password_with_colons_in_the_helper_form_is_not_printed(tmp_path):
@@ -451,7 +460,7 @@ def test_password_with_colons_in_the_helper_form_is_not_printed(tmp_path):
     )
 
     assert direct.returncode == 2
-    assert "127.0.0.1" in direct.stderr
+    assert "127.0.0.1" not in direct.stderr
     assert "pa:ss" not in direct.stdout + direct.stderr
 
 
@@ -486,8 +495,60 @@ def test_scp_style_user_is_not_printed_either(tmp_path):
     )
 
     assert direct.returncode == 2
-    assert "nowhere.invalid" in direct.stderr
+    assert "nowhere.invalid" not in direct.stderr
     assert "git@" not in direct.stderr
+
+
+MARK = "MARKTOKEN7"
+# Shapes a remote name or URL can take; text after helper:: is the helper's own.
+MARKED_SHAPES = [
+    f"ign::{MARK}@127.0.0.1:r://x",
+    f"u:{MARK}@MORE@127.0.0.1:r",
+    f"ign::me@x:{MARK}@127.0.0.1:r",
+    f"ign::https://u:MA/{MARK[2:]}@127.0.0.1:1/r",
+    f"https://{MARK}@127.0.0.1:1/r",
+    f"/nonexistent/{MARK}/repo.git",
+    f"{MARK}@h",
+]
+
+
+@pytest.mark.parametrize("shape", MARKED_SHAPES)
+def test_hook_output_does_not_depend_on_the_remote_name_or_url_cannot_list(tmp_path, shape):
+    fx = populated(tmp_path)
+    tip = feature_branch(fx)
+    line = f"refs/heads/feat {tip} refs/heads/feat {ZERO}"
+    needle = MARK if MARK in shape else MARK[2:]
+
+    for remote, url in ((shape, shape), ("origin", shape), (shape, "/nonexistent/place.git")):
+        direct = run_hook(fx, remote, url, [line])
+
+        assert direct.returncode == 2, (remote, url, direct.stderr)
+        assert "cannot list the refs of the remote this push goes to" in direct.stderr
+        assert needle not in direct.stdout + direct.stderr, (remote, url)
+
+
+def test_hook_output_does_not_depend_on_the_remote_name_or_url_fetch_hint(tmp_path):
+    fx = populated(tmp_path)
+    git(fx.repo, "tag", "v1")
+    assert fx.push("origin", "v1").returncode == 0
+    advance_origin_from_another_clone(fx, tmp_path)
+    tip = feature_branch(fx)
+    marked_remote = f"{MARK}@h"
+    git(fx.repo, "remote", "add", marked_remote, str(fx.bares["origin"]))
+    marked_path = tmp_path / f"{MARK}dir.git"
+    marked_path.symlink_to(fx.bares["origin"])
+
+    direct = run_hook(
+        fx,
+        marked_remote,
+        str(marked_path),
+        [f"refs/heads/feat {tip} refs/heads/feat {ZERO}"],
+        env={"FAIL_SUBSTR": "--"},
+    )
+
+    assert direct.returncode == 1
+    assert "fetching from that remote" in direct.stderr
+    assert MARK not in direct.stdout + direct.stderr
 
 
 def advance_origin_from_another_clone(fx: Fixture, tmp_path: Path) -> None:
@@ -511,7 +572,7 @@ def test_failed_scan_in_a_stale_clone_says_to_fetch(tmp_path):
     done = fx.push("origin", "feat", fail_substr="--")
 
     assert done.returncode != 0
-    assert "git fetch origin" in done.stderr
+    assert "fetching from that remote ('git fetch <remote>')" in done.stderr
     assert "scan of refs/heads/feat covered" in done.stderr
     assert "--no-verify" not in done.stderr
 
@@ -707,7 +768,8 @@ def test_ls_remote_failure_fails_closed_without_naming_a_bypass(tmp_path):
     )
 
     assert direct.returncode == 2
-    assert "origin" in direct.stderr
+    assert "cannot list the refs of the remote this push goes to" in direct.stderr
+    assert "origin" not in direct.stderr
     assert "--no-verify" not in direct.stderr
     assert fx.calls() == []
 

@@ -2,8 +2,12 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from pathlib import Path
 
+import pytest
+
+from master_runtime.core import digest_loop
 from master_runtime.core.acceptance.process import (
     DEFAULT_PROCESS_TIMEOUT_SECONDS,
     ProcessResult,
@@ -20,7 +24,9 @@ from master_runtime.core.digest_loop import (
     baseline_with_expected_updates,
     build_digest_report,
     cli_main,
+    load_baseline,
     render_digest,
+    save_baseline,
     suggest_next_interval_seconds,
     triage_snapshot,
     _classify_job_log,
@@ -409,3 +415,179 @@ def test_config_requires_contract_fields(tmp_path: Path) -> None:
     assert config.digest_dir == tmp_path / "digests"
     assert config.active_window_seconds == 21_600
     assert "completed" in config.finished_markers
+
+
+def test_interrupted_save_keeps_previous_baseline_and_leaves_no_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    baseline_path = tmp_path / "baseline.json"
+    save_baseline(baseline_path, {"repos": {"app": {"head": "old"}}})
+
+    def fail_replace(src: object, dst: object) -> None:
+        raise OSError("killed before replace")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+
+    with pytest.raises(OSError):
+        save_baseline(baseline_path, {"repos": {"app": {"head": "new"}}})
+
+    assert load_baseline(baseline_path) == {"repos": {"app": {"head": "old"}}}
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["baseline.json"]
+
+
+def test_save_follows_symlink_and_keeps_mode(tmp_path: Path) -> None:
+    target = tmp_path / "real.json"
+    target.write_text("{}", encoding="utf-8")
+    target.chmod(0o640)
+    link = tmp_path / "baseline.json"
+    link.symlink_to(target)
+
+    save_baseline(link, {"a": 1})
+
+    assert link.is_symlink()
+    assert load_baseline(target) == {"a": 1}
+    if os.name == "posix":
+        assert target.stat().st_mode & 0o777 == 0o640
+
+
+def test_quarantine_moves_symlink_target_and_keeps_link(tmp_path: Path) -> None:
+    target = tmp_path / "real.json"
+    target.write_text("{bad", encoding="utf-8")
+    link = tmp_path / "baseline.json"
+    link.symlink_to(target)
+
+    baseline = digest_loop.load_baseline_or_quarantine(link, 1_000.0)
+    save_baseline(link, {"a": 1})
+
+    assert baseline == {}
+    assert len(digest_loop.pending_quarantines(link)) == 1
+    assert link.is_symlink()
+    assert load_baseline(link) == {"a": 1}
+    assert [p.read_text(encoding="utf-8") for p in tmp_path.glob("real.json.corrupt-*")] == ["{bad"]
+
+
+def test_second_quarantine_in_same_second_keeps_both_files(tmp_path: Path) -> None:
+    baseline_path = tmp_path / "baseline.json"
+    for text in ("{bad one", "{bad two"):
+        baseline_path.write_text(text, encoding="utf-8")
+        digest_loop.load_baseline_or_quarantine(baseline_path, 1_000.0)
+
+    kept = sorted(p.read_text(encoding="utf-8") for p in tmp_path.glob("*.corrupt-*"))
+    assert kept == ["{bad one", "{bad two"]
+
+
+def _write_tick_config(tmp_path: Path) -> Path:
+    config_path = tmp_path / "config.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "repos": [],
+                "ledger_path": str(tmp_path / "ledger.jsonl"),
+                "job_log_globs": [],
+                "monitor_pgrep_patterns": [],
+                "baseline_path": str(tmp_path / "baseline.json"),
+                "digest_dir": str(tmp_path / "digests"),
+            }
+        ),
+        encoding="utf-8",
+    )
+    return config_path
+
+
+def test_corrupt_baseline_is_moved_aside_and_tick_continues(tmp_path: Path) -> None:
+    baseline_path = tmp_path / "baseline.json"
+    baseline_path.write_text('{"repos": {"app"', encoding="utf-8")
+    config_path = _write_tick_config(tmp_path)
+    snapshot = Snapshot(
+        repos=(RepoObservation(name="app", path="/work/app", head="h1", dirty=False),)
+    )
+
+    first_out = io.StringIO()
+    first = cli_main(
+        ["tick", "--config", str(config_path)],
+        collect_fn=lambda config: snapshot,
+        stdout=first_out,
+        now=lambda: 1_000.0,
+    )
+
+    moved = tmp_path / "baseline.json.corrupt-19700101T001640Z"
+    assert first == 0
+    reported = moved.with_name(moved.name + ".reported")
+    assert reported.read_text(encoding="utf-8") == '{"repos": {"app"'
+    assert "## Baseline Alert" in first_out.getvalue()
+    assert moved.name in first_out.getvalue()
+    assert json.loads(baseline_path.read_text(encoding="utf-8"))["repos"]["app"][
+        "head"
+    ] == "h1"
+
+    second_out = io.StringIO()
+    second = cli_main(
+        ["tick", "--config", str(config_path)],
+        collect_fn=lambda config: snapshot,
+        stdout=second_out,
+        now=lambda: 2_000.0,
+    )
+
+    assert second == 0
+    assert "Baseline Alert" not in second_out.getvalue()
+
+
+def test_alert_survives_a_tick_that_fails_after_quarantine(tmp_path: Path) -> None:
+    (tmp_path / "baseline.json").write_text("{bad", encoding="utf-8")
+    config_path = _write_tick_config(tmp_path)
+    snapshot = Snapshot()
+
+    def failing_collect(config: DigestConfig) -> Snapshot:
+        raise OSError("collector failed")
+
+    failed = cli_main(
+        ["tick", "--config", str(config_path)],
+        collect_fn=failing_collect,
+        stdout=io.StringIO(),
+        stderr=io.StringIO(),
+        now=lambda: 1_000.0,
+    )
+    outputs = []
+    for moment in (2_000.0, 3_000.0):
+        out = io.StringIO()
+        code = cli_main(
+            ["tick", "--config", str(config_path)],
+            collect_fn=lambda config: snapshot,
+            stdout=out,
+            now=lambda moment=moment: moment,
+        )
+        outputs.append((code, out.getvalue()))
+
+    assert failed == 2
+    assert outputs[0][0] == 0
+    assert outputs[0][1].count("moved to baseline.json.corrupt-") == 1
+    assert "Baseline Alert" not in outputs[1][1]
+
+
+def test_base_exception_mid_write_keeps_previous_baseline_and_no_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    baseline_path = tmp_path / "baseline.json"
+    save_baseline(baseline_path, {"v": "old"})
+
+    def interrupt(*args: object, **kwargs: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(os, "fsync", interrupt)
+
+    with pytest.raises(KeyboardInterrupt):
+        save_baseline(baseline_path, {"v": "new"})
+
+    assert load_baseline(baseline_path) == {"v": "old"}
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["baseline.json"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="file modes are posix only")
+def test_new_baseline_follows_umask_when_none_exists(tmp_path: Path) -> None:
+    previous = os.umask(0o022)
+    try:
+        save_baseline(tmp_path / "baseline.json", {"a": 1})
+    finally:
+        os.umask(previous)
+
+    assert (tmp_path / "baseline.json").stat().st_mode & 0o777 == 0o644

@@ -6,9 +6,12 @@ import argparse
 import copy
 import glob
 import json
+import os
+import shutil
 import sys
+import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
@@ -225,6 +228,7 @@ class DigestReport:
     snapshot: Snapshot
     triage: TriageResult
     next_interval_seconds: int
+    alerts: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -359,6 +363,10 @@ def render_digest(report: DigestReport) -> str:
         "Generated: " + _utc_timestamp(report.generated_at),
         "",
     ]
+    if report.alerts:
+        lines.extend(["## Baseline Alert", ""])
+        lines.extend("- " + alert for alert in report.alerts)
+        lines.append("")
     lines.extend(_render_unexplained(report.triage))
     lines.extend(_render_job_status(report.snapshot))
     lines.extend(_render_repo_drift(report.triage))
@@ -396,15 +404,23 @@ def tick(
     """Run one SENSE/TRIAGE/RECORD/PACE tick."""
 
     current_time = _resolve_now(now)
-    baseline = load_baseline(config.baseline_path)
+    baseline = load_baseline_or_quarantine(config.baseline_path, current_time)
+    pending = pending_quarantines(config.baseline_path)
     snapshot = collect_fn(config)
     report = build_digest_report(snapshot, baseline, generated_at=current_time)
+    if pending:
+        alerts = tuple(
+            "Baseline was unreadable and moved to %s; starting empty." % moved.name
+            for moved in pending
+        )
+        report = replace(report, alerts=alerts)
     updated_baseline = baseline_with_expected_updates(baseline, report.triage)
     if updated_baseline != baseline:
         save_baseline(config.baseline_path, updated_baseline)
 
     digest_markdown = render_digest(report)
     digest_path = write_digest(config.digest_dir, digest_markdown, current_time)
+    mark_quarantines_reported(pending)
     exit_code = 4 if report.triage.has_unexplained else 0
     return TickResult(
         exit_code=exit_code,
@@ -429,10 +445,84 @@ def load_baseline(path: Path) -> Dict[str, Any]:
 def save_baseline(path: Path, baseline: Mapping[str, Any]) -> None:
     """Write baseline JSON for expected observations only."""
 
+    path = _resolved_baseline_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as baseline_file:
-        json.dump(baseline, baseline_file, sort_keys=True, indent=2)
-        baseline_file.write("\n")
+    fd, temp_name = tempfile.mkstemp(
+        dir=str(path.parent), prefix=path.name + ".", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as baseline_file:
+            json.dump(baseline, baseline_file, sort_keys=True, indent=2)
+            baseline_file.write("\n")
+            baseline_file.flush()
+            os.fsync(baseline_file.fileno())
+        if path.exists():
+            shutil.copymode(path, temp_name)
+        else:
+            os.chmod(temp_name, 0o666 & ~_current_umask())
+        os.replace(temp_name, path)
+    except BaseException:
+        try:
+            os.unlink(temp_name)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+REPORTED_SUFFIX = ".reported"
+
+
+def _resolved_baseline_path(path: Path) -> Path:
+    """Follow a symlinked baseline once so save and quarantine act on its target."""
+
+    return path.resolve()
+
+
+def _current_umask() -> int:
+    mask = os.umask(0)
+    os.umask(mask)
+    return mask
+
+
+def pending_quarantines(path: Path) -> List[Path]:
+    """Quarantined baselines no written digest has named yet, oldest name first."""
+
+    resolved = _resolved_baseline_path(path)
+    return sorted(
+        moved
+        for moved in resolved.parent.glob(resolved.name + ".corrupt-*")
+        if not moved.name.endswith(REPORTED_SUFFIX)
+    )
+
+
+def mark_quarantines_reported(moved_files: Sequence[Path]) -> None:
+    """Mark quarantined baselines as named by a written digest."""
+
+    for moved in moved_files:
+        os.replace(moved, moved.with_name(moved.name + REPORTED_SUFFIX))
+
+
+def load_baseline_or_quarantine(path: Path, current_time: float) -> Dict[str, Any]:
+    """Load the baseline; move an unreadable one aside and start empty.
+
+    The moved file stays un-reported until a digest naming it is written, so a
+    tick that fails later still alerts on the next tick.
+    """
+
+    try:
+        return load_baseline(path)
+    except (ValueError, UnicodeDecodeError):
+        path = _resolved_baseline_path(path)
+        stamp = datetime.fromtimestamp(current_time, timezone.utc).strftime(
+            "%Y%m%dT%H%M%SZ"
+        )
+        moved = path.with_name("%s.corrupt-%s" % (path.name, stamp))
+        suffix = 1
+        while moved.exists():
+            moved = path.with_name("%s.corrupt-%s-%d" % (path.name, stamp, suffix))
+            suffix += 1
+        os.replace(path, moved)
+        return {}
 
 
 def write_digest(digest_dir: Path, markdown: str, generated_at: float) -> Path:

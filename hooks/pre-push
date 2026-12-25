@@ -21,14 +21,16 @@
 # url.*.insteadOf is set (ls-remote would rewrite the address a second time),
 # the listing is skipped and only the stdin remote sha counts as known, which
 # can only widen the scan. When ls-remote fails the hook exits 2 and names the
-# remote without any user:password@ part; the listing runs without prompting, so
-# the remote needs a stored credential, and there is no unscanned way through.
-# Whether an advertised tip is present is checked with GIT_NO_LAZY_FETCH=1
+# remote without any user:password@ part (also after a helper:: prefix); the
+# listing cannot prompt at a terminal, so the remote must be reachable with
+# credentials that need no typing, and there is no unscanned way through.
+# Whether an object is present is checked with GIT_NO_LAZY_FETCH=1
 # (git 2.44 and later), so a partial clone does not fetch to answer it; older
-# git ignores the variable. When a scan fails over a range built from the
-# advertised tips and the remote has tips this clone lacks, the hook says that
-# git fetch may reduce the range. The exit status is the highest code any ref
-# produced. Each ref is
+# git ignores the variable. When a range scan fails and the remote has tips a
+# plain git fetch would bring (the sources of remote.<name>.fetch, or
+# refs/heads/* and refs/tags/* for a push by URL) that this clone lacks, the
+# hook says that git fetch may reduce the range. The exit status is the highest
+# code any ref produced. Each ref is
 # scanned with --range from the known set, or with --history (every commit
 # reachable from the sha, root included) when nothing is known. A ref with
 # nothing new passes without a scan. A ref whose sha is not a commit, such as a
@@ -56,31 +58,60 @@ set -euo pipefail
 repo_root=$(git rev-parse --show-toplevel)
 scanner="$repo_root/scripts/redaction-scan.sh"
 zero=0000000000000000000000000000000000000000
+remote_name=${1:-} # never printed: messages use remote_label
 remote_url=${2:-}
 status=0
 saw_pushed_ref=false
+
+# The hook's exit status is the highest code any ref produced.
+raise_status() {
+  [ "$1" -le "$status" ] || status=$1
+}
 advertised_loaded=false
 advertised_tips=""
 advertised_missing=0
 
-# Prints a remote name or URL without its userinfo (user:password@ or user@), so
-# no message carries a credential.
+# Prints a remote name or URL without its userinfo (user:password@ or user@),
+# also after a helper:: prefix (helper::scheme://user:password@host/...). Every
+# remote name or URL a message prints goes through it, so no message carries one.
 without_userinfo() {
-  printf '%s' "$1" | sed -e 's#^\([A-Za-z][A-Za-z0-9+.-]*://\)[^/]*@#\1#' -e 's#^[^/@:]*@##'
+  printf '%s' "$1" | sed \
+    -e 's#^\(\([A-Za-z0-9+.-]*::\)\{0,1\}[A-Za-z][A-Za-z0-9+.-]*://\)[^/]*@#\1#' \
+    -e 's#^[^/@:]*@##'
 }
 remote_label=$(without_userinfo "${1:-the remote}")
 
-# Prints the commit each argument names, one per line, for those this clone has.
-# A partial clone must not fetch an absent commit just to answer this question.
-commit_status() {
+# Prints "<id> <type>" for each argument followed by $1 (a revision suffix, or
+# nothing for the object itself); "missing" when this clone lacks it. A partial
+# clone must not fetch an absent object just to answer this question.
+object_status() {
   local line
-  while read -r line; do printf '%s^{commit}\n' "$line"; done \
+  while read -r line; do printf '%s%s\n' "$line" "$1"; done \
     | GIT_NO_LAZY_FETCH=1 git cat-file --batch-check='%(objectname) %(objecttype)'
 }
 present_commits() {
   local id kind
-  commit_status | while read -r id kind; do
+  object_status '^{commit}' | while read -r id kind; do
     if [ "$kind" = commit ]; then printf '%s\n' "$id"; fi
+  done
+}
+
+# Prints the id of each "<id> <ref>" line of stdin whose ref a plain `git fetch`
+# of the remote would bring: the sources of remote.<name>.fetch, or refs/heads/*
+# and refs/tags/* for a push by URL. Not refs/pull/* and the like.
+fetchable_ids() {
+  local patterns pattern id ref
+  patterns=$(git config --get-all "remote.${1:-}.fetch" 2>/dev/null || true)
+  if [ -z "$patterns" ]; then patterns=$'refs/heads/*\nrefs/tags/*'; fi
+  while read -r id ref; do
+    ref=${ref%'^{}'}
+    while read -r pattern; do
+      pattern=${pattern#+}
+      pattern=${pattern%%:*}
+      case "$pattern" in '' | '^'*) continue ;; esac
+      # shellcheck disable=SC2053
+      if [[ $ref == $pattern ]]; then printf '%s\n' "$id"; break; fi
+    done <<< "$patterns"
   done
 }
 
@@ -101,15 +132,16 @@ load_advertised_tips() {
     return 0
   fi
   if [ -z "$remote_url" ] || ! listing=$(GIT_TERMINAL_PROMPT=0 git ls-remote -- "$remote_url" 2>/dev/null); then
-    echo "pre-push: cannot list the refs of $remote_label, so what it already has is unknown; the hook lists without prompting, so the remote needs a stored credential (credential helper or ssh key) and must be reachable; then push again" >&2
+    echo "pre-push: cannot list the refs of $remote_label, so what it already has is unknown; the listing cannot prompt at a terminal, so the remote must be reachable with credentials that need no typing (credential helper, ssh key or GIT_ASKPASS); then push again" >&2
     exit 2
   fi
   advertised_tips=$(
     while read -r sha _; do printf '%s\n' "$sha"; done <<< "$listing" | present_commits
   )
-  # Remote refs whose commit this clone lacks: a clone that has not fetched.
+  # Tips a `git fetch` would bring that this clone lacks (by object, not by
+  # whether it peels to a commit): a clone that has not fetched.
   advertised_missing=$(
-    while read -r sha _; do printf '%s\n' "$sha"; done <<< "$listing" | sort -u | commit_status \
+    fetchable_ids "$remote_name" <<< "$listing" | sort -u | object_status '' \
       | grep -c ' missing$' || true
   )
 }
@@ -120,7 +152,7 @@ while read -r _local_ref local_sha remote_ref remote_sha; do
   saw_pushed_ref=true
   if ! commit_sha=$(git rev-parse --verify --quiet "$local_sha^{commit}"); then
     echo "pre-push: cannot scan $remote_ref: $local_sha is not a commit (a tag of a blob or tree?); push a commit or leave this ref out" >&2
-    status=2
+    raise_status 2
     continue
   fi
   [ "$advertised_loaded" = true ] || load_advertised_tips
@@ -146,11 +178,10 @@ while read -r _local_ref local_sha remote_ref remote_sha; do
   scan_rc=0
   "$scanner" "$scan_flag" "$scan_arg" </dev/null || scan_rc=$?
   if [ "$scan_rc" -ne 0 ]; then
-    # The highest code wins, so a later exit 1 never hides an earlier exit 2.
-    [ "$scan_rc" -le "$status" ] || status=$scan_rc
+    raise_status "$scan_rc"
     # A clone behind the remote may scan commits the remote already has; fetching can shrink the range.
     if [ -n "$base" ] && [ "$advertised_missing" -gt 0 ]; then
-      echo "pre-push: the scan of $remote_ref covered $(git rev-list --count "$scan_arg") commits, and $remote_label has $advertised_missing ref tip(s) this clone lacks; 'git fetch $remote_label' may reduce the range when those tips cover scanned commits" >&2
+      echo "pre-push: the scan of $remote_ref covered $(git rev-list --count "$scan_arg") commits, and $remote_label has $advertised_missing fetchable ref tip(s) this clone lacks; 'git fetch $remote_label' may reduce the range when those tips cover scanned commits" >&2
     fi
   fi
 done
@@ -158,7 +189,9 @@ done
 # Nothing was pushed (empty stdin or ref deletions only): scan the tracked
 # tree, as before. A pushed ref is never replaced by a scan of the working tree.
 if [ "$saw_pushed_ref" = false ]; then
-  "$scanner" || status=$?
+  tree_rc=0
+  "$scanner" || tree_rc=$?
+  raise_status "$tree_rc"
 fi
 
 exit "$status"

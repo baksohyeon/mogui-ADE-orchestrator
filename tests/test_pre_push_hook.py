@@ -27,7 +27,7 @@ TOKEN = "gh" + "p_" + "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH3jK5"
 # Records its arguments and fails when they contain FAIL_SUBSTR.
 STUB = """#!/usr/bin/env bash
 echo "args=$*" >> "$STUB_LOG"
-if [ -n "${FAIL_SUBSTR:-}" ] && [[ "$*" == *"$FAIL_SUBSTR"* ]]; then exit 1; fi
+if [ -n "${FAIL_SUBSTR:-}" ] && [[ "$*" == *"$FAIL_SUBSTR"* ]]; then exit "${FAIL_CODE:-1}"; fi
 exit 0
 """
 
@@ -152,7 +152,7 @@ def feature_branch(fx: Fixture, name: str = "feat") -> str:
     return commit(fx.repo, f"{name}-2.txt", "2\n")
 
 
-def run_hook(fx: Fixture, remote: str, url: str, lines: list[str]):
+def run_hook(fx: Fixture, remote: str, url: str, lines: list[str], env: dict[str, str] | None = None):
     fx.log.write_text("")
     return subprocess.run(
         ["bash", str(fx.repo / "hooks" / "pre-push"), remote, url],
@@ -165,6 +165,7 @@ def run_hook(fx: Fixture, remote: str, url: str, lines: list[str]):
             "STUB_LOG": str(fx.log),
             "GIT_TERMINAL_PROMPT": "0",
             "GIT_SSH_COMMAND": "false",
+            **(env or {}),
         },
     )
 
@@ -357,6 +358,39 @@ def test_no_message_carries_the_password_of_a_push_by_url(tmp_path):
         assert PASSWORD not in text
 
 
+def test_password_after_a_helper_prefix_is_not_printed(tmp_path):
+    fx = populated(tmp_path)
+    tip = feature_branch(fx)
+    destination = f"fake::http://user:{PASSWORD}@localhost:9/x.git"
+
+    direct = run_hook(
+        fx, destination, destination, [f"refs/heads/feat {tip} refs/heads/feat {ZERO}"]
+    )
+
+    assert direct.returncode == 2
+    assert "localhost" in direct.stderr
+    assert PASSWORD not in direct.stdout + direct.stderr
+
+
+def test_exit_3_from_a_scan_survives_a_later_non_commit_ref(tmp_path):
+    fx = populated(tmp_path)
+    tip = feature_branch(fx)
+    git(fx.repo, "tag", "weird", "HEAD^{tree}")
+
+    direct = run_hook(
+        fx,
+        "origin",
+        str(fx.bares["origin"]),
+        [
+            f"refs/heads/feat {tip} refs/heads/feat {ZERO}",
+            f"refs/tags/weird {git(fx.repo, 'rev-parse', 'weird')} refs/tags/weird {ZERO}",
+        ],
+        env={"FAIL_SUBSTR": "--", "FAIL_CODE": "3"},
+    )
+
+    assert direct.returncode == 3
+
+
 def test_scp_style_user_is_not_printed_either(tmp_path):
     fx = populated(tmp_path)
     tip = feature_branch(fx)
@@ -397,6 +431,28 @@ def test_failed_scan_in_a_stale_clone_says_to_fetch(tmp_path):
     assert "git fetch origin" in done.stderr
     assert "scan of refs/heads/feat covered" in done.stderr
     assert "--no-verify" not in done.stderr
+
+
+def test_tips_a_fetch_never_brings_do_not_trigger_the_fetch_hint(tmp_path):
+    fx = populated(tmp_path)
+    other = tmp_path / "other"
+    subprocess.run(
+        ["git", "clone", "-q", "-b", "main", str(fx.bares["origin"]), str(other)], check=True
+    )
+    git(other, "config", "user.email", "o@example.invalid")
+    git(other, "config", "user.name", "o")
+    pull_tip = commit(other, "pull.txt", "pull\n")
+    git(other, "push", "-q", "origin", f"{pull_tip}:refs/pull/1/head")
+    git(other, "tag", "blobtag", "HEAD:a.txt")
+    git(other, "push", "-q", "origin", "blobtag")
+    feature_branch(fx)
+    # The blob tag's object is already here, and refs/pull/* is not fetched by default.
+    assert git(fx.repo, "cat-file", "-t", git(other, "rev-parse", "blobtag")) == "blob"
+
+    done = fx.push("origin", "feat", fail_substr="--")
+
+    assert done.returncode != 0
+    assert "git fetch" not in done.stderr
 
 
 def test_failed_scan_of_only_the_new_commits_has_no_fetch_hint(tmp_path):

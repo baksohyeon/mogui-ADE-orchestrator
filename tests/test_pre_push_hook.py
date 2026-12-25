@@ -393,25 +393,52 @@ done
 """
 
 
-def test_token_in_the_scp_form_after_a_helper_prefix_is_not_printed(tmp_path):
+# Stands in for ssh at a scp-style address: refuses upload-pack, serves receive-pack from $HELPER_BARE.
+SSH_TO_BARE = """#!/bin/sh
+for last; do :; done
+case "$last" in
+  git-upload-pack*) exit 1 ;;
+esac
+exec git receive-pack "$HELPER_BARE"
+"""
+
+CREDENTIAL_FORMS = [
+    f"ign::u:{PASSWORD}@127.0.0.1:r",
+    f"u:{PASSWORD}@127.0.0.1:r",
+    f"ign::ign::{PASSWORD}@127.0.0.1:r",
+    f"ign::ign::https://u:{PASSWORD}@127.0.0.1:1/r",
+    f"ign::{PASSWORD}@127.0.0.1:repo",
+]
+
+
+@pytest.mark.parametrize("destination", CREDENTIAL_FORMS)
+def test_no_credential_form_is_printed_by_a_real_push(tmp_path, destination):
     fx = populated(tmp_path)
     feature_branch(fx)
-    helper_dir = tmp_path / "bin"
-    helper_dir.mkdir()
-    helper = helper_dir / "git-remote-ign"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    helper = bin_dir / "git-remote-ign"
     helper.write_text(HELPER)
     helper.chmod(0o755)
+    ssh = bin_dir / "fake-ssh"
+    ssh.write_text(SSH_TO_BARE)
+    ssh.chmod(0o755)
     env = {
-        "PATH": f"{helper_dir}{os.pathsep}{os.environ['PATH']}",
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         "HELPER_BARE": str(fx.bares["origin"]),
+        "GIT_SSH_COMMAND": str(ssh),
     }
 
-    done = fx.push(f"ign::{PASSWORD}@127.0.0.1:repo", "feat", env=env)
+    done = fx.push(destination, "feat", env=env)
 
+    # Git prints its own error line (for the nested URL form it keeps the userinfo); only the hook's lines are ours.
+    hook_lines = "\n".join(
+        x for x in (done.stdout + done.stderr).splitlines() if x.startswith("pre-push:")
+    )
     assert done.returncode != 0
-    assert "cannot list the refs of" in done.stderr
-    assert "127.0.0.1" in done.stderr
-    assert PASSWORD not in done.stdout + done.stderr
+    assert "cannot list the refs of" in hook_lines
+    assert "127.0.0.1" in hook_lines
+    assert PASSWORD not in hook_lines
 
 
 def test_password_with_colons_in_the_helper_form_is_not_printed(tmp_path):

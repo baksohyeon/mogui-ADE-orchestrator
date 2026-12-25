@@ -21,10 +21,10 @@
 # url.*.insteadOf is set (ls-remote would rewrite the address a second time),
 # the listing is skipped and only the stdin remote sha counts as known, which
 # can only widen the scan. When ls-remote fails the hook exits 2 and names the
-# remote without any user:password@ or user@ part (also after a helper:: prefix);
-# the listing runs with GIT_TERMINAL_PROMPT=0, which turns git's own credential
-# prompt off (ssh may still ask), so the remote must be reachable with a
-# credential helper, GIT_ASKPASS or an ssh key, and there is no unscanned way
+# remote without its userinfo (user:password@ or user@, also after one or more
+# helper:: prefixes); the listing runs with GIT_TERMINAL_PROMPT=0, which turns
+# git's own credential prompt off (ssh may still ask), so a remote that needs
+# credentials typed at git's prompt fails here, and there is no unscanned way
 # through. Whether an object is present is checked with GIT_NO_LAZY_FETCH=1
 # (git 2.44 and later), so a partial clone does not fetch to answer it; older
 # git ignores the variable. When a range scan fails and a configured remote has
@@ -78,8 +78,8 @@ advertised_missing=0
 # remote name or URL a message prints goes through it, so no message carries one.
 without_userinfo() {
   printf '%s' "$1" | sed \
-    -e 's#^\(\([A-Za-z0-9+.-]*::\)\{0,1\}[A-Za-z][A-Za-z0-9+.-]*://\)[^/]*@#\1#' \
-    -e '/:\/\//!s#^\(\([A-Za-z0-9+.-]*::\)\{0,1\}\)[^@]*@#\1#'
+    -e 's#^\(\([A-Za-z0-9+.-]*::\)*[A-Za-z][A-Za-z0-9+.-]*://\)[^/]*@#\1#' \
+    -e '/:\/\//!s#^\(\([A-Za-z0-9+.-]*::\)*\)[^@]*@#\1#'
 }
 remote_label=$(without_userinfo "${1:-the remote}")
 
@@ -142,7 +142,7 @@ load_advertised_tips() {
     return 0
   fi
   if [ -z "$remote_url" ] || ! listing=$(GIT_TERMINAL_PROMPT=0 git ls-remote -- "$remote_url" 2>/dev/null); then
-    echo "pre-push: cannot list the refs of $remote_label, so what it already has is unknown; the listing turns git's own credential prompt off (GIT_TERMINAL_PROMPT=0; ssh may still ask), so the remote must be reachable with a credential helper, GIT_ASKPASS or an ssh key; then push again" >&2
+    echo "pre-push: cannot list the refs of $remote_label, so what it already has is unknown; the listing turns git's own credential prompt off (GIT_TERMINAL_PROMPT=0; ssh may still ask), so a remote that needs credentials typed at git's prompt fails here; check that the remote is reachable, then push again" >&2
     exit 2
   fi
   advertised_tips=$(

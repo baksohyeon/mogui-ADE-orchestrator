@@ -100,6 +100,9 @@ class Fixture:
                 "STUB_LOG": str(self.log),
                 "FAIL_SUBSTR": fail_substr,
                 "GIT_TERMINAL_PROMPT": "0",
+                # The runner's own git config (url.*.insteadOf, for one) must not change what the hook does.
+                "GIT_CONFIG_GLOBAL": str(self.base / "empty-gitconfig"),
+                "GIT_CONFIG_NOSYSTEM": "1",
                 **(env or {}),
             },
         )
@@ -165,6 +168,8 @@ def run_hook(fx: Fixture, remote: str, url: str, lines: list[str], env: dict[str
             "STUB_LOG": str(fx.log),
             "GIT_TERMINAL_PROMPT": "0",
             "GIT_SSH_COMMAND": "false",
+            "GIT_CONFIG_GLOBAL": str(fx.base / "empty-gitconfig"),
+            "GIT_CONFIG_NOSYSTEM": "1",
             **(env or {}),
         },
     )
@@ -407,6 +412,20 @@ def test_token_in_the_scp_form_after_a_helper_prefix_is_not_printed(tmp_path):
     assert "cannot list the refs of" in done.stderr
     assert "127.0.0.1" in done.stderr
     assert PASSWORD not in done.stdout + done.stderr
+
+
+def test_password_with_colons_in_the_helper_form_is_not_printed(tmp_path):
+    fx = populated(tmp_path)
+    tip = feature_branch(fx)
+    destination = "ign::user:pa:ss@127.0.0.1:repo"
+
+    direct = run_hook(
+        fx, destination, destination, [f"refs/heads/feat {tip} refs/heads/feat {ZERO}"]
+    )
+
+    assert direct.returncode == 2
+    assert "127.0.0.1" in direct.stderr
+    assert "pa:ss" not in direct.stdout + direct.stderr
 
 
 def test_exit_3_from_a_scan_survives_a_later_non_commit_ref(tmp_path):

@@ -375,9 +375,11 @@ def _boot_steps(request: BootRequest, deps: BootDeps) -> None:
             reads = target is not None and _reads_transcript(deps, target)
             by_hand = exc.by_hand if isinstance(exc, ByHandError) else None
             note = exc.by_hand_note if isinstance(exc, QuietMissError) else ""
+            # A new session seen at the last gate is the same stop as at step 6.
+            exit_code = EXIT_QUIET if isinstance(exc, NewSessionError) else code
             raise BootStepError(
                 _failure_text(request, deps, number, name, str(exc), done, reads, by_hand, note, *seat),
-                code) from exc
+                exit_code) from exc
         _emit(deps, number, name, "ok", measured, deps.clock() - began)
         return value
 
@@ -1238,19 +1240,25 @@ NEW_SESSION_NOTE = (
     "and treats the by-hand close above as yours to decide after you read the pane")
 
 
-def _check_new_session(request: BootRequest, deps: BootDeps, fin: Fin) -> None:
-    """Stop when a transcript that is not the successor's own appeared after step 5 accepted the FIN."""
+def _check_new_session(
+    request: BootRequest, deps: BootDeps, fin: Fin, before_close: bool = False
+) -> None:
+    """Stop when a transcript that is not the successor's own appeared after step 5 accepted the FIN.
+
+    ``before_close`` is the last gate, where the reason also says the close call was not made.
+    """
 
     if fin.found is None:
         return
     newer = transcript.new_session(
         deps.projects, request.seat_path, fin.sent_at, request.session_id, fin.found)
     if newer is not None:
-        raise NewSessionError(
+        reason = (
             "the transcript {0} appeared after the FIN was accepted from {1} and is newer, and it "
             "is not the successor's own (--session-id {2!r})".format(
-                newer, fin.found.path, request.session_id),
-            NEW_SESSION_NOTE)
+                newer, fin.found.path, request.session_id))
+        raise NewSessionError(
+            NOT_MADE_FORMAT.format(reason) if before_close else reason, NEW_SESSION_NOTE)
 
 
 def _report_composer(deps: BootDeps, handle: str, screen: Optional[Sequence[str]]) -> None:
@@ -1687,7 +1695,12 @@ def _close(
                     raise SuccessionError("the pane or transcript changed after the quiet window")
             except _READ_FAILURES as exc:
                 raise SuccessionError(NOT_MADE_FORMAT.format(exc)) from exc
-            _check_new_session(request, deps, fin)
+            try:
+                _check_new_session(request, deps, fin, before_close=True)
+            except NewSessionError:
+                raise
+            except _READ_FAILURES as exc:
+                raise SuccessionError(NOT_MADE_FORMAT.format(exc)) from exc
             _recheck_duplicates(request, deps, own)
         return deps.orca(command)
 

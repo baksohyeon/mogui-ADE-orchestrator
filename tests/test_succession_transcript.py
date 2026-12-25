@@ -1227,7 +1227,26 @@ def test_a_new_session_appearing_after_the_quiet_window_is_not_closed(tmp_path):
         return real(command)
 
     host.orca = orca
-    with pytest.raises(sb.BootStepError):
+    with pytest.raises(sb.BootStepError) as caught:
         run(host, seat.deps(host))
 
     assert not host.closed
+    assert caught.value.exit_code == sb.EXIT_QUIET  # the same stop as at step 6, not 47
+    assert sb.CLOSE_NOT_MADE in str(caught.value) and "new.jsonl" in str(caught.value)
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="needs POSIX directory modes that root ignores")
+def test_a_seat_folder_that_cannot_be_listed_is_not_read_as_no_new_session(tmp_path):
+    seat = Seat(tmp_path)
+    seat.write(ANSWER_WITH_MARKER)
+    fin = st.TranscriptFin(str(seat.file), "answer", (str(seat.file),))
+    args = ((str(seat.projects),), SEAT, 1000.0, "own-session", fin)
+    seat.folder.chmod(0o111)  # searchable, not listable: the FIN transcript still stats
+    try:
+        with pytest.raises(PermissionError):
+            st.new_session(*args)
+    finally:
+        seat.folder.chmod(0o755)
+
+    assert st.new_session(*args) is None

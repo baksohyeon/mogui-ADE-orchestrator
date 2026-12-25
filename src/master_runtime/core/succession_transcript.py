@@ -130,20 +130,27 @@ def _recent(path: str, sent_at: float) -> Optional[os.stat_result]:
     return info if info.st_mtime >= sent_at else None
 
 
-def candidates(dirs: Sequence[str], seat_path: str, sent_at: float) -> Tuple[str, ...]:
-    """Every ``*.jsonl`` directly in each seat directory changed at or after ``sent_at``, newest first."""
+def candidates(
+    dirs: Sequence[str], seat_path: str, sent_at: float, strict: bool = False
+) -> Tuple[str, ...]:
+    """Every ``*.jsonl`` directly in each seat directory changed at or after ``sent_at``, newest first.
 
+    By default a listing or stat that fails is skipped. With ``strict`` only a missing folder or
+    file is skipped and any other OSError is raised, so a failed discovery is not read as "none".
+    """
+
+    missing = FileNotFoundError if strict else OSError
     found: list[Tuple[int, str]] = []
     for folder in seat_dirs(seat_path, dirs):
         try:
             names = os.listdir(folder)
-        except OSError:
+        except missing:
             continue  # this projects directory has no folder for the seat
         for name in names:
             path = os.path.join(folder, name)
             try:
                 stat = _recent(path, sent_at)
-            except OSError:
+            except missing:
                 continue  # vanished between the listing and the stat
             if stat:
                 found.append((stat.st_mtime_ns, path))
@@ -233,7 +240,7 @@ def new_session(
         fin_ns = os.stat(fin.path).st_mtime_ns
     except FileNotFoundError:
         return None  # the FIN transcript vanished: still_holds reports that
-    for path in _others(candidates(dirs, seat_path, sent_at), own_session):
+    for path in _others(candidates(dirs, seat_path, sent_at, strict=True), own_session):
         if path in fin.considered:
             continue  # a write to a watched file is already a quiet_stamps change
         try:

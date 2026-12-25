@@ -2099,6 +2099,13 @@ def test_the_retire_line_prints_the_own_handle_the_check_above_it_carries():
     assert "<own>" not in message
 
 
+def test_an_own_handle_that_spells_the_placeholder_stays_as_measured_in_the_check():
+    message = sb._failure_text(request(), Host().deps(), 5, "step", "reason", [], False, own="a<own>b")
+
+    assert "check-duplicates --self-handle 'a<own>b' --marker" in message
+    assert "retire --self-handle 'a<own>b' --target-handle" in message
+
+
 def test_the_retire_line_keeps_the_placeholder_before_step_1_measured_the_own_handle():
     message = sb._failure_text(request(), Host().deps(), 5, "step", "reason", [], False)
 

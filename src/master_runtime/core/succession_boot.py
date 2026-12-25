@@ -696,9 +696,9 @@ def _failure_text(
     by_hand = by_hand_text or BY_HAND[number].format(
         handle=request.predecessor_handle, pid=request.predecessor_pid, run=request.run_id,
         quiet=request.quiet, hint=hint, recheck=_RECHECK_SLOT)
-    by_hand = by_hand.replace(_RECHECK_SLOT, _duplicate_check_command(request, own or OWN_PLACEHOLDER))
-    if own:
+    if own:  # before the check command is inserted, so a measured handle is never rewritten
         by_hand = by_hand.replace(OWN_PLACEHOLDER, shlex.quote(own))
+    by_hand = by_hand.replace(_RECHECK_SLOT, _duplicate_check_command(request, own or OWN_PLACEHOLDER))
     if by_hand_note:
         by_hand += ". " + by_hand_note
     return "boot stopped at step {0} ({1}): {2}\ndone so far: {3}\nby hand: {4}".format(

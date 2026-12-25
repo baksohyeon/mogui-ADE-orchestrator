@@ -42,6 +42,10 @@ def _run_check(
     )
 
 
+def test_the_published_duplicates_exit_code_is_42() -> None:
+    assert EXIT_DUPLICATES == 42  # the literal is documented in the defense inventory
+
+
 @skip_windows_exec_surface
 def test_check_duplicates_exits_with_the_duplicates_code_and_keeps_the_json(tmp_path: Path) -> None:
     result = _run_check(tmp_path, SELF, SECOND)

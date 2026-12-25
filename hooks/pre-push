@@ -27,7 +27,8 @@
 # (git 2.44 and later), so a partial clone does not fetch to answer it; older
 # git ignores the variable. When a scan fails over a range built from the
 # advertised tips and the remote has tips this clone lacks, the hook says that
-# a clone that has run git fetch scans fewer commits. Each ref is
+# git fetch may reduce the range. The exit status is the highest code any ref
+# produced. Each ref is
 # scanned with --range from the known set, or with --history (every commit
 # reachable from the sha, root included) when nothing is known. A ref with
 # nothing new passes without a scan. A ref whose sha is not a commit, such as a
@@ -145,10 +146,11 @@ while read -r _local_ref local_sha remote_ref remote_sha; do
   scan_rc=0
   "$scanner" "$scan_flag" "$scan_arg" </dev/null || scan_rc=$?
   if [ "$scan_rc" -ne 0 ]; then
-    status=$scan_rc
-    # A clone behind the remote scans the commits it lacks too; fetching shrinks the range.
+    # The highest code wins, so a later exit 1 never hides an earlier exit 2.
+    [ "$scan_rc" -le "$status" ] || status=$scan_rc
+    # A clone behind the remote may scan commits the remote already has; fetching can shrink the range.
     if [ -n "$base" ] && [ "$advertised_missing" -gt 0 ]; then
-      echo "pre-push: the scan of $remote_ref covered $(git rev-list --count "$scan_arg") commits, and $remote_label has $advertised_missing ref tip(s) this clone lacks; a clone that has run 'git fetch $remote_label' scans fewer commits" >&2
+      echo "pre-push: the scan of $remote_ref covered $(git rev-list --count "$scan_arg") commits, and $remote_label has $advertised_missing ref tip(s) this clone lacks; 'git fetch $remote_label' may reduce the range when those tips cover scanned commits" >&2
     fi
   fi
 done

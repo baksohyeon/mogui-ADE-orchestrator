@@ -492,6 +492,30 @@ def test_tag_of_a_non_commit_fails_closed_naming_the_ref(tmp_path, target):
     assert fx.calls() == []
 
 
+def test_exit_2_for_a_non_commit_ref_survives_a_later_failing_scan(tmp_path):
+    fx = populated(tmp_path)
+    git(fx.repo, "tag", "weird", "HEAD^{tree}")
+    tip = feature_branch(fx)
+    url = str(fx.bares["origin"])
+    env = {"FAIL_SUBSTR": "--"}
+
+    fx.log.write_text("")
+    done = subprocess.run(
+        ["bash", str(fx.repo / "hooks" / "pre-push"), "origin", url],
+        cwd=fx.repo,
+        input=(
+            f"refs/tags/weird {git(fx.repo, 'rev-parse', 'weird')} refs/tags/weird {ZERO}\n"
+            f"refs/heads/feat {tip} refs/heads/feat {ZERO}\n"
+        ),
+        capture_output=True,
+        text=True,
+        env={**os.environ, "STUB_LOG": str(fx.log), "GIT_TERMINAL_PROMPT": "0", **env},
+    )
+
+    assert len(fx.calls()) == 1
+    assert done.returncode == 2
+
+
 def test_annotated_tag_of_a_commit_is_scanned_as_that_commit(tmp_path):
     fx = populated(tmp_path)
     tip = feature_branch(fx)

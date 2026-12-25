@@ -32,7 +32,10 @@
 # tips a plain git fetch would bring (refs matching remote.<name>.fetch and no
 # negative refspec) that this clone lacks, the hook says that git fetch may
 # reduce the range; a push by URL gets no such hint, because git fetch <URL>
-# brings only HEAD. The exit status is the highest
+# brings only HEAD, and neither does a remote with remote.<name>.pushurl set,
+# because git fetch then reads another repository. A local destination is
+# resolved physically (cd -P), as git does, before it is listed; one that
+# cannot be entered exits 2 with a fixed message. The exit status is the highest
 # code any ref produced. Each ref is
 # scanned with --range from the known set, or with --history (every commit
 # reachable from the sha, root included) when nothing is known. A ref with
@@ -128,7 +131,12 @@ load_advertised_tips() {
   # again, so it might list another repository than the one git pushes to. When
   # that cannot be ruled out nothing but the stdin remote sha counts as known.
   if [ -d "$remote_url" ]; then
-    remote_url=$(cd "$remote_url" 2>/dev/null && pwd)
+    # Resolve it physically, the way git does, so a symlink or a .. next to one
+    # cannot make this name another repository than the one git pushes to.
+    if ! remote_url=$(cd -P -- "$remote_url" 2>/dev/null && pwd -P); then
+      echo "pre-push: cannot enter the local destination of this push, so what it already has is unknown; check that it can be entered, then push again" >&2
+      exit 2
+    fi
   elif [ -n "$(git config --get "remote.$remote_url.url" 2>/dev/null || true)" ]; then
     return 0
   fi
@@ -148,6 +156,11 @@ load_advertised_tips() {
     fetchable_ids "$remote_name" <<< "$listing" | sort -u | object_status '' \
       | grep -c ' missing$' || true
   )
+  # With a separate push URL, git fetch <name> reads another repository than the
+  # one listed here, so fetching cannot be said to help.
+  if [ -n "$(git config --get "remote.$remote_name.pushurl" 2>/dev/null || true)" ]; then
+    advertised_missing=0
+  fi
 }
 
 while read -r _local_ref local_sha remote_ref remote_sha; do

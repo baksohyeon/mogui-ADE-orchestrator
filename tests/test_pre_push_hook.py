@@ -503,7 +503,7 @@ MARK = "MARKTOKEN7"
 # Shapes a remote name or URL can take; text after helper:: is the helper's own.
 MARKED_SHAPES = [
     f"ign::{MARK}@127.0.0.1:r://x",
-    f"u:{MARK}@MORE@127.0.0.1:r",
+    f"u:{MARK}@{MARK}MORE@127.0.0.1:r",
     f"ign::me@x:{MARK}@127.0.0.1:r",
     f"ign::https://u:MA/{MARK[2:]}@127.0.0.1:1/r",
     f"https://{MARK}@127.0.0.1:1/r",
@@ -575,6 +575,66 @@ def test_failed_scan_in_a_stale_clone_says_to_fetch(tmp_path):
     assert "fetching from that remote ('git fetch <remote>')" in done.stderr
     assert "scan of refs/heads/feat covered" in done.stderr
     assert "--no-verify" not in done.stderr
+
+
+def test_split_push_url_gets_no_fetch_hint(tmp_path):
+    fx = populated(tmp_path)
+    git(fx.repo, "tag", "v1")
+    assert fx.push("origin", "v1").returncode == 0
+    advance_origin_from_another_clone(fx, tmp_path)
+    feature_branch(fx)
+    git(fx.repo, "config", "remote.origin.pushurl", str(fx.bares["origin"]))
+
+    done = fx.push("origin", "feat", fail_substr="--")
+
+    assert done.returncode != 0
+    assert "git fetch" not in done.stderr
+    assert "fetching from that remote" not in done.stderr
+
+
+def test_a_symlink_and_dotdot_destination_is_resolved_the_way_git_does(tmp_path):
+    fx = populated(tmp_path)
+    tip = feature_branch(fx)
+    # alias -> ../elsewhere/child, so alias/../dest.git is elsewhere/dest.git for git
+    # but a bare repository inside the clone for a logical walk of the same path.
+    decoy = fx.repo / "dest.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(decoy)], check=True)
+    fx.bares["decoy"] = decoy
+    child = tmp_path / "elsewhere" / "child"
+    child.mkdir(parents=True)
+    real = tmp_path / "elsewhere" / "dest.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(real)], check=True)
+    fx.bares["real"] = real
+    (fx.repo / "alias").symlink_to(Path("..") / "elsewhere" / "child")
+    (fx.repo / ".git" / "info" / "exclude").write_text("scripts/\nconfig/\nhooks/\nalias\ndest.git/\n")
+    git(fx.repo, "push", "--no-verify", str(decoy), "main", "feat")
+
+    done = fx.push("alias/../dest.git", "main", "feat")
+
+    assert done.returncode == 0, done.stderr
+    assert tip in fx.landed()["real"]
+    assert tip in fx.scanned()
+
+
+@pytest.mark.skipif(
+    getattr(os, "geteuid", lambda: 1)() == 0, reason="root can enter any directory"
+)
+def test_a_local_destination_that_cannot_be_entered_exits_2_with_a_fixed_message(tmp_path):
+    fx = populated(tmp_path)
+    tip = feature_branch(fx)
+    locked = tmp_path / "NOENTER"
+    locked.mkdir()
+    locked.chmod(0o000)
+    try:
+        direct = run_hook(
+            fx, "origin", str(locked), [f"refs/heads/feat {tip} refs/heads/feat {ZERO}"]
+        )
+    finally:
+        locked.chmod(0o755)
+
+    assert direct.returncode == 2
+    assert "cannot enter the local destination of this push" in direct.stderr
+    assert "NOENTER" not in direct.stdout + direct.stderr
 
 
 def test_push_by_url_gets_no_fetch_hint(tmp_path):
@@ -868,6 +928,15 @@ def test_history_finds_a_secret_introduced_only_by_a_merge_commit(tmp_path):
     assert done.returncode == 1, output
     assert "evil.txt:1" in output
     assert TOKEN not in output
+
+    # At HEAD the file is gone from the tree, so only a scan of the history can report it.
+    at_head = scan_history(repo, "HEAD")
+
+    head_output = at_head.stdout + at_head.stderr
+    assert not (repo / "evil.txt").exists()
+    assert at_head.returncode == 1, head_output
+    assert "evil.txt:1" in head_output
+    assert TOKEN not in head_output
 
 
 def test_history_finds_a_secret_only_in_a_commit_message(tmp_path):

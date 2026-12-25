@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from pathlib import Path
+
+import pytest
 
 from master_runtime.core.acceptance.process import (
     DEFAULT_PROCESS_TIMEOUT_SECONDS,
@@ -20,7 +23,9 @@ from master_runtime.core.digest_loop import (
     baseline_with_expected_updates,
     build_digest_report,
     cli_main,
+    load_baseline,
     render_digest,
+    save_baseline,
     suggest_next_interval_seconds,
     triage_snapshot,
     _classify_job_log,
@@ -409,3 +414,76 @@ def test_config_requires_contract_fields(tmp_path: Path) -> None:
     assert config.digest_dir == tmp_path / "digests"
     assert config.active_window_seconds == 21_600
     assert "completed" in config.finished_markers
+
+
+def test_interrupted_save_keeps_previous_baseline_and_leaves_no_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    baseline_path = tmp_path / "baseline.json"
+    save_baseline(baseline_path, {"repos": {"app": {"head": "old"}}})
+
+    def fail_replace(src: object, dst: object) -> None:
+        raise OSError("killed before replace")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+
+    with pytest.raises(OSError):
+        save_baseline(baseline_path, {"repos": {"app": {"head": "new"}}})
+
+    assert load_baseline(baseline_path) == {"repos": {"app": {"head": "old"}}}
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["baseline.json"]
+
+
+def _write_tick_config(tmp_path: Path) -> Path:
+    config_path = tmp_path / "config.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "repos": [],
+                "ledger_path": str(tmp_path / "ledger.jsonl"),
+                "job_log_globs": [],
+                "monitor_pgrep_patterns": [],
+                "baseline_path": str(tmp_path / "baseline.json"),
+                "digest_dir": str(tmp_path / "digests"),
+            }
+        ),
+        encoding="utf-8",
+    )
+    return config_path
+
+
+def test_corrupt_baseline_is_moved_aside_and_tick_continues(tmp_path: Path) -> None:
+    baseline_path = tmp_path / "baseline.json"
+    baseline_path.write_text('{"repos": {"app"', encoding="utf-8")
+    config_path = _write_tick_config(tmp_path)
+    snapshot = Snapshot(
+        repos=(RepoObservation(name="app", path="/work/app", head="h1", dirty=False),)
+    )
+
+    first_out = io.StringIO()
+    first = cli_main(
+        ["tick", "--config", str(config_path)],
+        collect_fn=lambda config: snapshot,
+        stdout=first_out,
+        now=lambda: 1_000.0,
+    )
+
+    moved = tmp_path / "baseline.json.corrupt-19700101T001640Z"
+    assert first == 0
+    assert moved.read_text(encoding="utf-8") == '{"repos": {"app"'
+    assert "## Baseline Alert" in first_out.getvalue()
+    assert moved.name in first_out.getvalue()
+    assert json.loads(baseline_path.read_text(encoding="utf-8"))["repos"]["app"][
+        "head"
+    ] == "h1"
+
+    second_out = io.StringIO()
+    second = cli_main(
+        ["tick", "--config", str(config_path)],
+        collect_fn=lambda config: snapshot,
+        stdout=second_out,
+        now=lambda: 2_000.0,
+    )
+
+    assert second == 0
+    assert "Baseline Alert" not in second_out.getvalue()

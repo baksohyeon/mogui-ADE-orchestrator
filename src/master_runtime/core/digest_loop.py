@@ -6,9 +6,11 @@ import argparse
 import copy
 import glob
 import json
+import os
 import sys
+import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
@@ -225,6 +227,7 @@ class DigestReport:
     snapshot: Snapshot
     triage: TriageResult
     next_interval_seconds: int
+    alerts: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -359,6 +362,10 @@ def render_digest(report: DigestReport) -> str:
         "Generated: " + _utc_timestamp(report.generated_at),
         "",
     ]
+    if report.alerts:
+        lines.extend(["## Baseline Alert", ""])
+        lines.extend("- " + alert for alert in report.alerts)
+        lines.append("")
     lines.extend(_render_unexplained(report.triage))
     lines.extend(_render_job_status(report.snapshot))
     lines.extend(_render_repo_drift(report.triage))
@@ -396,9 +403,13 @@ def tick(
     """Run one SENSE/TRIAGE/RECORD/PACE tick."""
 
     current_time = _resolve_now(now)
-    baseline = load_baseline(config.baseline_path)
+    baseline, baseline_alert = load_baseline_or_quarantine(
+        config.baseline_path, current_time
+    )
     snapshot = collect_fn(config)
     report = build_digest_report(snapshot, baseline, generated_at=current_time)
+    if baseline_alert:
+        report = replace(report, alerts=(baseline_alert,))
     updated_baseline = baseline_with_expected_updates(baseline, report.triage)
     if updated_baseline != baseline:
         save_baseline(config.baseline_path, updated_baseline)
@@ -430,9 +441,38 @@ def save_baseline(path: Path, baseline: Mapping[str, Any]) -> None:
     """Write baseline JSON for expected observations only."""
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as baseline_file:
-        json.dump(baseline, baseline_file, sort_keys=True, indent=2)
-        baseline_file.write("\n")
+    fd, temp_name = tempfile.mkstemp(
+        dir=str(path.parent), prefix=path.name + ".", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as baseline_file:
+            json.dump(baseline, baseline_file, sort_keys=True, indent=2)
+            baseline_file.write("\n")
+            baseline_file.flush()
+            os.fsync(baseline_file.fileno())
+        os.replace(temp_name, path)
+    except BaseException:
+        try:
+            os.unlink(temp_name)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def load_baseline_or_quarantine(
+    path: Path, current_time: float
+) -> Tuple[Dict[str, Any], Optional[str]]:
+    """Load the baseline; move an unreadable one aside and return an alert line."""
+
+    try:
+        return load_baseline(path), None
+    except (ValueError, UnicodeDecodeError):
+        stamp = datetime.fromtimestamp(current_time, timezone.utc).strftime(
+            "%Y%m%dT%H%M%SZ"
+        )
+        moved = path.with_name("%s.corrupt-%s" % (path.name, stamp))
+        os.replace(path, moved)
+        return {}, "Baseline was unreadable and moved to %s; starting empty." % moved.name
 
 
 def write_digest(digest_dir: Path, markdown: str, generated_at: float) -> Path:

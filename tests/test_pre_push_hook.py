@@ -372,6 +372,43 @@ def test_password_after_a_helper_prefix_is_not_printed(tmp_path):
     assert PASSWORD not in direct.stdout + direct.stderr
 
 
+# A remote helper for URLs like ign::TOKEN@host:path. It serves receive-pack from
+# $HELPER_BARE and refuses everything else, so ls-remote fails while a push works.
+HELPER = """#!/bin/sh
+while read -r cmd arg; do
+  case "$cmd" in
+    capabilities) printf 'connect\\n\\n' ;;
+    connect)
+      case "$arg" in
+        git-receive-pack) printf '\\n'; exec git receive-pack "$HELPER_BARE" ;;
+        *) exit 1 ;;
+      esac ;;
+  esac
+done
+"""
+
+
+def test_token_in_the_scp_form_after_a_helper_prefix_is_not_printed(tmp_path):
+    fx = populated(tmp_path)
+    feature_branch(fx)
+    helper_dir = tmp_path / "bin"
+    helper_dir.mkdir()
+    helper = helper_dir / "git-remote-ign"
+    helper.write_text(HELPER)
+    helper.chmod(0o755)
+    env = {
+        "PATH": f"{helper_dir}{os.pathsep}{os.environ['PATH']}",
+        "HELPER_BARE": str(fx.bares["origin"]),
+    }
+
+    done = fx.push(f"ign::{PASSWORD}@127.0.0.1:repo", "feat", env=env)
+
+    assert done.returncode != 0
+    assert "cannot list the refs of" in done.stderr
+    assert "127.0.0.1" in done.stderr
+    assert PASSWORD not in done.stdout + done.stderr
+
+
 def test_exit_3_from_a_scan_survives_a_later_non_commit_ref(tmp_path):
     fx = populated(tmp_path)
     tip = feature_branch(fx)
@@ -431,6 +468,38 @@ def test_failed_scan_in_a_stale_clone_says_to_fetch(tmp_path):
     assert "git fetch origin" in done.stderr
     assert "scan of refs/heads/feat covered" in done.stderr
     assert "--no-verify" not in done.stderr
+
+
+def test_push_by_url_gets_no_fetch_hint(tmp_path):
+    fx = populated(tmp_path)
+    git(fx.repo, "tag", "v1")
+    assert fx.push("origin", "v1").returncode == 0
+    advance_origin_from_another_clone(fx, tmp_path)
+    feature_branch(fx)
+
+    done = fx.push(str(fx.bares["origin"]), "feat", fail_substr="--")
+
+    assert done.returncode != 0
+    assert "git fetch" not in done.stderr
+
+
+def test_a_negative_fetch_refspec_excludes_a_ref_from_the_fetch_hint(tmp_path):
+    fx = populated(tmp_path)
+    git(fx.repo, "config", "--add", "remote.origin.fetch", "^refs/heads/z")
+    other = tmp_path / "other"
+    subprocess.run(
+        ["git", "clone", "-q", "-b", "main", str(fx.bares["origin"]), str(other)], check=True
+    )
+    git(other, "config", "user.email", "o@example.invalid")
+    git(other, "config", "user.name", "o")
+    commit(other, "z.txt", "z\n")
+    git(other, "push", "-q", "origin", "HEAD:refs/heads/z")
+    feature_branch(fx)
+
+    done = fx.push("origin", "feat", fail_substr="--")
+
+    assert done.returncode != 0
+    assert "git fetch" not in done.stderr
 
 
 def test_tips_a_fetch_never_brings_do_not_trigger_the_fetch_hint(tmp_path):

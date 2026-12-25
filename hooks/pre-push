@@ -21,15 +21,17 @@
 # url.*.insteadOf is set (ls-remote would rewrite the address a second time),
 # the listing is skipped and only the stdin remote sha counts as known, which
 # can only widen the scan. When ls-remote fails the hook exits 2 and names the
-# remote without any user:password@ part (also after a helper:: prefix); the
-# listing cannot prompt at a terminal, so the remote must be reachable with
-# credentials that need no typing, and there is no unscanned way through.
-# Whether an object is present is checked with GIT_NO_LAZY_FETCH=1
+# remote without any user:password@ or user@ part (also after a helper:: prefix);
+# the listing runs with GIT_TERMINAL_PROMPT=0, which turns git's own credential
+# prompt off (ssh may still ask), so the remote must be reachable with a
+# credential helper, GIT_ASKPASS or an ssh key, and there is no unscanned way
+# through. Whether an object is present is checked with GIT_NO_LAZY_FETCH=1
 # (git 2.44 and later), so a partial clone does not fetch to answer it; older
-# git ignores the variable. When a range scan fails and the remote has tips a
-# plain git fetch would bring (the sources of remote.<name>.fetch, or
-# refs/heads/* and refs/tags/* for a push by URL) that this clone lacks, the
-# hook says that git fetch may reduce the range. The exit status is the highest
+# git ignores the variable. When a range scan fails and a configured remote has
+# tips a plain git fetch would bring (refs matching remote.<name>.fetch and no
+# negative refspec) that this clone lacks, the hook says that git fetch may
+# reduce the range; a push by URL gets no such hint, because git fetch <URL>
+# brings only HEAD. The exit status is the highest
 # code any ref produced. Each ref is
 # scanned with --range from the known set, or with --history (every commit
 # reachable from the sha, root included) when nothing is known. A ref with
@@ -77,7 +79,7 @@ advertised_missing=0
 without_userinfo() {
   printf '%s' "$1" | sed \
     -e 's#^\(\([A-Za-z0-9+.-]*::\)\{0,1\}[A-Za-z][A-Za-z0-9+.-]*://\)[^/]*@#\1#' \
-    -e 's#^[^/@:]*@##'
+    -e 's#^\(\([A-Za-z0-9+.-]*::\)\{0,1\}\)[^/@:]*@#\1#'
 }
 remote_label=$(without_userinfo "${1:-the remote}")
 
@@ -97,21 +99,29 @@ present_commits() {
 }
 
 # Prints the id of each "<id> <ref>" line of stdin whose ref a plain `git fetch`
-# of the remote would bring: the sources of remote.<name>.fetch, or refs/heads/*
-# and refs/tags/* for a push by URL. Not refs/pull/* and the like.
+# of the configured remote would bring: refs matching a source of
+# remote.<name>.fetch and no negative (^) refspec of it. Not refs/pull/* and the
+# like. A push by URL has no fetch refspecs (git fetch <URL> brings only HEAD),
+# so nothing counts and no hint is given.
 fetchable_ids() {
-  local patterns pattern id ref
+  local patterns pattern id ref wanted
   patterns=$(git config --get-all "remote.${1:-}.fetch" 2>/dev/null || true)
-  if [ -z "$patterns" ]; then patterns=$'refs/heads/*\nrefs/tags/*'; fi
   while read -r id ref; do
     ref=${ref%'^{}'}
+    wanted=false
     while read -r pattern; do
       pattern=${pattern#+}
       pattern=${pattern%%:*}
-      case "$pattern" in '' | '^'*) continue ;; esac
-      # shellcheck disable=SC2053
-      if [[ $ref == $pattern ]]; then printf '%s\n' "$id"; break; fi
+      [ -n "$pattern" ] || continue
+      if [ "${pattern:0:1}" = '^' ]; then
+        # shellcheck disable=SC2053
+        if [[ $ref == ${pattern:1} ]]; then wanted=false; break; fi
+      else
+        # shellcheck disable=SC2053
+        if [[ $ref == $pattern ]]; then wanted=true; fi
+      fi
     done <<< "$patterns"
+    if [ "$wanted" = true ]; then printf '%s\n' "$id"; fi
   done
 }
 
@@ -132,7 +142,7 @@ load_advertised_tips() {
     return 0
   fi
   if [ -z "$remote_url" ] || ! listing=$(GIT_TERMINAL_PROMPT=0 git ls-remote -- "$remote_url" 2>/dev/null); then
-    echo "pre-push: cannot list the refs of $remote_label, so what it already has is unknown; the listing cannot prompt at a terminal, so the remote must be reachable with credentials that need no typing (credential helper, ssh key or GIT_ASKPASS); then push again" >&2
+    echo "pre-push: cannot list the refs of $remote_label, so what it already has is unknown; the listing turns git's own credential prompt off (GIT_TERMINAL_PROMPT=0; ssh may still ask), so the remote must be reachable with a credential helper, GIT_ASKPASS or an ssh key; then push again" >&2
     exit 2
   fi
   advertised_tips=$(

@@ -148,8 +148,16 @@ class TimelineHost(Host):
         return super().orca(command)
 
 
+NEW_SESSION_PATH = "/t/new-session.jsonl"
+
+
 @functools.lru_cache(maxsize=None)
-def run_boot(steps: tuple[Step, ...], transcript_mode: bool) -> Outcome:
+def run_boot(
+    steps: tuple[Step, ...], transcript_mode: bool, new_session_at: Optional[int] = None
+) -> Outcome:
+    """``new_session_at``: from that poll on, a transcript the FIN search did not list, newer than
+    the FIN transcript and not the successor's own, exists (transcript mode only)."""
+
     host = TimelineHost(steps, transcript_mode)
     deps = sb.BootDeps(**{**host.deps().__dict__, "projects": ("projects",)})
     fin = tr.TranscriptFin(TRANSCRIPT_PATH, "answer", (TRANSCRIPT_PATH,))
@@ -160,6 +168,10 @@ def run_boot(steps: tuple[Step, ...], transcript_mode: bool) -> Outcome:
             patched.enter_context(mock.patch.object(tr, "still_holds", lambda *a: True))
             patched.enter_context(mock.patch.object(
                 tr, "quiet_stamps", lambda *a: ((TRANSCRIPT_PATH, host.step()[2], 0),)))
+            patched.enter_context(mock.patch.object(
+                tr, "new_session",
+                lambda *a: NEW_SESSION_PATH
+                if new_session_at is not None and host.poll() >= new_session_at else None))
         else:
             patched.enter_context(mock.patch.object(tr, "find_fin", lambda *a: None))
         try:
@@ -261,6 +273,38 @@ def p5(steps, transcript_mode):
 
 
 PROPERTIES = {"P1": p1, "P2": p2, "P3": p3, "P4": p4, "P5": p5}
+NEW_SESSION_POLLS = range(0, LAST_POLL_FOR_CLOSE + 2)
+
+
+def new_session_property(steps, new_session_at):
+    """A new session's transcript from poll ``new_session_at`` means no close at or after that poll.
+
+    It is a separate property and not a fourth step component, because the step tuple of P1 to P5
+    feeds ``equal_window``, and a new session is not part of what makes a window equal: it stops
+    boot at the poll it appears, whatever the window.
+    """
+
+    out = run_boot(steps, True, new_session_at)
+    if out.closed_poll is not None and out.closed_poll >= new_session_at:
+        return f"closed at poll {out.closed_poll} with a new session from poll {new_session_at}"
+    return None
+
+
+@pytest.mark.parametrize("new_session_at", NEW_SESSION_POLLS)
+def test_a_new_session_during_step_6_never_closes_at_or_after_its_poll(new_session_at):
+    cases = (
+        (f"enum:{s}", s) for s in enumerate_sequences(TRANSCRIPT_DOMAIN, max_len=2))
+    ran = check_property(lambda steps: new_session_property(tuple(steps), new_session_at), cases)
+    assert ran == sum(len(TRANSCRIPT_DOMAIN) ** n for n in range(1, 3))
+
+
+def test_a_new_session_at_the_first_poll_stops_boot_and_one_after_the_close_does_not():
+    steps = ((NULL, SCREEN_A, FIRST_STAMP),)
+    stopped = run_boot(steps, True, 0)
+    late = run_boot(steps, True, LAST_POLL_FOR_CLOSE + 1)
+
+    assert stopped.closed_poll is None and "appeared after the FIN" in stopped.error
+    assert late.closed_poll == WINDOW - 1
 MODES = {"screen": False, "transcript": True}
 
 

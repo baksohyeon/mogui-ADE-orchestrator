@@ -312,6 +312,10 @@ class QuietMissError(SuccessionError):
         self.by_hand_note = by_hand_note
 
 
+class NewSessionError(QuietMissError):
+    """A transcript that is not the successor's own appeared after step 5 accepted a FIN."""
+
+
 class DuplicatesFoundError(SuccessionError):
     """The seat was measured and holds an agent that is neither this one nor the predecessor."""
 
@@ -371,9 +375,11 @@ def _boot_steps(request: BootRequest, deps: BootDeps) -> None:
             reads = target is not None and _reads_transcript(deps, target)
             by_hand = exc.by_hand if isinstance(exc, ByHandError) else None
             note = exc.by_hand_note if isinstance(exc, QuietMissError) else ""
+            # A new session seen at the last gate is the same stop as at step 6.
+            exit_code = EXIT_QUIET if isinstance(exc, NewSessionError) else code
             raise BootStepError(
                 _failure_text(request, deps, number, name, str(exc), done, reads, by_hand, note, *seat),
-                code) from exc
+                exit_code) from exc
         _emit(deps, number, name, "ok", measured, deps.clock() - began)
         return value
 
@@ -389,7 +395,7 @@ def _boot_steps(request: BootRequest, deps: BootDeps) -> None:
     fin = step(
         5, "retirement-request", EXIT_CONSENT, lambda: _ask_to_retire(request, deps, done, target))
     quiet = step(6, "quiet-window", EXIT_QUIET, lambda: _wait_quiet(request, deps, fin))
-    step(7, "close", EXIT_CLOSE, lambda: _close(request, deps, own, target, quiet, done))
+    step(7, "close", EXIT_CLOSE, lambda: _close(request, deps, own, target, quiet, done, fin))
     _remove_record(request, deps)
     _emit(deps, 0, "boot", "ok", "predecessor closed", deps.clock() - started)
 
@@ -1150,8 +1156,9 @@ def _ask_to_retire(request: BootRequest, deps: BootDeps, done: list, target: Pro
         newer = _superseded(request, deps, sent_at, marker) if reads else None
         if newer is None:
             raise SuccessionError(text)
+        # Age bound 0.0: the own transcript counts however long ago it last changed.
         own_found = transcript.names_candidate(
-            deps.projects, request.seat_path, sent_at, request.session_id)
+            deps.projects, request.seat_path, 0.0, request.session_id)
         by_hand = _SUPERSEDED_BY_HAND_NOT_OWN if own_found else _SUPERSEDED_BY_HAND
         raise ByHandError(
             text + _superseded_text(newer, own_found, request.session_id),
@@ -1226,6 +1233,32 @@ def _measurer(request: BootRequest, deps: BootDeps, fin: Fin) -> Callable[[], tu
         return stamps, _pane_state(deps, handle, judge_screen=False)[1]
 
     return measure
+
+
+NEW_SESSION_NOTE = (
+    "the predecessor pane may have started a new session after its FIN, so boot closed nothing "
+    "and treats the by-hand close above as yours to decide after you read the pane")
+
+
+def _check_new_session(
+    request: BootRequest, deps: BootDeps, fin: Fin, before_close: bool = False
+) -> None:
+    """Stop when a transcript that is not the successor's own appeared after step 5 accepted the FIN.
+
+    ``before_close`` is the last gate, where the reason also says the close call was not made.
+    """
+
+    if fin.found is None:
+        return
+    newer = transcript.new_session(
+        deps.projects, request.seat_path, fin.sent_at, request.session_id, fin.found)
+    if newer is not None:
+        reason = (
+            "the transcript {0} appeared after the FIN was accepted from {1} and is newer, and it "
+            "is not the successor's own (--session-id {2!r})".format(
+                newer, fin.found.path, request.session_id))
+        raise NewSessionError(
+            NOT_MADE_FORMAT.format(reason) if before_close else reason, NEW_SESSION_NOTE)
 
 
 def _report_composer(deps: BootDeps, handle: str, screen: Optional[Sequence[str]]) -> None:
@@ -1404,6 +1437,8 @@ def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
         try:
             current = measure()
             measured = True
+            if fin.found is not None:
+                _check_new_session(request, deps, fin)
             last_pane = current[1]
             failure = last_pane[1] if _pane_unreadable(last_pane) else None  # completed, but read nothing
             watch.see(current[1], deps.clock())
@@ -1411,6 +1446,8 @@ def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
                 since, restarts = None, restarts + 1
             if since is None and settled(current):
                 held, since = current, deps.clock()
+        except NewSessionError:
+            raise
         except _READ_FAILURES as exc:
             failure = exc
             if not measured:  # a settled() failure says nothing about the pane
@@ -1631,7 +1668,7 @@ def _recheck_duplicates(request: BootRequest, deps: BootDeps, own: str) -> None:
 
 def _close(
     request: BootRequest, deps: BootDeps, own: str, target: ProcessInfo,
-    quiet: Tuple[Callable[[], tuple], tuple], done: list,
+    quiet: Tuple[Callable[[], tuple], tuple], done: list, fin: Fin,
 ):
     measure, held = quiet
     # The wait was long: the pid and both handles are measured again.
@@ -1656,6 +1693,12 @@ def _close(
             try:
                 if measure() != held:
                     raise SuccessionError("the pane or transcript changed after the quiet window")
+            except _READ_FAILURES as exc:
+                raise SuccessionError(NOT_MADE_FORMAT.format(exc)) from exc
+            try:
+                _check_new_session(request, deps, fin, before_close=True)
+            except NewSessionError:
+                raise
             except _READ_FAILURES as exc:
                 raise SuccessionError(NOT_MADE_FORMAT.format(exc)) from exc
             _recheck_duplicates(request, deps, own)

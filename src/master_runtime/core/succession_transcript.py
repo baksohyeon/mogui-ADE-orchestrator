@@ -130,20 +130,27 @@ def _recent(path: str, sent_at: float) -> Optional[os.stat_result]:
     return info if info.st_mtime >= sent_at else None
 
 
-def candidates(dirs: Sequence[str], seat_path: str, sent_at: float) -> Tuple[str, ...]:
-    """Every ``*.jsonl`` directly in each seat directory changed at or after ``sent_at``, newest first."""
+def candidates(
+    dirs: Sequence[str], seat_path: str, sent_at: float, strict: bool = False
+) -> Tuple[str, ...]:
+    """Every ``*.jsonl`` directly in each seat directory changed at or after ``sent_at``, newest first.
 
+    By default a listing or stat that fails is skipped. With ``strict`` only a missing folder or
+    file is skipped and any other OSError is raised, so a failed discovery is not read as "none".
+    """
+
+    missing = FileNotFoundError if strict else OSError
     found: list[Tuple[int, str]] = []
     for folder in seat_dirs(seat_path, dirs):
         try:
             names = os.listdir(folder)
-        except OSError:
+        except missing:
             continue  # this projects directory has no folder for the seat
         for name in names:
             path = os.path.join(folder, name)
             try:
                 stat = _recent(path, sent_at)
-            except OSError:
+            except missing:
                 continue  # vanished between the listing and the stat
             if stat:
                 found.append((stat.st_mtime_ns, path))
@@ -200,15 +207,16 @@ def find_fin(
 
     A newer candidate that does not end in the marker means the predecessor's seat moved on
     (a ``/clear`` or a new session) after an older transcript's FIN, so that FIN no longer counts.
-    A candidate that is unreadable or vanished is skipped, as before.
+    A newer candidate that vanished is skipped. One that cannot be read for any other reason
+    raises: the older FIN is not accepted past a transcript that may hold a newer session.
     """
 
     considered = candidates(dirs, seat_path, sent_at)
     for path in _others(considered, own_session):
         try:
             fin = read_fin(path, marker)
-        except OSError:
-            continue  # unreadable or vanished: the next candidate decides
+        except FileNotFoundError:
+            continue  # vanished between the listing and the read: the next candidate decides
         return replace(fin, considered=considered) if fin else None
     return None
 
@@ -218,6 +226,29 @@ def names_candidate(dirs: Sequence[str], seat_path: str, sent_at: float, own_ses
 
     found = candidates(dirs, seat_path, sent_at)
     return bool(own_session) and len(_others(found, own_session)) != len(found)
+
+
+def new_session(
+    dirs: Sequence[str], seat_path: str, sent_at: float, own_session: str, fin: TranscriptFin
+) -> Optional[str]:
+    """A transcript that appeared after step 5 listed ``fin.considered``, newer than the FIN transcript.
+
+    The successor's own transcript is left out. A vanished file is skipped; any other OSError is raised.
+    """
+
+    try:
+        fin_ns = os.stat(fin.path).st_mtime_ns
+    except FileNotFoundError:
+        return None  # the FIN transcript vanished: still_holds reports that
+    for path in _others(candidates(dirs, seat_path, sent_at, strict=True), own_session):
+        if path in fin.considered:
+            continue  # a write to a watched file is already a quiet_stamps change
+        try:
+            if os.stat(path).st_mtime_ns > fin_ns:
+                return path
+        except FileNotFoundError:
+            continue
+    return None
 
 
 def superseded_fin(

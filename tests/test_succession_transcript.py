@@ -433,16 +433,47 @@ def test_by_hand_text_for_a_codex_predecessor_does_not_send_the_operator_to_a_tr
     assert "transcript" not in by_hand and ".jsonl" not in by_hand and "screen" in by_hand
 
 
-def test_an_unreadable_newer_candidate_does_not_hide_the_predecessor_transcript(tmp_path):
+def test_an_unreadable_newer_candidate_stops_instead_of_accepting_the_older_fin(tmp_path):
+    # Failing open here would accept the older FIN past a newer transcript that may be a new session.
     seat, host = Seat(tmp_path), scrolled_host()
     seat.write(ANSWER_WITH_MARKER, mtime=2000)
     broken = seat.folder / "zz-unreadable.jsonl"
     broken.mkdir()
     os.utime(broken, (3000, 3000))
 
+    message = refused(host, seat.deps(host))
+
+    assert "zz-unreadable.jsonl" in message
+
+
+def test_a_newer_candidate_that_vanished_is_skipped_and_the_older_fin_is_accepted(tmp_path, monkeypatch):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(ANSWER_WITH_MARKER, mtime=2000)
+    gone = seat.folder / "zz-gone.jsonl"
+    write_at(gone, 3000)
+    real = st.read_fin
+
+    def read_fin(path, marker):
+        if path == str(gone):
+            raise FileNotFoundError(path)
+        return real(path, marker)
+
+    monkeypatch.setattr(st, "read_fin", read_fin)
+
     run(host, seat.deps(host))
 
     assert host.closed and RESUMED in step_lines(host)[5]
+
+
+def test_the_rerun_advice_is_withheld_when_the_own_transcript_is_older_than_the_request(tmp_path):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(ANSWER_WITH_MARKER, mtime=2000)
+    write_at(seat.folder / "own-session.jsonl", 500)  # named by --session-id, written before the send
+    write_at(seat.folder / "another-session.jsonl", 3000)
+
+    message = refused(host, seat.deps(host), session_id="own-session")
+
+    assert "a transcript named by --session-id own-session was found" in message
 
 
 def test_a_block_whose_type_is_not_a_string_does_not_abort_the_boot(tmp_path):
@@ -532,9 +563,9 @@ def test_a_write_to_a_watched_transcript_restarts_the_window(tmp_path, relative)
     assert "restarts=1" in run_with_a_write_during_the_window(seat, host, relative)
 
 
-@pytest.mark.parametrize("relative", [
-    "unrelated.jsonl", "unrelated/subagents/agent-1.jsonl", "created-late.jsonl",
-])
+# "unrelated.jsonl" and "created-late.jsonl" used to be rows here and closed. A transcript step 5 did
+# not consider that is newer than the FIN transcript now stops step 6 (the new-session tests below).
+@pytest.mark.parametrize("relative", ["unrelated/subagents/agent-1.jsonl"])
 def test_an_unrelated_sessions_write_does_not_restart_the_window(tmp_path, relative):
     seat, host = Seat(tmp_path), scrolled_host()
     seat.write(ANSWER_WITH_MARKER)
@@ -1125,3 +1156,97 @@ def test_a_qualifying_turn_with_two_marker_records_counts_two_prints(tmp_path):
 
     assert facts.reprints == 3  # two in the first turn, one in the second; `+= 1` per turn would say 2
     assert "each print counted once, in turns with no other answer text, after its first print: 3;" in text
+
+
+def write_new_session_during_step_6(seat, host, name, mtime=3000, at_sleep=2):
+    """A sleep hook that writes ``name`` (another session's transcript) on its ``at_sleep``-th call."""
+
+    sleeps = []
+
+    def sleep(seconds):
+        host.now += seconds
+        sleeps.append(seconds)
+        if len(sleeps) == at_sleep:
+            write_at(seat.folder / name, mtime)
+
+    return sleep
+
+
+def test_a_new_session_that_appears_during_step_6_and_goes_idle_is_not_closed(tmp_path):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(ANSWER_WITH_MARKER)
+    deps = seat.deps(host, sleep=write_new_session_during_step_6(seat, host, "new.jsonl"))
+
+    message = refused(host, deps, code=sb.EXIT_QUIET)
+
+    assert RESUMED in message and "new.jsonl" in message
+    assert "no --ack" in message and "duplicates" in message  # the mailbox warning and the recheck
+
+
+def test_a_fin_with_no_new_transcript_during_step_6_still_closes(tmp_path):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(ANSWER_WITH_MARKER)
+    write_at(seat.folder / "older.jsonl", 1500)
+
+    run(host, seat.deps(host))
+
+    assert host.closed
+
+
+def test_the_successors_own_transcript_appearing_during_step_6_still_closes(tmp_path):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(ANSWER_WITH_MARKER)
+    deps = seat.deps(host, sleep=write_new_session_during_step_6(seat, host, "own-session.jsonl"))
+
+    run(host, deps)
+
+    assert host.closed
+
+
+def test_a_new_session_older_than_the_fin_transcript_does_not_stop_step_6(tmp_path):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(ANSWER_WITH_MARKER)
+    deps = seat.deps(host, sleep=write_new_session_during_step_6(seat, host, "old.jsonl", mtime=1500))
+
+    run(host, deps)
+
+    assert host.closed
+
+
+def test_a_new_session_appearing_after_the_quiet_window_is_not_closed(tmp_path):
+    seat, host = Seat(tmp_path), scrolled_host()
+    seat.write(ANSWER_WITH_MARKER)
+    real = host.orca
+    lists = []
+
+    def orca(command):
+        if command[2] == "list" and any(e.get("step") == 6 for e in host.events):
+            lists.append(command)
+            if len(lists) == 3:
+                write_at(seat.folder / "new.jsonl", 3000)
+        return real(command)
+
+    host.orca = orca
+    with pytest.raises(sb.BootStepError) as caught:
+        run(host, seat.deps(host))
+
+    assert not host.closed
+    assert caught.value.exit_code == sb.EXIT_QUIET  # the same stop as at step 6, not 47
+    assert sb.CLOSE_NOT_MADE in str(caught.value) and "new.jsonl" in str(caught.value)
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="needs POSIX directory modes that root ignores")
+def test_a_seat_folder_that_cannot_be_listed_is_not_read_as_no_new_session(tmp_path):
+    seat = Seat(tmp_path)
+    seat.write(ANSWER_WITH_MARKER)
+    fin = st.TranscriptFin(str(seat.file), "answer", (str(seat.file),))
+    args = ((str(seat.projects),), SEAT, 1000.0, "own-session", fin)
+    seat.folder.chmod(0o111)  # searchable, not listable: the FIN transcript still stats
+    try:
+        with pytest.raises(PermissionError):
+            st.new_session(*args)
+    finally:
+        seat.folder.chmod(0o755)
+
+    assert st.new_session(*args) is None

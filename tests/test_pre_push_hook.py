@@ -8,6 +8,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from windows_exec_surface import skip_windows_exec_surface
+
+pytestmark = skip_windows_exec_surface
 
 REPO = Path(__file__).resolve().parents[1]
 HOOK = REPO / "hooks" / "pre-push"

@@ -472,6 +472,10 @@ def save_baseline(path: Path, baseline: Mapping[str, Any]) -> None:
 REPORTED_SUFFIX = ".reported"
 
 
+def _reported_name(moved: Path) -> Path:
+    return moved.with_name(moved.name + REPORTED_SUFFIX)
+
+
 def _resolved_baseline_path(path: Path) -> Path:
     """Follow a symlinked baseline once so save and quarantine act on its target."""
 
@@ -490,7 +494,7 @@ def pending_quarantines(path: Path) -> List[Path]:
     resolved = _resolved_baseline_path(path)
     return sorted(
         moved
-        for moved in resolved.parent.glob(resolved.name + ".corrupt-*")
+        for moved in resolved.parent.glob(glob.escape(resolved.name) + ".corrupt-*")
         if not moved.name.endswith(REPORTED_SUFFIX)
     )
 
@@ -499,7 +503,11 @@ def mark_quarantines_reported(moved_files: Sequence[Path]) -> None:
     """Mark quarantined baselines as named by a written digest."""
 
     for moved in moved_files:
-        os.replace(moved, moved.with_name(moved.name + REPORTED_SUFFIX))
+        try:
+            os.replace(moved, _reported_name(moved))
+        except FileNotFoundError:
+            # An overlapping tick already named this file; it is reported once.
+            continue
 
 
 def load_baseline_or_quarantine(path: Path, current_time: float) -> Dict[str, Any]:
@@ -518,10 +526,14 @@ def load_baseline_or_quarantine(path: Path, current_time: float) -> Dict[str, An
         )
         moved = path.with_name("%s.corrupt-%s" % (path.name, stamp))
         suffix = 1
-        while moved.exists():
+        while moved.exists() or _reported_name(moved).exists():
             moved = path.with_name("%s.corrupt-%s-%d" % (path.name, stamp, suffix))
             suffix += 1
-        os.replace(path, moved)
+        try:
+            os.replace(path, moved)
+        except FileNotFoundError:
+            # An overlapping tick moved the same file first; start empty as it did.
+            pass
         return {}
 
 

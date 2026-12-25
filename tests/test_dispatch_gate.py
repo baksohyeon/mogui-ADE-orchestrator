@@ -5905,3 +5905,20 @@ def test_default_ledger_path_env_override_wins(tmp_path: Path, monkeypatch) -> N
     override = tmp_path / "custom-ledger.jsonl"
     monkeypatch.setenv("DISPATCH_GATE_LEDGER", str(override))
     assert dispatch_gate._default_ledger_path() == override
+
+
+def test_watchdog_predicate_with_no_matching_line_never_uses_mtime(tmp_path: Path) -> None:
+    log = tmp_path / "worker.log"
+    log.write_text("noise\nmore noise\n", encoding="utf-8")
+    os.utime(log, (999, 999))
+
+    decision = check_stall(
+        log,
+        max_idle_seconds=360,
+        progress_predicate=lambda line: None,
+        now=1_000,
+    )
+
+    assert decision.status == StallStatus.MISSING
+    assert decision.reason == "NO_PROGRESS_LINE"
+    assert decision.last_progress_at is None

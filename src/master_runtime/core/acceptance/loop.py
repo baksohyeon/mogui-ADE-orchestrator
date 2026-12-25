@@ -248,6 +248,10 @@ def run_acceptance_loop(
             )
         )
         if candidate is None:
+            if on_reject is not None and mutates_workspace_in_place(proposer):
+                # The proposer may have edited the tree before giving up; restore it
+                # so the final scorecard measures the accepted tree, not the edit.
+                on_reject(Candidate(label=CANDIDATE_LABEL_FORMAT.format(index)))
             iterations.append(
                 IterationRecord(
                     iteration=index,

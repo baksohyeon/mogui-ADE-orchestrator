@@ -591,3 +591,55 @@ def test_new_baseline_follows_umask_when_none_exists(tmp_path: Path) -> None:
         os.umask(previous)
 
     assert (tmp_path / "baseline.json").stat().st_mode & 0o777 == 0o644
+
+
+def test_quarantine_does_not_reuse_the_name_of_a_reported_file(tmp_path: Path) -> None:
+    baseline_path = tmp_path / "baseline.json"
+    baseline_path.write_text("{bad one", encoding="utf-8")
+    digest_loop.load_baseline_or_quarantine(baseline_path, 1_000.0)
+    digest_loop.mark_quarantines_reported(digest_loop.pending_quarantines(baseline_path))
+
+    baseline_path.write_text("{bad two", encoding="utf-8")
+    digest_loop.load_baseline_or_quarantine(baseline_path, 1_000.0)
+    digest_loop.mark_quarantines_reported(digest_loop.pending_quarantines(baseline_path))
+
+    kept = sorted(p.read_text(encoding="utf-8") for p in tmp_path.glob("*.corrupt-*"))
+    assert kept == ["{bad one", "{bad two"]
+
+
+def test_pending_scan_matches_a_baseline_name_with_glob_characters(tmp_path: Path) -> None:
+    baseline_path = tmp_path / "base[1].json"
+    baseline_path.write_text("{bad", encoding="utf-8")
+
+    digest_loop.load_baseline_or_quarantine(baseline_path, 1_000.0)
+
+    assert len(digest_loop.pending_quarantines(baseline_path)) == 1
+
+
+def test_overlapping_ticks_report_one_quarantine_once(tmp_path: Path) -> None:
+    baseline_path = tmp_path / "baseline.json"
+    baseline_path.write_text("{bad", encoding="utf-8")
+    digest_loop.load_baseline_or_quarantine(baseline_path, 1_000.0)
+    pending = digest_loop.pending_quarantines(baseline_path)
+
+    digest_loop.mark_quarantines_reported(pending)
+    digest_loop.mark_quarantines_reported(pending)
+
+    assert [p.name for p in tmp_path.glob("*.corrupt-*")] == [
+        "baseline.json.corrupt-19700101T001640Z.reported"
+    ]
+
+
+def test_overlapping_ticks_both_see_a_corrupt_baseline_without_error(tmp_path: Path) -> None:
+    baseline_path = tmp_path / "baseline.json"
+    baseline_path.write_text("{bad", encoding="utf-8")
+    real_replace = os.replace
+
+    def racing_replace(src, dst):
+        # The other tick moves the file first, then this tick's move runs.
+        real_replace(src, tmp_path / "taken-by-other-tick")
+        return real_replace(src, dst)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(digest_loop.os, "replace", racing_replace)
+        assert digest_loop.load_baseline_or_quarantine(baseline_path, 1_000.0) == {}

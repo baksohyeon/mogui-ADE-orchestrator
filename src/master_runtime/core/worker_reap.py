@@ -145,6 +145,15 @@ EXIT_NO_SUCH_TASK = 5
 ORCA_NOT_OK_EXIT = 1
 
 
+def _orca_error_detail(payload: object) -> str:
+    """Return ' (code: message)' from an orca answer's error object, or ''."""
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if not isinstance(error, dict):
+        return ""
+    parts = [str(error[key]) for key in ("code", "message") if error.get(key)]
+    return f" ({': '.join(parts)})" if parts else ""
+
+
 def _require_orca_ok(stdout: str, what: str, pty_killed: bool = False) -> None:
     """Raise ReapError unless a zero-exit orca answer says ok (and ptyKilled)."""
     try:
@@ -152,7 +161,10 @@ def _require_orca_ok(stdout: str, what: str, pty_killed: bool = False) -> None:
     except ValueError:
         raise ReapError(f"Failed to {what}: answer is not JSON", ORCA_NOT_OK_EXIT)
     if not isinstance(payload, dict) or payload.get("ok") is not True:
-        raise ReapError(f"Failed to {what}: ok is not true", ORCA_NOT_OK_EXIT)
+        raise ReapError(
+            f"Failed to {what}: ok is not true{_orca_error_detail(payload)}",
+            ORCA_NOT_OK_EXIT,
+        )
     if not pty_killed:
         return
     result = payload.get("result")

@@ -1857,6 +1857,29 @@ class BranchDeletionTests(unittest.TestCase):
             self.assertNotIn("worktree_remove_requested", record.actions_taken)
             self.assertNotIn("branch_delete_requested", record.actions_taken)
 
+    def test_selector_close_all_answering_ok_false_leaves_the_worktree_and_never_runs_rm(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env = _SelectorEnvironment(tmp, close_all_answer='{"ok":false}')
+            record = WorkerReaper(orca_runner=env).reap(task_id="t1", execute=True)
+
+            self.assertIn("worktree_left:", record.actions_taken)
+            self.assertEqual(len(env.closed_commands), 1)
+            self.assertEqual(env.removed_commands, [])
+            self.assertNotIn("worktree_remove_requested", record.actions_taken)
+
+    def test_ok_false_answer_keeps_orca_error_code_and_message(self) -> None:
+        answer = '{"ok":false,"error":{"code":"pty_busy","message":"pane still running"}}'
+        reaper = WorkerReaper(orca_runner=lambda cmd: (0, answer, ""))
+        with self.assertRaisesRegex(ReapError, r"pty_busy: pane still running"):
+            reaper._close_terminal("term1")
+
+    def test_ok_false_answer_without_error_object_still_fails_plainly(self) -> None:
+        reaper = WorkerReaper(orca_runner=lambda cmd: (0, '{"ok":false}', ""))
+        with self.assertRaisesRegex(ReapError, "ok is not true$"):
+            reaper._close_terminal("term1")
+
     def test_terminal_close_answering_ok_false_or_unkilled_is_a_reap_error(self) -> None:
         for answer in (
             '{"ok":false}',
@@ -1925,12 +1948,14 @@ class _SelectorEnvironment:
         sweep: tuple[int, str] | None = None,
         remove_fails: bool = False,
         rm_answer: str = _RM_OK,
+        close_all_answer: str = _RM_OK,
         no_panes: bool = False,
         no_worktree_path: bool = False,
         worker_list_shape: str = "legacy",
     ) -> None:
         self.worktree_path = worktree_path
         self.rm_answer = rm_answer
+        self.close_all_answer = close_all_answer
         self.content_equal = content_equal
         self.pane_state = pane_state
         self.include_title_decoy = include_title_decoy
@@ -2005,7 +2030,7 @@ class _SelectorEnvironment:
             return (*(self.sweep or default), "")
         if cmd[:5] == ["orca", "terminal", "close", "--worktree", "id:repo:target"]:
             self.closed_commands.append(cmd)
-            return 0, _RM_OK, ""
+            return 0, self.close_all_answer, ""
         if cmd[:5] == ["orca", "worktree", "rm", "--worktree", "id:repo:target"]:
             self.removed_commands.append(cmd)
             if self.remove_fails:

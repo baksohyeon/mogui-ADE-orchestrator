@@ -11,16 +11,26 @@
 # intermediate commit and is gone from the final tree — the one real leak this
 # repository has had was exactly that shape.
 #
-# Each pushed ref is scanned on what it adds to the remote named in $1: every
-# commit reachable from the pushed sha that no remote-tracking ref of that
-# remote reaches (the remote tip itself when this clone has its object). A push
-# by URL, to a remote this clone has not fetched, or to a remote with a separate
-# pushurl (its tracking refs describe another repository) has nothing known, so
-# the whole history of the ref is scanned, root commit included. A ref with nothing
-# new passes without a scan. Every ref ends scanned or with nothing new, and each
-# scan's exit code counts toward the hook's. The working tree never stands in
-# for a pushed commit; only a push naming no ref to scan (empty stdin, deletions
-# only) falls back to the tracked tree scan.
+# Each pushed ref is scanned on what it adds to the remote it is pushed to. The
+# commits the hook treats as already on that remote are the ones reachable from
+# the remote sha git puts on stdin and from the tips `git ls-remote "$2"` lists,
+# both only when their objects are present in this clone. $2 is the destination
+# git is about to push to, after url.*.pushInsteadOf and pushurl, so no local
+# ref name (refs/remotes/*, a branch or tag called origin/main) decides what is
+# known. When ls-remote fails the hook exits 2 and names the remote: fix access
+# to it, or fetch and push again; there is no unscanned way through. Each ref is
+# scanned with --range from the known set, or with --history (every commit
+# reachable from the sha, root included) when nothing is known. A ref with
+# nothing new passes without a scan. A ref whose sha is not a commit, such as a
+# tag of a blob or a tree, exits 2 naming the ref; an annotated tag of a commit
+# is scanned as that commit. Each scan's exit code counts toward the hook's, and
+# the working tree never stands in for a pushed commit; only a push naming no
+# ref to scan (empty stdin, deletions only) falls back to the tracked tree scan.
+#
+# Threat model. In scope: accidental under-scan by ordinary use, such as stale
+# or pruned tracking refs, other remotes, URL rewrites, first pushes and tags.
+# Out of scope: deliberate local circumvention (hand-written refs, git replace,
+# --no-verify, editing this hook). The hook is opt-in.
 #
 # The scan honors the caller's environment and its default lookup: a workspace
 # root or legacy home rules file is used when REDACTION_EXTRA_PATTERNS is unset,
@@ -34,52 +44,67 @@ set -euo pipefail
 repo_root=$(git rev-parse --show-toplevel)
 scanner="$repo_root/scripts/redaction-scan.sh"
 zero=0000000000000000000000000000000000000000
-# Fully qualified, so a local branch or tag cannot shadow what the remote has.
-tracking_prefix="refs/remotes/${1:-}/"
-# With a separate push URL the tracking refs describe the fetch repository, not
-# the one being pushed to, so nothing counts as known there.
-has_separate_push_url=false
-if [ -n "$(git config --get "remote.${1:-}.pushurl" 2>/dev/null || true)" ]; then
-  has_separate_push_url=true
-fi
+remote_name=${1:-the remote}
+remote_url=${2:-}
 status=0
 saw_pushed_ref=false
+advertised_loaded=false
+advertised_tips=""
 
-# Prints the remote-tracking tip that leaves the fewest commits of $1 unknown,
-# or nothing when this remote has no usable tracking ref.
-closest_known_tip() {
-  local tip count best="" best_count=""
-  [ "$has_separate_push_url" = true ] && return 0
-  while read -r tip; do
-    count=$(git rev-list --count "$tip..$1" 2>/dev/null) || continue
-    if [ -z "$best_count" ] || [ "$count" -lt "$best_count" ]; then
-      best=$tip
-      best_count=$count
-    fi
-  done < <(git for-each-ref --format='%(objectname)' "$tracking_prefix")
-  printf '%s' "$best"
+# Prints the commit each argument names, one per line, for those this clone has.
+present_commits() {
+  local line id kind
+  while read -r line; do printf '%s^{commit}\n' "$line"; done \
+    | git cat-file --batch-check='%(objectname) %(objecttype)' \
+    | while read -r id kind; do
+        if [ "$kind" = commit ]; then printf '%s\n' "$id"; fi
+      done
 }
 
-while read -r _local_ref local_sha _remote_ref remote_sha; do
+# Sets advertised_tips from the destination itself, once per push. Exits 2 when
+# the destination cannot be listed.
+load_advertised_tips() {
+  local listing sha
+  advertised_loaded=true
+  if [ -z "$remote_url" ] || ! listing=$(GIT_TERMINAL_PROMPT=0 git ls-remote -- "$remote_url" 2>/dev/null); then
+    echo "pre-push: cannot list the refs of $remote_name, so what it already has is unknown; fix access to it (git ls-remote $remote_name shows why), then push again" >&2
+    exit 2
+  fi
+  advertised_tips=$(
+    while read -r sha _; do printf '%s\n' "$sha"; done <<< "$listing" | present_commits
+  )
+}
+
+while read -r _local_ref local_sha remote_ref remote_sha; do
   # Deleting a remote ref pushes nothing scannable.
   [ "$local_sha" = "$zero" ] && continue
   saw_pushed_ref=true
-  if [ "$remote_sha" != "$zero" ] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
-    base=$remote_sha
-  else
-    # New ref, or a forced update whose advertised tip this clone never fetched.
-    base=$(closest_known_tip "$local_sha")
+  if ! commit_sha=$(git rev-parse --verify --quiet "$local_sha^{commit}"); then
+    echo "pre-push: cannot scan $remote_ref: $local_sha is not a commit (a tag of a blob or tree?); push a commit or leave this ref out" >&2
+    status=2
+    continue
   fi
+  [ "$advertised_loaded" = true ] || load_advertised_tips
+  known=$advertised_tips
+  if [ "$remote_sha" != "$zero" ]; then
+    known="$known $(printf '%s\n' "$remote_sha" | present_commits)"
+  fi
+  # The tips are commit ids, so word splitting them is safe.
+  # shellcheck disable=SC2086
+  if [ -n "${known// /}" ] && [ "$(git rev-list --count "$commit_sha" --not $known)" = 0 ]; then
+    continue # nothing new: the remote already has everything this ref points at
+  fi
+  base=""
+  # shellcheck disable=SC2086
+  [ -z "${known// /}" ] || base=$(git merge-base "$commit_sha" $known 2>/dev/null) || base=""
   if [ -z "$base" ]; then
     scan_flag=--history
-    scan_arg=$local_sha
+    scan_arg=$commit_sha
   else
-    # Nothing new: the remote already has everything this ref points at.
-    [ "$(git rev-list --count "$base..$local_sha")" = 0 ] && continue
     scan_flag=--range
-    scan_arg="$base..$local_sha"
+    scan_arg="$base..$commit_sha"
   fi
-  "$scanner" "$scan_flag" "$scan_arg" || status=$?
+  "$scanner" "$scan_flag" "$scan_arg" </dev/null || status=$?
 done
 
 # Nothing was pushed (empty stdin or ref deletions only): scan the tracked

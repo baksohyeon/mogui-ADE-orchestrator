@@ -1,3 +1,3 @@
-# Scan what each pushed ref adds to the remote it is pushed to
+# Scan what each pushed ref adds to the destination it is pushed to
 
-The template `hooks/pre-push` now scans, for every pushed ref, each commit reachable from the pushed sha that no remote-tracking ref of the pushed-to remote reaches, and never scans the working tree in place of a pushed commit. A push by URL or to an unfetched remote scans the ref's whole history through the new `scripts/redaction-scan.sh --history REV` mode, which includes the root commit.
+The template `hooks/pre-push` now treats as already pushed only what the destination advertises: the remote sha from stdin and the tips `git ls-remote "$2"` lists, when their objects are present locally. A ref is scanned with `--range` from that set, or with the new `scripts/redaction-scan.sh --history REV` (every commit reachable from `REV`, root included) when nothing is known. If `ls-remote` fails the hook exits 2, a tag of a blob or tree exits 2, and the working tree never stands in for a pushed commit.

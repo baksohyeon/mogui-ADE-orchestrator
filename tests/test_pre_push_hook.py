@@ -1,10 +1,16 @@
-"""hooks/pre-push hands the scanner everything a push adds to the remote it pushes to (BUG-32)."""
+"""hooks/pre-push hands the scanner everything a push lands on the remote (BUG-32).
+
+The oracle is what landed: every `git push` here goes to a real bare repository,
+and each commit that became reachable there was handed to the scanner, or the
+push failed. Nothing in the oracle reads a local remote-tracking ref.
+"""
 
 from __future__ import annotations
 
 import os
 import shutil
 import subprocess
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
@@ -18,20 +24,26 @@ SCANNER = REPO / "scripts" / "redaction-scan.sh"
 ZERO = "0" * 40
 TOKEN = "gh" + "p_" + "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH3jK5"
 
-# Records its arguments; exits 1 when they equal one of the space-separated
-# FAIL_ARGS entries written as "--range=A..B" or "--history=SHA".
+# Records its arguments and fails when they contain FAIL_SUBSTR.
 STUB = """#!/usr/bin/env bash
 echo "args=$*" >> "$STUB_LOG"
-for spec in $FAIL_ARGS; do
-  [ "$*" = "${spec/=/ }" ] && exit 1
-done
+if [ -n "${FAIL_SUBSTR:-}" ] && [[ "$*" == *"$FAIL_SUBSTR"* ]]; then exit 1; fi
 exit 0
 """
 
+# Stands in for ssh: serves receive-pack, refuses upload-pack (so ls-remote fails).
+SSH_REFUSING_LS_REMOTE = """#!/bin/sh
+for last; do :; done
+case "$last" in
+  git-upload-pack*) echo "upload-pack refused" >&2; exit 1 ;;
+esac
+exec sh -c "$last"
+"""
 
-def git(repo: Path, *args: str) -> str:
+
+def git(repo: Path, *args: str, check: bool = True) -> str:
     done = subprocess.run(
-        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=check
     )
     return done.stdout.strip()
 
@@ -43,229 +55,324 @@ def commit(repo: Path, name: str, text: str) -> str:
     return git(repo, "rev-parse", "HEAD")
 
 
-def make_repo(tmp_path: Path, scanner_source: str | None = STUB) -> Path:
+@dataclass
+class Fixture:
+    repo: Path
+    log: Path
+    base: Path
+    bares: dict[str, Path] = field(default_factory=dict)
+
+    def add_bare(self, name: str, remote: bool = True) -> Path:
+        bare = self.base / f"{name}.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+        self.bares[name] = bare
+        if remote:
+            git(self.repo, "remote", "add", name, str(bare))
+        return bare
+
+    def landed(self) -> dict[str, set[str]]:
+        return {
+            name: set(git(bare, "rev-list", "--all", check=False).split())
+            for name, bare in self.bares.items()
+        }
+
+    def scanned(self) -> set[str]:
+        seen: set[str] = set()
+        for line in self.log.read_text().splitlines():
+            flag, spec = line.removeprefix("args=").split(" ", 1)
+            assert flag in ("--range", "--history"), line
+            seen |= set(git(self.repo, "rev-list", spec).split())
+        return seen
+
+    def calls(self) -> list[str]:
+        return [x.removeprefix("args=") for x in self.log.read_text().splitlines() if x]
+
+    def push(self, *args: str, fail_substr: str = "", env: dict[str, str] | None = None):
+        """Push for real, then check the oracle: landed commits were scanned."""
+        before = self.landed()
+        self.log.write_text("")
+        done = subprocess.run(
+            ["git", "-C", str(self.repo), "push", *args],
+            capture_output=True,
+            text=True,
+            env={
+                **os.environ,
+                "STUB_LOG": str(self.log),
+                "FAIL_SUBSTR": fail_substr,
+                "GIT_TERMINAL_PROMPT": "0",
+                **(env or {}),
+            },
+        )
+        after = self.landed()
+        unscanned = {
+            name: after[name] - before[name] - self.scanned() for name in self.bares
+        }
+        assert all(not v for v in unscanned.values()), (done.stderr, unscanned)
+        return done
+
+
+def make_fixture(tmp_path: Path, scanner_source: str | None = STUB, branch: str = "main") -> Fixture:
     repo = tmp_path / "work"
     repo.mkdir()
-    git(repo, "init", "-q", "-b", "main")
+    git(repo, "init", "-q", "-b", branch)
     git(repo, "config", "user.email", "t@example.invalid")
     git(repo, "config", "user.name", "t")
+    # The hook, the scanner and its config stay untracked so they are never scanned.
+    (repo / ".git" / "info" / "exclude").write_text("scripts/\nconfig/\nhooks/\n")
+    (repo / "hooks").mkdir()
+    shutil.copy(HOOK, repo / "hooks" / "pre-push")
+    (repo / "hooks" / "pre-push").chmod(0o755)
+    git(repo, "config", "core.hooksPath", "hooks")
     (repo / "scripts").mkdir()
-    # The scanner stays untracked so no checkout or commit in a test can remove or scan it.
-    (repo / ".git" / "info" / "exclude").write_text("scripts/\nconfig/\n")
     if scanner_source is not None:
         stub = repo / "scripts" / "redaction-scan.sh"
         stub.write_text(scanner_source)
         stub.chmod(0o755)
-    return repo
-
-
-def track(repo: Path, remote: str, branch: str, sha: str) -> None:
-    git(repo, "update-ref", f"refs/remotes/{remote}/{branch}", sha)
-
-
-def new_ref(sha: str, ref: str) -> str:
-    return f"{ref} {sha} {ref} {ZERO}"
-
-
-def run_hook(repo: Path, remote: str, lines: list[str], fail_args: str = ""):
-    log = repo.parent / "scanner.log"
+    log = tmp_path / "scanner.log"
     log.write_text("")
-    env = {**os.environ, "STUB_LOG": str(log), "FAIL_ARGS": fail_args}
-    done = subprocess.run(
-        ["bash", str(HOOK), remote, "https://example.invalid/x.git"],
-        cwd=repo,
-        input="".join(f"{line}\n" for line in lines),
+    return Fixture(repo=repo, log=log, base=tmp_path)
+
+
+def populated(tmp_path: Path, branch: str = "main") -> Fixture:
+    """A work repository whose first commit already sits on `origin`."""
+    fx = make_fixture(tmp_path, branch=branch)
+    fx.add_bare("origin")
+    commit(fx.repo, "a.txt", "a\n")
+    assert fx.push("origin", branch).returncode == 0
+    return fx
+
+
+def feature_branch(fx: Fixture, name: str = "feat") -> str:
+    git(fx.repo, "checkout", "-q", "-b", name)
+    commit(fx.repo, f"{name}-1.txt", "1\n")
+    return commit(fx.repo, f"{name}-2.txt", "2\n")
+
+
+def run_hook(fx: Fixture, remote: str, url: str, lines: list[str]):
+    fx.log.write_text("")
+    return subprocess.run(
+        ["bash", str(fx.repo / "hooks" / "pre-push"), remote, url],
+        cwd=fx.repo,
+        input="".join(f"{x}\n" for x in lines),
         capture_output=True,
         text=True,
-        env=env,
+        env={**os.environ, "STUB_LOG": str(fx.log), "GIT_TERMINAL_PROMPT": "0"},
     )
-    calls = [x.removeprefix("args=") for x in log.read_text().splitlines() if x]
-    return done, calls
 
 
-def covered(repo: Path, call: str) -> set[str]:
-    """Commits the scanner would walk for one recorded call."""
-    flag, spec = call.split(" ", 1)
-    assert flag in ("--range", "--history"), call
-    return set(git(repo, "rev-list", spec).split())
+def test_empty_second_remote_gets_everything_scanned(tmp_path):
+    fx = populated(tmp_path)
+    tip = feature_branch(fx)
+    fx.add_bare("pub")
 
-
-def expected_new(repo: Path, sha: str, remote: str) -> set[str]:
-    """What the sha adds over the remote's tracking refs; a URL push has none."""
-    return set(git(repo, "rev-list", sha, "--not", f"--remotes={remote}").split())
-
-
-def assert_superset(repo: Path, remote: str, shas: list[str], calls: list[str]) -> None:
-    assert len(calls) == len(shas), calls
-    for sha, call in zip(shas, calls):
-        missing = expected_new(repo, sha, remote) - covered(repo, call)
-        assert not missing, f"{call} leaves {len(missing)} new commit(s) unscanned"
-
-
-def two_remote_repo(tmp_path: Path):
-    repo = make_repo(tmp_path)
-    root = commit(repo, "a.txt", "a\n")
-    track(repo, "origin", "main", root)
-    feature = commit(repo, "b.txt", "b\n")
-    return repo, root, feature
-
-
-def test_push_to_an_empty_second_remote_scans_everything(tmp_path):
-    repo, _root, feature = two_remote_repo(tmp_path)
-
-    done, calls = run_hook(repo, "pub", [new_ref(feature, "refs/heads/feat")])
+    done = fx.push("pub", "feat")
 
     assert done.returncode == 0, done.stderr
-    assert_superset(repo, "pub", [feature], calls)
-    assert calls == [f"--history {feature}"]
+    assert fx.calls() == [f"--history {tip}"]
 
 
-def test_push_to_a_second_remote_with_its_own_main_scans_beyond_that_main(tmp_path):
-    repo, root, feature = two_remote_repo(tmp_path)
-    pub_main = commit(repo, "c.txt", "c\n")
-    track(repo, "pub", "main", pub_main)
-    feature = commit(repo, "d.txt", "d\n")
+def test_second_remote_with_its_own_main_scans_beyond_that_main(tmp_path):
+    fx = populated(tmp_path)
+    fx.add_bare("pub")
+    assert fx.push("pub", "main").returncode == 0
+    pub_main = git(fx.repo, "rev-parse", "main")
+    tip = feature_branch(fx)
 
-    done, calls = run_hook(repo, "pub", [new_ref(feature, "refs/heads/feat")])
+    done = fx.push("pub", "feat")
 
     assert done.returncode == 0, done.stderr
-    assert_superset(repo, "pub", [feature], calls)
-    assert calls == [f"--range {pub_main}..{feature}"]
-    assert root not in covered(repo, calls[0])
+    assert fx.calls() == [f"--range {pub_main}..{tip}"]
 
 
 def test_branch_and_tag_named_origin_main_do_not_hide_commits(tmp_path):
-    repo, base, feature = two_remote_repo(tmp_path)
-    git(repo, "branch", "origin/main", feature)
-    git(repo, "tag", "origin/main", feature)
+    fx = populated(tmp_path)
+    tip = feature_branch(fx)
+    git(fx.repo, "branch", "origin/main", tip)
+    git(fx.repo, "tag", "origin/main", tip)
 
-    done, calls = run_hook(repo, "origin", [new_ref(feature, "refs/heads/feat")])
-
-    assert done.returncode == 0, done.stderr
-    assert_superset(repo, "origin", [feature], calls)
-    assert calls == [f"--range {base}..{feature}"]
-
-
-def test_master_default_branch_is_an_anchor(tmp_path):
-    repo = make_repo(tmp_path)
-    base = commit(repo, "a.txt", "a\n")
-    track(repo, "origin", "master", base)
-    feature = commit(repo, "b.txt", "b\n")
-
-    done, calls = run_hook(repo, "origin", [new_ref(feature, "refs/heads/feat")])
+    done = fx.push("origin", "feat")
 
     assert done.returncode == 0, done.stderr
-    assert_superset(repo, "origin", [feature], calls)
-    assert calls == [f"--range {base}..{feature}"]
+    assert fx.scanned() >= set(git(fx.repo, "rev-list", f"main..{tip}").split())
 
 
-def test_orphan_ref_is_scanned_whole(tmp_path):
-    repo, _base, _feature = two_remote_repo(tmp_path)
-    git(repo, "checkout", "-q", "--orphan", "orphan")
-    git(repo, "rm", "-rfq", "--ignore-unmatch", ".")
-    orphan = commit(repo, "o.txt", "o\n")
+def test_master_default_branch(tmp_path):
+    fx = populated(tmp_path, branch="master")
+    tip = feature_branch(fx)
 
-    done, calls = run_hook(repo, "origin", [new_ref(orphan, "refs/heads/orphan")])
+    done = fx.push("origin", "feat")
 
     assert done.returncode == 0, done.stderr
-    assert_superset(repo, "origin", [orphan], calls)
+    assert fx.calls() == [f"--range {git(fx.repo, 'rev-parse', 'master')}..{tip}"]
 
 
-def test_push_by_url_scans_everything_reachable(tmp_path):
-    repo, _base, feature = two_remote_repo(tmp_path)
+def test_push_by_url_scans_everything_the_url_lacks(tmp_path):
+    fx = populated(tmp_path)
+    tip = feature_branch(fx)
+    elsewhere = fx.add_bare("elsewhere", remote=False)
 
-    url = "https://example.invalid/other.git"
-    done, calls = run_hook(repo, url, [new_ref(feature, "refs/heads/feat")])
-
-    assert done.returncode == 0, done.stderr
-    assert calls == [f"--history {feature}"]
-    assert covered(repo, calls[0]) == set(git(repo, "rev-list", feature).split())
-
-
-def test_separate_pushurl_makes_tracking_refs_untrusted(tmp_path):
-    repo, _base, feature = two_remote_repo(tmp_path)
-    git(repo, "config", "remote.origin.url", "https://example.invalid/fetch.git")
-    git(repo, "config", "remote.origin.pushurl", "https://example.invalid/push.git")
-
-    done, calls = run_hook(repo, "origin", [new_ref(feature, "refs/heads/feat")])
+    done = fx.push(str(elsewhere), "feat")
 
     assert done.returncode == 0, done.stderr
-    assert calls == [f"--history {feature}"]
+    assert fx.calls() == [f"--history {tip}"]
 
 
-def test_scanner_rejects_history_combined_with_range(tmp_path):
-    for first, second in (
-        (["--range", "HEAD~1..HEAD"], ["--history", "HEAD"]),
-        (["--history", "HEAD"], ["--range", "HEAD~1..HEAD"]),
-    ):
-        done = subprocess.run(
-            ["bash", str(SCANNER), *first, *second],
-            cwd=REPO,
-            capture_output=True,
-            text=True,
-        )
-        assert done.returncode == 2
-        assert "cannot be combined" in done.stderr
+def test_advertised_tip_absent_locally_is_not_known(tmp_path):
+    fx = populated(tmp_path)
+    other = tmp_path / "other"
+    subprocess.run(["git", "clone", "-q", str(fx.bares["origin"]), str(other)], check=True)
+    git(other, "config", "user.email", "o@example.invalid")
+    git(other, "config", "user.name", "o")
+    commit(other, "theirs.txt", "theirs\n")
+    git(other, "push", "-q", "origin", "HEAD:main")
+    tip = feature_branch(fx)
 
-
-def test_remote_tip_present_is_the_base(tmp_path):
-    repo, base, feature = two_remote_repo(tmp_path)
-
-    done, calls = run_hook(repo, "origin", [f"refs/heads/main {feature} refs/heads/main {base}"])
+    done = fx.push("--force", "origin", f"{tip}:refs/heads/main")
 
     assert done.returncode == 0, done.stderr
-    assert calls == [f"--range {base}..{feature}"]
+    assert fx.scanned() >= set(git(fx.repo, "rev-list", tip, "--not", "main").split())
 
 
-def test_absent_remote_tip_falls_back_to_the_tracking_refs(tmp_path):
-    repo, base, feature = two_remote_repo(tmp_path)
-    unfetched = "ab" * 20
+def test_deletion_plus_a_ref(tmp_path):
+    fx = populated(tmp_path)
+    git(fx.repo, "branch", "gone")
+    assert fx.push("origin", "gone").returncode == 0
+    tip = feature_branch(fx)
 
-    done, calls = run_hook(repo, "origin", [f"refs/heads/main {feature} refs/heads/main {unfetched}"])
+    done = fx.push("origin", ":refs/heads/gone", "feat")
 
     assert done.returncode == 0, done.stderr
-    assert_superset(repo, "origin", [feature], calls)
-    assert calls == [f"--range {base}..{feature}"]
+    assert fx.calls() == [f"--range {git(fx.repo, 'rev-parse', 'main')}..{tip}"]
 
 
-def test_first_ref_fails_and_second_passes_fails_the_hook(tmp_path):
-    repo, base, first = two_remote_repo(tmp_path)
-    git(repo, "checkout", "-q", "-b", "second", base)
-    second = commit(repo, "c.txt", "c\n")
+def test_first_ref_fails_and_second_passes_fails_the_push(tmp_path):
+    fx = populated(tmp_path)
+    first = feature_branch(fx, "first")
+    git(fx.repo, "checkout", "-q", "main")
+    second = feature_branch(fx, "second")
 
-    done, calls = run_hook(
-        repo,
-        "origin",
-        [new_ref(first, "refs/heads/first"), new_ref(second, "refs/heads/second")],
-        fail_args=f"--range={base}..{first}",
-    )
+    done = fx.push("origin", "first", "second", fail_substr=first)
 
     assert done.returncode != 0
-    assert calls == [f"--range {base}..{first}", f"--range {base}..{second}"]
-
-
-def test_deletion_plus_a_ref_scans_only_the_ref(tmp_path):
-    repo, base, feature = two_remote_repo(tmp_path)
-
-    done, calls = run_hook(
-        repo,
-        "origin",
-        [f"(delete) {ZERO} refs/heads/gone {'1' * 40}", new_ref(feature, "refs/heads/feat")],
-    )
-
-    assert done.returncode == 0, done.stderr
-    assert calls == [f"--range {base}..{feature}"]
+    assert len(fx.calls()) == 2
+    assert fx.landed()["origin"].isdisjoint({first, second})
 
 
 def test_base_equal_to_sha_passes_without_a_scan(tmp_path):
-    repo = make_repo(tmp_path)
-    tip = commit(repo, "a.txt", "a\n")
-    track(repo, "origin", "main", tip)
+    fx = populated(tmp_path)
+    git(fx.repo, "tag", "v1")
 
-    done, calls = run_hook(repo, "origin", [new_ref(tip, "refs/tags/v1")])
+    done = fx.push("origin", "v1")
 
     assert done.returncode == 0, done.stderr
-    assert calls == []
+    assert fx.calls() == []
+
+
+def test_stale_tracking_ref_after_a_server_side_branch_delete(tmp_path):
+    fx = populated(tmp_path)
+    tip = feature_branch(fx)
+    assert fx.push("origin", "feat").returncode == 0
+    git(fx.bares["origin"], "update-ref", "-d", "refs/heads/feat")
+    assert git(fx.repo, "rev-parse", "refs/remotes/origin/feat") == tip
+
+    done = fx.push("origin", "feat")
+
+    assert done.returncode == 0, done.stderr
+    assert tip in fx.scanned()
+
+
+def test_set_url_to_an_empty_repository(tmp_path):
+    fx = populated(tmp_path)
+    fresh = fx.add_bare("fresh", remote=False)
+    git(fx.repo, "remote", "set-url", "origin", str(fresh))
+
+    done = fx.push("origin", "main")
+
+    assert done.returncode == 0, done.stderr
+    assert git(fx.repo, "rev-parse", "main") in fx.scanned()
+
+
+def test_separate_pushurl(tmp_path):
+    fx = populated(tmp_path)
+    fresh = fx.add_bare("fresh", remote=False)
+    git(fx.repo, "config", "remote.origin.pushurl", str(fresh))
+
+    done = fx.push("origin", "main")
+
+    assert done.returncode == 0, done.stderr
+    assert git(fx.repo, "rev-parse", "main") in fx.scanned()
+
+
+def test_push_instead_of_delivers_to_another_repository(tmp_path):
+    fx = populated(tmp_path)
+    fresh = fx.add_bare("fresh", remote=False)
+    git(fx.repo, "config", f"url.{fresh}.pushInsteadOf", str(fx.bares["origin"]))
+
+    done = fx.push("origin", "main")
+
+    assert done.returncode == 0, done.stderr
+    assert fx.landed()["fresh"]
+    assert git(fx.repo, "rev-parse", "main") in fx.scanned()
+
+
+@pytest.mark.parametrize("target", ["HEAD^{tree}", "HEAD:a.txt"], ids=["tree-tag", "blob-tag"])
+def test_tag_of_a_non_commit_fails_closed_naming_the_ref(tmp_path, target):
+    fx = populated(tmp_path)
+    git(fx.repo, "tag", "weird", target)
+
+    done = fx.push("origin", "weird")
+    direct = run_hook(
+        fx,
+        "origin",
+        str(fx.bares["origin"]),
+        [f"refs/tags/weird {git(fx.repo, 'rev-parse', 'weird')} refs/tags/weird {ZERO}"],
+    )
+
+    assert done.returncode != 0
+    assert "refs/tags/weird" in done.stderr
+    assert direct.returncode == 2
+    assert fx.calls() == []
+
+
+def test_annotated_tag_of_a_commit_is_scanned_as_that_commit(tmp_path):
+    fx = populated(tmp_path)
+    tip = feature_branch(fx)
+    git(fx.repo, "tag", "-a", "-m", "release", "v2", tip)
+
+    done = fx.push("origin", "v2")
+
+    assert done.returncode == 0, done.stderr
+    assert tip in fx.scanned()
+
+
+def test_ls_remote_failure_fails_closed_without_naming_a_bypass(tmp_path):
+    fx = populated(tmp_path)
+    tip = feature_branch(fx)
+
+    direct = run_hook(
+        fx, "origin", str(tmp_path / "missing.git"), [f"refs/heads/feat {tip} refs/heads/feat {ZERO}"]
+    )
+
+    assert direct.returncode == 2
+    assert "origin" in direct.stderr
+    assert "--no-verify" not in direct.stderr
+    assert fx.calls() == []
+
+
+def test_a_remote_that_refuses_ls_remote_receives_nothing(tmp_path):
+    fx = populated(tmp_path)
+    feature_branch(fx)
+    ssh = tmp_path / "fake-ssh"
+    ssh.write_text(SSH_REFUSING_LS_REMOTE)
+    ssh.chmod(0o755)
+    url = f"ssh://localhost{fx.bares['origin']}"
+    before = fx.landed()
+
+    done = fx.push(url, "feat", env={"GIT_SSH_COMMAND": str(ssh)})
+
+    assert done.returncode != 0
+    assert fx.landed() == before
+    assert fx.calls() == []
 
 
 @pytest.mark.parametrize(
@@ -274,29 +381,101 @@ def test_base_equal_to_sha_passes_without_a_scan(tmp_path):
     ids=["empty-stdin", "deletion-only"],
 )
 def test_nothing_to_scan_falls_back_to_the_tracked_tree(tmp_path, lines):
-    repo = make_repo(tmp_path)
-    commit(repo, "a.txt", "a\n")
+    fx = populated(tmp_path)
 
-    done, calls = run_hook(repo, "origin", lines)
+    done = run_hook(fx, "origin", str(fx.bares["origin"]), lines)
 
     assert done.returncode == 0, done.stderr
-    assert calls == [""]
+    assert fx.calls() == [""]
 
 
-def real_scanner_repo(tmp_path: Path) -> Path:
-    repo = make_repo(tmp_path, scanner_source=None)
-    shutil.copy(SCANNER, repo / "scripts" / "redaction-scan.sh")
-    shutil.copytree(REPO / "config", repo / "config")
-    # The scanner and its config stay untracked so they cannot appear in a scanned commit.
-    (repo / ".git" / "info" / "exclude").write_text("scripts/\nconfig/\n")
-    return repo
+def real_scanner_fixture(tmp_path: Path) -> Fixture:
+    fx = make_fixture(tmp_path, scanner_source=None)
+    shutil.copy(SCANNER, fx.repo / "scripts" / "redaction-scan.sh")
+    shutil.copytree(REPO / "config", fx.repo / "config")
+    return fx
+
+
+def need_gitleaks() -> None:
+    if shutil.which("gitleaks") is None:
+        pytest.skip("gitleaks is not on PATH")
+
+
+def test_real_push_of_a_secret_only_in_the_root_commit_is_blocked(tmp_path):
+    need_gitleaks()
+    fx = real_scanner_fixture(tmp_path)
+    fx.add_bare("pub")
+    commit(fx.repo, "keys.txt", f"token = {TOKEN}\n")
+    git(fx.repo, "rm", "-q", "keys.txt")
+    git(fx.repo, "commit", "-q", "-m", "remove the token")
+    commit(fx.repo, "b.txt", "b\n")
+
+    done = subprocess.run(
+        ["git", "-C", str(fx.repo), "push", "pub", "main"], capture_output=True, text=True
+    )
+
+    output = done.stdout + done.stderr
+    assert done.returncode != 0
+    assert "keys.txt:1  [github-pat]" in output
+    assert TOKEN not in output
+    assert fx.landed()["pub"] == set()
+
+
+def scan_history(tip_repo: Path, tip: str):
+    return subprocess.run(
+        ["bash", str(tip_repo / "scripts" / "redaction-scan.sh"), "--history", tip],
+        cwd=tip_repo,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_history_finds_a_secret_introduced_only_by_a_merge_commit(tmp_path):
+    need_gitleaks()
+    fx = real_scanner_fixture(tmp_path)
+    repo = fx.repo
+    commit(repo, "a.txt", "a\n")
+    git(repo, "checkout", "-q", "-b", "side")
+    commit(repo, "side.txt", "side\n")
+    git(repo, "checkout", "-q", "main")
+    commit(repo, "main.txt", "main\n")
+    git(repo, "merge", "-q", "--no-ff", "--no-commit", "side")
+    (repo / "evil.txt").write_text(f"token = {TOKEN}\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "merge side")
+    tip = commit(repo, "later.txt", "later\n")
+    git(repo, "rm", "-q", "evil.txt")
+    git(repo, "commit", "-q", "-m", "drop it")
+
+    done = scan_history(repo, tip)
+
+    output = done.stdout + done.stderr
+    assert done.returncode == 1, output
+    assert "evil.txt:1" in output
+    assert TOKEN not in output
+
+
+def test_history_finds_a_secret_only_in_a_commit_message(tmp_path):
+    need_gitleaks()
+    fx = real_scanner_fixture(tmp_path)
+    commit(fx.repo, "a.txt", "a\n")
+    (fx.repo / "b.txt").write_text("b\n")
+    git(fx.repo, "add", "-A")
+    git(fx.repo, "commit", "-q", "-m", f"add b, token {TOKEN}")
+    tip = commit(fx.repo, "c.txt", "c\n")
+
+    done = scan_history(fx.repo, tip)
+
+    output = done.stdout + done.stderr
+    assert done.returncode == 1, output
+    assert "commit:" in output
+    assert TOKEN not in output
 
 
 def test_history_preflight_counts_the_root_commit_whatever_log_showroot_says(tmp_path):
-    if shutil.which("gitleaks") is None:
-        pytest.skip("gitleaks is not on PATH")
-    repo = real_scanner_repo(tmp_path)
-    tip = commit(repo, "big.txt", "x" * 100)
+    need_gitleaks()
+    fx = real_scanner_fixture(tmp_path)
+    tip = commit(fx.repo, "big.txt", "x" * 100)
     env = {
         **os.environ,
         "REDACTION_MAX_RANGE_BYTES": "1",
@@ -306,8 +485,8 @@ def test_history_preflight_counts_the_root_commit_whatever_log_showroot_says(tmp
     }
 
     done = subprocess.run(
-        ["bash", str(repo / "scripts" / "redaction-scan.sh"), "--history", tip],
-        cwd=repo,
+        ["bash", str(fx.repo / "scripts" / "redaction-scan.sh"), "--history", tip],
+        cwd=fx.repo,
         capture_output=True,
         text=True,
         env=env,
@@ -316,18 +495,13 @@ def test_history_preflight_counts_the_root_commit_whatever_log_showroot_says(tmp
     assert done.returncode == 3, done.stdout + done.stderr
 
 
-def test_real_scanner_finds_a_secret_only_in_the_root_commit(tmp_path):
-    if shutil.which("gitleaks") is None:
-        pytest.skip("gitleaks is not on PATH")
-    repo = real_scanner_repo(tmp_path)
-    commit(repo, "keys.txt", f"token = {TOKEN}\n")
-    git(repo, "rm", "-q", "keys.txt")
-    git(repo, "commit", "-q", "-m", "remove the token")
-    tip = commit(repo, "b.txt", "b\n")
-
-    done, _ = run_hook(repo, "pub", [new_ref(tip, "refs/heads/main")])
-
-    output = done.stdout + done.stderr
-    assert done.returncode == 1, output
-    assert "keys.txt:1  [github-pat]" in output
-    assert TOKEN not in output
+def test_scanner_rejects_history_combined_with_range():
+    for first, second in (
+        (["--range", "HEAD~1..HEAD"], ["--history", "HEAD"]),
+        (["--history", "HEAD"], ["--range", "HEAD~1..HEAD"]),
+    ):
+        done = subprocess.run(
+            ["bash", str(SCANNER), *first, *second], cwd=REPO, capture_output=True, text=True
+        )
+        assert done.returncode == 2
+        assert "cannot be combined" in done.stderr

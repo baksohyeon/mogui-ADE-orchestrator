@@ -182,6 +182,32 @@ def test_push_by_url_scans_everything_reachable(tmp_path):
     assert covered(repo, calls[0]) == set(git(repo, "rev-list", feature).split())
 
 
+def test_separate_pushurl_makes_tracking_refs_untrusted(tmp_path):
+    repo, _base, feature = two_remote_repo(tmp_path)
+    git(repo, "config", "remote.origin.url", "https://example.invalid/fetch.git")
+    git(repo, "config", "remote.origin.pushurl", "https://example.invalid/push.git")
+
+    done, calls = run_hook(repo, "origin", [new_ref(feature, "refs/heads/feat")])
+
+    assert done.returncode == 0, done.stderr
+    assert calls == [f"--history {feature}"]
+
+
+def test_scanner_rejects_history_combined_with_range(tmp_path):
+    for first, second in (
+        (["--range", "HEAD~1..HEAD"], ["--history", "HEAD"]),
+        (["--history", "HEAD"], ["--range", "HEAD~1..HEAD"]),
+    ):
+        done = subprocess.run(
+            ["bash", str(SCANNER), *first, *second],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+        )
+        assert done.returncode == 2
+        assert "cannot be combined" in done.stderr
+
+
 def test_remote_tip_present_is_the_base(tmp_path):
     repo, base, feature = two_remote_repo(tmp_path)
 
@@ -264,6 +290,30 @@ def real_scanner_repo(tmp_path: Path) -> Path:
     # The scanner and its config stay untracked so they cannot appear in a scanned commit.
     (repo / ".git" / "info" / "exclude").write_text("scripts/\nconfig/\n")
     return repo
+
+
+def test_history_preflight_counts_the_root_commit_whatever_log_showroot_says(tmp_path):
+    if shutil.which("gitleaks") is None:
+        pytest.skip("gitleaks is not on PATH")
+    repo = real_scanner_repo(tmp_path)
+    tip = commit(repo, "big.txt", "x" * 100)
+    env = {
+        **os.environ,
+        "REDACTION_MAX_RANGE_BYTES": "1",
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "log.showRoot",
+        "GIT_CONFIG_VALUE_0": "false",
+    }
+
+    done = subprocess.run(
+        ["bash", str(repo / "scripts" / "redaction-scan.sh"), "--history", tip],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+    assert done.returncode == 3, done.stdout + done.stderr
 
 
 def test_real_scanner_finds_a_secret_only_in_the_root_commit(tmp_path):

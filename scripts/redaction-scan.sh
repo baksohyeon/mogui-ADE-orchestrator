@@ -124,6 +124,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --staged) MODE="staged"; shift ;;
     --range)
+      if [[ "${MODE}" == "range" ]]; then
+        echo "redaction-scan: --range and --history cannot be combined or repeated" >&2
+        exit 2
+      fi
       MODE="range"
       RANGE="${2:-}"
       if [[ -z "${RANGE}" || "${RANGE}" != *..* ]]; then
@@ -133,6 +137,10 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --history)
+      if [[ "${MODE}" == "range" ]]; then
+        echo "redaction-scan: --range and --history cannot be combined or repeated" >&2
+        exit 2
+      fi
       MODE="range"
       HISTORY_MODE=1
       RANGE="${2:-}"
@@ -385,7 +393,7 @@ GITLINK_MODE = "160000"
 ZERO_OID = "0" * 40
 ZERO_MODE = "000000"
 raw_log = subprocess.run(
-    ["git", "log", "--raw", "--no-renames", "--no-abbrev", "-z", "--format=", diff_merges, range_spec],
+    ["git", "log", "--raw", "--root", "--no-renames", "--no-abbrev", "-z", "--format=", diff_merges, range_spec],
     capture_output=True,
     check=False,
 )
@@ -496,7 +504,7 @@ import sys
 
 range_spec, diff_merges = sys.argv[1:]
 numstat = subprocess.run(
-    ["git", "log", "--numstat", "--no-renames", "--no-abbrev", "-z", "--format=", diff_merges, range_spec],
+    ["git", "log", "--numstat", "--root", "--no-renames", "--no-abbrev", "-z", "--format=", diff_merges, range_spec],
     capture_output=True,
     check=False,
 )

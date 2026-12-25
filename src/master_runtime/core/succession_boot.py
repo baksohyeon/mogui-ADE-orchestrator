@@ -969,6 +969,51 @@ def _reads_transcript(deps: BootDeps, target: ProcessInfo) -> bool:
     return os.path.basename(target.command) == "claude" and bool(deps.projects)
 
 
+SUPERSEDED_TEXT = (
+    "; the transcript {older} ends in the marker, but the newer transcript {newer} does not, so "
+    "the predecessor pane may have started a new session after its FIN and is not safe to close "
+    "on that FIN. ")
+# Said only when no candidate is named by the configured --session-id: the newer file may be the
+# successor's own transcript, and --session-id was wrong.
+_SUPERSEDED_ADVICE = (
+    "If {newer_name} is this session's own transcript, rerun boot --execute with "
+    "--session-id {stem}, which is its file name without " + transcript.JSONL_SUFFIX + "; that rerun "
+    "resumes this request only within " + RESUME_MAX_AGE_FLAG + " (after that it stops at the "
+    "old-record text and names " + NEW_REQUEST_FLAG + "). "
+    "Otherwise a rerun stops here again while that file stays the newest")
+# A transcript named by the configured --session-id exists, so the newer file is not this session's.
+_SUPERSEDED_NOT_OWN = (
+    "{newer_name} is not this session's own transcript (a transcript named by --session-id "
+    "{session} was found), so check the pane and retire it by hand; a rerun stops here again "
+    "while that file stays the newest")
+# The by-hand text for this stop: a rerun helps only in the --session-id case said above.
+_SUPERSEDED_BY_HAND = (
+    _MAILBOX + " Read the pane with `" + _READ_PANE + "`. Rerun boot --execute only in the "
+    "--session-id case above; otherwise " + _RETIRE_AFTER_RECHECK)
+_SUPERSEDED_BY_HAND_NOT_OWN = (
+    _MAILBOX + " Read the pane with `" + _READ_PANE + "`. Check the pane, then "
+    + _RETIRE_AFTER_RECHECK)
+
+
+def _superseded(
+    request: BootRequest, deps: BootDeps, sent_at: float, marker: str
+) -> Optional[Tuple[str, str]]:
+    try:
+        return transcript.superseded_fin(
+            deps.projects, request.seat_path, marker, sent_at, request.session_id)
+    except OSError:
+        return None
+
+
+def _superseded_text(found: Tuple[str, str], own_found: bool, session_id: str) -> str:
+    newer_name = os.path.basename(found[1])
+    head = SUPERSEDED_TEXT.format(older=found[0], newer=found[1])
+    if own_found:
+        return head + _SUPERSEDED_NOT_OWN.format(newer_name=newer_name, session=session_id)
+    return head + _SUPERSEDED_ADVICE.format(
+        newer_name=newer_name, stem=newer_name[:-len(transcript.JSONL_SUFFIX)])
+
+
 def _no_answer_text(request: BootRequest, deps: BootDeps, target: ProcessInfo, marker: str) -> str:
     head = "no answer ending in the line {0} within {1:g}s".format(marker, request.fin_timeout)
     if not _reads_transcript(deps, target):
@@ -1077,7 +1122,8 @@ def _ask_to_retire(request: BootRequest, deps: BootDeps, done: list, target: Pro
         if frame is not None and _marker_is_last(frame, marker):
             return Fin(marker, cursor, frame)
         found = (
-            transcript.find_fin(deps.projects, request.seat_path, marker, sent_at)
+            transcript.find_fin(
+                deps.projects, request.seat_path, marker, sent_at, request.session_id)
             if reads else None)
         return Fin(marker, cursor, shown, found, sent_at, shown_at) if found else None
 
@@ -1099,8 +1145,18 @@ def _ask_to_retire(request: BootRequest, deps: BootDeps, done: list, target: Pro
         _screen_age(deps, shown_at, current=failure is None))
     if fin is None:
         text = _no_answer_text(request, deps, target, marker)
-        raise SuccessionError(text if failure is None else "{0}; the last screen read failed: {1}".format(
-            text, failure))
+        if failure is not None:
+            text = "{0}; the last screen read failed: {1}".format(text, failure)
+        newer = _superseded(request, deps, sent_at, marker) if reads else None
+        if newer is None:
+            raise SuccessionError(text)
+        own_found = transcript.names_candidate(
+            deps.projects, request.seat_path, sent_at, request.session_id)
+        by_hand = _SUPERSEDED_BY_HAND_NOT_OWN if own_found else _SUPERSEDED_BY_HAND
+        raise ByHandError(
+            text + _superseded_text(newer, own_found, request.session_id),
+            by_hand.format(run=request.run_id, handle=handle, pid=request.predecessor_pid,
+                           recheck=_RECHECK_SLOT))
     source = fin.source if reads else "screen; " + NO_TRANSCRIPT_TEXT.format(
         os.path.basename(target.command))
     return fin, "marker {0} seen ({1})".format(marker, source)
@@ -1382,7 +1438,8 @@ def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
         found = _latest_fin(deps, fin, marker)
         # The screen step 6 held, when its pane part is the raw screen (a null lastOutputAt),
         # is newer than the one step 5 kept.
-        held_screen = held[1][1] if held[1][0] == MODE_SCREEN else ()
+        held_screen = (
+            held[1][1] if held[1][0] == MODE_SCREEN and not _pane_unreadable(held[1]) else ())
         shown = frame or held_screen
         _emit_answer(
             deps, handle, fin.cursor, shown or fin.screen, found,

@@ -331,16 +331,29 @@ def test_a_bad_line_in_the_middle_is_still_skipped(tmp_path):
     assert host.closed
 
 
-def test_newer_session_without_the_marker_does_not_hide_the_predecessor_transcript(tmp_path):
+def test_older_unrelated_session_does_not_hide_the_predecessor_transcript(tmp_path):
     seat, host = Seat(tmp_path), scrolled_host()
-    seat.write(ANSWER_WITH_MARKER, mtime=2000)
+    seat.write(ANSWER_WITH_MARKER, mtime=3000)
     other = seat.folder / "another-session.jsonl"
     other.write_text(json.dumps(assistant("unrelated work")) + "\n", encoding="utf-8")
-    os.utime(other, (3000, 3000))
+    os.utime(other, (2000, 2000))
 
     run(host, seat.deps(host))
 
     assert host.closed and RESUMED in step_lines(host)[5]
+
+
+def test_newer_session_without_the_marker_supersedes_the_predecessor_fin(tmp_path):
+    seat = Seat(tmp_path)
+    seat.write(ANSWER_WITH_MARKER, mtime=2000)
+    other = seat.folder / "another-session.jsonl"
+    other.write_text(json.dumps(assistant("unrelated work")) + "\n", encoding="utf-8")
+    os.utime(other, (3000, 3000))
+    args = ((str(seat.projects),), SEAT, MARKER, 0.0)
+
+    assert st.find_fin(*args) is None
+    assert st.superseded_fin(*args) == (str(seat.file), str(other))
+    assert st.find_fin(*args, own_session="another-session") is not None
 
 
 def test_answer_line_ending_in_a_rule_glyph_is_not_a_composer_box():

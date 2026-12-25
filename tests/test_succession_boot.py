@@ -1164,7 +1164,7 @@ def test_a_resume_reuses_the_recorded_send_time(tmp_path):
     fin = sb.transcript.TranscriptFin("/t/p.jsonl", "answer", ("/t/p.jsonl",))
     seen = []
 
-    def find_fin(dirs, seat, marker, sent_at):
+    def find_fin(dirs, seat, marker, sent_at, own_session=""):
         seen.append((marker, sent_at))
         return fin if sent_at <= 150.0 and marker == MARKER else None
 
@@ -1647,7 +1647,7 @@ def _jsonl(role, text):
         {"type": "text", "text": text}]}}) + "\n"
 
 
-def _stale_fin_case(tmp_path, first_run_age, **second_run):
+def _stale_fin_case(tmp_path, first_run_age, new_text=None, new_name="new.jsonl", **second_run):
     """The reviewer's case: run 1 sends and exits 45, the FIN lands late in old.jsonl, later work
     goes into new.jsonl of the same seat (a /clear), and run 2 comes ``first_run_age`` seconds
     after the send. Returns (second host, exit code or 0)."""
@@ -1664,10 +1664,11 @@ def _stale_fin_case(tmp_path, first_run_age, **second_run):
 
     first = Host(answers=False)
     stopped_with(first, deps_for(first), sb.EXIT_CONSENT, session_id="succ")
-    old, new = folder / "old.jsonl", folder / "new.jsonl"
+    old, new = folder / "old.jsonl", folder / new_name
     old.write_text(_jsonl("user", "fin request") + _jsonl("assistant", "flushed\n" + MARKER))
     os.utime(old, (now - first_run_age / 2, now - first_run_age / 2))
-    new.write_text(_jsonl("user", "new task from the owner") + _jsonl("assistant", "Shall I push?"))
+    new.write_text(new_text or _jsonl("user", "new task from the owner")
+                   + _jsonl("assistant", "Shall I push?"))
     os.utime(new, (now - 5, now - 5))
     clock["base"] = now
     second = Host(answers=False)
@@ -1676,6 +1677,99 @@ def _stale_fin_case(tmp_path, first_run_age, **second_run):
         return second, 0
     except sb.BootStepError as exc:
         return second, exc.exit_code
+
+
+def _fresh_seat_case(tmp_path, layout):
+    """One fresh boot over transcripts written before it: ``layout`` is (name, text, seconds old)
+    triples. Returns (host, exit code or 0, message)."""
+
+    projects = tmp_path / "projects"
+    folder = projects / sb.transcript.workspace_dir_name(SEAT)
+    folder.mkdir(parents=True)
+    now = time.time()
+    for name, text, age in layout:
+        path = folder / name
+        path.write_text(text)
+        os.utime(path, (now - age, now - age))
+    host = Host(answers=False)
+    deps = _records(host, tmp_path, projects=(str(projects),), wall=lambda: now - 100 + host.now)
+    try:
+        sb.boot(request(session_id="succ"), deps)
+        return host, 0, ""
+    except sb.BootStepError as exc:
+        return host, exc.exit_code, str(exc)
+
+
+_FIN_TEXT = _jsonl("user", "fin request") + _jsonl("assistant", "flushed\n" + MARKER)
+_OTHER_TEXT = _jsonl("user", "new task") + _jsonl("assistant", "Shall I push?")
+
+
+def test_a_fresh_boot_stops_when_a_newer_transcript_does_not_end_in_the_marker(tmp_path):
+    host, code, message = _fresh_seat_case(
+        tmp_path, [("old.jsonl", _FIN_TEXT, 50), ("new.jsonl", _OTHER_TEXT, 5)])
+
+    assert code == sb.EXIT_CONSENT and not host.closed
+    assert "old.jsonl" in message and "new.jsonl" in message
+    assert "new session after its FIN" in message and "by hand" in message
+    assert ("If new.jsonl is this session's own transcript, rerun boot --execute with "
+            "--session-id new, which is its file name without .jsonl") in message
+    assert "Rerun boot --execute first" not in message
+    assert "Rerun boot --execute only in the --session-id case above; otherwise close by hand" in message
+    assert "check-duplicates" in message
+    assert "run no `orca orchestration check --ack` here" in message
+    assert "that rerun resumes this request only within --resume-max-age" in message
+    assert "is not this session's own transcript" not in message
+
+
+def test_a_named_session_transcript_among_the_candidates_means_the_newer_file_is_not_this_sessions(tmp_path):
+    host, code, message = _fresh_seat_case(tmp_path, [
+        ("old.jsonl", _FIN_TEXT, 50), ("succ.jsonl", _OTHER_TEXT, 20), ("new.jsonl", _OTHER_TEXT, 5)])
+
+    assert code == sb.EXIT_CONSENT and not host.closed
+    assert ("new.jsonl is not this session's own transcript (a transcript named by --session-id "
+            "succ was found), so check the pane and retire it by hand") in message
+    assert "rerun boot --execute with --session-id" not in message
+    assert "Rerun boot --execute only" not in message and "Rerun boot --execute first" not in message
+    assert "run no `orca orchestration check --ack` here" in message and "check-duplicates" in message
+
+
+def test_a_wrong_session_id_makes_the_live_own_transcript_stop_boot_and_the_text_names_the_fix(tmp_path):
+    host, code, message = _fresh_seat_case(
+        tmp_path, [("old.jsonl", _FIN_TEXT, 50), ("live-own.jsonl", _OTHER_TEXT, 5)])
+    assert code == sb.EXIT_CONSENT and not host.closed
+
+    projects = tmp_path / "projects"
+    rerun = Host(answers=False)
+    deps = _records(rerun, tmp_path, projects=(str(projects),), wall=lambda: time.time() + rerun.now)
+    sb.boot(request(session_id="live-own"), deps)
+
+    assert "--session-id live-own," in message and rerun.closed
+
+
+def test_a_fresh_boot_closes_when_the_newest_transcript_holds_the_fin(tmp_path):
+    host, code, _ = _fresh_seat_case(
+        tmp_path, [("unrelated.jsonl", _OTHER_TEXT, 50), ("fin.jsonl", _FIN_TEXT, 5)])
+
+    assert code == 0 and host.closed
+
+
+def test_a_fresh_boot_ignores_the_successors_own_transcript_when_it_is_newest(tmp_path):
+    host, code, _ = _fresh_seat_case(
+        tmp_path, [("old.jsonl", _FIN_TEXT, 50), ("succ.jsonl", _OTHER_TEXT, 5)])
+
+    assert code == 0 and host.closed
+
+
+def test_a_resume_stops_when_a_newer_transcript_does_not_end_in_the_marker(tmp_path):
+    second, code = _stale_fin_case(tmp_path, first_run_age=600)
+
+    assert code == sb.EXIT_CONSENT and _sends(second) == [] and _closes(second) == []
+
+
+def test_a_resume_ignores_the_successors_own_transcript_when_it_is_newest(tmp_path):
+    second, code = _stale_fin_case(tmp_path, first_run_age=600, new_name="succ.jsonl")
+
+    assert code == 0 and second.closed
 
 
 def test_a_resume_long_after_the_send_does_not_close_a_predecessor_that_moved_on(tmp_path):
@@ -1698,8 +1792,8 @@ def test_the_refusal_names_the_age_the_flag_and_nothing_is_waited_for(tmp_path):
     assert _sends(projects_free) == [] and not projects_free.closed
 
 
-def test_a_resume_within_the_age_still_closes_through_the_old_transcript(tmp_path):
-    second, code = _stale_fin_case(tmp_path, first_run_age=600)
+def test_a_resume_within_the_age_closes_through_a_fin_transcript_that_is_the_newest(tmp_path):
+    second, code = _stale_fin_case(tmp_path, first_run_age=600, new_text=_FIN_TEXT)
 
     assert code == 0 and second.closed and _sends(second) == []
 

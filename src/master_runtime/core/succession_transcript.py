@@ -186,20 +186,55 @@ def quiet_stamps(
     return tuple(sorted(found))
 
 
+def _others(considered: Sequence[str], own_session: str) -> Tuple[str, ...]:
+    """``considered`` without the successor's own transcript (``own_session`` from ``--session-id``)."""
+
+    own = own_session + JSONL_SUFFIX if own_session else None
+    return tuple(path for path in considered if os.path.basename(path) != own)
+
+
 def find_fin(
-    dirs: Sequence[str], seat_path: str, marker: str, sent_at: float
+    dirs: Sequence[str], seat_path: str, marker: str, sent_at: float, own_session: str = ""
 ) -> Optional[TranscriptFin]:
-    """The newest candidate whose last conversational record is an answer ending in ``marker``."""
+    """The FIN of the newest candidate other than the successor's own, when it ends in ``marker``.
+
+    A newer candidate that does not end in the marker means the predecessor's seat moved on
+    (a ``/clear`` or a new session) after an older transcript's FIN, so that FIN no longer counts.
+    A candidate that is unreadable or vanished is skipped, as before.
+    """
 
     considered = candidates(dirs, seat_path, sent_at)
-    for path in considered:
+    for path in _others(considered, own_session):
         try:
             fin = read_fin(path, marker)
         except OSError:
-            continue  # unreadable or vanished: a later candidate may hold the FIN
-        if fin:
-            return replace(fin, considered=considered)
+            continue  # unreadable or vanished: the next candidate decides
+        return replace(fin, considered=considered) if fin else None
     return None
+
+
+def names_candidate(dirs: Sequence[str], seat_path: str, sent_at: float, own_session: str) -> bool:
+    """True when a candidate is the transcript file named by ``own_session``."""
+
+    found = candidates(dirs, seat_path, sent_at)
+    return bool(own_session) and len(_others(found, own_session)) != len(found)
+
+
+def superseded_fin(
+    dirs: Sequence[str], seat_path: str, marker: str, sent_at: float, own_session: str = ""
+) -> Optional[Tuple[str, str]]:
+    """(older FIN transcript, newer transcript) when ``find_fin`` refuses a FIN because of a newer one."""
+
+    readable = []
+    for path in _others(candidates(dirs, seat_path, sent_at), own_session):
+        try:
+            readable.append((path, read_fin(path, marker)))
+        except OSError:
+            continue
+    if len(readable) < 2 or readable[0][1]:
+        return None
+    older = next((path for path, fin in readable[1:] if fin), None)
+    return (older, readable[0][0]) if older else None
 
 
 def _last_in_tail(path: str, size: int) -> Optional[Tuple[str, str]]:

@@ -443,25 +443,32 @@ SEC_CD_NL="{\"session_id\":\"sec-$$\",\"tool_name\":\"Bash\",\"tool_input\":{\"c
 sec_run bash-bare-cd-warn.sh "$SEC_CD_NL"
 leaks && fail "bare-cd: an assignment on the line after a bare cd reached the fire log or state" || ok "bare-cd: an assignment on the line after a bare cd logs no value"
 grep -q '"target":"env-assignment"' "$T/sec.jsonl" && ok "bare-cd: that target is 'env-assignment'" || fail "bare-cd: the next-line assignment target is not 'env-assignment'"
-nul_err=$(printf '%s' '{"session_id":"nul","tool_name":"Bash","tool_input":{"command":"cd /tmp/\u0000x"}}' | env MOGUI_HOOK_FIRE_LOG="$T/nul.jsonl" MOGUI_GUARD_LADDER_SHADOW=0 bash "$S/hooks/bash-bare-cd-warn.sh" 2>&1 >/dev/null)
+NUL_CD='{"session_id":"nul","tool_name":"Bash","tool_input":{"command":"cd /tmp/\u0000x"}}'
+nul_err=$(printf '%s' "$NUL_CD" | env MOGUI_HOOK_FIRE_LOG="$T/nul.jsonl" MOGUI_GUARD_LADDER_SHADOW=0 bash "$S/hooks/bash-bare-cd-warn.sh" 2>&1 >/dev/null)
 printf '%s' "$nul_err" | grep -qi 'null byte' && fail "bare-cd: a NUL in the cd target made bash warn on stderr: $nul_err" || ok "bare-cd: a NUL in the cd target adds no bash null-byte warning"
 # the byte check: bash 3.2 never warns about a NUL, so read what python printed; a tee wrapper stands in for MOGUI_PYTHON
-printf '%s\n' '#!/usr/bin/env bash' 'set -o pipefail' 'python3 "$@" | tee "$NUL_TEE_OUT"' > "$T/py-tee"
-chmod +x "$T/py-tee"
-nul_probe() { # label hook payload : python's stdout lands in $T/nul-<label>.py; fails when the hook printed nothing
-  printf '%s' "$3" | env MOGUI_PYTHON="$T/py-tee" NUL_TEE_OUT="$T/nul-$1.py" MOGUI_HOOK_FIRE_LOG="$T/nul-$1.jsonl" MOGUI_GUARD_LADDER_SHADOW=0 \
+PY_TEE="$T/py-tee"
+printf '%s\n' '#!/usr/bin/env bash' 'set -o pipefail' 'python3 "$@" | tee "$NUL_TEE_OUT"' > "$PY_TEE"
+chmod +x "$PY_TEE"
+nul_out() { printf '%s/nul-%s.py' "$T" "$1"; } # label : where python's stdout lands
+nul_probe() { # label hook payload : fails when the hook printed nothing
+  printf '%s' "$3" | env MOGUI_PYTHON="$PY_TEE" NUL_TEE_OUT="$(nul_out "$1")" MOGUI_HOOK_FIRE_LOG="$T/nul-$1.jsonl" MOGUI_GUARD_LADDER_SHADOW=0 \
     bash "$S/hooks/$2" >/dev/null 2>&1
-  [ -s "$T/nul-$1.py" ]
+  [ -s "$(nul_out "$1")" ]
 }
-nul_count() { tr -dc '\000' < "$T/nul-$1.py" | wc -c | tr -d ' '; }
-nul_probe cd bash-bare-cd-warn.sh '{"session_id":"nul","tool_name":"Bash","tool_input":{"command":"cd /tmp/\u0000x"}}' \
-  && [ "$(head -n1 "$T/nul-cd.py")" = warn ] && [ "$(sed -n 2p "$T/nul-cd.py" | tr -d '\000')" = /tmp/x ] \
+nul_count() { # label : the NUL byte count, or "none" when python's output file is missing or empty
+  [ -s "$(nul_out "$1")" ] || { printf none; return; }
+  tr -dc '\000' < "$(nul_out "$1")" | wc -c | tr -d ' '
+}
+nul_probe cd bash-bare-cd-warn.sh "$NUL_CD" \
+  && [ "$(head -n1 "$(nul_out cd)")" = warn ] && [ "$(sed -n 2p "$(nul_out cd)" | tr -d '\000')" = /tmp/x ] \
   && ok "bare-cd: python printed warn and the cd target" || fail "bare-cd: python did not print warn and the target"
-[ "$(nul_count cd)" = 0 ] && ok "bare-cd: python printed 0 NUL bytes for a NUL in the cd target" || fail "bare-cd: python printed $(nul_count cd) NUL byte(s) for a NUL in the cd target"
+[ "$(nul_count cd)" = 0 ] && ok "bare-cd: python printed 0 NUL bytes for a NUL in the cd target" || fail "bare-cd: NUL count for a NUL in the cd target is $(nul_count cd), want 0"
 nul_probe sz bash-output-size-warn.sh "{\"session_id\":\"nul\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"l\\u0000s\"},\"tool_response\":{\"stdout\":\"$big\"}}" \
-  && [ "$(tr -d '\000\036' < "$T/nul-sz.py" | tail -n1)" = ls ] \
+  && [[ "$(head -n1 "$(nul_out sz)")" == "[output-size]"* ]] \
+  && [ "$(tr -d '\000\036' < "$(nul_out sz)" | tail -n1)" = ls ] \
   && ok "output-size: python printed the size line and the first word" || fail "output-size: python did not print the size line and the first word"
-[ "$(nul_count sz)" = 0 ] && ok "output-size: python printed 0 NUL bytes for a NUL in the first word" || fail "output-size: python printed $(nul_count sz) NUL byte(s) for a NUL in the first word"
+[ "$(nul_count sz)" = 0 ] && ok "output-size: python printed 0 NUL bytes for a NUL in the first word" || fail "output-size: NUL count for a NUL in the first word is $(nul_count sz), want 0"
 for form in 'API_TOKEN+=' 'API_TOKEN[0]=' 'API_TOKEN[k]+='; do
   SEC_CD_F="{\"session_id\":\"sec-$$\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cd\\n${form}$SECRET ./run\"}}"
   sec_run bash-bare-cd-warn.sh "$SEC_CD_F"

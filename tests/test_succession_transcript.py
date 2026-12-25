@@ -712,6 +712,61 @@ def test_a_failed_screen_read_is_reported_as_an_unknown_pane_not_a_change(tmp_pa
     assert "the pane changed in the last 15s: yes" not in text
 
 
+def test_a_failing_transcript_check_is_not_reported_as_a_failed_pane_measurement(tmp_path, monkeypatch):
+    host = GoalReplay(tmp_path, moves_pane=False)  # the pane reads fine and never changes
+
+    def broken(*_args):
+        raise OSError("transcript unreadable")
+
+    monkeypatch.setattr(sb.transcript, "still_holds", broken)
+    text = miss(host)  # boot still stops at step 6 with the same exit code
+
+    assert "the last measurement failed: transcript unreadable" in text
+    assert "the pane changed in the last 15s: no\n" in text
+    assert sb.PANE_UNKNOWN not in text
+
+
+class LateFinHost(Host):
+    """The FIN reaches the transcript at the poll where the screen read starts to fail."""
+
+    def __init__(self, seat, first_failing_read, **options):
+        super().__init__(frames=SCROLLED, **options)
+        self.seat, self.first_failing_read, self.screen_reads = seat, first_failing_read, 0
+
+    def orca(self, command):
+        if self.sent and command[2] == "read" and "--screen" in command:
+            self.screen_reads += 1
+            if self.screen_reads >= self.first_failing_read:
+                self.seat.write(ANSWER_WITH_MARKER)
+                return 1, "", "read broke"
+        return super().orca(command)
+
+
+def printed_screen_block(host):
+    return next(sb.format_event(e) for e in host.events if "answer" in e)
+
+
+def test_a_screen_that_failed_to_read_is_not_labelled_current(tmp_path):
+    seat = Seat(tmp_path)
+    host = LateFinHost(seat, first_failing_read=2)
+
+    run(host, seat.deps(host))
+
+    block = printed_screen_block(host)
+    age = "{0:.1f}".format(sb.POLL_SECONDS)
+    assert "last screen read successfully, {0}s ago, not the current frame".format(age) in block
+    assert "(current frame;" not in block
+
+
+def test_a_step_with_no_screen_read_says_so(tmp_path):
+    seat = Seat(tmp_path)
+    host = LateFinHost(seat, first_failing_read=1)
+
+    run(host, seat.deps(host))
+
+    assert "predecessor screen (no screen was read;" in printed_screen_block(host)
+
+
 def test_a_screen_fin_deadline_miss_carries_no_transcript_facts():
     # The marker is the last line at every poll, and the line above it changes: step 6 never settles.
     host = Host(frames=lambda seconds: ["⏺ tick {0}".format(seconds), "⏺ " + MARKER])

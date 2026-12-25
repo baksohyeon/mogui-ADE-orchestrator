@@ -1,0 +1,3 @@
+# Guard-ladder NUL rows check python output bytes
+
+`scripts/test-guard-ladder.sh` now guards the NUL fix with a byte check that holds under any bash: a MOGUI_PYTHON tee wrapper (shebang `#!/usr/bin/env bash`) records what python printed for `bash-bare-cd-warn.sh` and `bash-output-size-warn.sh`, and each row requires the expected line and 0 NUL bytes. The earlier stderr row passed without the fix under macOS `/bin/bash` 3.2, which never warns. One `open_log` helper names the open-writer fire log, and the `gates.yml` shell-test steps print the bash version and one line per guard-ladder row (card mgm-0g5n.1, ops #301).

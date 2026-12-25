@@ -144,6 +144,7 @@ jobs:
           shopt -s nullglob
           tmpdir="$(mktemp -d)"
           trap 'rm -rf "$tmpdir"' EXIT
+          bash --version | head -1
           tests=(master-ops/scripts/test-*.sh)
           if [ "${#tests[@]}" -eq 0 ]; then
             echo "no shell tests matched master-ops/scripts/test-*.sh"
@@ -171,6 +172,9 @@ jobs:
             file_skip="$(grep -c 'SKIP' "$out" || true)"
             skip_lines=$((skip_lines + file_skip))
             echo "$name exit=$code"
+            if [ "$name" = test-guard-ladder.sh ] && [ "$code" -eq 0 ]; then
+              grep -E '^  (ok|FAIL):' "$out" | sed "s/^/$name: /"
+            fi
             if [ "$code" -ne 0 ]; then
               echo "---- $name output ----"
               cat "$out"
@@ -258,6 +262,7 @@ jobs:
           git -C "$ops" -c user.email=rendered-shell-tests@example.invalid -c user.name=rendered-shell-tests add -A
           git -C "$ops" -c user.email=rendered-shell-tests@example.invalid -c user.name=rendered-shell-tests \
             commit -q -m "rendered-shell-tests scratch commit"
+          bash --version | head -1
           tests=("$ops"/scripts/test-*.sh)
           if [ "${#tests[@]}" -eq 0 ]; then
             echo "no shell tests matched $ops/scripts/test-*.sh"
@@ -285,6 +290,9 @@ jobs:
             file_skip="$(grep -c 'SKIP' "$out" || true)"
             skip_lines=$((skip_lines + file_skip))
             echo "$name exit=$code"
+            if [ "$name" = test-guard-ladder.sh ] && [ "$code" -eq 0 ]; then
+              grep -E '^  (ok|FAIL):' "$out" | sed "s/^/$name: /"
+            fi
             if [ "$file_skip" -gt 0 ]; then
               grep 'SKIP' "$out" | sed "s/^/$name: /"
             fi

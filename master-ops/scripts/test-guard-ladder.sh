@@ -443,8 +443,32 @@ SEC_CD_NL="{\"session_id\":\"sec-$$\",\"tool_name\":\"Bash\",\"tool_input\":{\"c
 sec_run bash-bare-cd-warn.sh "$SEC_CD_NL"
 leaks && fail "bare-cd: an assignment on the line after a bare cd reached the fire log or state" || ok "bare-cd: an assignment on the line after a bare cd logs no value"
 grep -q '"target":"env-assignment"' "$T/sec.jsonl" && ok "bare-cd: that target is 'env-assignment'" || fail "bare-cd: the next-line assignment target is not 'env-assignment'"
-nul_err=$(printf '%s' '{"session_id":"nul","tool_name":"Bash","tool_input":{"command":"cd /tmp/\u0000x"}}' | env MOGUI_HOOK_FIRE_LOG="$T/nul.jsonl" MOGUI_GUARD_LADDER_SHADOW=0 bash "$S/hooks/bash-bare-cd-warn.sh" 2>&1 >/dev/null)
+NUL_CD='{"session_id":"nul","tool_name":"Bash","tool_input":{"command":"cd /tmp/\u0000x"}}'
+nul_err=$(printf '%s' "$NUL_CD" | env MOGUI_HOOK_FIRE_LOG="$T/nul.jsonl" MOGUI_GUARD_LADDER_SHADOW=0 bash "$S/hooks/bash-bare-cd-warn.sh" 2>&1 >/dev/null)
 printf '%s' "$nul_err" | grep -qi 'null byte' && fail "bare-cd: a NUL in the cd target made bash warn on stderr: $nul_err" || ok "bare-cd: a NUL in the cd target adds no bash null-byte warning"
+# the byte check: bash 3.2 never warns about a NUL, so read what python printed; a tee wrapper stands in for MOGUI_PYTHON
+PY_TEE="$T/py-tee"
+printf '%s\n' '#!/usr/bin/env bash' 'set -o pipefail' 'python3 "$@" | tee "$NUL_TEE_OUT"' > "$PY_TEE"
+chmod +x "$PY_TEE"
+nul_out() { printf '%s/nul-%s.py' "$T" "$1"; } # label : where python's stdout lands
+nul_probe() { # label hook payload : fails when the hook printed nothing
+  printf '%s' "$3" | env MOGUI_PYTHON="$PY_TEE" NUL_TEE_OUT="$(nul_out "$1")" MOGUI_HOOK_FIRE_LOG="$T/nul-$1.jsonl" MOGUI_GUARD_LADDER_SHADOW=0 \
+    bash "$S/hooks/$2" >/dev/null 2>&1
+  [ -s "$(nul_out "$1")" ]
+}
+nul_count() { # label : the NUL byte count, or "none" when python's output file is missing or empty
+  [ -s "$(nul_out "$1")" ] || { printf none; return; }
+  tr -dc '\000' < "$(nul_out "$1")" | wc -c | tr -d ' '
+}
+nul_probe cd bash-bare-cd-warn.sh "$NUL_CD" \
+  && [ "$(head -n1 "$(nul_out cd)")" = warn ] && [ "$(sed -n 2p "$(nul_out cd)" | tr -d '\000')" = /tmp/x ] \
+  && ok "bare-cd: python printed warn and the cd target" || fail "bare-cd: python did not print warn and the target"
+[ "$(nul_count cd)" = 0 ] && ok "bare-cd: python printed 0 NUL bytes for a NUL in the cd target" || fail "bare-cd: NUL count for a NUL in the cd target is $(nul_count cd), want 0"
+nul_probe sz bash-output-size-warn.sh "{\"session_id\":\"nul\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"l\\u0000s\"},\"tool_response\":{\"stdout\":\"$big\"}}" \
+  && [[ "$(head -n1 "$(nul_out sz)")" == "[output-size]"* ]] \
+  && [ "$(tr -d '\000\036' < "$(nul_out sz)" | tail -n1)" = ls ] \
+  && ok "output-size: python printed the size line and the first word" || fail "output-size: python did not print the size line and the first word"
+[ "$(nul_count sz)" = 0 ] && ok "output-size: python printed 0 NUL bytes for a NUL in the first word" || fail "output-size: NUL count for a NUL in the first word is $(nul_count sz), want 0"
 for form in 'API_TOKEN+=' 'API_TOKEN[0]=' 'API_TOKEN[k]+='; do
   SEC_CD_F="{\"session_id\":\"sec-$$\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cd\\n${form}$SECRET ./run\"}}"
   sec_run bash-bare-cd-warn.sh "$SEC_CD_F"
@@ -495,8 +519,9 @@ with open(out + ".rc", "w") as f:
     f.write(str(rc))
 print("%.2f" % (time.monotonic() - t))
 PY
+open_log() { printf '%s/open-%s-%s.jsonl' "$T" "$1" "$2"; } # mode hook.sh : the fire log of an open-writer run
 open_run() { # mode root hook : prints seconds, or hung past 10 s; output in $T/open-<mode>.out/.err/.rc
-  env PATH="$T/bin:$PATH" MOGUI_HOOK_FIRE_LOG="$T/open-$1-$3.jsonl" MOGUI_GUARD_LADDER_SHADOW=0 \
+  env PATH="$T/bin:$PATH" MOGUI_HOOK_FIRE_LOG="$(open_log "$1" "$3")" MOGUI_GUARD_LADDER_SHADOW=0 \
     python3 "$T/openrun.py" "$1" "$T/open-$1" "{\"session_id\":\"open-${3%.sh}\",\"prompt\":\"x\"}" bash "$2/scripts/hooks/$3"
 }
 open_sig() { cat "$T/open-$1.out" "$T/open-$1.err" "$T/open-$1.rc" 2>/dev/null | shasum | cut -c1-40; }
@@ -507,7 +532,7 @@ for h in bd-gap-warn orch-inbox-warn worker-block-warn sweep-due-warn seat-peer-
   held=$(open_run held "$S/.." "$h.sh"); held_sig=$(open_sig held)
   within3 "$held" "$closed" && ok "$h: a writer that keeps stdin open costs ${held} s against ${closed} s closed (bound: closed + 3)" || fail "$h: a writer that keeps stdin open held the hook (${held} s against ${closed} s closed)"
   [ "$held_sig" = "$closed_sig" ] && ok "$h: stdout, stderr and exit code are the same with stdin held open" || fail "$h: output differs when the writer keeps stdin open"
-  grep -q "\"session_id\":\"open-$h\"" "$T/open-held-$h.sh.jsonl" 2>/dev/null && ok "$h: the bounded read still gives the session_id" || fail "$h: no session_id after the bounded read"
+  grep -q "\"session_id\":\"open-$h\"" "$(open_log held "$h.sh")" 2>/dev/null && ok "$h: the bounded read still gives the session_id" || fail "$h: no session_id after the bounded read"
 done
 # a whole-read hook still skips a bad setting before reading stdin, so a held writer cannot hold it (as before unit 1)
 el=$(env MOGUI_BASH_OUTPUT_WARN_CHARS=abc MOGUI_HOOK_FIRE_LOG="$T/open-inv.jsonl" MOGUI_GUARD_LADDER_SHADOW=0 \

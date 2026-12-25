@@ -10,12 +10,12 @@
 #   scripts/redaction-scan.sh --staged        # index / staged only
 #   scripts/redaction-scan.sh --range A..B    # files changed in a range, and those commits' messages
 #   scripts/redaction-scan.sh --history REV   # every commit reachable from REV, root included, and their messages
-#   scripts/redaction-scan.sh --range A..B --allow-large  # proceed past the range size limit
+#   scripts/redaction-scan.sh --range A..B --allow-large  # (or --history REV --allow-large) proceed past the size limit
 #   scripts/redaction-scan.sh --commit-messages A..B   # message scan in any mode
 #   scripts/redaction-scan.sh --repo-root PATH         # scan PATH's repository instead of this one
 #   REDACTION_REPO_ROOT=PATH scripts/redaction-scan.sh # same, when a flag cannot be passed
 #   REDACTION_MAX_RANGE_BYTES=BYTES                  # override the 1 GiB range preflight limit
-#   REDACTION_ALLOW_LARGE=1                          # continue an oversized --range scan
+#   REDACTION_ALLOW_LARGE=1                          # continue an oversized --range or --history scan
 #   REDACTION_DISABLE_PRIORITY=1                     # keep the engine at normal priority
 #   An empty REDACTION_REPO_ROOT is treated as unset (today's behaviour); an empty
 #   or missing --repo-root operand is a usage error (exit 2).
@@ -183,7 +183,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ "${ALLOW_LARGE_FLAG}" == "1" && "${MODE}" != "range" ]]; then
-  echo "redaction-scan: --allow-large requires --range" >&2
+  echo "redaction-scan: --allow-large requires --range or --history" >&2
   exit 2
 fi
 

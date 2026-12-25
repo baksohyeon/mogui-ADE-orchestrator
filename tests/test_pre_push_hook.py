@@ -115,6 +115,10 @@ def make_fixture(tmp_path: Path, scanner_source: str | None = STUB, branch: str 
     repo = tmp_path / "work"
     repo.mkdir()
     git(repo, "init", "-q", "-b", branch)
+    return install_hook(repo, tmp_path, scanner_source)
+
+
+def install_hook(repo: Path, tmp_path: Path, scanner_source: str | None = STUB) -> Fixture:
     git(repo, "config", "user.email", "t@example.invalid")
     git(repo, "config", "user.name", "t")
     # The hook, the scanner and its config stay untracked so they are never scanned.
@@ -156,7 +160,12 @@ def run_hook(fx: Fixture, remote: str, url: str, lines: list[str]):
         input="".join(f"{x}\n" for x in lines),
         capture_output=True,
         text=True,
-        env={**os.environ, "STUB_LOG": str(fx.log), "GIT_TERMINAL_PROMPT": "0"},
+        env={
+            **os.environ,
+            "STUB_LOG": str(fx.log),
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_SSH_COMMAND": "false",
+        },
     )
 
 
@@ -315,6 +324,125 @@ def test_push_instead_of_delivers_to_another_repository(tmp_path):
     assert done.returncode == 0, done.stderr
     assert fx.landed()["fresh"]
     assert git(fx.repo, "rev-parse", "main") in fx.scanned()
+
+
+PASSWORD = "hunter2"
+
+
+def refusing_ssh(tmp_path: Path) -> str:
+    ssh = tmp_path / "fake-ssh"
+    ssh.write_text(SSH_REFUSING_LS_REMOTE)
+    ssh.chmod(0o755)
+    return str(ssh)
+
+
+def test_no_message_carries_the_password_of_a_push_by_url(tmp_path):
+    fx = populated(tmp_path)
+    feature_branch(fx)
+    url = f"ssh://user:{PASSWORD}@localhost{fx.bares['origin']}"
+
+    done = fx.push(url, "feat", env={"GIT_SSH_COMMAND": refusing_ssh(tmp_path)})
+    direct = run_hook(
+        fx,
+        f"https://user:{PASSWORD}@localhost:9/x.git",
+        f"https://user:{PASSWORD}@localhost:9/x.git",
+        [f"refs/heads/feat {git(fx.repo, 'rev-parse', 'feat')} refs/heads/feat {ZERO}"],
+    )
+
+    assert done.returncode != 0
+    assert "cannot list the refs of" in done.stderr
+    assert direct.returncode == 2
+    assert "localhost" in direct.stderr
+    for text in (done.stdout, done.stderr, direct.stdout, direct.stderr):
+        assert PASSWORD not in text
+
+
+def test_scp_style_user_is_not_printed_either(tmp_path):
+    fx = populated(tmp_path)
+    tip = feature_branch(fx)
+
+    direct = run_hook(
+        fx,
+        "git@nowhere.invalid:o/r.git",
+        "git@nowhere.invalid:o/r.git",
+        [f"refs/heads/feat {tip} refs/heads/feat {ZERO}"],
+    )
+
+    assert direct.returncode == 2
+    assert "nowhere.invalid" in direct.stderr
+    assert "git@" not in direct.stderr
+
+
+def advance_origin_from_another_clone(fx: Fixture, tmp_path: Path) -> None:
+    other = tmp_path / "other"
+    subprocess.run(
+        ["git", "clone", "-q", "-b", "main", str(fx.bares["origin"]), str(other)], check=True
+    )
+    git(other, "config", "user.email", "o@example.invalid")
+    git(other, "config", "user.name", "o")
+    commit(other, "theirs.txt", "theirs\n")
+    git(other, "push", "-q", "origin", "main")
+
+
+def test_failed_scan_in_a_stale_clone_says_to_fetch(tmp_path):
+    fx = populated(tmp_path)
+    git(fx.repo, "tag", "v1")
+    assert fx.push("origin", "v1").returncode == 0
+    advance_origin_from_another_clone(fx, tmp_path)
+    feature_branch(fx)
+
+    done = fx.push("origin", "feat", fail_substr="--")
+
+    assert done.returncode != 0
+    assert "git fetch origin" in done.stderr
+    assert "scan of refs/heads/feat covered" in done.stderr
+    assert "--no-verify" not in done.stderr
+
+
+def test_failed_scan_of_only_the_new_commits_has_no_fetch_hint(tmp_path):
+    fx = populated(tmp_path)
+    feature_branch(fx)
+
+    done = fx.push("origin", "feat", fail_substr="--")
+
+    assert done.returncode != 0
+    assert "git fetch" not in done.stderr
+    assert "--no-verify" not in done.stderr
+
+
+def count_fetches(trace: Path) -> int:
+    lines = trace.read_text().splitlines() if trace.exists() else []
+    return sum(1 for x in lines if '"event":"cmd_name"' in x and '"name":"fetch"' in x)
+
+
+def test_partial_clone_does_not_fetch_to_check_advertised_tips(tmp_path):
+    bare = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+    git(bare, "config", "uploadpack.allowFilter", "true")
+    git(bare, "config", "uploadpack.allowAnySHA1InWant", "true")
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    git(seed, "init", "-q", "-b", "main")
+    git(seed, "config", "user.email", "s@example.invalid")
+    git(seed, "config", "user.name", "s")
+    commit(seed, "a.txt", "a\n")
+    git(seed, "push", "-q", str(bare), "main")
+    work = tmp_path / "work"
+    subprocess.run(
+        ["git", "clone", "-q", "--filter=blob:none", "-b", "main", f"file://{bare}", str(work)],
+        check=True,
+    )
+    fx = install_hook(work, tmp_path)
+    fx.bares["origin"] = bare
+    advance_origin_from_another_clone(fx, tmp_path)
+    feature_branch(fx)
+    trace = tmp_path / "trace2.log"
+
+    done = fx.push("origin", "feat", env={"GIT_TRACE2_EVENT": str(trace)})
+
+    assert done.returncode == 0, done.stderr
+    assert trace.exists()
+    assert count_fetches(trace) == 0
 
 
 def test_destination_named_like_another_remote_is_not_read_as_that_remote(tmp_path):

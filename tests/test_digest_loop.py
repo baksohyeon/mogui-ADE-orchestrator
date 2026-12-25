@@ -456,10 +456,11 @@ def test_quarantine_moves_symlink_target_and_keeps_link(tmp_path: Path) -> None:
     link = tmp_path / "baseline.json"
     link.symlink_to(target)
 
-    baseline, alert = digest_loop.load_baseline_or_quarantine(link, 1_000.0)
+    baseline = digest_loop.load_baseline_or_quarantine(link, 1_000.0)
     save_baseline(link, {"a": 1})
 
-    assert baseline == {} and alert is not None
+    assert baseline == {}
+    assert len(digest_loop.pending_quarantines(link)) == 1
     assert link.is_symlink()
     assert load_baseline(link) == {"a": 1}
     assert [p.read_text(encoding="utf-8") for p in tmp_path.glob("real.json.corrupt-*")] == ["{bad"]
@@ -511,7 +512,8 @@ def test_corrupt_baseline_is_moved_aside_and_tick_continues(tmp_path: Path) -> N
 
     moved = tmp_path / "baseline.json.corrupt-19700101T001640Z"
     assert first == 0
-    assert moved.read_text(encoding="utf-8") == '{"repos": {"app"'
+    reported = moved.with_name(moved.name + ".reported")
+    assert reported.read_text(encoding="utf-8") == '{"repos": {"app"'
     assert "## Baseline Alert" in first_out.getvalue()
     assert moved.name in first_out.getvalue()
     assert json.loads(baseline_path.read_text(encoding="utf-8"))["repos"]["app"][
@@ -528,3 +530,64 @@ def test_corrupt_baseline_is_moved_aside_and_tick_continues(tmp_path: Path) -> N
 
     assert second == 0
     assert "Baseline Alert" not in second_out.getvalue()
+
+
+def test_alert_survives_a_tick_that_fails_after_quarantine(tmp_path: Path) -> None:
+    (tmp_path / "baseline.json").write_text("{bad", encoding="utf-8")
+    config_path = _write_tick_config(tmp_path)
+    snapshot = Snapshot()
+
+    def failing_collect(config: DigestConfig) -> Snapshot:
+        raise OSError("collector failed")
+
+    failed = cli_main(
+        ["tick", "--config", str(config_path)],
+        collect_fn=failing_collect,
+        stdout=io.StringIO(),
+        stderr=io.StringIO(),
+        now=lambda: 1_000.0,
+    )
+    outputs = []
+    for moment in (2_000.0, 3_000.0):
+        out = io.StringIO()
+        code = cli_main(
+            ["tick", "--config", str(config_path)],
+            collect_fn=lambda config: snapshot,
+            stdout=out,
+            now=lambda moment=moment: moment,
+        )
+        outputs.append((code, out.getvalue()))
+
+    assert failed == 2
+    assert outputs[0][0] == 0
+    assert outputs[0][1].count("moved to baseline.json.corrupt-") == 1
+    assert "Baseline Alert" not in outputs[1][1]
+
+
+def test_base_exception_mid_write_keeps_previous_baseline_and_no_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    baseline_path = tmp_path / "baseline.json"
+    save_baseline(baseline_path, {"v": "old"})
+
+    def interrupt(*args: object, **kwargs: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(os, "fsync", interrupt)
+
+    with pytest.raises(KeyboardInterrupt):
+        save_baseline(baseline_path, {"v": "new"})
+
+    assert load_baseline(baseline_path) == {"v": "old"}
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["baseline.json"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="file modes are posix only")
+def test_new_baseline_follows_umask_when_none_exists(tmp_path: Path) -> None:
+    previous = os.umask(0o022)
+    try:
+        save_baseline(tmp_path / "baseline.json", {"a": 1})
+    finally:
+        os.umask(previous)
+
+    assert (tmp_path / "baseline.json").stat().st_mode & 0o777 == 0o644

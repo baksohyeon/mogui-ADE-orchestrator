@@ -404,19 +404,23 @@ def tick(
     """Run one SENSE/TRIAGE/RECORD/PACE tick."""
 
     current_time = _resolve_now(now)
-    baseline, baseline_alert = load_baseline_or_quarantine(
-        config.baseline_path, current_time
-    )
+    baseline = load_baseline_or_quarantine(config.baseline_path, current_time)
+    pending = pending_quarantines(config.baseline_path)
     snapshot = collect_fn(config)
     report = build_digest_report(snapshot, baseline, generated_at=current_time)
-    if baseline_alert:
-        report = replace(report, alerts=(baseline_alert,))
+    if pending:
+        alerts = tuple(
+            "Baseline was unreadable and moved to %s; starting empty." % moved.name
+            for moved in pending
+        )
+        report = replace(report, alerts=alerts)
     updated_baseline = baseline_with_expected_updates(baseline, report.triage)
     if updated_baseline != baseline:
         save_baseline(config.baseline_path, updated_baseline)
 
     digest_markdown = render_digest(report)
     digest_path = write_digest(config.digest_dir, digest_markdown, current_time)
+    mark_quarantines_reported(pending)
     exit_code = 4 if report.triage.has_unexplained else 0
     return TickResult(
         exit_code=exit_code,
@@ -441,7 +445,7 @@ def load_baseline(path: Path) -> Dict[str, Any]:
 def save_baseline(path: Path, baseline: Mapping[str, Any]) -> None:
     """Write baseline JSON for expected observations only."""
 
-    path = path.resolve()
+    path = _resolved_baseline_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(
         dir=str(path.parent), prefix=path.name + ".", suffix=".tmp"
@@ -454,6 +458,8 @@ def save_baseline(path: Path, baseline: Mapping[str, Any]) -> None:
             os.fsync(baseline_file.fileno())
         if path.exists():
             shutil.copymode(path, temp_name)
+        else:
+            os.chmod(temp_name, 0o666 & ~_current_umask())
         os.replace(temp_name, path)
     except BaseException:
         try:
@@ -463,15 +469,50 @@ def save_baseline(path: Path, baseline: Mapping[str, Any]) -> None:
         raise
 
 
-def load_baseline_or_quarantine(
-    path: Path, current_time: float
-) -> Tuple[Dict[str, Any], Optional[str]]:
-    """Load the baseline; move an unreadable one aside and return an alert line."""
+REPORTED_SUFFIX = ".reported"
+
+
+def _resolved_baseline_path(path: Path) -> Path:
+    """Follow a symlinked baseline once so save and quarantine act on its target."""
+
+    return path.resolve()
+
+
+def _current_umask() -> int:
+    mask = os.umask(0)
+    os.umask(mask)
+    return mask
+
+
+def pending_quarantines(path: Path) -> List[Path]:
+    """Quarantined baselines no written digest has named yet, oldest name first."""
+
+    resolved = _resolved_baseline_path(path)
+    return sorted(
+        moved
+        for moved in resolved.parent.glob(resolved.name + ".corrupt-*")
+        if not moved.name.endswith(REPORTED_SUFFIX)
+    )
+
+
+def mark_quarantines_reported(moved_files: Sequence[Path]) -> None:
+    """Mark quarantined baselines as named by a written digest."""
+
+    for moved in moved_files:
+        os.replace(moved, moved.with_name(moved.name + REPORTED_SUFFIX))
+
+
+def load_baseline_or_quarantine(path: Path, current_time: float) -> Dict[str, Any]:
+    """Load the baseline; move an unreadable one aside and start empty.
+
+    The moved file stays un-reported until a digest naming it is written, so a
+    tick that fails later still alerts on the next tick.
+    """
 
     try:
-        return load_baseline(path), None
+        return load_baseline(path)
     except (ValueError, UnicodeDecodeError):
-        path = path.resolve()
+        path = _resolved_baseline_path(path)
         stamp = datetime.fromtimestamp(current_time, timezone.utc).strftime(
             "%Y%m%dT%H%M%SZ"
         )
@@ -481,7 +522,7 @@ def load_baseline_or_quarantine(
             moved = path.with_name("%s.corrupt-%s-%d" % (path.name, stamp, suffix))
             suffix += 1
         os.replace(path, moved)
-        return {}, "Baseline was unreadable and moved to %s; starting empty." % moved.name
+        return {}
 
 
 def write_digest(digest_dir: Path, markdown: str, generated_at: float) -> Path:

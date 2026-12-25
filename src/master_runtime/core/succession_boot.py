@@ -972,13 +972,27 @@ def _reads_transcript(deps: BootDeps, target: ProcessInfo) -> bool:
 SUPERSEDED_TEXT = (
     "; the transcript {older} ends in the marker, but the newer transcript {newer} does not, so "
     "the predecessor pane may have started a new session after its FIN and is not safe to close "
-    "on that FIN. If {newer_name} is this session's own transcript, rerun boot --execute with "
-    "--session-id {stem}, which is its file name without " + transcript.JSONL_SUFFIX + ". "
+    "on that FIN. ")
+# Said only when no candidate is named by the configured --session-id: the newer file may be the
+# successor's own transcript, and --session-id was wrong.
+_SUPERSEDED_ADVICE = (
+    "If {newer_name} is this session's own transcript, rerun boot --execute with "
+    "--session-id {stem}, which is its file name without " + transcript.JSONL_SUFFIX + "; that rerun "
+    "resumes this request only within " + RESUME_MAX_AGE_FLAG + " (after that it stops at the "
+    "old-record text and names " + NEW_REQUEST_FLAG + "). "
     "Otherwise a rerun stops here again while that file stays the newest")
+# A transcript named by the configured --session-id exists, so the newer file is not this session's.
+_SUPERSEDED_NOT_OWN = (
+    "{newer_name} is not this session's own transcript (a transcript named by --session-id "
+    "{session} was found), so check the pane and retire it by hand; a rerun stops here again "
+    "while that file stays the newest")
 # The by-hand text for this stop: a rerun helps only in the --session-id case said above.
 _SUPERSEDED_BY_HAND = (
     _MAILBOX + " Read the pane with `" + _READ_PANE + "`. Rerun boot --execute only in the "
     "--session-id case above; otherwise " + _RETIRE_AFTER_RECHECK)
+_SUPERSEDED_BY_HAND_NOT_OWN = (
+    _MAILBOX + " Read the pane with `" + _READ_PANE + "`. Check the pane, then "
+    + _RETIRE_AFTER_RECHECK)
 
 
 def _superseded(
@@ -991,11 +1005,13 @@ def _superseded(
         return None
 
 
-def _superseded_text(found: Tuple[str, str]) -> str:
+def _superseded_text(found: Tuple[str, str], own_found: bool, session_id: str) -> str:
     newer_name = os.path.basename(found[1])
-    return SUPERSEDED_TEXT.format(
-        older=found[0], newer=found[1], newer_name=newer_name,
-        stem=newer_name[:-len(transcript.JSONL_SUFFIX)])
+    head = SUPERSEDED_TEXT.format(older=found[0], newer=found[1])
+    if own_found:
+        return head + _SUPERSEDED_NOT_OWN.format(newer_name=newer_name, session=session_id)
+    return head + _SUPERSEDED_ADVICE.format(
+        newer_name=newer_name, stem=newer_name[:-len(transcript.JSONL_SUFFIX)])
 
 
 def _no_answer_text(request: BootRequest, deps: BootDeps, target: ProcessInfo, marker: str) -> str:
@@ -1134,9 +1150,13 @@ def _ask_to_retire(request: BootRequest, deps: BootDeps, done: list, target: Pro
         newer = _superseded(request, deps, sent_at, marker) if reads else None
         if newer is None:
             raise SuccessionError(text)
-        raise ByHandError(text + _superseded_text(newer), _SUPERSEDED_BY_HAND.format(
-            run=request.run_id, handle=handle, pid=request.predecessor_pid,
-            recheck=_RECHECK_SLOT))
+        own_found = transcript.names_candidate(
+            deps.projects, request.seat_path, sent_at, request.session_id)
+        by_hand = _SUPERSEDED_BY_HAND_NOT_OWN if own_found else _SUPERSEDED_BY_HAND
+        raise ByHandError(
+            text + _superseded_text(newer, own_found, request.session_id),
+            by_hand.format(run=request.run_id, handle=handle, pid=request.predecessor_pid,
+                           recheck=_RECHECK_SLOT))
     source = fin.source if reads else "screen; " + NO_TRANSCRIPT_TEXT.format(
         os.path.basename(target.command))
     return fin, "marker {0} seen ({1})".format(marker, source)

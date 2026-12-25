@@ -213,6 +213,13 @@ def find_fin(
     return None
 
 
+def names_candidate(dirs: Sequence[str], seat_path: str, sent_at: float, own_session: str) -> bool:
+    """True when a candidate is the transcript file named by ``own_session``."""
+
+    found = candidates(dirs, seat_path, sent_at)
+    return bool(own_session) and len(_others(found, own_session)) != len(found)
+
+
 def superseded_fin(
     dirs: Sequence[str], seat_path: str, marker: str, sent_at: float, own_session: str = ""
 ) -> Optional[Tuple[str, str]]:

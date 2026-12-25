@@ -1716,6 +1716,21 @@ def test_a_fresh_boot_stops_when_a_newer_transcript_does_not_end_in_the_marker(t
     assert "Rerun boot --execute first" not in message
     assert "Rerun boot --execute only in the --session-id case above; otherwise close by hand" in message
     assert "check-duplicates" in message
+    assert "run no `orca orchestration check --ack` here" in message
+    assert "that rerun resumes this request only within --resume-max-age" in message
+    assert "is not this session's own transcript" not in message
+
+
+def test_a_named_session_transcript_among_the_candidates_means_the_newer_file_is_not_this_sessions(tmp_path):
+    host, code, message = _fresh_seat_case(tmp_path, [
+        ("old.jsonl", _FIN_TEXT, 50), ("succ.jsonl", _OTHER_TEXT, 20), ("new.jsonl", _OTHER_TEXT, 5)])
+
+    assert code == sb.EXIT_CONSENT and not host.closed
+    assert ("new.jsonl is not this session's own transcript (a transcript named by --session-id "
+            "succ was found), so check the pane and retire it by hand") in message
+    assert "rerun boot --execute with --session-id" not in message
+    assert "Rerun boot --execute only" not in message and "Rerun boot --execute first" not in message
+    assert "run no `orca orchestration check --ack` here" in message and "check-duplicates" in message
 
 
 def test_a_wrong_session_id_makes_the_live_own_transcript_stop_boot_and_the_text_names_the_fix(tmp_path):

@@ -12,6 +12,65 @@ exits 2 when `mise` or the tla2tools jar is missing, before any model runs.
 Needs `mise` with `java@temurin-25` and the `http-tla2tools` jar
 (`TLA2TOOLS_JAR` overrides the default path).
 
+## Model-checked, not proven
+
+TLC searched every reachable state of each configuration below. That is a
+model check, not a proof: a result holds only at the constants listed, and says
+nothing about more dispatches (`N`), a higher cap (`Cap`), or any behavior the
+model leaves out (see Not modelled).
+
+- Run on 2026-12-25 at template commit `170d50fc`. The `formal/dispatch-gate/`
+  files last changed at `3157eb19` (2026-12-11).
+- Tools: `tla2tools.jar` 1.7.4, run as `tlc2.TLC -deadlock -workers 1` under
+  `mise exec java@temurin-25` (OpenJDK Temurin 25.0.5.1).
+- `formal/dispatch-gate/check.sh` exited 0.
+
+The first five rows stop at the first violation, so their state counts are
+trace lengths, not a full search.
+
+| Config | `N` | `Cap` | `LockFix` | `UniqueJob` | `SettleAll` | `NoUnclaimLive` | Result |
+|---|---|---|---|---|---|---|---|
+| `unpatched.cfg` | 2 | 1 | F | F | F | F | `FanoutCap` violated, 5-state trace |
+| `unpatched-fanout.cfg` | 2 | 1 | F | T | T | T | `FanoutCap` violated, 5-state trace |
+| `unpatched-split-brain.cfg` | 2 | 1 | T | T | T | F | `NoLiveWorkerUnclaimed` violated, 5-state trace |
+| `unpatched-registry.cfg` | 2 | 2 | T | F | F | T | `NoSplitSettlement` violated, 10-state trace |
+| `unpatched-single-registration.cfg` | 2 | 2 | T | F | T | T | `SingleRegistration` violated, 9-state trace |
+| `patched.cfg` | 2 | 1 | T | T | T | T | no violation, 49 distinct states |
+| `patched-cap2.cfg` | 3 | 2 | T | T | T | T | no violation, 901 distinct states |
+| `patched-settle-only.cfg` | 2 | 2 | F | F | T | F | no violation, 770 distinct states |
+
+`patched.cfg` and `patched-cap2.cfg` check all four invariants;
+`patched-settle-only.cfg` checks `NoSplitSettlement` only.
+
+### Code the model abstracts, and whether it changed
+
+The model was written against `cd9b1fa9`. Per file, since the model's own last
+commit `3157eb19`, and then since `cd9b1fa9`:
+
+- `src/master_runtime/core/dispatch_gate.py` (`check`, `register_job`,
+  `settle_usage`): unchanged since the model. Since `cd9b1fa9`, `0468a026`
+  (#532, merged before the model commit) holds the ledger lock across the
+  cap read and the append, which is `LockFix`, and denies a repeated `job_id`
+  at register, which is `UniqueJob`. The `patched` configurations therefore
+  describe this file for those two switches, and the `unpatched` ones describe
+  `cd9b1fa9`. `settle_usage` still marks only the first row of a job (`SettleAll`
+  is still `FALSE` in code); with `UniqueJob` in place a job has one row, so
+  `NoSplitSettlement` holds through `UniqueJob`.
+- `master-ops/scripts/dispatch` (claim, inject, register, post-inject failure):
+  changed since the model by `58f5a0b6`, `d524e76f`, `d5b9a1de`, `596fe0d9`,
+  `ea119783`, `2998ab69` and `8f3fa1b0`. `58f5a0b6` adds `fail_post_inject`,
+  which keeps the tracker claim once a worker is live, so the model's
+  `NoUnclaimLive = TRUE` now matches the code. The others add runtime and model
+  checks before inject and a cleanup for a rejected model; the model's
+  steps still match, though I did not re-trace each of them against the model.
+  The `template:<line>` numbers below are from `cd9b1fa9` and have moved
+  (`fail_after_tracker_claim` is now at `:1599`, the inject call at `:4625`).
+- `scripts/dispatch` in the private `mogui-master-ops` repository is not part
+  of this repository, so this README does not check it.
+
+The line numbers elsewhere in this file are from `cd9b1fa9` and are not
+refreshed here; this unit does not change the model.
+
 ## Where the code lives
 
 Line numbers in this file were checked against three sources:

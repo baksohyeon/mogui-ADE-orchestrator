@@ -172,7 +172,7 @@ jobs:
             file_skip="$(grep -c 'SKIP' "$out" || true)"
             skip_lines=$((skip_lines + file_skip))
             echo "$name exit=$code"
-            if [ "$name" = test-guard-ladder.sh ]; then
+            if [ "$name" = test-guard-ladder.sh ] && [ "$code" -eq 0 ]; then
               grep -E '^  (ok|FAIL):' "$out" | sed "s/^/$name: /"
             fi
             if [ "$code" -ne 0 ]; then
@@ -290,7 +290,7 @@ jobs:
             file_skip="$(grep -c 'SKIP' "$out" || true)"
             skip_lines=$((skip_lines + file_skip))
             echo "$name exit=$code"
-            if [ "$name" = test-guard-ladder.sh ]; then
+            if [ "$name" = test-guard-ladder.sh ] && [ "$code" -eq 0 ]; then
               grep -E '^  (ok|FAIL):' "$out" | sed "s/^/$name: /"
             fi
             if [ "$file_skip" -gt 0 ]; then

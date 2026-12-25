@@ -55,7 +55,10 @@ commit `3157eb19`, and then since `cd9b1fa9`:
   describe this file for those two switches, and the `unpatched` ones describe
   `cd9b1fa9`. `settle_usage` still marks only the first row of a job (`SettleAll`
   is still `FALSE` in code); with `UniqueJob` in place a job has one row, so
-  `NoSplitSettlement` holds through `UniqueJob`.
+  `NoSplitSettlement` holds through `UniqueJob`. That holds only for ledgers
+  with no duplicate rows from before `0468a026`: the model starts with no rows,
+  and `register_job` does not repair a job that already has two, so
+  `settle_usage` would leave the second one unsettled.
 - `master-ops/scripts/dispatch` (claim, inject, register, post-inject failure):
   changed since the model by `58f5a0b6`, `d524e76f`, `d5b9a1de`, `596fe0d9`,
   `ea119783`, `2998ab69` and `8f3fa1b0`. `58f5a0b6` adds `fail_post_inject`,

@@ -1951,6 +1951,18 @@ def test_a_failure_before_the_send_over_an_aged_record_says_a_plain_rerun_stops(
 
     assert "outside --resume-max-age" in message and "a plain rerun of boot --execute stops" in message
     assert "resumes the old request" not in message
+    assert sb._NO_ACK in message
+
+
+def test_a_failure_before_the_send_over_an_unreadable_record_keeps_the_no_ack_warning(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path, orca=_cursor_read_refused(host))
+    _write_record_file(request(), deps).write_text("{not json")
+
+    message = stopped_with(host, deps, sb.EXIT_CONSENT, new_request=True)
+
+    assert "unreadable request record is still in place" in message
+    assert sb._NO_ACK in message
 
 
 @NO_DIRECTORY_FSYNC
@@ -2090,6 +2102,38 @@ def test_the_mailbox_paragraph_is_printed_after_a_send_and_for_a_too_old_record(
     too_old = stopped_with(host, deps, sb.EXIT_CONSENT)
 
     assert MAILBOX_SENTENCE in after_send and MAILBOX_SENTENCE in too_old
+    no_ack = "run no `orca orchestration check --ack` here"
+    assert no_ack in after_send and no_ack in too_old
+
+
+def test_the_step_3_text_carries_the_real_own_handle_in_both_from_flags():
+    message = sb._failure_text(request(), Host().deps(), 3, "step", "reason", [], False, own=OWN)
+
+    assert "run-current --from {0}`".format(OWN) in message
+    assert "--id {0} --from {1}`".format(RUN, OWN) in message
+    assert "<own>" not in message
+
+
+def test_the_reprinted_screen_after_a_restart_is_the_one_step_6_held(tmp_path):
+    from test_succession_transcript import (  # the transcript fixtures live next to their tests
+        ANSWER_WITH_MARKER, SCROLLED, Seat, assistant)
+
+    seat, host = Seat(tmp_path), Host(frames=SCROLLED, last_output=None)  # null lastOutputAt: the screen is the pane
+    seat.write(ANSWER_WITH_MARKER)
+    sleeps = []
+
+    def sleep(seconds):
+        host.now += seconds
+        sleeps.append(seconds)
+        if len(sleeps) == 2:
+            seat.append(assistant("a late line\n" + MARKER), mtime=3000)
+
+    sb.boot(request(), seat.deps(host, sleep=sleep))
+
+    blocks = [sb.format_event(e) for e in host.events if "answer" in e]
+    step_6 = next(e["measured"] for e in host.events if e.get("step") == 6)
+    assert "restarts=1" in step_6 and len(blocks) == 2
+    assert "predecessor screen (current frame;" in blocks[-1]
 
 
 def test_the_retire_line_prints_the_own_handle_the_check_above_it_carries():

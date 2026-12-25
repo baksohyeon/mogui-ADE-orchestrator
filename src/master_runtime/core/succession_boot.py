@@ -206,8 +206,8 @@ _RECORD_NOT_TRUSTED = (
 BY_HAND = {
     1: _HALT,
     2: _HALT,
-    3: "read `orca orchestration run-current --from <own>`, bind with `orca orchestration "
-       "run-use --id {run} --from <own>`, then rerun boot --execute, which resumes a request an "
+    3: "read `orca orchestration run-current --from " + OWN_PLACEHOLDER + "`, bind with `orca "
+       "orchestration run-use --id {run} --from " + OWN_PLACEHOLDER + "`, then rerun boot --execute, which resumes a request an "
        "earlier run recorded and sends no second one " + _WHILE_YOUNG + "; type no FIN request "
        "into the predecessor by hand",
     4: "measure the predecessor again (`ps -o pid,tty,comm -p {pid}`, `orca terminal list`); "
@@ -1380,9 +1380,13 @@ def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
     frame = held[0] if fin.found is None else None
     if restarts:
         found = _latest_fin(deps, fin, marker)
+        # The screen step 6 held, when its pane part is the raw screen (a null lastOutputAt),
+        # is newer than the one step 5 kept.
+        held_screen = held[1][1] if held[1][0] == MODE_SCREEN else ()
+        shown = frame or held_screen
         _emit_answer(
-            deps, handle, fin.cursor, frame or fin.screen, found,
-            _screen_age(deps, deps.clock() if frame else fin.screen_at, current=bool(frame)))
+            deps, handle, fin.cursor, shown or fin.screen, found,
+            _screen_age(deps, deps.clock() if shown else fin.screen_at, current=bool(shown)))
     _report_composer(deps, handle, frame)
     return (measure, held), "quiet for {0:g}s, restarts={1} ({2}; {3})".format(
         request.quiet, restarts, fin.source, _decided_by(held[1]))

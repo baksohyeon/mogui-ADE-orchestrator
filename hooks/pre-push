@@ -11,12 +11,15 @@
 # intermediate commit and is gone from the final tree — the one real leak this
 # repository has had was exactly that shape.
 #
-# Each ref is scanned on its own range: from the remote tip when this clone has
-# it, else from the merge base with origin/main, else from origin/main itself
-# (a ref with unrelated history is scanned whole). A ref whose base is its own
-# commit has nothing new and passes. With no origin/main the ref is refused with
-# a message, never scanned as the working tree. Only a push naming no ref to
-# scan (empty stdin, deletions only) falls back to the tracked tree scan.
+# Each pushed ref is scanned on what it adds to the remote named in $1: every
+# commit reachable from the pushed sha that no remote-tracking ref of that
+# remote reaches (the remote tip itself when this clone has its object). A push
+# by URL, or to a remote this clone has not fetched, has nothing known, so the
+# whole history of the ref is scanned, root commit included. A ref with nothing
+# new passes without a scan. Every ref ends scanned or with nothing new, and each
+# scan's exit code counts toward the hook's. The working tree never stands in
+# for a pushed commit; only a push naming no ref to scan (empty stdin, deletions
+# only) falls back to the tracked tree scan.
 #
 # The scan honors the caller's environment and its default lookup: a workspace
 # root or legacy home rules file is used when REDACTION_EXTRA_PATTERNS is unset,
@@ -28,39 +31,53 @@
 set -euo pipefail
 
 repo_root=$(git rev-parse --show-toplevel)
+scanner="$repo_root/scripts/redaction-scan.sh"
 zero=0000000000000000000000000000000000000000
+# Fully qualified, so a local branch or tag cannot shadow what the remote has.
+tracking_prefix="refs/remotes/${1:-}/"
 status=0
 saw_pushed_ref=false
 
-while read -r _local_ref local_sha remote_ref remote_sha; do
+# Prints the remote-tracking tip that leaves the fewest commits of $1 unknown,
+# or nothing when this remote has no usable tracking ref.
+closest_known_tip() {
+  local tip count best="" best_count=""
+  while read -r tip; do
+    count=$(git rev-list --count "$tip..$1" 2>/dev/null) || continue
+    if [ -z "$best_count" ] || [ "$count" -lt "$best_count" ]; then
+      best=$tip
+      best_count=$count
+    fi
+  done < <(git for-each-ref --format='%(objectname)' "$tracking_prefix")
+  printf '%s' "$best"
+}
+
+while read -r _local_ref local_sha _remote_ref remote_sha; do
   # Deleting a remote ref pushes nothing scannable.
   [ "$local_sha" = "$zero" ] && continue
   saw_pushed_ref=true
-  base=""
   if [ "$remote_sha" != "$zero" ] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
     base=$remote_sha
-  elif git rev-parse --verify --quiet "origin/main^{commit}" >/dev/null; then
-    # New ref, or a forced update whose advertised tip this clone never
-    # fetched: anchor on the default branch. A ref with no merge base shares
-    # no history with it, so origin/main..<sha> is that ref's whole history.
-    base=$(git merge-base "$local_sha" origin/main 2>/dev/null) || base=$(git rev-parse origin/main)
   else
-    # The scan's --range needs a commit as its base, and the only way to reach
-    # a root commit without one is writing an object into this repository. So
-    # the ref is refused with its remedy rather than scanned on the working tree.
-    echo "pre-push: cannot scan $remote_ref: no origin/main to anchor on; 'git fetch origin main' fixes this when the remote has a main branch, otherwise scan this ref with scripts/redaction-scan.sh against a base you choose, then push with --no-verify" >&2
-    status=1
-    continue
+    # New ref, or a forced update whose advertised tip this clone never fetched.
+    base=$(closest_known_tip "$local_sha")
   fi
-  # Nothing new: the remote already has this commit.
-  [ "$base" = "$local_sha" ] && continue
-  "$repo_root/scripts/redaction-scan.sh" --range "$base..$local_sha" || status=$?
+  if [ -z "$base" ]; then
+    scan_flag=--history
+    scan_arg=$local_sha
+  else
+    # Nothing new: the remote already has everything this ref points at.
+    [ "$(git rev-list --count "$base..$local_sha")" = 0 ] && continue
+    scan_flag=--range
+    scan_arg="$base..$local_sha"
+  fi
+  "$scanner" "$scan_flag" "$scan_arg" || status=$?
 done
 
 # Nothing was pushed (empty stdin or ref deletions only): scan the tracked
 # tree, as before. A pushed ref is never replaced by a scan of the working tree.
 if [ "$saw_pushed_ref" = false ]; then
-  "$repo_root/scripts/redaction-scan.sh" || status=$?
+  "$scanner" || status=$?
 fi
 
 exit "$status"

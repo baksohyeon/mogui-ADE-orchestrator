@@ -9,6 +9,7 @@
 #   scripts/redaction-scan.sh                 # all tracked files (default)
 #   scripts/redaction-scan.sh --staged        # index / staged only
 #   scripts/redaction-scan.sh --range A..B    # files changed in a range, and those commits' messages
+#   scripts/redaction-scan.sh --history REV   # every commit reachable from REV, root included, and their messages
 #   scripts/redaction-scan.sh --range A..B --allow-large  # proceed past the range size limit
 #   scripts/redaction-scan.sh --commit-messages A..B   # message scan in any mode
 #   scripts/redaction-scan.sh --repo-root PATH         # scan PATH's repository instead of this one
@@ -60,6 +61,7 @@ BASE_CONFIG="${REPO_ROOT}/config/gitleaks.toml"
 LEGACY_ALLOWLIST="${REDACTION_ALLOWLIST:-${SCRIPT_DIR}/redaction-allowlist.txt}"
 MODE="tracked"
 RANGE=""
+HISTORY_MODE=0
 RANGE_BASE=""
 RANGE_RIGHT=""
 RANGE_TIP=""
@@ -126,6 +128,16 @@ while [[ $# -gt 0 ]]; do
       RANGE="${2:-}"
       if [[ -z "${RANGE}" || "${RANGE}" != *..* ]]; then
         echo "redaction-scan: --range requires A..B" >&2
+        exit 2
+      fi
+      shift 2
+      ;;
+    --history)
+      MODE="range"
+      HISTORY_MODE=1
+      RANGE="${2:-}"
+      if [[ -z "${RANGE}" || "${RANGE}" == *..* ]]; then
+        echo "redaction-scan: --history requires one revision, not a range" >&2
         exit 2
       fi
       shift 2
@@ -302,7 +314,11 @@ list_scan_files() {
   case "${MODE}" in
     tracked) git ls-files -z ;;
     staged)  git diff --cached --name-only -z --diff-filter=ACMRT ;;
-    range)   git diff --no-renames --name-only -z --diff-filter=ACMRT "${RANGE}" ;;
+    # History mode has no base to diff against: the commit-aware scans cover
+    # every commit, root included, so there is no separate tip file list.
+    range)
+      [[ "${HISTORY_MODE}" == "1" ]] \
+        || git diff --no-renames --name-only -z --diff-filter=ACMRT "${RANGE}" ;;
   esac
 }
 
@@ -314,7 +330,11 @@ if [[ -n "${RANGE}" ]] && ! git rev-list --max-count=0 "${RANGE}" >/dev/null 2>&
   exit 2
 fi
 if [[ "${MODE}" == "range" ]]; then
-  if [[ "${RANGE}" == *...* ]]; then
+  if [[ "${HISTORY_MODE}" == "1" ]]; then
+    # Every commit reachable from the tip, root included. No base: the merge
+    # commit base diff and the base evidence lookup stay off (RANGE_BASE empty).
+    RANGE_RIGHT="${RANGE}"
+  elif [[ "${RANGE}" == *...* ]]; then
     RANGE_LEFT="${RANGE%%...*}"
     RANGE_RIGHT="${RANGE#*...}"
     if [[ -z "${RANGE_LEFT}" || -z "${RANGE_RIGHT}" ]] \

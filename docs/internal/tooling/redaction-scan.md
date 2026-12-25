@@ -143,40 +143,17 @@ Document / test placeholders (`example.com`, `YOUR_API_KEY`, `sk-test-…`, AWS 
 
 ## Wire as `pre-push` hook
 
-This repo has no husky/lefthook. Use a local git hook (not committed under `.git/`):
+The repository ships `hooks/pre-push`. Enable it once per clone:
 
 ```bash
-# from repo root
-cat > .git/hooks/pre-push <<'HOOK'
-#!/usr/bin/env bash
-set -euo pipefail
-# stdin: <local_ref> <local_sha> <remote_ref> <remote_sha>
-zero=0000000000000000000000000000000000000000
-while read -r local_ref local_sha remote_ref remote_sha; do
-  if [[ "${local_sha}" = "${zero}" ]]; then
-    continue   # delete
-  fi
-  if [[ "${remote_sha}" = "${zero}" ]]; then
-    # new branch: scan what it adds to origin/main; with no origin/main, refuse the ref
-    git rev-parse --verify --quiet "origin/main^{commit}" >/dev/null || { echo "no origin/main to scan against" >&2; exit 1; }
-    base=$(git merge-base "${local_sha}" origin/main) || base=$(git rev-parse origin/main)  # unrelated history: scan it whole
-    [[ "${base}" = "${local_sha}" ]] && continue
-    scripts/redaction-scan.sh --range "${base}..${local_sha}" || exit 1
-  else
-    scripts/redaction-scan.sh --range "${remote_sha}..${local_sha}" || exit 1
-  fi
-done
-# Always also scan the full tree at tip (catches un-changed but still-tracked leaks)
-scripts/redaction-scan.sh
-HOOK
-chmod +x .git/hooks/pre-push
+git config core.hooksPath hooks
 ```
 
-Optional shared hook path (team machines):
+For each pushed ref the hook scans every commit reachable from the pushed sha that no remote-tracking ref of the remote named in `$1` reaches, with `--range` against the closest known tracking tip, or the remote tip when this clone has it. A push by URL, or to a remote this clone has not fetched, has no known commits, so the hook runs `--history <sha>` over the whole history of the ref. A ref with nothing new passes. The hook never scans the working tree in place of a pushed commit; with no ref to scan (empty stdin, deletions only) it scans the tracked tree.
 
-```bash
-git config core.hooksPath .githooks   # if you later commit a .githooks/pre-push
-```
+### `--history REV`
+
+`scripts/redaction-scan.sh --history REV` scans every commit reachable from `REV`, the root commit included, and their messages. It has no base revision, so there is no base-content evidence: every finding blocks. The size preflight runs over the same history. On this repository's own history it reports 877 files and 63,386,277 bytes, below the 1 GiB limit, and the full scan of `HEAD` took about 10 minutes on a laptop, so a first push of a large history is slow.
 
 ## Manual audit before first public push
 

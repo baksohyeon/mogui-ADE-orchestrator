@@ -1,3 +1,3 @@
-# Scan every pushed ref on its own range in the pre-push hook
+# Scan what each pushed ref adds to the remote it is pushed to
 
-The template `hooks/pre-push` now scans each pushed ref separately, including a ref with no merge base with `origin/main`, and refuses a ref when there is no `origin/main` instead of scanning the working tree.
+The template `hooks/pre-push` now scans, for every pushed ref, each commit reachable from the pushed sha that no remote-tracking ref of the pushed-to remote reaches, and never scans the working tree in place of a pushed commit. A push by URL or to an unfetched remote scans the ref's whole history through the new `scripts/redaction-scan.sh --history REV` mode, which includes the root commit.

@@ -1,4 +1,4 @@
-"""hooks/pre-push scans every pushed ref on its own range (BUG-32)."""
+"""hooks/pre-push hands the scanner everything a push adds to the remote it pushes to (BUG-32)."""
 
 from __future__ import annotations
 
@@ -16,13 +16,14 @@ REPO = Path(__file__).resolve().parents[1]
 HOOK = REPO / "hooks" / "pre-push"
 SCANNER = REPO / "scripts" / "redaction-scan.sh"
 ZERO = "0" * 40
+TOKEN = "gh" + "p_" + "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH3jK5"
 
-# Records its arguments and exits with the code named for that range in FAIL_RANGES
-# (space separated), so a test can fail one ref's scan and pass the other.
+# Records its arguments; exits 1 when they equal one of the space-separated
+# FAIL_ARGS entries written as "--range=A..B" or "--history=SHA".
 STUB = """#!/usr/bin/env bash
 echo "args=$*" >> "$STUB_LOG"
-for r in $FAIL_RANGES; do
-  [ "$*" = "--range $r" ] && exit 1
+for spec in $FAIL_ARGS; do
+  [ "$*" = "${spec/=/ }" ] && exit 1
 done
 exit 0
 """
@@ -49,6 +50,8 @@ def make_repo(tmp_path: Path, scanner_source: str | None = STUB) -> Path:
     git(repo, "config", "user.email", "t@example.invalid")
     git(repo, "config", "user.name", "t")
     (repo / "scripts").mkdir()
+    # The scanner stays untracked so no checkout or commit in a test can remove or scan it.
+    (repo / ".git" / "info" / "exclude").write_text("scripts/\nconfig/\n")
     if scanner_source is not None:
         stub = repo / "scripts" / "redaction-scan.sh"
         stub.write_text(scanner_source)
@@ -56,116 +59,187 @@ def make_repo(tmp_path: Path, scanner_source: str | None = STUB) -> Path:
     return repo
 
 
-def set_origin_main(repo: Path, sha: str) -> None:
-    git(repo, "update-ref", "refs/remotes/origin/main", sha)
+def track(repo: Path, remote: str, branch: str, sha: str) -> None:
+    git(repo, "update-ref", f"refs/remotes/{remote}/{branch}", sha)
 
 
-def run_hook(repo: Path, lines: list[str], fail_ranges: str = ""):
+def new_ref(sha: str, ref: str) -> str:
+    return f"{ref} {sha} {ref} {ZERO}"
+
+
+def run_hook(repo: Path, remote: str, lines: list[str], fail_args: str = ""):
     log = repo.parent / "scanner.log"
     log.write_text("")
-    env = {**os.environ, "STUB_LOG": str(log), "FAIL_RANGES": fail_ranges}
+    env = {**os.environ, "STUB_LOG": str(log), "FAIL_ARGS": fail_args}
     done = subprocess.run(
-        ["bash", str(HOOK), "origin", "https://example.invalid/x.git"],
+        ["bash", str(HOOK), remote, "https://example.invalid/x.git"],
         cwd=repo,
         input="".join(f"{line}\n" for line in lines),
         capture_output=True,
         text=True,
         env=env,
     )
-    calls = [x for x in log.read_text().splitlines() if x]
+    calls = [x.removeprefix("args=") for x in log.read_text().splitlines() if x]
     return done, calls
 
 
-def orphan_commit(repo: Path, name: str) -> str:
+def covered(repo: Path, call: str) -> set[str]:
+    """Commits the scanner would walk for one recorded call."""
+    flag, spec = call.split(" ", 1)
+    assert flag in ("--range", "--history"), call
+    return set(git(repo, "rev-list", spec).split())
+
+
+def expected_new(repo: Path, sha: str, remote: str) -> set[str]:
+    """What the sha adds over the remote's tracking refs; a URL push has none."""
+    return set(git(repo, "rev-list", sha, "--not", f"--remotes={remote}").split())
+
+
+def assert_superset(repo: Path, remote: str, shas: list[str], calls: list[str]) -> None:
+    assert len(calls) == len(shas), calls
+    for sha, call in zip(shas, calls):
+        missing = expected_new(repo, sha, remote) - covered(repo, call)
+        assert not missing, f"{call} leaves {len(missing)} new commit(s) unscanned"
+
+
+def two_remote_repo(tmp_path: Path):
+    repo = make_repo(tmp_path)
+    root = commit(repo, "a.txt", "a\n")
+    track(repo, "origin", "main", root)
+    feature = commit(repo, "b.txt", "b\n")
+    return repo, root, feature
+
+
+def test_push_to_an_empty_second_remote_scans_everything(tmp_path):
+    repo, _root, feature = two_remote_repo(tmp_path)
+
+    done, calls = run_hook(repo, "pub", [new_ref(feature, "refs/heads/feat")])
+
+    assert done.returncode == 0, done.stderr
+    assert_superset(repo, "pub", [feature], calls)
+    assert calls == [f"--history {feature}"]
+
+
+def test_push_to_a_second_remote_with_its_own_main_scans_beyond_that_main(tmp_path):
+    repo, root, feature = two_remote_repo(tmp_path)
+    pub_main = commit(repo, "c.txt", "c\n")
+    track(repo, "pub", "main", pub_main)
+    feature = commit(repo, "d.txt", "d\n")
+
+    done, calls = run_hook(repo, "pub", [new_ref(feature, "refs/heads/feat")])
+
+    assert done.returncode == 0, done.stderr
+    assert_superset(repo, "pub", [feature], calls)
+    assert calls == [f"--range {pub_main}..{feature}"]
+    assert root not in covered(repo, calls[0])
+
+
+def test_branch_and_tag_named_origin_main_do_not_hide_commits(tmp_path):
+    repo, base, feature = two_remote_repo(tmp_path)
+    git(repo, "branch", "origin/main", feature)
+    git(repo, "tag", "origin/main", feature)
+
+    done, calls = run_hook(repo, "origin", [new_ref(feature, "refs/heads/feat")])
+
+    assert done.returncode == 0, done.stderr
+    assert_superset(repo, "origin", [feature], calls)
+    assert calls == [f"--range {base}..{feature}"]
+
+
+def test_master_default_branch_is_an_anchor(tmp_path):
+    repo = make_repo(tmp_path)
+    base = commit(repo, "a.txt", "a\n")
+    track(repo, "origin", "master", base)
+    feature = commit(repo, "b.txt", "b\n")
+
+    done, calls = run_hook(repo, "origin", [new_ref(feature, "refs/heads/feat")])
+
+    assert done.returncode == 0, done.stderr
+    assert_superset(repo, "origin", [feature], calls)
+    assert calls == [f"--range {base}..{feature}"]
+
+
+def test_orphan_ref_is_scanned_whole(tmp_path):
+    repo, _base, _feature = two_remote_repo(tmp_path)
     git(repo, "checkout", "-q", "--orphan", "orphan")
     git(repo, "rm", "-rfq", "--ignore-unmatch", ".")
-    sha = commit(repo, name, "orphan\n")
-    git(repo, "checkout", "-q", "main")
-    return sha
+    orphan = commit(repo, "o.txt", "o\n")
 
-
-def new_ref(local_sha: str, ref: str) -> str:
-    return f"{ref} {local_sha} {ref} {ZERO}"
-
-
-def test_two_new_refs_each_scanned_on_its_own_range(tmp_path):
-    repo = make_repo(tmp_path)
-    base = commit(repo, "a.txt", "a\n")
-    set_origin_main(repo, base)
-    feature = commit(repo, "b.txt", "b\n")
-    orphan = orphan_commit(repo, "o.txt")
-
-    done, calls = run_hook(
-        repo, [new_ref(feature, "refs/heads/feature"), new_ref(orphan, "refs/heads/orphan")]
-    )
+    done, calls = run_hook(repo, "origin", [new_ref(orphan, "refs/heads/orphan")])
 
     assert done.returncode == 0, done.stderr
-    assert calls == [f"args=--range {base}..{feature}", f"args=--range {base}..{orphan}"]
+    assert_superset(repo, "origin", [orphan], calls)
 
 
-def test_orphan_ref_with_origin_main_scans_origin_main_to_sha(tmp_path):
-    repo = make_repo(tmp_path)
-    base = commit(repo, "a.txt", "a\n")
-    set_origin_main(repo, base)
-    orphan = orphan_commit(repo, "o.txt")
+def test_push_by_url_scans_everything_reachable(tmp_path):
+    repo, _base, feature = two_remote_repo(tmp_path)
 
-    done, calls = run_hook(repo, [new_ref(orphan, "refs/heads/orphan")])
+    url = "https://example.invalid/other.git"
+    done, calls = run_hook(repo, url, [new_ref(feature, "refs/heads/feat")])
 
     assert done.returncode == 0, done.stderr
-    assert calls == [f"args=--range {base}..{orphan}"]
+    assert calls == [f"--history {feature}"]
+    assert covered(repo, calls[0]) == set(git(repo, "rev-list", feature).split())
 
 
-def test_no_origin_main_blocks_the_ref_and_never_scans_the_tree(tmp_path):
-    repo = make_repo(tmp_path)
-    commit(repo, "a.txt", "a\n")
-    tip = commit(repo, "b.txt", "b\n")
+def test_remote_tip_present_is_the_base(tmp_path):
+    repo, base, feature = two_remote_repo(tmp_path)
 
-    done, calls = run_hook(repo, [new_ref(tip, "refs/heads/main")])
-
-    assert done.returncode == 1
-    assert "refs/heads/main" in done.stderr
-    assert "origin/main" in done.stderr
-    assert calls == []
-
-
-def test_base_equal_to_sha_passes_without_a_scan(tmp_path):
-    repo = make_repo(tmp_path)
-    tip = commit(repo, "a.txt", "a\n")
-    set_origin_main(repo, tip)
-
-    done, calls = run_hook(repo, [new_ref(tip, "refs/tags/v1")])
+    done, calls = run_hook(repo, "origin", [f"refs/heads/main {feature} refs/heads/main {base}"])
 
     assert done.returncode == 0, done.stderr
-    assert calls == []
+    assert calls == [f"--range {base}..{feature}"]
 
 
-def test_existing_remote_tip_is_the_base(tmp_path):
-    repo = make_repo(tmp_path)
-    old = commit(repo, "a.txt", "a\n")
-    new = commit(repo, "b.txt", "b\n")
+def test_absent_remote_tip_falls_back_to_the_tracking_refs(tmp_path):
+    repo, base, feature = two_remote_repo(tmp_path)
+    unfetched = "ab" * 20
 
-    done, calls = run_hook(repo, [f"refs/heads/main {new} refs/heads/main {old}"])
+    done, calls = run_hook(repo, "origin", [f"refs/heads/main {feature} refs/heads/main {unfetched}"])
 
     assert done.returncode == 0, done.stderr
-    assert calls == [f"args=--range {old}..{new}"]
+    assert_superset(repo, "origin", [feature], calls)
+    assert calls == [f"--range {base}..{feature}"]
 
 
-def test_scanner_failure_on_second_ref_fails_the_hook(tmp_path):
-    repo = make_repo(tmp_path)
-    base = commit(repo, "a.txt", "a\n")
-    set_origin_main(repo, base)
-    first = commit(repo, "b.txt", "b\n")
+def test_first_ref_fails_and_second_passes_fails_the_hook(tmp_path):
+    repo, base, first = two_remote_repo(tmp_path)
     git(repo, "checkout", "-q", "-b", "second", base)
     second = commit(repo, "c.txt", "c\n")
 
     done, calls = run_hook(
         repo,
+        "origin",
         [new_ref(first, "refs/heads/first"), new_ref(second, "refs/heads/second")],
-        fail_ranges=f"{base}..{second}",
+        fail_args=f"--range={base}..{first}",
     )
 
     assert done.returncode != 0
-    assert calls == [f"args=--range {base}..{first}", f"args=--range {base}..{second}"]
+    assert calls == [f"--range {base}..{first}", f"--range {base}..{second}"]
+
+
+def test_deletion_plus_a_ref_scans_only_the_ref(tmp_path):
+    repo, base, feature = two_remote_repo(tmp_path)
+
+    done, calls = run_hook(
+        repo,
+        "origin",
+        [f"(delete) {ZERO} refs/heads/gone {'1' * 40}", new_ref(feature, "refs/heads/feat")],
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert calls == [f"--range {base}..{feature}"]
+
+
+def test_base_equal_to_sha_passes_without_a_scan(tmp_path):
+    repo = make_repo(tmp_path)
+    tip = commit(repo, "a.txt", "a\n")
+    track(repo, "origin", "main", tip)
+
+    done, calls = run_hook(repo, "origin", [new_ref(tip, "refs/tags/v1")])
+
+    assert done.returncode == 0, done.stderr
+    assert calls == []
 
 
 @pytest.mark.parametrize(
@@ -177,49 +251,33 @@ def test_nothing_to_scan_falls_back_to_the_tracked_tree(tmp_path, lines):
     repo = make_repo(tmp_path)
     commit(repo, "a.txt", "a\n")
 
-    done, calls = run_hook(repo, lines)
+    done, calls = run_hook(repo, "origin", lines)
 
     assert done.returncode == 0, done.stderr
-    assert calls == ["args="]
+    assert calls == [""]
 
 
-def test_real_scanner_setup_refuses_secret_ref_without_origin_main(tmp_path):
-    if shutil.which("gitleaks") is None:
-        pytest.skip("gitleaks is not on PATH")
+def real_scanner_repo(tmp_path: Path) -> Path:
     repo = make_repo(tmp_path, scanner_source=None)
     shutil.copy(SCANNER, repo / "scripts" / "redaction-scan.sh")
     shutil.copytree(REPO / "config", repo / "config")
-    token = "gh" + "p_" + "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH3jK5"
-    commit(repo, "keys.txt", f"token = {token}\n")
-    commit(repo, "keys.txt", "token removed\n")
+    # The scanner and its config stay untracked so they cannot appear in a scanned commit.
+    (repo / ".git" / "info" / "exclude").write_text("scripts/\nconfig/\n")
+    return repo
+
+
+def test_real_scanner_finds_a_secret_only_in_the_root_commit(tmp_path):
+    if shutil.which("gitleaks") is None:
+        pytest.skip("gitleaks is not on PATH")
+    repo = real_scanner_repo(tmp_path)
+    commit(repo, "keys.txt", f"token = {TOKEN}\n")
+    git(repo, "rm", "-q", "keys.txt")
+    git(repo, "commit", "-q", "-m", "remove the token")
     tip = commit(repo, "b.txt", "b\n")
-    base = commit(repo, "c.txt", "c\n")
-    set_origin_main(repo, base)
-    git(repo, "update-ref", "-d", "refs/remotes/origin/main")
 
-    done, _ = run_hook(repo, [new_ref(tip, "refs/heads/main")])
+    done, _ = run_hook(repo, "pub", [new_ref(tip, "refs/heads/main")])
 
-    # With no origin/main the hook refuses the ref instead of passing it on the tip tree.
-    assert done.returncode != 0
-    assert token not in done.stdout + done.stderr
-
-
-def test_real_scanner_finds_secret_in_non_tip_commit_of_orphan_ref(tmp_path):
-    if shutil.which("gitleaks") is None:
-        pytest.skip("gitleaks is not on PATH")
-    repo = make_repo(tmp_path, scanner_source=None)
-    shutil.copy(SCANNER, repo / "scripts" / "redaction-scan.sh")
-    shutil.copytree(REPO / "config", repo / "config")
-    base = commit(repo, "a.txt", "a\n")
-    set_origin_main(repo, base)
-    token = "gh" + "p_" + "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH3jK5"
-    git(repo, "checkout", "-q", "--orphan", "orphan")
-    git(repo, "rm", "-rfq", "--ignore-unmatch", ".")
-    commit(repo, "keys.txt", f"token = {token}\n")
-    tip = commit(repo, "keys.txt", "token removed\n")
-    git(repo, "checkout", "-q", "main")
-
-    done, _ = run_hook(repo, [new_ref(tip, "refs/heads/orphan")])
-
-    assert done.returncode == 1
-    assert token not in done.stdout + done.stderr
+    output = done.stdout + done.stderr
+    assert done.returncode == 1, output
+    assert "keys.txt:1  [github-pat]" in output
+    assert TOKEN not in output

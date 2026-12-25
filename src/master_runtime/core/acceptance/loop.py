@@ -247,7 +247,18 @@ def run_acceptance_loop(
                 current=current,
             )
         )
+        # The loop keeps no workspace checkpoint (card mgm-x2tl), so the restore hook
+        # would reset past an accepted edit. Restore only while nothing is accepted.
+        restores_unaccepted_edit = (
+            on_reject is not None
+            and current is baseline
+            and mutates_workspace_in_place(proposer)
+        )
         if candidate is None:
+            if restores_unaccepted_edit:
+                # The proposer may have edited the tree before giving up; restore it
+                # so the final scorecard measures the baseline tree, not the edit.
+                on_reject(Candidate(label=CANDIDATE_LABEL_FORMAT.format(index)))
             iterations.append(
                 IterationRecord(
                     iteration=index,
@@ -290,6 +301,8 @@ def run_acceptance_loop(
             )
         )
         if not candidate.changed:
+            if restores_unaccepted_edit:
+                on_reject(candidate)
             break
         if verdict.accepted:
             current = candidate

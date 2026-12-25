@@ -43,7 +43,12 @@ def check_stall(
     progress_predicate: ProgressPredicate | None = None,
     now: Callable[[], float] | float | None = None,
 ) -> StallDecision:
-    """Check whether a progress log is idle beyond the configured threshold."""
+    """Check whether a progress log is idle beyond the configured threshold.
+
+    Without a predicate the log's mtime is the progress time. With a predicate only
+    matching lines count as progress: when none matches, the result is MISSING with
+    reason NO_PROGRESS_LINE (never the mtime, which any non-progress line refreshes).
+    """
 
     current_time = _resolve_now(now)
     path = Path(log_path)
@@ -58,8 +63,14 @@ def check_stall(
     last_progress_at = path.stat().st_mtime
     if progress_predicate is not None:
         parsed_progress_times = _progress_times(path, progress_predicate)
-        if parsed_progress_times:
-            last_progress_at = max(parsed_progress_times)
+        if not parsed_progress_times:
+            return StallDecision(
+                status=StallStatus.MISSING,
+                idle_seconds=None,
+                last_progress_at=None,
+                reason="NO_PROGRESS_LINE",
+            )
+        last_progress_at = max(parsed_progress_times)
 
     idle_seconds = current_time - last_progress_at
     if idle_seconds > max_idle_seconds:

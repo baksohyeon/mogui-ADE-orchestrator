@@ -649,7 +649,9 @@ def test_an_in_place_proposer_is_allowed_with_a_restore_hook(tmp_path: Path) -> 
         on_reject=lambda candidate: restored.append(candidate.label),
     )
 
-    assert restored == ["iter-001"]
+    # iter-001 is the rejected candidate; iter-002 is the placeholder restore for the
+    # exhausted in-place proposer, which may have edited the tree before returning None.
+    assert restored == ["iter-001", "iter-002"]
     assert report.final.label == BASELINE_LABEL
 
 
@@ -801,3 +803,73 @@ def test_artifacts_are_written_atomically(tmp_path: Path) -> None:
         path.name for path in Path(config.run_dir).rglob("*") if path.name.endswith(".tmp")
     ]
     assert leftovers == []
+
+
+def test_in_place_proposer_returning_none_restores_the_workspace(tmp_path: Path) -> None:
+    restored: list = []
+
+    def propose(context):
+        del context
+        return None
+
+    report = run_acceptance_loop(
+        config=_config(tmp_path, max_iterations=2),
+        casebook=_book(),
+        baseline=Candidate(label=BASELINE_LABEL),
+        proposer=mark_in_place(propose),
+        evaluator=_evaluator({BASELINE_LABEL: {"t1", "h1"}}),
+        on_reject=lambda candidate: restored.append(candidate.label),
+    )
+
+    assert restored == ["iter-001"]
+    assert report.final.label == BASELINE_LABEL
+
+
+def test_in_place_none_after_an_accepted_edit_does_not_restore(tmp_path: Path) -> None:
+    restored: list = []
+
+    report = run_acceptance_loop(
+        config=_config(tmp_path, max_iterations=2),
+        casebook=_book(),
+        baseline=Candidate(label=BASELINE_LABEL),
+        proposer=mark_in_place(_proposer([_candidate("iter-001")])),
+        evaluator=_evaluator(
+            {BASELINE_LABEL: {"t1", "h1"}, "iter-001": {"t1", "t2", "h1"}}
+        ),
+        on_reject=lambda candidate: restored.append(candidate.label),
+    )
+
+    assert report.final.label == "iter-001"
+    assert restored == []
+
+
+def test_in_place_unchanged_candidate_restores_while_nothing_is_accepted(
+    tmp_path: Path,
+) -> None:
+    restored: list = []
+
+    run_acceptance_loop(
+        config=_config(tmp_path, max_iterations=2),
+        casebook=_book(),
+        baseline=Candidate(label=BASELINE_LABEL),
+        proposer=mark_in_place(_proposer([Candidate(label="iter-001")])),
+        evaluator=_evaluator({BASELINE_LABEL: {"t1", "h1"}}),
+        on_reject=lambda candidate: restored.append(candidate.label),
+    )
+
+    assert restored == ["iter-001"]
+
+
+def test_out_of_place_proposer_returning_none_does_not_restore(tmp_path: Path) -> None:
+    restored: list = []
+
+    run_acceptance_loop(
+        config=_config(tmp_path, max_iterations=2),
+        casebook=_book(),
+        baseline=Candidate(label=BASELINE_LABEL),
+        proposer=_proposer([None]),
+        evaluator=_evaluator({BASELINE_LABEL: {"t1", "h1"}}),
+        on_reject=lambda candidate: restored.append(candidate.label),
+    )
+
+    assert restored == []

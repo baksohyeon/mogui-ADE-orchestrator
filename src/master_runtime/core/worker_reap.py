@@ -142,6 +142,25 @@ class ReapError(Exception):
 
 
 EXIT_NO_SUCH_TASK = 5
+ORCA_NOT_OK_EXIT = 1
+
+
+def _require_orca_ok(stdout: str, what: str, pty_killed: bool = False) -> None:
+    """Raise ReapError unless a zero-exit orca answer says ok (and ptyKilled)."""
+    try:
+        payload = json.loads(stdout)
+    except ValueError:
+        raise ReapError(f"Failed to {what}: answer is not JSON", ORCA_NOT_OK_EXIT)
+    if not isinstance(payload, dict) or payload.get("ok") is not True:
+        raise ReapError(f"Failed to {what}: ok is not true", ORCA_NOT_OK_EXIT)
+    if not pty_killed:
+        return
+    result = payload.get("result")
+    close = result.get("close") if isinstance(result, dict) else None
+    if not isinstance(close, dict) or close.get("ptyKilled") is not True:
+        raise ReapError(
+            f"Failed to {what}: close.ptyKilled is not true", ORCA_NOT_OK_EXIT
+        )
 
 
 class DispatchState:
@@ -1242,20 +1261,22 @@ class WorkerReaper:
     def _close_terminal(self, terminal_id: str) -> None:
         """Close a terminal via orca terminal close."""
         code, stdout, stderr = self.orca_runner(
-            ["orca", "terminal", "close", "--terminal", terminal_id]
+            ["orca", "terminal", "close", "--terminal", terminal_id, "--json"]
         )
         if code != 0:
             raise ReapError(f"Failed to close terminal {terminal_id}: {stderr}", code)
+        _require_orca_ok(stdout, f"close terminal {terminal_id}", pty_killed=True)
 
     def _close_worktree_terminals(self, selector: str) -> None:
         """Close every pane in one measured worktree through Orca."""
-        code, _stdout, stderr = self.orca_runner(
+        code, stdout, stderr = self.orca_runner(
             ["orca", "terminal", "close", "--worktree", selector, "--all", "--json"]
         )
         if code != 0:
             raise ReapError(
                 f"Failed to close terminals for worktree {selector}: {stderr}", code
             )
+        _require_orca_ok(stdout, f"close terminals for worktree {selector}")
 
     def _check_worktree_safe_to_remove(self, worktree_path: Path) -> tuple[bool, bool, str]:
         """
@@ -1583,7 +1604,7 @@ class WorkerReaper:
     ) -> None:
         """Remove a worktree through Orca when its selector was measured."""
         if worktree_selector:
-            code, _stdout, stderr = self.orca_runner(
+            code, stdout, stderr = self.orca_runner(
                 [
                     "orca",
                     "worktree",
@@ -1598,6 +1619,7 @@ class WorkerReaper:
                 raise ReapError(
                     f"Failed to remove worktree {worktree_selector}: {stderr}", code
                 )
+            _require_orca_ok(stdout, f"remove worktree {worktree_selector}")
             return
 
         # Legacy rows without a dispatch-time selector retain the old Git

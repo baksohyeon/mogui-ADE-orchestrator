@@ -1,0 +1,3 @@
+# An orca answer with ok false is a failure in spawn cleanup and worker reap
+
+Orca can exit 0 with a JSON body whose `ok` is false. The spawn cleanup close in `succession.py` now makes the same check `retire_predecessor` makes (`ok` true and `result.close.ptyKilled` true, one shared `_close_not_confirmed`) and raises `SPAWN_CLOSE_ERROR` (23) otherwise. `worker_reap.py` now parses the answers of `orca terminal close` and `orca worktree rm`: `ok` false, or `ptyKilled` not true for a single terminal close, is a `ReapError`, so the actions record `worktree_remove_failed:...` and the branch is not deleted. The single terminal close now passes `--json` so its answer can be read (BUG-42, BUG-43, card mgm-87np.14).

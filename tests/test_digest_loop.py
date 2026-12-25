@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from master_runtime.core import digest_loop
 from master_runtime.core.acceptance.process import (
     DEFAULT_PROCESS_TIMEOUT_SECONDS,
     ProcessResult,
@@ -432,6 +433,30 @@ def test_interrupted_save_keeps_previous_baseline_and_leaves_no_temp(
 
     assert load_baseline(baseline_path) == {"repos": {"app": {"head": "old"}}}
     assert sorted(path.name for path in tmp_path.iterdir()) == ["baseline.json"]
+
+
+def test_save_follows_symlink_and_keeps_mode(tmp_path: Path) -> None:
+    target = tmp_path / "real.json"
+    target.write_text("{}", encoding="utf-8")
+    target.chmod(0o640)
+    link = tmp_path / "baseline.json"
+    link.symlink_to(target)
+
+    save_baseline(link, {"a": 1})
+
+    assert link.is_symlink()
+    assert load_baseline(target) == {"a": 1}
+    assert target.stat().st_mode & 0o777 == 0o640
+
+
+def test_second_quarantine_in_same_second_keeps_both_files(tmp_path: Path) -> None:
+    baseline_path = tmp_path / "baseline.json"
+    for text in ("{bad one", "{bad two"):
+        baseline_path.write_text(text, encoding="utf-8")
+        digest_loop.load_baseline_or_quarantine(baseline_path, 1_000.0)
+
+    kept = sorted(p.read_text(encoding="utf-8") for p in tmp_path.glob("*.corrupt-*"))
+    assert kept == ["{bad one", "{bad two"]
 
 
 def _write_tick_config(tmp_path: Path) -> Path:

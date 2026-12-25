@@ -7,6 +7,7 @@ import copy
 import glob
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -440,6 +441,7 @@ def load_baseline(path: Path) -> Dict[str, Any]:
 def save_baseline(path: Path, baseline: Mapping[str, Any]) -> None:
     """Write baseline JSON for expected observations only."""
 
+    path = path.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(
         dir=str(path.parent), prefix=path.name + ".", suffix=".tmp"
@@ -450,6 +452,8 @@ def save_baseline(path: Path, baseline: Mapping[str, Any]) -> None:
             baseline_file.write("\n")
             baseline_file.flush()
             os.fsync(baseline_file.fileno())
+        if path.exists():
+            shutil.copymode(path, temp_name)
         os.replace(temp_name, path)
     except BaseException:
         try:
@@ -471,6 +475,10 @@ def load_baseline_or_quarantine(
             "%Y%m%dT%H%M%SZ"
         )
         moved = path.with_name("%s.corrupt-%s" % (path.name, stamp))
+        suffix = 1
+        while moved.exists():
+            moved = path.with_name("%s.corrupt-%s-%d" % (path.name, stamp, suffix))
+            suffix += 1
         os.replace(path, moved)
         return {}, "Baseline was unreadable and moved to %s; starting empty." % moved.name
 

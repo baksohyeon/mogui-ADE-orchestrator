@@ -999,6 +999,10 @@ def _records(host, tmp_path, **changes):
     return _deps_with(host, **changes)
 
 
+def _leftover_temps(record_dir):
+    return [p for p in record_dir.iterdir() if p.suffix == sb.TEMP_SUFFIX]
+
+
 def _nonces(*values):
     queue = iter(values)
     return lambda: next(queue)
@@ -1386,7 +1390,7 @@ def test_a_record_that_cannot_be_written_stops_before_the_send(tmp_path, monkeyp
 
     assert "cannot write the request record" in message and "nothing was sent" in message
     assert _sends(host) == []
-    assert [p for p in (tmp_path / "records").iterdir() if p.suffix == sb.TEMP_SUFFIX] == []
+    assert _leftover_temps(tmp_path / "records") == []
 
 
 def test_a_failed_send_says_it_was_sent_or_tried(tmp_path):
@@ -1632,7 +1636,7 @@ def test_each_record_write_uses_its_own_temporary_file_and_syncs_it(tmp_path, mo
         one_write.append(("fsync", "directory"))
     assert events == one_write * 2
     assert len(set(map(str, replaced))) == 2
-    assert [p for p in records.iterdir() if p.suffix == sb.TEMP_SUFFIX] == []
+    assert _leftover_temps(records) == []
 
 
 # --- BUG-29 PR #564 round 2: the age of a resumed request, the texts and the hardening --------
@@ -1947,6 +1951,18 @@ def test_a_failure_before_the_send_over_an_aged_record_says_a_plain_rerun_stops(
 
     assert "outside --resume-max-age" in message and "a plain rerun of boot --execute stops" in message
     assert "resumes the old request" not in message
+    assert sb._NO_ACK in message
+
+
+def test_a_failure_before_the_send_over_an_unreadable_record_keeps_the_no_ack_warning(tmp_path):
+    host = Host()
+    deps = _records(host, tmp_path, orca=_cursor_read_refused(host))
+    _write_record_file(request(), deps).write_text("{not json")
+
+    message = stopped_with(host, deps, sb.EXIT_CONSENT, new_request=True)
+
+    assert "unreadable request record is still in place" in message
+    assert sb._NO_ACK in message
 
 
 @NO_DIRECTORY_FSYNC
@@ -1994,6 +2010,25 @@ def test_the_lock_contention_text_says_how_long_a_rerun_resumes(tmp_path):
     assert "younger than --resume-max-age" in contention
 
 
+class CursorReadFails(Host):
+    def orca(self, command):
+        if "--cursor" in command:
+            return 1, "", "cursor refused"
+        return super().orca(command)
+
+
+def test_a_failed_cursor_read_says_the_stream_was_not_read_and_the_close_still_happens():
+    host = CursorReadFails()
+
+    sb.boot(request(), host.deps())
+
+    printed = next(sb.format_event(e) for e in host.events if "screen" in e)
+    assert "answer not printed: " in "".join(str(e.get(sb.EVENT_NOTE, "")) for e in host.events)
+    assert "(not read: the cursor read failed" in printed
+    assert "a full-screen pane adds no stream lines" not in printed
+    assert host.closed
+
+
 def test_the_child_jobs_text_says_how_long_a_rerun_resumes():
     jobs = stopped(Host(table=MCP_ONLY + COPY_JOB), sb.EXIT_CLOSE)
 
@@ -2002,7 +2037,7 @@ def test_the_child_jobs_text_says_how_long_a_rerun_resumes():
 
 # --- mgm-87np.9.1 and mgm-ktlj: every by-hand retire re-checks duplicates first ---
 
-RETIRE_LINE = "master-succeed retire --self-handle <own>"
+RETIRE_LINE = "master-succeed retire --self-handle " + OWN + " --target-handle " + PRED
 RECHECK_COMMAND = ("master-succeed check-duplicates --self-handle {0} --marker own-session "
                    "--expect-predecessor {1}".format(OWN, PRED))
 
@@ -2014,6 +2049,7 @@ def _assert_rechecks_before_retire(message):
     assert "prints an empty `duplicates` list" in message
     assert "exit code" not in message and "exits 0" not in message
     assert message.count("FIN line is the last line of its latest answer") == 1
+    assert "<own>" not in message
 
 
 @pytest.mark.parametrize("number", [5, 6, 7])
@@ -2053,8 +2089,71 @@ def test_the_check_command_quotes_this_runs_values():
     assert "'a b'" in message and "'own'\"'\"'s'" in message
 
 
-def test_the_mailbox_paragraph_is_one_constant_in_both_texts():
-    assert sb._MAILBOX in sb._AFTER_SEND and sb._MAILBOX in sb._REQUEST_TOO_OLD
+MAILBOX_SENTENCE = ("this terminal is already bound to Run {0} and the predecessor is still "
+                    "alive".format(RUN))
+
+
+def test_the_mailbox_paragraph_is_printed_after_a_send_and_for_a_too_old_record(tmp_path):
+    after_send = sb._failure_text(request(), Host().deps(), 5, "step", "reason", [], False, own=OWN)
+    host = Host()
+    deps = _records(host, tmp_path, wall=lambda: EPOCH + host.now)
+    _write_record_file(request(), deps, sent_at=EPOCH - 36000.0)
+
+    too_old = stopped_with(host, deps, sb.EXIT_CONSENT)
+
+    assert MAILBOX_SENTENCE in after_send and MAILBOX_SENTENCE in too_old
+    no_ack = "run no `orca orchestration check --ack` here"
+    assert no_ack in after_send and no_ack in too_old
+
+
+def test_the_step_3_text_carries_the_real_own_handle_in_both_from_flags():
+    message = sb._failure_text(request(), Host().deps(), 3, "step", "reason", [], False, own=OWN)
+
+    assert "run-current --from {0}`".format(OWN) in message
+    assert "--id {0} --from {1}`".format(RUN, OWN) in message
+    assert "<own>" not in message
+
+
+def test_the_reprinted_screen_after_a_restart_is_the_one_step_6_held(tmp_path):
+    from test_succession_transcript import (  # the transcript fixtures live next to their tests
+        ANSWER_WITH_MARKER, SCROLLED, Seat, assistant)
+
+    seat, host = Seat(tmp_path), Host(frames=SCROLLED, last_output=None)  # null lastOutputAt: the screen is the pane
+    seat.write(ANSWER_WITH_MARKER)
+    sleeps = []
+
+    def sleep(seconds):
+        host.now += seconds
+        sleeps.append(seconds)
+        if len(sleeps) == 2:
+            seat.append(assistant("a late line\n" + MARKER), mtime=3000)
+
+    sb.boot(request(), seat.deps(host, sleep=sleep))
+
+    blocks = [sb.format_event(e) for e in host.events if "answer" in e]
+    step_6 = next(e["measured"] for e in host.events if e.get("step") == 6)
+    assert "restarts=1" in step_6 and len(blocks) == 2
+    assert "predecessor screen (current frame;" in blocks[-1]
+
+
+def test_the_retire_line_prints_the_own_handle_the_check_above_it_carries():
+    message = sb._failure_text(request(), Host().deps(), 5, "step", "reason", [], False, own=OWN)
+
+    assert RETIRE_LINE in message and "--self-handle " + OWN + " --marker" in message
+    assert "<own>" not in message
+
+
+def test_an_own_handle_that_spells_the_placeholder_stays_as_measured_in_the_check():
+    message = sb._failure_text(request(), Host().deps(), 5, "step", "reason", [], False, own="a<own>b")
+
+    assert "check-duplicates --self-handle 'a<own>b' --marker" in message
+    assert "retire --self-handle 'a<own>b' --target-handle" in message
+
+
+def test_the_retire_line_keeps_the_placeholder_before_step_1_measured_the_own_handle():
+    message = sb._failure_text(request(), Host().deps(), 5, "step", "reason", [], False)
+
+    assert "master-succeed retire --self-handle <own> --target-handle " + PRED in message
 
 
 def test_a_handle_that_changed_during_the_wait_names_the_new_handle_in_the_check(monkeypatch):
@@ -2077,12 +2176,33 @@ def test_a_handle_that_changed_during_the_wait_names_the_new_handle_in_the_check
     assert "younger than --resume-max-age" in by_hand and "--new-request" in by_hand
 
 
-def test_the_before_send_old_record_text_says_how_long_a_rerun_resumes_and_warns_on_ack():
-    for text in (sb._BEFORE_SEND_OLD_RECORD, sb._BEFORE_SEND_AGED_RECORD,
-                 sb._BEFORE_SEND_UNREADABLE_RECORD):
-        assert sb._NO_ACK in text
-    assert sb._WHILE_YOUNG in sb._BEFORE_SEND_OLD_RECORD
-    assert sb._NO_ACK not in sb._BEFORE_SEND
+def test_a_failed_new_request_write_with_a_young_record_says_how_long_a_rerun_resumes(
+        tmp_path, monkeypatch):
+    host = Host()
+    deps = _records(host, tmp_path)
+    _write_record_file(request(), deps)
+
+    def broken(*_args):
+        raise OSError(errno.EROFS, "read-only file system")
+
+    monkeypatch.setattr(sb.os, "replace", broken)
+    message = stopped_with(host, deps, sb.EXIT_CONSENT, new_request=True)
+
+    assert "old request record is still in place" in message
+    assert "younger than --resume-max-age" in message and sb._NO_ACK in message
+
+
+def test_a_failed_write_with_no_record_does_not_warn_on_ack(tmp_path, monkeypatch):
+    host = Host()
+    deps = _records(host, tmp_path)
+
+    def broken(*_args):
+        raise OSError(errno.EROFS, "read-only file system")
+
+    monkeypatch.setattr(sb.os, "replace", broken)
+    message = stopped_with(host, deps, sb.EXIT_CONSENT)
+
+    assert "nothing was sent" in message and sb._NO_ACK not in message
 
 
 @NO_DIRECTORY_FSYNC

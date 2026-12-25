@@ -136,8 +136,9 @@ _SEAT_UNMEASURED_AT_CLOSE = (
     "then report its result and the reason above to the owner and wait. " + _NO_ACK
 )
 _READ_PANE = "orca terminal read --terminal {handle} --screen"
+OWN_PLACEHOLDER = "<own>"  # printed until step 1 has measured the own handle
 _RETIRE_BY_HAND = (
-    "master-succeed retire --self-handle <own> --target-handle {handle} --target-pid {pid} "
+    "master-succeed retire --self-handle " + OWN_PLACEHOLDER + " --target-handle {handle} --target-pid {pid} "
     "--target-tty <tty>")
 _WHILE_YOUNG = (
     "while the request is younger than " + RESUME_MAX_AGE_FLAG + " (after that a rerun stops at "
@@ -205,8 +206,8 @@ _RECORD_NOT_TRUSTED = (
 BY_HAND = {
     1: _HALT,
     2: _HALT,
-    3: "read `orca orchestration run-current --from <own>`, bind with `orca orchestration "
-       "run-use --id {run} --from <own>`, then rerun boot --execute, which resumes a request an "
+    3: "read `orca orchestration run-current --from " + OWN_PLACEHOLDER + "`, bind with `orca "
+       "orchestration run-use --id {run} --from " + OWN_PLACEHOLDER + "`, then rerun boot --execute, which resumes a request an "
        "earlier run recorded and sends no second one " + _WHILE_YOUNG + "; type no FIN request "
        "into the predecessor by hand",
     4: "measure the predecessor again (`ps -o pid,tty,comm -p {pid}`, `orca terminal list`); "
@@ -246,6 +247,7 @@ class Fin:
     screen: Tuple[str, ...]
     found: Optional[transcript.TranscriptFin] = None  # None: the screen decided
     sent_at: float = 0.0  # when the request was sent; bounds the transcripts watched
+    screen_at: Optional[float] = None  # clock of the read behind ``screen``; None: no read succeeded
 
     @property
     def source(self) -> str:
@@ -694,7 +696,9 @@ def _failure_text(
     by_hand = by_hand_text or BY_HAND[number].format(
         handle=request.predecessor_handle, pid=request.predecessor_pid, run=request.run_id,
         quiet=request.quiet, hint=hint, recheck=_RECHECK_SLOT)
-    by_hand = by_hand.replace(_RECHECK_SLOT, _duplicate_check_command(request, own or "<own>"))
+    if own:  # before the check command is inserted, so a measured handle is never rewritten
+        by_hand = by_hand.replace(OWN_PLACEHOLDER, shlex.quote(own))
+    by_hand = by_hand.replace(_RECHECK_SLOT, _duplicate_check_command(request, own or OWN_PLACEHOLDER))
     if by_hand_note:
         by_hand += ". " + by_hand_note
     return "boot stopped at step {0} ({1}): {2}\ndone so far: {3}\nby hand: {4}".format(
@@ -926,21 +930,37 @@ def _marker_is_last(lines: Sequence[str], marker: str) -> bool:
 def _emit_answer(
     deps: BootDeps, handle: str, cursor: object, screen: Sequence[str],
     found: Optional[transcript.TranscriptFin] = None,
+    screen_age: Optional[float] = 0.0,
 ) -> None:
     """Print the answer. Best-effort: a failed read prints a note and an empty answer, and
-    never changes whether the FIN was found, the exit code, or whether the close happens."""
+    never changes whether the FIN was found, the exit code, or whether the close happens.
+
+    ``screen_age`` is the seconds since ``screen`` was read: 0.0 for a frame read now, None
+    when no screen was read at all."""
 
     answer = found.answer if found else ""
+    stream_failed = False
     if not found:
         try:
             answer = _output_since(deps, handle, cursor)
         except _READ_FAILURES as exc:
+            stream_failed = True
             deps.emit({EVENT_NOTE: "answer not printed: " + str(exc)})
     deps.emit({
         "answer": answer,
         "screen": "\n".join(screen),
+        "screen_age": screen_age,
+        "stream_failed": stream_failed,
         EVENT_FROM_TRANSCRIPT: found is not None,
     })
+
+
+def _screen_age(deps: BootDeps, read_at: Optional[float], current: bool) -> Optional[float]:
+    """Seconds since the screen was read: 0.0 when it is the latest read, None when none succeeded."""
+
+    if read_at is None:
+        return None
+    return 0.0 if current else max(deps.clock() - read_at, 0.0)
 
 
 def _reads_transcript(deps: BootDeps, target: ProcessInfo) -> bool:
@@ -1059,21 +1079,24 @@ def _ask_to_retire(request: BootRequest, deps: BootDeps, done: list, target: Pro
         found = (
             transcript.find_fin(deps.projects, request.seat_path, marker, sent_at)
             if reads else None)
-        return Fin(marker, cursor, shown, found, sent_at) if found else None
+        return Fin(marker, cursor, shown, found, sent_at, shown_at) if found else None
 
     shown: Tuple[str, ...] = ()  # the last screen that was read successfully
+    shown_at: Optional[float] = None
     while True:
         # A failed read only means the FIN is not on the screen at this poll.
         try:
             frame: Optional[Tuple[str, ...]] = _screen(deps, handle)
-            shown, failure = frame, None
+            shown, failure, shown_at = frame, None, deps.clock()
         except _READ_FAILURES as exc:
             frame, failure = None, exc
         fin = decide(frame, shown)
         if fin is not None or deps.clock() >= deadline:
             break
         deps.sleep(POLL_SECONDS)
-    _emit_answer(deps, handle, cursor, shown, fin.found if fin else None)
+    _emit_answer(
+        deps, handle, cursor, shown, fin.found if fin else None,
+        _screen_age(deps, shown_at, current=failure is None))
     if fin is None:
         text = _no_answer_text(request, deps, target, marker)
         raise SuccessionError(text if failure is None else "{0}; the last screen read failed: {1}".format(
@@ -1321,8 +1344,10 @@ def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
         # A measurement that raises is never "unchanged": it drops a running window and can
         # neither start one nor satisfy ``settled``. It can only delay the close. (An unreadable
         # pane on a transcript FIN with a null lastOutputAt does not raise; it equals nothing.)
+        measured = False
         try:
             current = measure()
+            measured = True
             last_pane = current[1]
             failure = last_pane[1] if _pane_unreadable(last_pane) else None  # completed, but read nothing
             watch.see(current[1], deps.clock())
@@ -1332,7 +1357,8 @@ def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
                 held, since = current, deps.clock()
         except _READ_FAILURES as exc:
             failure = exc
-            watch.failed(deps.clock())
+            if not measured:  # a settled() failure says nothing about the pane
+                watch.failed(deps.clock())
             if since is not None:
                 since, restarts = None, restarts + 1
         if since is not None and deps.clock() - since >= request.quiet:
@@ -1354,7 +1380,13 @@ def _wait_quiet(request: BootRequest, deps: BootDeps, fin: Fin):
     frame = held[0] if fin.found is None else None
     if restarts:
         found = _latest_fin(deps, fin, marker)
-        _emit_answer(deps, handle, fin.cursor, frame or fin.screen, found)
+        # The screen step 6 held, when its pane part is the raw screen (a null lastOutputAt),
+        # is newer than the one step 5 kept.
+        held_screen = held[1][1] if held[1][0] == MODE_SCREEN else ()
+        shown = frame or held_screen
+        _emit_answer(
+            deps, handle, fin.cursor, shown or fin.screen, found,
+            _screen_age(deps, deps.clock() if shown else fin.screen_at, current=bool(shown)))
     _report_composer(deps, handle, frame)
     return (measure, held), "quiet for {0:g}s, restarts={1} ({2}; {3})".format(
         request.quiet, restarts, fin.source, _decided_by(held[1]))
@@ -1673,6 +1705,20 @@ def default_deps(emit: Callable[[Mapping[str, object]], None]) -> BootDeps:
     )
 
 
+def _screen_label(age: Optional[float]) -> str:
+    if age is None:
+        return "no screen was read"
+    if age == 0.0:
+        return "current frame"
+    return "last screen read successfully, {0:.1f}s ago, not the current frame".format(age)
+
+
+def _no_stream_text(event: Mapping[str, object]) -> str:
+    if event.get("stream_failed"):
+        return "(not read: the cursor read failed, see the note above)"
+    return "(none; a full-screen pane adds no stream lines)"
+
+
 def format_event(event: Mapping[str, object]) -> str:
     """One human line per step; the predecessor's pane is printed as it was read."""
 
@@ -1683,9 +1729,9 @@ def format_event(event: Mapping[str, object]) -> str:
             "answer from the predecessor's transcript" if event.get(EVENT_FROM_TRANSCRIPT)
             else "output since the request (stream, may hold repaint fragments)")
         return (
-            "--- predecessor screen (current frame; a long answer is cut at the top) ---\n{0}\n"
+            "--- predecessor screen ({3}; a long answer is cut at the top) ---\n{0}\n"
             "--- {1} ---\n{2}\n"
             "--- end ---").format(
-                event["screen"], label,
-                event["answer"] or "(none; a full-screen pane adds no stream lines)")
+                event["screen"], label, event["answer"] or _no_stream_text(event),
+                _screen_label(event.get("screen_age", 0.0)))
     return "step {step} {name}: {status} {measured} ({seconds}s)".format(**event)

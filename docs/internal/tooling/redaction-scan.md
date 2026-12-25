@@ -157,9 +157,10 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     continue   # delete
   fi
   if [[ "${remote_sha}" = "${zero}" ]]; then
-    range="${local_sha}"
-    # new branch: scan all commits reachable from local tip not on main default — fall back to full tree
-    scripts/redaction-scan.sh || exit 1
+    # new branch: scan what it adds to origin/main; with no origin/main, refuse the ref
+    base=$(git merge-base "${local_sha}" origin/main) || { echo "fetch origin main first" >&2; exit 1; }
+    [[ "${base}" = "${local_sha}" ]] && continue
+    scripts/redaction-scan.sh --range "${base}..${local_sha}" || exit 1
   else
     scripts/redaction-scan.sh --range "${remote_sha}..${local_sha}" || exit 1
   fi

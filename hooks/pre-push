@@ -11,6 +11,13 @@
 # intermediate commit and is gone from the final tree — the one real leak this
 # repository has had was exactly that shape.
 #
+# Each ref is scanned on its own range: from the remote tip when this clone has
+# it, else from the merge base with origin/main, else from origin/main itself
+# (a ref with unrelated history is scanned whole). A ref whose base is its own
+# commit has nothing new and passes. With no origin/main the ref is refused with
+# a message, never scanned as the working tree. Only a push naming no ref to
+# scan (empty stdin, deletions only) falls back to the tracked tree scan.
+#
 # The scan honors the caller's environment and its default lookup: a workspace
 # root or legacy home rules file is used when REDACTION_EXTRA_PATTERNS is unset,
 # while an explicit path wins. The hook does not demand rules, deliberately,
@@ -23,34 +30,36 @@ set -euo pipefail
 repo_root=$(git rev-parse --show-toplevel)
 zero=0000000000000000000000000000000000000000
 status=0
-scanned_any=false
+saw_pushed_ref=false
 
-while read -r _local_ref local_sha _remote_ref remote_sha; do
+while read -r _local_ref local_sha remote_ref remote_sha; do
   # Deleting a remote ref pushes nothing scannable.
   [ "$local_sha" = "$zero" ] && continue
-  if [ "$remote_sha" = "$zero" ]; then
-    # New ref: the remote has no tip to diff against. Anchor on the default
-    # branch when one is known; a repository where even that fails falls
-    # through to the whole tree scan below.
-    base=$(git merge-base "$local_sha" origin/main 2>/dev/null) || base=""
-  elif git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+  saw_pushed_ref=true
+  base=""
+  if [ "$remote_sha" != "$zero" ] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
     base=$remote_sha
+  elif git rev-parse --verify --quiet "origin/main^{commit}" >/dev/null; then
+    # New ref, or a forced update whose advertised tip this clone never
+    # fetched: anchor on the default branch. A ref with no merge base shares
+    # no history with it, so origin/main..<sha> is that ref's whole history.
+    base=$(git merge-base "$local_sha" origin/main 2>/dev/null) || base=$(git rev-parse origin/main)
   else
-    # A forced update can advertise a remote tip whose object this clone never
-    # fetched. Handing the scan a range it cannot walk used to read as a clean
-    # empty scan; the scan now exits 2 on that, and the hook does not hand it
-    # one in the first place.
-    base=$(git merge-base "$local_sha" origin/main 2>/dev/null) || base=""
+    # The scan's --range needs a commit as its base, and the only way to reach
+    # a root commit without one is writing an object into this repository. So
+    # the ref is refused with its remedy rather than scanned on the working tree.
+    echo "pre-push: cannot scan $remote_ref: no origin/main to anchor on; run 'git fetch origin main', then push again" >&2
+    status=1
+    continue
   fi
-  if [ -n "$base" ] && [ "$base" != "$local_sha" ]; then
-    "$repo_root/scripts/redaction-scan.sh" --range "$base..$local_sha" || status=$?
-    scanned_any=true
-  fi
+  # Nothing new: the remote already has this commit.
+  [ "$base" = "$local_sha" ] && continue
+  "$repo_root/scripts/redaction-scan.sh" --range "$base..$local_sha" || status=$?
 done
 
-# No ranges resolved (empty stdin, ref deletions only, or no usable base):
-# fall back to the tracked tree scan rather than passing silently.
-if [ "$scanned_any" = false ]; then
+# Nothing was pushed (empty stdin or ref deletions only): scan the tracked
+# tree, as before. A pushed ref is never replaced by a scan of the working tree.
+if [ "$saw_pushed_ref" = false ]; then
   "$repo_root/scripts/redaction-scan.sh" || status=$?
 fi
 

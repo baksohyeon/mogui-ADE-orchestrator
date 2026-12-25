@@ -317,6 +317,34 @@ def test_push_instead_of_delivers_to_another_repository(tmp_path):
     assert git(fx.repo, "rev-parse", "main") in fx.scanned()
 
 
+def test_destination_named_like_another_remote_is_not_read_as_that_remote(tmp_path):
+    fx = populated(tmp_path)
+    # `git push sender` goes to the directory ./dest; the remote called "dest" has the commit.
+    dest_dir = fx.repo / "dest"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(dest_dir)], check=True)
+    fx.bares["dest_dir"] = dest_dir
+    (fx.repo / ".git" / "info" / "exclude").write_text("scripts/\nconfig/\nhooks/\ndest/\n")
+    git(fx.repo, "remote", "add", "dest", str(fx.bares["origin"]))
+    git(fx.repo, "remote", "add", "sender", "dest")
+
+    done = fx.push("sender", "main")
+
+    assert done.returncode == 0, done.stderr
+    assert fx.landed()["dest_dir"]
+    assert git(fx.repo, "rev-parse", "main") in fx.scanned()
+
+
+def test_url_rewrites_make_the_hook_scan_the_whole_ref(tmp_path):
+    fx = populated(tmp_path)
+    tip = feature_branch(fx)
+    git(fx.repo, "config", "url.https://unused.invalid/.insteadOf", "zzz:")
+
+    done = fx.push("origin", "feat")
+
+    assert done.returncode == 0, done.stderr
+    assert fx.calls() == [f"--history {tip}"]
+
+
 @pytest.mark.parametrize("target", ["HEAD^{tree}", "HEAD:a.txt"], ids=["tree-tag", "blob-tag"])
 def test_tag_of_a_non_commit_fails_closed_naming_the_ref(tmp_path, target):
     fx = populated(tmp_path)
@@ -497,13 +525,29 @@ def test_history_preflight_counts_the_root_commit_whatever_log_showroot_says(tmp
     assert done.returncode == 3, done.stdout + done.stderr
 
 
-def test_scanner_rejects_history_combined_with_range():
-    for first, second in (
-        (["--range", "HEAD~1..HEAD"], ["--history", "HEAD"]),
-        (["--history", "HEAD"], ["--range", "HEAD~1..HEAD"]),
-    ):
-        done = subprocess.run(
-            ["bash", str(SCANNER), *first, *second], cwd=REPO, capture_output=True, text=True
-        )
-        assert done.returncode == 2
-        assert "cannot be combined" in done.stderr
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--range", "HEAD~1..HEAD", "--history", "HEAD"],
+        ["--history", "HEAD", "--range", "HEAD~1..HEAD"],
+        ["--range", "HEAD~1..HEAD", "--staged", "--history", "HEAD"],
+        ["--range", "HEAD~1..HEAD", "--staged", "--range", "HEAD~2..HEAD"],
+    ],
+)
+def test_scanner_rejects_a_second_range_option(args):
+    done = subprocess.run(
+        ["bash", str(SCANNER), *args], cwd=REPO, capture_output=True, text=True
+    )
+
+    assert done.returncode == 2
+    assert "cannot be combined" in done.stderr
+
+
+@pytest.mark.parametrize("rev", ["^HEAD", "-n1", "HEAD~1..HEAD"])
+def test_scanner_rejects_a_history_revision_that_is_not_a_positive_commit(rev):
+    done = subprocess.run(
+        ["bash", str(SCANNER), "--history", rev], cwd=REPO, capture_output=True, text=True
+    )
+
+    assert done.returncode == 2
+    assert "one revision" in done.stderr

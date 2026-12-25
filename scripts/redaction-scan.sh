@@ -62,6 +62,8 @@ LEGACY_ALLOWLIST="${REDACTION_ALLOWLIST:-${SCRIPT_DIR}/redaction-allowlist.txt}"
 MODE="tracked"
 RANGE=""
 HISTORY_MODE=0
+RANGE_SELECTED=0
+RANGE_CONFLICT_MESSAGE="redaction-scan: --range and --history cannot be combined or repeated"
 RANGE_BASE=""
 RANGE_RIGHT=""
 RANGE_TIP=""
@@ -124,10 +126,11 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --staged) MODE="staged"; shift ;;
     --range)
-      if [[ "${MODE}" == "range" ]]; then
-        echo "redaction-scan: --range and --history cannot be combined or repeated" >&2
+      if [[ "${RANGE_SELECTED}" == "1" ]]; then
+        echo "${RANGE_CONFLICT_MESSAGE}" >&2
         exit 2
       fi
+      RANGE_SELECTED=1
       MODE="range"
       RANGE="${2:-}"
       if [[ -z "${RANGE}" || "${RANGE}" != *..* ]]; then
@@ -137,15 +140,16 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --history)
-      if [[ "${MODE}" == "range" ]]; then
-        echo "redaction-scan: --range and --history cannot be combined or repeated" >&2
+      if [[ "${RANGE_SELECTED}" == "1" ]]; then
+        echo "${RANGE_CONFLICT_MESSAGE}" >&2
         exit 2
       fi
+      RANGE_SELECTED=1
       MODE="range"
       HISTORY_MODE=1
       RANGE="${2:-}"
-      if [[ -z "${RANGE}" || "${RANGE}" == *..* ]]; then
-        echo "redaction-scan: --history requires one revision, not a range" >&2
+      if [[ -z "${RANGE}" || "${RANGE}" == *..* || "${RANGE}" == ^* || "${RANGE}" == -* ]]; then
+        echo "redaction-scan: --history requires one revision, not a range or an exclusion" >&2
         exit 2
       fi
       shift 2

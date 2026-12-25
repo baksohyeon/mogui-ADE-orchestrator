@@ -17,8 +17,12 @@
 # both only when their objects are present in this clone. $2 is the destination
 # git is about to push to, after url.*.pushInsteadOf and pushurl, so no local
 # ref name (refs/remotes/*, a branch or tag called origin/main) decides what is
-# known. When ls-remote fails the hook exits 2 and names the remote: fix access
-# to it, or fetch and push again; there is no unscanned way through. Each ref is
+# known. When $2 could be read as the name of another configured remote, or any
+# url.*.insteadOf is set (ls-remote would rewrite the address a second time),
+# the listing is skipped and only the stdin remote sha counts as known, which
+# can only widen the scan. When ls-remote fails the hook exits 2 and names the
+# remote: fix access to it, or fetch and push again; there is no unscanned way
+# through. Each ref is
 # scanned with --range from the known set, or with --history (every commit
 # reachable from the sha, root included) when nothing is known. A ref with
 # nothing new passes without a scan. A ref whose sha is not a commit, such as a
@@ -30,7 +34,9 @@
 # Threat model. In scope: accidental under-scan by ordinary use, such as stale
 # or pruned tracking refs, other remotes, URL rewrites, first pushes and tags.
 # Out of scope: deliberate local circumvention (hand-written refs, git replace,
-# --no-verify, editing this hook). The hook is opt-in.
+# --no-verify, editing this hook). The hook is opt-in. Not covered: the message
+# and tagger line of an annotated tag object, which is pushed but is not a commit;
+# only the commit it points at is scanned.
 #
 # The scan honors the caller's environment and its default lookup: a workspace
 # root or legacy home rules file is used when REDACTION_EXTRA_PATTERNS is unset,
@@ -66,6 +72,17 @@ present_commits() {
 load_advertised_tips() {
   local listing sha
   advertised_loaded=true
+  # ls-remote re-reads its argument as a remote name and applies url.*.insteadOf
+  # again, so it might list another repository than the one git pushes to. When
+  # that cannot be ruled out nothing but the stdin remote sha counts as known.
+  if [ -d "$remote_url" ]; then
+    remote_url=$(cd "$remote_url" && pwd)
+  elif [ -n "$(git config --get "remote.$remote_url.url" 2>/dev/null || true)" ]; then
+    return 0
+  fi
+  if [ -n "$(git config --get-regexp '^url\..*\.insteadof$' 2>/dev/null || true)" ]; then
+    return 0
+  fi
   if [ -z "$remote_url" ] || ! listing=$(GIT_TERMINAL_PROMPT=0 git ls-remote -- "$remote_url" 2>/dev/null); then
     echo "pre-push: cannot list the refs of $remote_name, so what it already has is unknown; fix access to it (git ls-remote $remote_name shows why), then push again" >&2
     exit 2

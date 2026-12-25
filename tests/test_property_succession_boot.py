@@ -1252,7 +1252,7 @@ def run_one(pane, step, record_dir, transcript_mode, run_index) -> RunTrace:
     host.request_for_nested = request(**request_fields)
     fin = tr.TranscriptFin(TRANSCRIPT_PATH, "answer", (TRANSCRIPT_PATH,))
 
-    def find_fin(_dirs, _seat, marker, sent_at):
+    def find_fin(_dirs, _seat, marker, sent_at, _own_session=""):
         nonce = marker.removeprefix(sb.MARKER_PREFIX + "-")
         landed = pane.answered_at.get(nonce)
         answered = host.answers_now() and nonce == pane.markers[-1]

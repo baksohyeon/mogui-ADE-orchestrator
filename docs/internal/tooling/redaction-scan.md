@@ -158,7 +158,8 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   fi
   if [[ "${remote_sha}" = "${zero}" ]]; then
     # new branch: scan what it adds to origin/main; with no origin/main, refuse the ref
-    base=$(git merge-base "${local_sha}" origin/main) || { echo "fetch origin main first" >&2; exit 1; }
+    git rev-parse --verify --quiet "origin/main^{commit}" >/dev/null || { echo "no origin/main to scan against" >&2; exit 1; }
+    base=$(git merge-base "${local_sha}" origin/main) || base=$(git rev-parse origin/main)  # unrelated history: scan it whole
     [[ "${base}" = "${local_sha}" ]] && continue
     scripts/redaction-scan.sh --range "${base}..${local_sha}" || exit 1
   else

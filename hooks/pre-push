@@ -48,7 +48,7 @@ while read -r _local_ref local_sha remote_ref remote_sha; do
     # The scan's --range needs a commit as its base, and the only way to reach
     # a root commit without one is writing an object into this repository. So
     # the ref is refused with its remedy rather than scanned on the working tree.
-    echo "pre-push: cannot scan $remote_ref: no origin/main to anchor on; run 'git fetch origin main', then push again" >&2
+    echo "pre-push: cannot scan $remote_ref: no origin/main to anchor on; 'git fetch origin main' fixes this when the remote has a main branch, otherwise scan this ref with scripts/redaction-scan.sh against a base you choose, then push with --no-verify" >&2
     status=1
     continue
   fi

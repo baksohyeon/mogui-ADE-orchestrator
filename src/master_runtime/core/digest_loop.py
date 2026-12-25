@@ -435,8 +435,12 @@ def load_baseline(path: Path) -> Dict[str, Any]:
 
     if not path.exists():
         return {}
-    with path.open("r", encoding="utf-8") as baseline_file:
-        data = json.load(baseline_file)
+    try:
+        with path.open("r", encoding="utf-8") as baseline_file:
+            data = json.load(baseline_file)
+    except FileNotFoundError:
+        # An overlapping tick moved the baseline between the check and the open.
+        return {}
     if not isinstance(data, dict):
         raise ValueError("baseline JSON must be an object")
     return data
@@ -470,6 +474,7 @@ def save_baseline(path: Path, baseline: Mapping[str, Any]) -> None:
 
 
 REPORTED_SUFFIX = ".reported"
+CORRUPT_INFIX = ".corrupt-"
 
 
 def _reported_name(moved: Path) -> Path:
@@ -494,7 +499,7 @@ def pending_quarantines(path: Path) -> List[Path]:
     resolved = _resolved_baseline_path(path)
     return sorted(
         moved
-        for moved in resolved.parent.glob(glob.escape(resolved.name) + ".corrupt-*")
+        for moved in resolved.parent.glob(glob.escape(resolved.name) + CORRUPT_INFIX + "*")
         if not moved.name.endswith(REPORTED_SUFFIX)
     )
 
@@ -524,10 +529,12 @@ def load_baseline_or_quarantine(path: Path, current_time: float) -> Dict[str, An
         stamp = datetime.fromtimestamp(current_time, timezone.utc).strftime(
             "%Y%m%dT%H%M%SZ"
         )
-        moved = path.with_name("%s.corrupt-%s" % (path.name, stamp))
+        moved = path.with_name("%s%s%s" % (path.name, CORRUPT_INFIX, stamp))
         suffix = 1
         while moved.exists() or _reported_name(moved).exists():
-            moved = path.with_name("%s.corrupt-%s-%d" % (path.name, stamp, suffix))
+            moved = path.with_name(
+                "%s%s%s-%d" % (path.name, CORRUPT_INFIX, stamp, suffix)
+            )
             suffix += 1
         try:
             os.replace(path, moved)

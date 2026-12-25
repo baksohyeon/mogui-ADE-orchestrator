@@ -616,7 +616,7 @@ def test_pending_scan_matches_a_baseline_name_with_glob_characters(tmp_path: Pat
     assert len(digest_loop.pending_quarantines(baseline_path)) == 1
 
 
-def test_overlapping_ticks_report_one_quarantine_once(tmp_path: Path) -> None:
+def test_marking_a_quarantine_reported_twice_is_idempotent(tmp_path: Path) -> None:
     baseline_path = tmp_path / "baseline.json"
     baseline_path.write_text("{bad", encoding="utf-8")
     digest_loop.load_baseline_or_quarantine(baseline_path, 1_000.0)
@@ -628,6 +628,16 @@ def test_overlapping_ticks_report_one_quarantine_once(tmp_path: Path) -> None:
     assert [p.name for p in tmp_path.glob("*.corrupt-*")] == [
         "baseline.json.corrupt-19700101T001640Z.reported"
     ]
+
+
+def test_baseline_that_vanishes_after_the_exists_check_loads_as_missing(
+    tmp_path: Path,
+) -> None:
+    baseline_path = tmp_path / "baseline.json"
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Path, "exists", lambda self: True)
+        assert digest_loop.load_baseline(baseline_path) == {}
 
 
 def test_overlapping_ticks_both_see_a_corrupt_baseline_without_error(tmp_path: Path) -> None:

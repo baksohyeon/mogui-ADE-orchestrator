@@ -51,9 +51,9 @@ Which code each configuration models (today's code: `LockFix`, `UniqueJob` and
 - `unpatched.cfg`: `cd9b1fa9`, on all four switches.
 - `unpatched-fanout`, `unpatched-split-brain`, `unpatched-registry`,
   `unpatched-single-registration`, `patched`, `patched-cap2` and
-  `patched-settle-only`: neither. Each isolates one switch or turns on all
-  four, and each sets at least one switch differently from both code states
-  (for example `SettleAll = TRUE`, which the code does not do).
+  `patched-settle-only`: neither. Each sets at least one switch differently
+  from both code states (for example `SettleAll = TRUE`, which the code does
+  not do).
 
 ### Code the model abstracts, and whether it changed
 
@@ -80,10 +80,13 @@ commit `3157eb19`, and then since `cd9b1fa9`:
   `d524e76f` accepts the openclaude (deepseek) runtime, not related to the
   model; `d5b9a1de` refuses a model the runtime does not offer before any task
   or pane exists; `596fe0d9` warns on such a model again; `ea119783` cleans up
-  after a model the CLI rejects; `2998ab69` stops before inject on the claude
+  after inject and releases the claim when the CLI rejects the model
+  (`model_rejection_guard`), which bears on `NoUnclaimLive` because it fences
+  the worker first; `2998ab69` stops before inject on the claude
   cloud-memory dialog; `8f3fa1b0` names owner memories in the brief of a
-  gate-changing contract, not related to the model. I did not re-trace the
-  four that touch the pre-inject steps against the model.
+  gate-changing contract, not related to the model. Three of these
+  (`d5b9a1de`, `596fe0d9`, `2998ab69`) touch pre-inject steps and one
+  (`ea119783`) a post-inject step; I did not re-trace them against the model.
   The `template:<line>` numbers below are from `cd9b1fa9` and have moved
   (`fail_after_tracker_claim` is now at `:1599`, the inject call at `:4625`).
 - `scripts/dispatch` in the private `mogui-master-ops` repository is not part

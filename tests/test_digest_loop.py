@@ -450,6 +450,21 @@ def test_save_follows_symlink_and_keeps_mode(tmp_path: Path) -> None:
         assert target.stat().st_mode & 0o777 == 0o640
 
 
+def test_quarantine_moves_symlink_target_and_keeps_link(tmp_path: Path) -> None:
+    target = tmp_path / "real.json"
+    target.write_text("{bad", encoding="utf-8")
+    link = tmp_path / "baseline.json"
+    link.symlink_to(target)
+
+    baseline, alert = digest_loop.load_baseline_or_quarantine(link, 1_000.0)
+    save_baseline(link, {"a": 1})
+
+    assert baseline == {} and alert is not None
+    assert link.is_symlink()
+    assert load_baseline(link) == {"a": 1}
+    assert [p.read_text(encoding="utf-8") for p in tmp_path.glob("real.json.corrupt-*")] == ["{bad"]
+
+
 def test_second_quarantine_in_same_second_keeps_both_files(tmp_path: Path) -> None:
     baseline_path = tmp_path / "baseline.json"
     for text in ("{bad one", "{bad two"):

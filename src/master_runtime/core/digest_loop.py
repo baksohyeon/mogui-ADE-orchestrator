@@ -471,6 +471,7 @@ def load_baseline_or_quarantine(
     try:
         return load_baseline(path), None
     except (ValueError, UnicodeDecodeError):
+        path = path.resolve()
         stamp = datetime.fromtimestamp(current_time, timezone.utc).strftime(
             "%Y%m%dT%H%M%SZ"
         )

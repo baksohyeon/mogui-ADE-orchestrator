@@ -58,6 +58,7 @@ expect_violation unpatched-registry NoSplitSettlement                 # BUG-06
 expect_violation unpatched-single-registration SingleRegistration     # BUG-06
 expect_clean patched
 expect_clean patched-cap2
+expect_clean patched-current-code  # the switches as the code sets them today: SettleAll stays FALSE
 expect_clean patched-settle-only   # settle fix alone keeps NoSplitSettlement
 echo "logs: $out"
 exit "$status"

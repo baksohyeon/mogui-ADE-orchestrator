@@ -14,6 +14,60 @@ because a run with no `INVARIANT` line passes without checking anything.
 It needs `mise`, a Java tool and `tla2tools.jar`. The defaults are set once, at
 the top of `check.sh`; override them with `TLA_JAVA_TOOL` and `TLA2TOOLS_JAR`.
 
+## Model-checked, not proven
+
+A patched run explores the whole bounded state space; an unpatched run stops at
+the first counterexample. That is a model check, not a proof: a result holds
+only for this model's fixed set of
+sessions, branches and waiters (it has no size constants to raise), and says
+nothing about behavior the model leaves out (see Limits).
+
+- Run on 2026-12-25 at template commit `170d50fc`. The `formal/reap-succession/`
+  files last changed at `09e6e91a` (2026-12-11).
+- Tools: `tla2tools.jar` 1.7.4, run as `tlc2.TLC -cleanup` under
+  `mise exec java@temurin-25` (OpenJDK Temurin 25.0.5.1).
+- `formal/reap-succession/check.sh` exited 0.
+
+Every configuration sets `CHECK_DEADLOCK FALSE`. The unpatched rows stop at the
+first violation (TLC exit 12), so their state counts are not a full search.
+
+| Config | `Patched` | Invariant checked | Result |
+|---|---|---|---|
+| `unpatched-bug07.cfg` | FALSE | `NoUnrelatedClose` | violated, 3-state trace (19 distinct states seen) |
+| `unpatched-bug09.cfg` | FALSE | `NoProtectedBranchDeleted` | violated, 2-state trace (6 distinct states seen) |
+| `unpatched-bug14.cfg` | FALSE | `LockMutex` | violated, 7-state trace (461 distinct states seen) |
+| `patched.cfg` | TRUE | all three | no violation, 464 distinct states |
+
+### Code the model abstracts, and whether it changed
+
+The model was written against `cd9b1fa9`. Per file, since the model's own last
+commit `09e6e91a`:
+
+- `src/master_runtime/core/succession.py` (`retire_predecessor`,
+  `_retirement_candidates`, `_parse_session`): changed by `f7d5f982` (#534) and
+  `170d50fc` (#571). `f7d5f982` makes a candidate match every exact criterion,
+  which is the `Matches` fix, so `Patched = TRUE` now describes the code and
+  `Patched = FALSE` describes `cd9b1fa9`. `170d50fc` treats an orca answer with
+  `ok` false as a failure; the model has no such answer, so it still matches.
+- `src/master_runtime/core/worker_reap.py` (`WorkerReaper.reap`,
+  `_remove_worktree`, `PROTECTED_BRANCHES`): changed by `5e8053be` (#533),
+  `fdb0ffaa` (#538) and `170d50fc` (#571). `cd9b1fa9` already refused a
+  protected branch in `_plan_branch_deletion` (near line 596); `5e8053be` added
+  only the current-branch check, which is the `Reap` fix. `fdb0ffaa` and `170d50fc` change which panes
+  are judged and how a failed orca answer is read, which the model does not
+  represent. The model still matches the delete-branch decision.
+- `master-ops/scripts/worker-wait` (`_acquire_lock`, `_release_lock`): changed
+  by `58f5a0b6` (#539). `_acquire_lock` now takes an exclusive `fcntl.flock` for
+  the waiter's lifetime and has no read-pid-then-unlink step, which is the
+  mechanism the `Unlink` bullet below names as one that works. The model does
+  not model `flock`: it keeps the unlink and create steps, so its `Patched =
+  TRUE` variant is the earlier fix design (an atomic read-check-remove), not
+  today's `worker-wait` code. The sentence in The fixes that says the `Unlink`
+  fix is not implemented is out of date.
+
+Line numbers in the sections below are from `cd9b1fa9` and are not refreshed
+here; this unit does not change the model.
+
 ## Variables and actions to code (all at cd9b1fa9)
 
 | Model | Code |

@@ -139,6 +139,10 @@ class ReapRecordTests(unittest.TestCase):
         self.assertEqual(data["actions_taken"], "terminal_closed:term-1;worktree_removed:/path")
 
 
+_CLOSE_OK = '{"ok":true,"result":{"close":{"ptyKilled":true}}}'
+_RM_OK = '{"ok":true}'
+
+
 class _MeasuredEnvironment:
     """A fake `orca_runner` covering every measurement `reap()` now takes,
     defaulted to the happy path (settled dispatch, pane present, not reused,
@@ -225,8 +229,8 @@ class _MeasuredEnvironment:
             return 0, f"p{self.agent_pid}\nfcwd\nn{self.worktree_path}\n", ""
 
         if cmd[:2] == ["orca", "terminal"] and "close" in cmd:
-            self.closed_terminals.append(cmd[-1])
-            return 0, '{"ok":true}', ""
+            self.closed_terminals.append(cmd[cmd.index("--terminal") + 1])
+            return 0, _CLOSE_OK, ""
 
         # Worktree cleanliness/merge scenarios (dirty, non-main branch, not
         # yet merged) are covered by the dedicated _clean_worktree_runner
@@ -298,7 +302,8 @@ class WorkerReaperTests(unittest.TestCase):
 
             self.assertIn("term1", env.closed_terminals)
             self.assertIn(
-                ["orca", "terminal", "close", "--terminal", "term1"], env.commands
+                ["orca", "terminal", "close", "--terminal", "term1", "--json"],
+                env.commands,
             )
             self.assertIn("terminal_closed:term1", record.actions_taken)
             self.assertEqual(record.measurements["terminal_present"], True)
@@ -535,7 +540,7 @@ class WorkerReaperTests(unittest.TestCase):
                 }
                 return 0, json.dumps(dispatch), ""
             if "terminal" in cmd and "close" in cmd:
-                return 0, '{"ok":true}', ""
+                return 0, _CLOSE_OK, ""
             return 0, "", ""
 
         reaper = WorkerReaper(orca_runner=fake_runner)
@@ -567,7 +572,7 @@ class WorkerReaperTests(unittest.TestCase):
                 }
                 return 0, json.dumps(dispatch), ""
             if "terminal" in cmd and "close" in cmd:
-                return 0, '{"ok":true}', ""
+                return 0, _CLOSE_OK, ""
             return 0, "", ""
 
         reaper = WorkerReaper(orca_runner=fake_runner)
@@ -600,7 +605,7 @@ class WorkerReaperTests(unittest.TestCase):
                 }
                 return 0, json.dumps(dispatch), ""
             if "terminal" in cmd and "close" in cmd:
-                return 0, '{"ok":true}', ""
+                return 0, _CLOSE_OK, ""
             return 0, "", ""
 
         reaper = WorkerReaper(orca_runner=fake_runner)
@@ -750,8 +755,8 @@ class WorkerReaperTests(unittest.TestCase):
                 if cmd[:2] == ["ps", "-axo"]:
                     return 0, "", ""
                 if "terminal" in cmd and "close" in cmd:
-                    closed_terminals.append(cmd[-1])
-                    return 0, '{"ok":true}', ""
+                    closed_terminals.append(cmd[cmd.index("--terminal") + 1])
+                    return 0, _CLOSE_OK, ""
                 if "git" in cmd and "status" in cmd:
                     return 0, "", ""
                 if "git" in cmd and "branch" in cmd and "--show-current" in cmd:
@@ -1841,6 +1846,56 @@ class BranchDeletionTests(unittest.TestCase):
             self.assertEqual(len(env.closed_commands), 1)
             self.assertEqual(len(env.removed_commands), 1)
 
+    def test_selector_rm_answering_ok_false_is_a_failure_and_keeps_the_branch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env = _SelectorEnvironment(
+                tmp, rm_answer='{"ok":false,"error":{"message":"busy"}}'
+            )
+            record = WorkerReaper(orca_runner=env).reap(task_id="t1", execute=True)
+
+            self.assertIn("worktree_remove_failed:", record.actions_taken)
+            self.assertNotIn("worktree_remove_requested", record.actions_taken)
+            self.assertNotIn("branch_delete_requested", record.actions_taken)
+
+    def test_selector_close_all_answering_ok_false_leaves_the_worktree_and_never_runs_rm(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env = _SelectorEnvironment(tmp, close_all_answer='{"ok":false}')
+            record = WorkerReaper(orca_runner=env).reap(task_id="t1", execute=True)
+
+            self.assertIn("worktree_left:", record.actions_taken)
+            self.assertEqual(len(env.closed_commands), 1)
+            self.assertEqual(env.removed_commands, [])
+            self.assertNotIn("worktree_remove_requested", record.actions_taken)
+
+    def test_ok_false_answer_keeps_orca_error_code_and_message(self) -> None:
+        answer = '{"ok":false,"error":{"code":"pty_busy","message":"pane still running"}}'
+        reaper = WorkerReaper(orca_runner=lambda cmd: (0, answer, ""))
+        with self.assertRaisesRegex(ReapError, r"pty_busy: pane still running"):
+            reaper._close_terminal("term1")
+
+    def test_ok_false_answer_without_error_object_still_fails_plainly(self) -> None:
+        reaper = WorkerReaper(orca_runner=lambda cmd: (0, '{"ok":false}', ""))
+        with self.assertRaisesRegex(ReapError, "ok is not true$"):
+            reaper._close_terminal("term1")
+
+    def test_terminal_close_answering_ok_false_or_unkilled_is_a_reap_error(self) -> None:
+        for answer in (
+            '{"ok":false}',
+            '{"ok":true,"result":{"close":{"ptyKilled":false}}}',
+            '{"ok":true}',
+            "",
+        ):
+            with self.subTest(answer=answer):
+                reaper = WorkerReaper(orca_runner=lambda cmd, a=answer: (0, a, ""))
+                with self.assertRaises(ReapError):
+                    reaper._close_terminal("term1")
+
+    def test_terminal_close_answering_ok_with_pty_killed_passes(self) -> None:
+        reaper = WorkerReaper(orca_runner=lambda cmd: (0, _CLOSE_OK, ""))
+        reaper._close_terminal("term1")
+
     def test_selector_does_not_claim_terminals_closed_when_no_pane_was_selected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             env = _SelectorEnvironment(tmp, no_panes=True, remove_fails=True)
@@ -1892,11 +1947,15 @@ class _SelectorEnvironment:
         reused_by: str | None = None,
         sweep: tuple[int, str] | None = None,
         remove_fails: bool = False,
+        rm_answer: str = _RM_OK,
+        close_all_answer: str = _RM_OK,
         no_panes: bool = False,
         no_worktree_path: bool = False,
         worker_list_shape: str = "legacy",
     ) -> None:
         self.worktree_path = worktree_path
+        self.rm_answer = rm_answer
+        self.close_all_answer = close_all_answer
         self.content_equal = content_equal
         self.pane_state = pane_state
         self.include_title_decoy = include_title_decoy
@@ -1971,10 +2030,12 @@ class _SelectorEnvironment:
             return (*(self.sweep or default), "")
         if cmd[:5] == ["orca", "terminal", "close", "--worktree", "id:repo:target"]:
             self.closed_commands.append(cmd)
-            return 0, "", ""
+            return 0, self.close_all_answer, ""
         if cmd[:5] == ["orca", "worktree", "rm", "--worktree", "id:repo:target"]:
             self.removed_commands.append(cmd)
-            return (1, "", "remove failed") if self.remove_fails else (0, "", "")
+            if self.remove_fails:
+                return 1, "", "remove failed"
+            return 0, self.rm_answer, ""
         if "git" in cmd and "status" in cmd:
             return 0, "", ""
         if "git" in cmd and "branch" in cmd and "--show-current" in cmd:
@@ -2308,10 +2369,10 @@ class _RevisionTwoRunner:
             return 0, "", ""
         if cmd[:2] == ["orca", "terminal"] and "close" in cmd:
             self.closed_commands.append(cmd)
-            return 0, "", ""
+            return 0, _CLOSE_OK, ""
         if cmd[:2] == ["orca", "worktree"] and "rm" in cmd:
             self.removed_commands.append(cmd)
-            return 0, "", ""
+            return 0, _RM_OK, ""
         if "git" in cmd and "status" in cmd:
             return 0, "", ""
         if "git" in cmd and "branch" in cmd and "--show-current" in cmd:

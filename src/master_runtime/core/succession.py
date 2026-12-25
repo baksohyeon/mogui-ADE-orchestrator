@@ -1443,6 +1443,14 @@ def _close_spawned_terminal(
             ),
             SPAWN_CLOSE_ERROR,
         )
+    close_problem = _close_not_confirmed(close_stdout)
+    if close_problem:
+        raise SuccessionError(
+            "{0} and close failed: close not confirmed: {1}".format(
+                failure_message, close_problem
+            ),
+            SPAWN_CLOSE_ERROR,
+        )
     return True
 
 

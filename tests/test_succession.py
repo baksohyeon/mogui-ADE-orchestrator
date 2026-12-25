@@ -22,6 +22,7 @@ from master_runtime.core.bootstrap import RoleState
 from master_runtime.core.recovery import RecoveryReport, RecoveryStep
 from master_runtime.core.succession_boot import EXIT_DUPLICATES
 from master_runtime.core.succession import (
+    SPAWN_CLOSE_ERROR,
     SPAWN_KICKOFF_MISSING_BOOT_CARD,
     SPAWN_PLACEMENT_MISMATCH,
     PROBE_ABSENT,
@@ -2323,7 +2324,7 @@ def test_spawn_successor_expected_placement_mismatch_closes_terminal(tmp_path: P
                 (0, _orca_json_from_terminals(_list_terminal("term-new", "folder:unit-a", "successor")), ""),
             ],
             create_command: (0, _orca_create_json("term-new", "folder:unit-a"), ""),
-            close_command: (0, '{"ok":true}', ""),
+            close_command: (0, _CLOSE_OK, ""),
         },
         calls,
     )
@@ -2362,7 +2363,7 @@ def test_spawn_successor_mismatch_closes_terminal_and_fails_closed(tmp_path: Pat
             _GLOBAL_SNAPSHOT_FIXTURE: (0, _orca_json_from_terminals(), ""),
             _LIST_COMMAND: (0, _orca_json_from_terminals(_list_terminal("term-new", "folder:wrong", "✳ successor")), ""),
             create_command: (0, _orca_create_json("term-new", "folder:wrong"), ""),
-            close_command: (0, '{"ok":true}', ""),
+            close_command: (0, _CLOSE_OK, ""),
         },
         calls,
     )
@@ -2613,6 +2614,43 @@ def test_spawn_successor_close_failure_is_reported(tmp_path: Path) -> None:
     assert raised.exception.exit_code == 23
 
 
+@pytest.mark.parametrize(
+    "close_answer",
+    [
+        '{"ok":false,"error":{"message":"no such terminal"}}',
+        '{"ok":true,"result":{"close":{"ptyKilled":false}}}',
+        '{"ok":true}',
+        "not json",
+    ],
+)
+def test_spawn_successor_cleanup_close_not_confirmed_is_spawn_close_error(
+    tmp_path: Path, close_answer: str
+) -> None:
+    create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
+    close_command = ("orca", "terminal", "close", "--terminal", "term-new", "--json")
+    scoped_list_command = ("orca", "terminal", "list", "--worktree", "folder:unit-a", "--json")
+    runner = _runner(
+        {
+            scoped_list_command: (0, _orca_json_from_terminals(), ""),
+            _GLOBAL_SNAPSHOT_FIXTURE: (0, _orca_json_from_terminals(), ""),
+            _LIST_COMMAND: (0, _orca_json_from_terminals(_list_terminal("term-new", "folder:wrong", "✳ successor")), ""),
+            create_command: (0, _orca_create_json("term-new", "folder:wrong"), ""),
+            close_command: (0, close_answer, ""),
+        }
+    )
+
+    with pytest.raises(SuccessionError, match="close not confirmed") as raised:
+        spawn_successor(
+            workspace_selector="folder:unit-a",
+            kickoff_text="start here docs/runbooks/succession-boot-card.md",
+            root=str(tmp_path),
+            title="successor",
+            orca_runner=runner,
+        )
+
+    assert raised.value.exit_code == SPAWN_CLOSE_ERROR
+
+
 def test_spawn_successor_parse_error_after_handle_closes_terminal(tmp_path: Path) -> None:
     calls = []
     create_command = _spawn_create_command("folder:unit-a", "start here docs/runbooks/succession-boot-card.md", str(tmp_path), "successor")
@@ -2629,7 +2667,7 @@ def test_spawn_successor_parse_error_after_handle_closes_terminal(tmp_path: Path
                 ),
             ],
             create_command: (0, '{"ok":true,"result":{"terminal":{"handle":"term-new",', ""),
-            close_command: (0, '{"ok":true}', ""),
+            close_command: (0, _CLOSE_OK, ""),
         },
         calls,
     )
@@ -2698,7 +2736,7 @@ def test_spawn_successor_missing_worktree_after_handle_closes_terminal(tmp_path:
                 json.dumps({"ok": True, "result": {"terminal": {"handle": "term-new"}}}),
                 "",
             ),
-            close_command: (0, '{"ok":true}', ""),
+            close_command: (0, _CLOSE_OK, ""),
         },
         calls,
     )
@@ -2961,7 +2999,7 @@ def test_spawn_successor_reissued_expected_placement_mismatch_closes_terminal(tm
                 ],
                 _GLOBAL_SNAPSHOT_FIXTURE: (0, _orca_json_from_terminals(), ""),
                 create_command: (0, _orca_create_json("term-old", "repoa::{0}".format(checkout)), ""),
-                close_command: (0, '{"ok":true}', ""),
+                close_command: (0, _CLOSE_OK, ""),
             },
             calls,
         )
@@ -3437,7 +3475,7 @@ def test_spawn_successor_liveness_list_failure_closes_terminal(tmp_path: Path) -
                 ),
             ],
             create_command: (0, _orca_create_json("term-new", "folder:unit-a"), ""),
-            close_command: (0, '{"ok":true}', ""),
+            close_command: (0, _CLOSE_OK, ""),
         },
         calls,
     )
@@ -3513,7 +3551,7 @@ def test_spawn_successor_cleanup_closes_recycled_handle_with_confirmed_title_own
                 ),
             ],
             create_command: (0, _orca_create_json("term-recycled", "folder:unit-a"), ""),
-            close_command: (0, '{"ok":true}', ""),
+            close_command: (0, _CLOSE_OK, ""),
         },
         calls,
     )

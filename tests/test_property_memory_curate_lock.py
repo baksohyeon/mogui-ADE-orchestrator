@@ -313,8 +313,11 @@ def test_memory_curate_bug20_unlock_pid_is_cleared_before_the_lock_is_released(
 # BUG-20 (b): a contender arrives at a point inside apply_proposal().
 # ---------------------------------------------------------------------------
 
-APPLY_POINTS = ("before_lock", "before_body_write", "after_body_write", "before_apply", "in_apply", "after_apply")
-SPAN_POINTS = APPLY_POINTS[1:]  # from the body write through apply(): the lock must be held for all of them
+SPAN_POINTS = ("before_body_write", "after_body_write", "before_apply", "in_apply", "after_apply")
+# from the body write through apply() the lock must be held at every span point; the points around it are
+# "before_lock" (the call has not acquired yet) and "after_lock_release" (the lock was let go: the call is over,
+# or, with a release and retake in the middle, the gap is open)
+APPLY_POINTS = ("before_lock", *SPAN_POINTS, "after_lock_release")
 APPLY_STEPS = tuple((point, mode) for point in APPLY_POINTS for mode in SECOND_MODES)
 BODY_NAME = "rule-a"
 BODY_TEXT = (
@@ -370,8 +373,11 @@ class _ApplyHarness:
         @contextlib.contextmanager
         def lock(memory_dir: Path) -> Iterator[None]:
             harness.fire("before_lock")
-            with harness.real_lock(memory_dir):
-                yield
+            try:
+                with harness.real_lock(memory_dir):
+                    yield
+            finally:
+                harness.fire("after_lock_release")
 
         def atomic_write(path: Path, content: str) -> bool:
             is_body = path == harness.body_path

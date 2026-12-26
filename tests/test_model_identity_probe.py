@@ -110,3 +110,22 @@ def test_model_identity_probe_asserts_nothing_without_expected_model() -> None:
     assert result.returncode == 0, result.stdout + result.stderr
     assert "MODEL-PROBE INFO" in result.stdout
     assert "nothing asserted" in result.stdout
+
+
+def test_model_identity_probe_ignores_request_body_copies() -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--transcript",
+            str(FIXTURES / "model_identity_probe_request_blob.jsonl"),
+            "--expect",
+            "claude-opus-5",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip() == "MODEL-PROBE OK claude-opus-5 2/2"

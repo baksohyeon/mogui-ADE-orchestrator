@@ -161,7 +161,12 @@ def recent_assistant_models(transcript_path: Path, limit: int = DEFAULT_LIMIT) -
     return tuple(models[-limit:])
 
 
+REQUEST_COPY_TYPES = frozenset({"api-request-blob", "api-request-shape"})
+
+
 def _assistant_model(event: object) -> str | None:
+    if isinstance(event, dict) and event.get("type") in REQUEST_COPY_TYPES:
+        return None
     saw_assistant = False
     for candidate in _candidate_objects(event):
         role = candidate.get("role")

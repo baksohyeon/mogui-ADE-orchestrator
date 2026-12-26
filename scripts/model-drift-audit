@@ -47,6 +47,8 @@ from datetime import datetime
 
 SYNTHETIC = "<synthetic>"
 MISSING = "<missing>"
+# Host-written copies of earlier assistant messages, not new turns.
+REQUEST_COPY_TYPES = frozenset({"api-request-blob", "api-request-shape"})
 UNRESOLVED = (SYNTHETIC, MISSING)
 
 
@@ -106,6 +108,8 @@ def _assistant_model(event):
     have changed model inside exactly those turns.
     """
     if not isinstance(event, dict):
+        return None
+    if event.get("type") in REQUEST_COPY_TYPES:
         return None
     candidates = [event]
     for key in ("message", "item", "payload", "response"):

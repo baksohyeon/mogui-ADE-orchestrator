@@ -31,7 +31,7 @@ from pathlib import Path
 import pytest
 
 from master_runtime.core.work_ledger import JsonlWorkLedger
-from property_support import check_property, enumerate_sequences, seeded_sequences
+from property_support import check_property, enumerate_sequences, seeded_sequences, violation_kind
 
 try:
     import fcntl
@@ -405,11 +405,16 @@ def test_work_ledger_bug25_closed_needs_closed_at_and_resolution_and_refusal_wri
     reason="mgm-zsq7: close_track accepts a whitespace-only or non-string resolution and records CLOSED without a usable one",
 )
 def test_work_ledger_bug25_closed_mgm_zsq7_unusable_resolution_is_refused(kind: str) -> None:
-    # Arrange: the main domain plus one unusable resolution, so the src fix flips this to XPASS.
-    bad_close = ("close", "t1", MGM_ZSQ7_RESOLUTIONS[kind])
+    # Arrange: register, then close with one unusable resolution. Once src refuses it, this passes and strict xfail flips.
+    steps = (("register", "t1"), ("close", "t1", MGM_ZSQ7_RESOLUTIONS[kind]))
 
-    # Act / Assert
-    _run_cases(_bug25_closed_property, (*CLOSED_STEPS, bad_close), BUG25_CLOSED_BASE_SEED, RANDOM_MAX_LEN)
+    # Act: exceptions other than a violation string propagate and fail the test.
+    message = _bug25_closed_property(steps)
+
+    # Assert: only the known gap may fail here; any other violation is a new defect, not an expected failure.
+    if message is not None and violation_kind(message) != "CLOSED_INCOMPLETE":
+        pytest.fail(f"unexpected violation, not the mgm-zsq7 gap: {message}")
+    assert message is None, message
 
 
 def test_work_ledger_bug25_closed_update_to_closed_is_refused_and_close_records_both_fields() -> None:

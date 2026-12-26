@@ -198,6 +198,7 @@
     "scripts/test-dispatch-unavailable-runtime.sh",
     "scripts/test-dispatch-unverified-delivery.sh",
     "scripts/test-dispatch-worker-round.sh",
+    "scripts/test-dispatch-worker-shell.sh",
     "scripts/test-guard-ladder.sh",
     "scripts/test-harness-inventory.sh",
     "scripts/test-harness-selfcheck-boot-integrity.sh",

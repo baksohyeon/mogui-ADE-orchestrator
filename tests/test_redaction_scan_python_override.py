@@ -67,11 +67,12 @@ def test_redaction_python_shim_is_invoked_and_scan_passes(tmp_path: Path) -> Non
     result = _scan_with_python_override(repo, shim)
 
     # A clean tracked-mode scan with no org rules and no commit range reaches
-    # the resolved interpreter exactly twice: the runnability probe and the
-    # unconditional findings merge. Fewer lines means one of those call
-    # sites fell back to a bare python3 instead of the override.
+    # the resolved interpreter exactly four times: the runnability probe, the
+    # text-view build and finish, and the unconditional findings merge. Fewer
+    # lines means one of those call sites fell back to a bare python3 instead
+    # of the override.
     assert result.returncode == 0, result.stdout + result.stderr
-    assert len(log.read_text(encoding="utf-8").splitlines()) == 2
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 4
 
 
 def test_unrunnable_redaction_python_exits_could_not_decide(tmp_path: Path) -> None:
@@ -122,9 +123,9 @@ def test_redaction_python_override_runs_translator_for_org_rule_finding(tmp_path
     assert "probe_rule" in result.stderr, result.stderr
     # Measured on this fixture with gitleaks 8.30.1: the runnability probe,
     # the organization-rules translator, the file-content report annotation,
-    # and the unconditional findings merge. No commit range here, so the
-    # per-commit normalizer never runs.
-    assert len(log.read_text(encoding="utf-8").splitlines()) == 4
+    # the text-view build and finish, and the unconditional findings merge.
+    # No commit range here, so the per-commit normalizer never runs.
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 6
 
 
 def test_redaction_python_override_runs_rule_id_check_on_engine_crash(tmp_path: Path) -> None:
@@ -204,7 +205,9 @@ def test_redaction_python_override_runs_per_commit_normalizer(tmp_path: Path) ->
     assert "commit:" in output, output
     assert "aws_access_key" in output, output
     # The resolved interpreter runs its Python 3 check, the range-size
-    # preflight, the post-gate binary count, the two per-commit message
-    # normalizers, the deleted -diff preflight, and the final findings merge.
-    # Measured on this fixture with gitleaks 8.30.1.
-    assert len(log.read_text(encoding="utf-8").splitlines()) == 7
+    # preflight, the post-gate binary count, the message reader and the report
+    # normalizer for each of the two readings (as is and spaced) of each of
+    # the two commits (eight), the deleted -diff preflight, one text-view
+    # build per commit tree (two), the text-view finish, and the final
+    # findings merge. Measured on this fixture with gitleaks 8.30.1.
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 16

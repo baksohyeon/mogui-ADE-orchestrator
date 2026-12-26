@@ -1,0 +1,3 @@
+# Scan the raw bytes of every commit message, and add the decoded text as an extra view
+
+The repository-root scanner `redaction-scan.sh` now scans the raw bytes of every commit message, as is and with a leading space, and adds the text decoded per the commit's `encoding` header (also in both readings) only when that header exists, found by reading the whole commit object, so a charset name Python decodes and git does not convert (`u16`, `utf-16-le`, `cp273`) no longer turns an ASCII token into other characters before the scan; a decode failure stays exit 2. Its follow-up test gains rows that fail on the previous scanner for those three charsets, a row for a real ISO-8859-1 message, and a clean UTF-8 message.

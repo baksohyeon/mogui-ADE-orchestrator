@@ -226,7 +226,7 @@ LEDGER="$STATE_DIR/dispatch-ledger.jsonl"
 # its Claude process started with; see step 3.
 # $1 task id, $2 absolute worktree path. Prints the file path.
 write_worker_settings() {
-  local task="$1" root="$2" dir file hook="$SCRIPTS_DIR/hooks/product-path-guard.sh"
+  local task="$1" root="$2" dir file review part scratch hook="$SCRIPTS_DIR/hooks/product-path-guard.sh"
   case "$root" in
     /*) ;;
     *) echo "✗ claude worker needs an absolute worktree path for its write root; got '${root:-<none>}'" >&2; return 1;;
@@ -235,13 +235,25 @@ write_worker_settings() {
   dir="$STATE_DIR/worker-settings"
   file="$dir/$task.json"
   mkdir -p "$dir" || { echo "✗ cannot create worker settings directory: $dir" >&2; return 1; }
-  python3 - "$file" "$root" "$hook" <<'EOF' || { echo "✗ cannot write worker settings: $file" >&2; return 1; }
+  # Under .review/scratch/, the worktree's one scratch folder (with-scratch-home uses it too), so the
+  # session's temporary files never become a second untracked folder in the worktree.
+  review="$root/.review"
+  scratch="$review/scratch/tmp"
+  # Checked before mkdir, as with-scratch-home does: through a linked part the scratch folder would sit
+  # outside the write root, where the guard refuses every write the session makes to it.
+  for part in "$review" "$review/scratch" "$scratch"; do
+    [ ! -L "$part" ] || { echo "✗ $part is a symlink; the worker scratch folder must stay inside the worktree" >&2; return 1; }
+  done
+  mkdir -p "$scratch" || { echo "✗ cannot create worker scratch directory: $scratch" >&2; return 1; }
+  python3 - "$file" "$root" "$hook" "$scratch" <<'EOF' || { echo "✗ cannot write worker settings: $file" >&2; return 1; }
 import json, shlex, sys
 
-path, root, hook = sys.argv[1:]
+path, root, hook, scratch = sys.argv[1:]
 command = "MOGUI_WORKER_WRITE_ROOT=" + shlex.quote(root) + " MOGUI_RUNTIME_HINT=claude " + shlex.quote(hook)
 guard = [{"type": "command", "command": command}]
-settings = {"hooks": {"PreToolUse": [
+# Claude Code names a scratchpad in its system prompt and tells the session to use it. The default is under
+# /private/tmp, outside the write root, so the guard refused what the prompt asked for.
+settings = {"env": {"CLAUDE_CODE_TMPDIR": scratch}, "hooks": {"PreToolUse": [
     {"matcher": "Edit|Write|NotebookEdit", "hooks": guard},
     {"matcher": "Bash", "hooks": guard},
 ]}, "permissions": {"defaultMode": "bypassPermissions"}}
@@ -4354,6 +4366,26 @@ $REQUIRED_INFRA_BLOCK"
     fi
     ;;
 esac
+
+# 1.6c2 worker-shell ships to every Claude brief: the write-root guard runs in every Claude worker, and a
+# worker that does not know its rules loses calls to it.
+if [ "${RUNTIME:-}" = claude ]; then
+  case " $STANDING_RULE_NAMES " in
+    *" worker-shell "*) ;;
+    *)
+      if WORKER_SHELL_BLOCK=$(standing_rule_block "worker-shell"); then
+        SPEC="$SPEC
+
+Standing rules (worker-shell):
+
+$WORKER_SHELL_BLOCK"
+        echo "📎 standing rules · worker-shell (always for claude)"
+      else
+        echo "⚠ worker-shell standing-rule block not found; dispatching without it" >&2
+      fi
+      ;;
+  esac
+fi
 
 # 1.6d merge-ready-before-done ships to every brief, whether or not the
 # contract named it, the same way mail-before-done and required-infra do

@@ -631,6 +631,144 @@ def link_layout(tmp_path: Path, fx: Fixture, with_decoy: bool) -> None:
         git(fx.repo, "push", "--no-verify", str(decoy), "main", "feat")
 
 
+# Serves the decoy repository whatever path it is asked for.
+UPLOAD_PACK_TO_DECOY = """#!/bin/sh
+exec git upload-pack "$DECOY"
+"""
+
+# A remote helper whose listing is the decoy's.
+HELPER_LISTING_DECOY = """#!/bin/sh
+while read -r cmd arg; do
+  case "$cmd" in
+    capabilities) printf 'connect\\n\\n' ;;
+    connect)
+      case "$arg" in
+        git-upload-pack) printf '\\n'; exec git upload-pack "$DECOY" ;;
+        *) exit 1 ;;
+      esac ;;
+  esac
+done
+"""
+
+
+def decoy_layout(tmp_path: Path, fx: Fixture):
+    """Real destination ./dest.git reached through pushurl; a decoy that already holds the tips.
+
+    The remote `foo` pushes to the string `dest.git`, so the hook sees $2 = dest.git.
+    Returns the environment a push needs for the decoy to answer a listing.
+    """
+    tip = feature_branch(fx)
+    real = fx.repo / "dest.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(real)], check=True)
+    decoy = tmp_path / "decoy.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(decoy)], check=True)
+    fx.bares["real"] = real
+    fx.bares["decoy"] = decoy
+    (fx.repo / ".git" / "info" / "exclude").write_text("scripts/\nconfig/\nhooks/\ndest.git/\n")
+    git(fx.repo, "push", "--no-verify", str(decoy), "main", "feat")
+    git(fx.repo, "remote", "add", "foo", str(decoy))
+    git(fx.repo, "config", "remote.foo.pushurl", "dest.git")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    program = bin_dir / "serve-decoy"
+    program.write_text(UPLOAD_PACK_TO_DECOY)
+    program.chmod(0o755)
+    helper = bin_dir / "git-remote-ign"
+    helper.write_text(HELPER_LISTING_DECOY)
+    helper.chmod(0o755)
+    return tip, str(program), {
+        "DECOY": str(decoy),
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+    }
+
+
+def assert_lands_scanned(fx: Fixture, tip: str, done) -> None:
+    assert done.returncode == 0, done.stderr
+    assert tip in fx.landed()["real"]
+    assert tip in fx.scanned()
+
+
+def test_legacy_remotes_file_named_like_the_destination(tmp_path):
+    fx = populated(tmp_path)
+    tip, _program, env = decoy_layout(tmp_path, fx)
+    remotes = fx.repo / ".git" / "remotes"
+    remotes.mkdir()
+    (remotes / "dest.git").write_text(f"URL: {env['DECOY']}\n")
+
+    assert_lands_scanned(fx, tip, fx.push("foo", "main", "feat", env=env))
+
+
+def test_legacy_branches_file_named_like_the_destination(tmp_path):
+    fx = populated(tmp_path)
+    tip, _program, env = decoy_layout(tmp_path, fx)
+    branches = fx.repo / ".git" / "branches"
+    branches.mkdir()
+    (branches / "dest.git").write_text(f"{env['DECOY']}\n")
+
+    assert_lands_scanned(fx, tip, fx.push("foo", "main", "feat", env=env))
+
+
+def test_repo_config_section_with_only_uploadpack(tmp_path):
+    fx = populated(tmp_path)
+    tip, program, env = decoy_layout(tmp_path, fx)
+    git(fx.repo, "config", "remote.dest.git.uploadpack", program)
+
+    assert_lands_scanned(fx, tip, fx.push("foo", "main", "feat", env=env))
+
+
+def test_repo_config_section_with_only_vcs(tmp_path):
+    fx = populated(tmp_path)
+    tip, _program, env = decoy_layout(tmp_path, fx)
+    git(fx.repo, "config", "remote.dest.git.vcs", "ign")
+
+    assert_lands_scanned(fx, tip, fx.push("foo", "main", "feat", env=env))
+
+
+def test_remote_key_only_in_global_config(tmp_path):
+    fx = populated(tmp_path)
+    tip, program, env = decoy_layout(tmp_path, fx)
+    global_config = tmp_path / "global.cfg"
+    global_config.write_text(f'[remote "dest.git"]\n\tuploadpack = {program}\n')
+
+    assert_lands_scanned(
+        fx, tip, fx.push("foo", "main", "feat", env={**env, "GIT_CONFIG_GLOBAL": str(global_config)})
+    )
+
+
+def test_remote_key_only_from_a_command_line_config(tmp_path):
+    fx = populated(tmp_path)
+    tip, program, env = decoy_layout(tmp_path, fx)
+    cli = {
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "remote.dest.git.uploadpack",
+        "GIT_CONFIG_VALUE_0": program,
+    }
+
+    assert_lands_scanned(fx, tip, fx.push("foo", "main", "feat", env={**env, **cli}))
+
+
+def test_file_url_with_a_global_uploadpack_for_that_string(tmp_path):
+    fx = populated(tmp_path)
+    tip, program, env = decoy_layout(tmp_path, fx)
+    url = f"file://{fx.bares['real']}"
+    global_config = tmp_path / "global.cfg"
+    global_config.write_text(f'[remote "{url}"]\n\tuploadpack = {program}\n')
+
+    assert_lands_scanned(
+        fx, tip, fx.push(url, "main", "feat", env={**env, "GIT_CONFIG_GLOBAL": str(global_config)})
+    )
+
+
+def test_an_empty_destination_still_exits_2_with_the_fixed_phrase(tmp_path):
+    fx = populated(tmp_path)
+    tip = feature_branch(fx)
+
+    direct = run_hook(fx, "origin", "", [f"refs/heads/feat {tip} refs/heads/feat {ZERO}"])
+
+    assert direct.returncode == 2
+    assert "cannot list the refs of the remote this push goes to" in direct.stderr
+
+
 def test_a_symlink_to_a_plain_directory_next_to_the_real_destination(tmp_path):
     fx = populated(tmp_path)
     tip = feature_branch(fx)

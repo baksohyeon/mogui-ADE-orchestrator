@@ -17,10 +17,16 @@
 # both only when their objects are present in this clone. $2 is the destination
 # git is about to push to, after url.*.pushInsteadOf and pushurl, so no local
 # ref name (refs/remotes/*, a branch or tag called origin/main) decides what is
-# known. When $2 could be read as the name of another configured remote, or any
+# known. When git would read $2 as a remote name (a remote.<$2>.* key in any
+# config scope or from git -c, .git/remotes, .git/branches), or any
 # url.*.insteadOf is set (ls-remote would rewrite the address a second time),
 # the listing is skipped and only the stdin remote sha counts as known, which
-# can only widen the scan. When ls-remote fails the hook exits 2 without naming
+# can only widen the scan. Limit: for a new branch the hook asks the destination
+# which commits it already has and does not scan those, so a server, transport
+# or remote helper that answers that listing from a different repository than
+# the one receiving the push, or a destination changed between the listing and
+# the push, can make the hook skip commits that the destination claimed to
+# have. When ls-remote fails the hook exits 2 without naming
 # the remote (the hook prints no remote name or URL at all: text after a
 # helper:: prefix is defined by the helper, so no pattern could strip a
 # credential from it); the listing runs with GIT_TERMINAL_PROMPT=0, which turns
@@ -133,9 +139,15 @@ load_advertised_tips() {
   # that cannot be ruled out nothing but the stdin remote sha counts as known.
   # The string is passed to ls-remote exactly as git gave it to this hook (no
   # rewrite: git adds .git, expands ~ and walks symlinks in its own way).
-  if [ -n "$(git config --get "remote.$remote_url.url" 2>/dev/null || true)" ]; then
+  # git knows the string as a remote name (from config, .git/remotes or .git/branches): ls-remote would read it as one.
+  if git remote get-url -- "$remote_url" >/dev/null 2>&1; then
     return 0
   fi
+  # get-url sees only remotes the repository holds: any remote.<that string>.* key from another scope counts too.
+  local key
+  while read -r key; do
+    case $key in "remote.$remote_url."*) return 0 ;; esac
+  done <<< "$(git config --name-only --get-regexp '^remote\.' 2>/dev/null || true)"
   if [ -n "$(git config --get-regexp '^url\..*\.insteadof$' 2>/dev/null || true)" ]; then
     return 0
   fi

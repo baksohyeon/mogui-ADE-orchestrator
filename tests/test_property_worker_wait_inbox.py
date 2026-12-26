@@ -20,6 +20,7 @@ threads, sleeps or timing-dependent assertions.
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import importlib.machinery
 import importlib.util
@@ -136,15 +137,31 @@ def _bug13_reaped(mod: ModuleType, monkeypatch: pytest.MonkeyPatch, actions: Seq
     return mod._reap_open_pane("task_1")["reaped"]
 
 
+def _emitted_literal_starts(source: str) -> set[str]:
+    """Leading text of every string or f-string literal in `source`, docstrings excluded."""
+
+    tree = ast.parse(source)
+    docstrings = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}
+    starts: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings:
+            starts.add(node.value)
+        elif isinstance(node, ast.JoinedStr) and node.values:
+            head = node.values[0]
+            if isinstance(head, ast.Constant) and isinstance(head.value, str):
+                starts.add(head.value)
+    return starts
+
+
 def test_worker_wait_bug13_reaper_actions_cover_every_emitted_prefix() -> None:
     # Arrange: the tested action list must track what the reaper really emits.
-    source = WORKER_REAP_SOURCE.read_text(encoding="utf-8")
+    starts = _emitted_literal_starts(WORKER_REAP_SOURCE.read_text(encoding="utf-8"))
     # Act / Assert
     for action in REAPER_ACTIONS:
         prefix = action.split(":", 1)[0] + ":"
-        assert prefix in source, f"worker_reap.py no longer emits {prefix}"
+        assert any(text.startswith(prefix) for text in starts), f"worker_reap.py no longer emits {prefix}"
     for prefix in ACTION_TAKEN_PREFIXES:
-        assert prefix in source, f"worker_reap.py no longer emits {prefix}"
+        assert any(text.startswith(prefix) for text in starts), f"worker_reap.py no longer emits {prefix}"
 
 
 def test_worker_wait_bug13_reaped_matches_taken_actions_in_either_naming(monkeypatch: pytest.MonkeyPatch) -> None:

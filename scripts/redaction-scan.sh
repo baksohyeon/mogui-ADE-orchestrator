@@ -540,10 +540,33 @@ fi
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "${WORK_DIR}"' EXIT
 CONFIG="${BASE_CONFIG}"
-# An ignore file with no fingerprints, for an engine call that must not read a
-# .gitleaksignore it was not given (range mode, the text views).
+# Every gitleaks call names its ignore file, because the engine otherwise reads
+# .gitleaksignore from the current folder. EMPTY_IGNORE holds no fingerprints.
+# SCAN_IGNORE is the file the mode trusts for its own findings: the root
+# working-tree file in tracked and staged mode; in range mode the empty one,
+# since only the tip's committed file counts there (apply_tip_fingerprints).
 EMPTY_IGNORE="${WORK_DIR}/empty.gitleaksignore"
 : > "${EMPTY_IGNORE}"
+SCAN_IGNORE="${EMPTY_IGNORE}"
+if [[ "${MODE}" != "range" ]]; then
+  # Range mode checks the tip's committed file the same way, below.
+  if [[ -L "${TARGET_ROOT}/.gitleaksignore" ]]; then
+    echo "redaction-scan: FAIL — .gitleaksignore is a symlink and is refused; commit the fingerprints as a regular file" >&2
+    exit 1
+  fi
+  if [[ -f "${TARGET_ROOT}/.gitleaksignore" ]]; then
+    SCAN_IGNORE="${TARGET_ROOT}/.gitleaksignore"
+  fi
+fi
+# gitleaks_stdin <ignore file> <args...>: the engine's stdin command also reads
+# a .gitleaksignore from the current folder after the file it is given
+# (measured, gitleaks 8.30.1), so every stdin call runs from the scratch folder,
+# which holds none. Config and report paths are absolute.
+gitleaks_stdin() {
+  local ignore="$1"
+  shift
+  (cd "${WORK_DIR}" && run_engine gitleaks stdin --gitleaks-ignore-path "${ignore}" "$@")
+}
 
 # Keep priority changes on the engine process. The wrapper is a file so the
 # Python probes below use the same platform behavior as the shell calls.
@@ -714,7 +737,7 @@ if [[ "${CONFIG}" != "${BASE_CONFIG}" ]]; then
   engine_rc=0
   SELFTEST_ERROR="${WORK_DIR}/selftest.err"
   printf 'redaction-scan engine self-test\n' \
-    | run_engine gitleaks stdin --config "${CONFIG}" --no-banner --exit-code 0 >/dev/null 2>"${SELFTEST_ERROR}" \
+    | gitleaks_stdin "${EMPTY_IGNORE}" --config "${CONFIG}" --no-banner --exit-code 0 >/dev/null 2>"${SELFTEST_ERROR}" \
     || engine_rc=$?
   if [[ "${engine_rc}" -ne 0 ]]; then
     if grep -q 'While parsing config' "${SELFTEST_ERROR}"; then
@@ -723,12 +746,13 @@ if [[ "${CONFIG}" != "${BASE_CONFIG}" ]]; then
     fi
     # Each rule was written alone beside the merged config; probing them one
     # by one isolates the rules the engine rejects. Ids only, never patterns.
-    re2_ids=$("${PYTHON}" -I - "${WORK_DIR}/probes" "${ENGINE_WRAPPER}" "${ENGINE_SHELL}" <<'PY'
+    re2_ids=$("${PYTHON}" -I - "${WORK_DIR}/probes" "${ENGINE_WRAPPER}" "${ENGINE_SHELL}" "${EMPTY_IGNORE}" <<'PY'
+import os
 import pathlib
 import subprocess
 import sys
 
-probe_dir, engine, engine_shell = sys.argv[1:]
+probe_dir, engine, engine_shell, empty = sys.argv[1:]
 bad = []
 for probe in sorted(pathlib.Path(probe_dir).glob("*.toml")):
     result = subprocess.run(
@@ -737,6 +761,8 @@ for probe in sorted(pathlib.Path(probe_dir).glob("*.toml")):
             engine,
             "gitleaks",
             "stdin",
+            "--gitleaks-ignore-path",
+            empty,
             "--config",
             str(probe),
             "--no-banner",
@@ -746,6 +772,7 @@ for probe in sorted(pathlib.Path(probe_dir).glob("*.toml")):
         input="x\n",
         capture_output=True,
         text=True,
+        cwd=os.path.dirname(empty),  # a folder with no .gitleaksignore
     )
     if result.returncode != 0:
         bad.append(probe.with_suffix(".id").read_text(encoding="utf-8"))
@@ -782,12 +809,6 @@ REPORTS="${WORK_DIR}/reports"
 mkdir -p "${REPORTS}"
 report_index=0
 RANGE_IGNORE_SCANNED=0
-GITLEAKS_IGNORE_ARGS=()
-# Range mode checks the tip's committed file the same way, below.
-if [[ "${MODE}" != "range" && -L "${TARGET_ROOT}/.gitleaksignore" ]]; then
-  echo "redaction-scan: FAIL — .gitleaksignore is a symlink and is refused; commit the fingerprints as a regular file" >&2
-  exit 1
-fi
 
 annotate_report() {
   local report_path="$1"
@@ -823,13 +844,14 @@ scan_fingerprint_file() {
   [[ -f "${source_path}" ]] || return 0
   mkdir -p "${IGNORE_SCAN_ROOT}"
   report_index=$((report_index + 1))
-  if ! "${PYTHON}" - "${source_path}" "${IGNORE_SCAN_ROOT}/.gitleaksignore" "${REPORTS}/${report_index}.json" "${CONFIG}" "${ENGINE_WRAPPER}" "${ENGINE_SHELL}" <<'PY'
+  if ! "${PYTHON}" - "${source_path}" "${IGNORE_SCAN_ROOT}/.gitleaksignore" "${REPORTS}/${report_index}.json" "${CONFIG}" "${ENGINE_WRAPPER}" "${ENGINE_SHELL}" "${EMPTY_IGNORE}" <<'PY'
 import json
+import os
 import re
 import subprocess
 import sys
 
-source, filtered, report, config, engine, engine_shell = sys.argv[1:]
+source, filtered, report, config, engine, engine_shell, empty = sys.argv[1:]
 FINGERPRINT = re.compile(
     r"^(?:(?P<commit>[0-9a-f]{7,64}):)?(?P<path>[^\s:]*):(?P<rule>[^\s:]+):[0-9]+$"
 )
@@ -846,6 +868,8 @@ def rule_is_loaded(rule_id):
                 engine,
                 "gitleaks",
                 "stdin",
+                "--gitleaks-ignore-path",
+                empty,
                 "--config",
                 config,
                 "--no-banner",
@@ -856,6 +880,7 @@ def rule_is_loaded(rule_id):
             input="x\n",
             capture_output=True,
             text=True,
+            cwd=os.path.dirname(empty),  # a folder with no .gitleaksignore
         )
         loaded[rule_id] = probe.returncode == 0
     return loaded[rule_id]
@@ -920,7 +945,7 @@ PY
 
 apply_tip_fingerprints() {
   [[ "${RANGE_TIP_IGNORE_TYPE:-}" == "blob" ]] || return 0
-  if ! "${PYTHON}" - "${RANGE_GIT_REPORT}" "${REPORTS}" "${RANGE_TIP_IGNORE_ROOT}/.gitleaksignore" "${RANGE_TIP}" "${CONFIG}" "${ENGINE_WRAPPER}" "${ENGINE_SHELL}" "${RANGE_EMPTY_IGNORE}" "${WORK_DIR}/tip-check" "${TEXT_VIEWS_PY}" <<'PY'
+  if ! "${PYTHON}" - "${RANGE_GIT_REPORT}" "${REPORTS}" "${RANGE_TIP_IGNORE_ROOT}/.gitleaksignore" "${RANGE_TIP}" "${CONFIG}" "${ENGINE_WRAPPER}" "${ENGINE_SHELL}" "${EMPTY_IGNORE}" "${WORK_DIR}/tip-check" "${TEXT_VIEWS_PY}" <<'PY'
 import json
 import pathlib
 import re
@@ -1106,26 +1131,14 @@ scan_path() {
   fi
   if [[ "${diff_attribute}" == *": diff: unset" ]]; then
     engine_rc=0
-    if [[ "${#GITLEAKS_IGNORE_ARGS[@]}" -gt 0 ]]; then
-      run_engine gitleaks stdin \
-        "${GITLEAKS_IGNORE_ARGS[@]}" \
-        --config "${CONFIG}" \
-        --no-banner \
-        --exit-code 0 \
-        --report-format json \
-        --report-path "${REPORTS}/${report_index}.json" \
-        < "${source_path}" \
-        >/dev/null 2>&1 || engine_rc=$?
-    else
-      run_engine gitleaks stdin \
-        --config "${CONFIG}" \
-        --no-banner \
-        --exit-code 0 \
-        --report-format json \
-        --report-path "${REPORTS}/${report_index}.json" \
-        < "${source_path}" \
-        >/dev/null 2>&1 || engine_rc=$?
-    fi
+    gitleaks_stdin "${SCAN_IGNORE}" \
+      --config "${CONFIG}" \
+      --no-banner \
+      --exit-code 0 \
+      --report-format json \
+      --report-path "${REPORTS}/${report_index}.json" \
+      < "${source_path}" \
+      >/dev/null 2>&1 || engine_rc=$?
     if [[ "${engine_rc}" -ne 0 ]]; then
       echo "redaction-scan: FAIL — gitleaks failed on ${path} (engine error, not a finding)" >&2
       exit 2
@@ -1138,51 +1151,20 @@ scan_path() {
 
   # gitleaks honors -- as the end-of-options marker, so a path that starts with
   # a dash is a path; the repository-relative path stays unchanged so anchored
-  # path allowlists see the real path.
+  # path allowlists see the real path. The filtered fingerprint copy is scanned
+  # with no fingerprints at all, so no line of it can exempt another.
+  local ignore_path="${SCAN_IGNORE}"
+  [[ "${scan_root}" == "${IGNORE_SCAN_ROOT}" ]] && ignore_path="${EMPTY_IGNORE}"
   engine_rc=0
-  if [[ -n "${scan_root}" ]]; then
-    if [[ "${#GITLEAKS_IGNORE_ARGS[@]}" -gt 0 ]]; then
-      ( cd "${scan_root}" && run_engine gitleaks dir \
-        "${GITLEAKS_IGNORE_ARGS[@]}" \
-        --config "${CONFIG}" \
-        --no-banner \
-        --exit-code 0 \
-        --report-format json \
-        --report-path "${REPORTS}/${report_index}.json" \
-        -- "${path}" \
-        >/dev/null 2>&1 ) || engine_rc=$?
-    else
-      ( cd "${scan_root}" && run_engine gitleaks dir \
-        --config "${CONFIG}" \
-        --no-banner \
-        --exit-code 0 \
-        --report-format json \
-        --report-path "${REPORTS}/${report_index}.json" \
-        -- "${path}" \
-        >/dev/null 2>&1 ) || engine_rc=$?
-    fi
-  else
-    if [[ "${#GITLEAKS_IGNORE_ARGS[@]}" -gt 0 ]]; then
-      run_engine gitleaks dir \
-        "${GITLEAKS_IGNORE_ARGS[@]}" \
-        --config "${CONFIG}" \
-        --no-banner \
-        --exit-code 0 \
-        --report-format json \
-        --report-path "${REPORTS}/${report_index}.json" \
-        -- "${path}" \
-        >/dev/null 2>&1 || engine_rc=$?
-    else
-      run_engine gitleaks dir \
-        --config "${CONFIG}" \
-        --no-banner \
-        --exit-code 0 \
-        --report-format json \
-        --report-path "${REPORTS}/${report_index}.json" \
-        -- "${path}" \
-        >/dev/null 2>&1 || engine_rc=$?
-    fi
-  fi
+  ( cd "${scan_root:-.}" && run_engine gitleaks dir \
+    --gitleaks-ignore-path "${ignore_path}" \
+    --config "${CONFIG}" \
+    --no-banner \
+    --exit-code 0 \
+    --report-format json \
+    --report-path "${REPORTS}/${report_index}.json" \
+    -- "${path}" \
+    >/dev/null 2>&1 ) || engine_rc=$?
   if [[ "${engine_rc}" -ne 0 ]]; then
     # --exit-code 0 makes findings exit 0, so nonzero here is the engine
     # failing, and a failed engine must not read as a clean file.
@@ -1558,7 +1540,7 @@ scan_commit_messages() {
       engine_rc=0
       git cat-file commit "${sha}" \
         | "${PYTHON}" -I "${TEXT_VIEWS_PY}" message "${variant}" \
-        | run_engine gitleaks stdin \
+        | gitleaks_stdin "${SCAN_IGNORE}" \
             --config "${CONFIG}" \
             --no-banner \
             --exit-code 0 \
@@ -1599,8 +1581,6 @@ fi
 # in the same path at the range base revision.
 RANGE_GIT_REPORT="${WORK_DIR}/range-git.json"
 if [[ "${MODE}" == "range" ]]; then
-  RANGE_EMPTY_IGNORE="${EMPTY_IGNORE}"
-  GITLEAKS_IGNORE_ARGS=(--gitleaks-ignore-path "${RANGE_EMPTY_IGNORE}")
   RANGE_TIP_IGNORE_ROOT="${WORK_DIR}/range-tip-ignore"
   RANGE_TIP_IGNORE_TYPE="$(git cat-file -t "${RANGE_TIP}:.gitleaksignore" 2>/dev/null || true)"
   if [[ "${RANGE_TIP_IGNORE_TYPE}" == "blob" ]]; then
@@ -1626,7 +1606,7 @@ if [[ "${MODE}" == "range" ]]; then
   engine_rc=0
   run_engine gitleaks git \
     --log-opts="${RANGE} --no-merges --text --no-textconv" \
-    --gitleaks-ignore-path "${RANGE_EMPTY_IGNORE}" \
+    --gitleaks-ignore-path "${EMPTY_IGNORE}" \
     --config "${CONFIG}" \
     --no-banner \
     --exit-code 0 \
@@ -1793,8 +1773,6 @@ if [[ "${MODE}" == "tracked" && -f "${GITLEAKSIGNORE}" ]] \
   && grep -qvE '^[[:space:]]*(#|$)' "${GITLEAKSIGNORE}"; then
   UNFILTERED_REPORTS="${WORK_DIR}/reports-unfiltered"
   mkdir -p "${UNFILTERED_REPORTS}"
-  NO_IGNORE_DIR="${WORK_DIR}/no-ignore"
-  mkdir -p "${NO_IGNORE_DIR}"
   ufi_index=0
   while IFS= read -r -d '' path; do
     [[ -z "${path}" ]] && continue
@@ -1802,12 +1780,12 @@ if [[ "${MODE}" == "tracked" && -f "${GITLEAKSIGNORE}" ]] \
     ufi_index=$((ufi_index + 1))
     engine_rc=0
     run_engine gitleaks dir \
+      --gitleaks-ignore-path "${EMPTY_IGNORE}" \
       --config "${CONFIG}" \
       --no-banner \
       --exit-code 0 \
       --report-format json \
       --report-path "${UNFILTERED_REPORTS}/${ufi_index}.json" \
-      -i "${NO_IGNORE_DIR}" \
       -- "${path}" \
       >/dev/null 2>&1 || engine_rc=$?
     if [[ "${engine_rc}" -ne 0 ]]; then
@@ -1823,13 +1801,11 @@ if [[ "${MODE}" == "tracked" && -f "${GITLEAKSIGNORE}" ]] \
   # fingerprint shape (no file, so "" instead of a path) and never appear in
   # the dir rescan above: without this, every .gitleaksignore entry exempting
   # one would always read as stale, even while actively suppressing a live
-  # secret in the same run (measured with --commit-messages). `gitleaks
-  # stdin` has no source directory of its own, so -i does not replace its
-  # default "." lookup the way it does for `dir`: it reads from both the
-  # working directory's real .gitleaksignore AND -i (measured with -l
-  # debug, two "found .gitleaksignore file" lines). Running it with its
-  # working directory set to NO_IGNORE_DIR, which holds no .gitleaksignore,
-  # is what actually disables it.
+  # secret in the same run (measured with --commit-messages). The stdin
+  # command reads the current folder's .gitleaksignore as well as the one it
+  # is given (measured with -l debug, two "found .gitleaksignore file"
+  # lines), so gitleaks_stdin runs it from the scratch folder with the empty
+  # file, which is what actually disables it.
   if [[ -n "${COMMIT_RANGE}" ]]; then
     ufm_index=0
     while IFS= read -r sha; do
@@ -1838,16 +1814,15 @@ if [[ "${MODE}" == "tracked" && -f "${GITLEAKSIGNORE}" ]] \
       for variant in plain spaced; do
         ufm_index=$((ufm_index + 1))
         engine_rc=0
-        ( cd "${NO_IGNORE_DIR}" && git -C "${TARGET_ROOT}" cat-file commit "${sha}" \
+        git cat-file commit "${sha}" \
           | "${PYTHON}" -I "${TEXT_VIEWS_PY}" message "${variant}" \
-          | run_engine gitleaks stdin \
+          | gitleaks_stdin "${EMPTY_IGNORE}" \
               --config "${CONFIG}" \
               --no-banner \
               --exit-code 0 \
               --report-format json \
               --report-path "${UNFILTERED_REPORTS}/commit-${ufm_index}.json" \
-              -i "${NO_IGNORE_DIR}" \
-              >/dev/null 2>&1 ) || engine_rc=$?
+              >/dev/null 2>&1 || engine_rc=$?
         if [[ "${engine_rc}" -ne 0 ]]; then
           echo "redaction-scan: FAIL — could not scan commit ${sha:0:12} message during the fingerprint-staleness check (engine error, not a finding)" >&2
           exit 2
@@ -1931,7 +1906,7 @@ BASE_EVIDENCE_DIR="${WORK_DIR}/base-evidence"
 mkdir -p "${BASE_EVIDENCE_DIR}"
 CLASSIFY_ERROR="${WORK_DIR}/classify-error"
 classify_rc=0
-"${PYTHON}" -I - "${REPORTS}" "${FINDINGS_FILE}" "${PREEXISTING_FILE}" "${MODE}" "${RANGE_GIT_REPORT}" "${RANGE_BASE}" "${CONFIG}" "${BASE_EVIDENCE_DIR}" "${ENGINE_WRAPPER}" "${ENGINE_SHELL}" > /dev/null 2>"${CLASSIFY_ERROR}" <<'PY' || classify_rc=$?
+"${PYTHON}" -I - "${REPORTS}" "${FINDINGS_FILE}" "${PREEXISTING_FILE}" "${MODE}" "${RANGE_GIT_REPORT}" "${RANGE_BASE}" "${CONFIG}" "${BASE_EVIDENCE_DIR}" "${ENGINE_WRAPPER}" "${ENGINE_SHELL}" "${EMPTY_IGNORE}" > /dev/null 2>"${CLASSIFY_ERROR}" <<'PY' || classify_rc=$?
 import hashlib
 import json
 import pathlib
@@ -1939,7 +1914,7 @@ import re
 import subprocess
 import sys
 
-reports, findings_path, preexisting_path, mode, range_report_path, range_base, config, evidence_dir, engine, engine_shell = (
+reports, findings_path, preexisting_path, mode, range_report_path, range_base, config, evidence_dir, engine, engine_shell, empty_ignore = (
     pathlib.Path(sys.argv[1]),
     pathlib.Path(sys.argv[2]),
     pathlib.Path(sys.argv[3]),
@@ -1950,6 +1925,7 @@ reports, findings_path, preexisting_path, mode, range_report_path, range_base, c
     pathlib.Path(sys.argv[8]),
     sys.argv[9],
     sys.argv[10],
+    sys.argv[11],
 )
 MASKS = (
     (re.compile(r"(AKIA)[0-9A-Z]{16}"), r"\1****************"),
@@ -2073,6 +2049,10 @@ def base_findings(file_):
                 engine,
                 "gitleaks",
                 "dir",
+                # A base .gitleaksignore materialized here earlier must not
+                # exempt the evidence of another path.
+                "--gitleaks-ignore-path",
+                empty_ignore,
                 "--config",
                 str(config),
                 "--no-banner",

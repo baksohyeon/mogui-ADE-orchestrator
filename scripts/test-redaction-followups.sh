@@ -11,6 +11,10 @@
 #      read as the table it names, so a path list lands where the config put it.
 #   5. The range-mode tip check never writes over a file it checks: a tracked
 #      root report.json with a fingerprinted finding is exempted.
+#   6. An untracked .gitleaksignore hides nothing in range mode, and the tip's
+#      committed one never exempts a commit message there.
+#   7. Every gitleaks call names its ignore file, and every stdin call runs
+#      from a folder with no .gitleaksignore (a static check).
 #
 # Every key is built from parts at run time so this committed file never holds
 # a literal token; only a scratch repository, discarded on exit, does.
@@ -364,6 +368,85 @@ new_case
 printf 'aws = %s\n' "${REAL_KEY}" > "${CASE}/report.json"
 commit_all
 check_scan "an unfingerprinted finding in a tracked root report.json is still found (range)" 1 aws_access_key report.json --range HEAD~1..HEAD
+
+# --- 6. an untracked .gitleaksignore hides nothing the mode does not trust ----
+# The scanner runs inside the scanned repository's root, so a file there is
+# also the one in the current folder. Fingerprints with an empty path are what
+# a stdin scan (a commit message) is matched against. Tracked and staged mode
+# trust the root working-tree file, tracked or not, for file and message
+# findings alike (tests/test_redaction_scan_stale_fingerprints.py pins the
+# message case); range mode trusts only the tip's committed file, and that one
+# never exempts a commit message.
+
+UNTRACKED_IGNORE='report.json:aws_access_key:1
+report.json:aws-access-token:1
+:aws_access_key:1
+:aws-access-token:1
+'
+
+new_case
+git -C "${CASE}" commit -q --allow-empty -m "aws = ${REAL_KEY}"
+printf '%s' "${UNTRACKED_IGNORE}" > "${CASE}/.gitleaksignore"
+check_scan "an untracked .gitleaksignore does not hide a commit-message key (range)" 1 "" "" --range HEAD~1..HEAD
+
+new_case
+printf 'aws = %s\n' "${REAL_KEY}" > "${CASE}/report.json"
+commit_all
+printf '%s' "${UNTRACKED_IGNORE}" > "${CASE}/.gitleaksignore"
+check_scan "an untracked .gitleaksignore does not hide a file key (range, tip has none)" 1 aws_access_key report.json --range HEAD~1..HEAD
+
+new_case
+printf 'aws = %s\n' "${REAL_KEY}" > "${CASE}/report.json"
+commit_all
+printf 'report.json:aws_access_key:1\nreport.json:aws-access-token:1\n' > "${CASE}/.gitleaksignore"
+git -C "${CASE}" add .gitleaksignore
+check_scan "a staged .gitleaksignore still exempts a file key (tracked)" 0 "" ""
+
+new_case
+git -C "${CASE}" commit -q --allow-empty -m "aws = ${REAL_KEY}"
+printf '%s' "${UNTRACKED_IGNORE}" > "${CASE}/.gitleaksignore"
+git -C "${CASE}" add .gitleaksignore
+git -C "${CASE}" commit -q -m "test: add ignore file"
+check_scan "a committed tip .gitleaksignore does not exempt a commit-message key (range)" 1 "" "" --range HEAD~2..HEAD
+
+# --- 7. every gitleaks call names its ignore file ----------------------------
+# A static check, so a new call cannot go without. A shell call goes through
+# run_engine and runs to the end of its backslash continuation; a shell stdin
+# call is made only inside gitleaks_stdin, which runs it from the scratch
+# folder. A call built as a Python list runs to its closing bracket, and a
+# Python stdin call also names the folder it runs from.
+
+static_out="$(python3 -I - "${SCAN}" <<'PY'
+import re
+import sys
+
+text = open(sys.argv[1], encoding="utf-8").read()
+VERBS = "stdin|dir|detect|git|protect"
+bad = []
+for match in re.finditer(r"(?m)^[^#\n]*?\brun_engine[ \t]+gitleaks[ \t]+(?:" + VERBS + r")\b", text):
+    statement = re.compile(r"(?:\\\n|[^\n])*").match(text, match.start()).group()
+    if "--gitleaks-ignore-path" not in statement:
+        bad.append((match.start(), "names no ignore file"))
+helper = re.search(r"(?ms)^gitleaks_stdin\(\) \{\n.*?^\}", text)
+for match in re.finditer(r"(?m)^[^#\n]*?\bgitleaks[ \t]+stdin\b", text):
+    if helper is None or not helper.start() <= match.start() < helper.end():
+        bad.append((match.start(), "runs gitleaks stdin outside gitleaks_stdin"))
+for match in re.finditer(r'"gitleaks",\s*"(' + VERBS + r')"', text):
+    end = text.find("]", match.end())
+    if "--gitleaks-ignore-path" not in text[match.start():end]:
+        bad.append((match.start(), "names no ignore file"))
+    close = re.compile(r"(?m)^[ \t]*\)[ \t]*$").search(text, end)
+    if match.group(1) == "stdin" and (close is None or "cwd=" not in text[end:close.start()]):
+        bad.append((match.start(), "runs gitleaks stdin without a cwd"))
+for offset, why in bad:
+    print(f"line {text.count(chr(10), 0, offset) + 1} {why}")
+PY
+)"
+if [ -z "${static_out}" ]; then
+  ok "every gitleaks call names its ignore file, and every stdin call runs from a folder it names"
+else
+  fail "gitleaks calls that break the rule: $(printf '%s' "${static_out}" | tr '\n' ';')"
+fi
 
 if [ "${F}" -ne 0 ]; then
   echo "test-redaction-followups: FAIL"

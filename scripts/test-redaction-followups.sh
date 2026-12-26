@@ -439,6 +439,11 @@ paths = [ '''
 config_case "a multi-line string path exempts its path" 0 gen/u.txt "${MULTILINE_PATHS}"
 config_case "a multi-line string path exempts no other path" 1 other/u.txt "${MULTILINE_PATHS}"
 
+config_case "a multi-line basic string with a line-ending backslash is one pattern" 0 gen/u.txt "${CONFIG_HEAD}
+[[allowlists]]
+paths = [\"\"\"^gen/\\
+  .*\"\"\"]"
+
 config_case "a quoted word in a comment after a path list exempts nothing" 1 other/u.txt "${CONFIG_HEAD}
 [[allowlists]]
 paths = ['^gen/'] # \"^\" means start of path"

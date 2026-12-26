@@ -1290,6 +1290,26 @@ TOML_TOKEN = re.compile(
 )
 
 
+TOML_ESCAPE = re.compile(
+    r"\\(?:(?P<char>[btnfr\"\\])|u(?P<short>[0-9A-Fa-f]{4})|U(?P<long>[0-9A-Fa-f]{8})"
+    r"|(?P<trim>[ \t]*\r?\n[ \t\r\n]*)|(?P<other>.?))",
+    re.S,
+)
+TOML_CHARS = {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", '"': '"', "\\": "\\"}
+
+
+def toml_unescape(match):
+    """One TOML basic-string escape; a line-ending backslash trims to the next text."""
+    if match.group("char"):
+        return TOML_CHARS[match.group("char")]
+    code = match.group("short") or match.group("long")
+    if code and int(code, 16) <= 0x10FFFF:
+        return chr(int(code, 16))
+    if match.group("trim") is not None:
+        return ""
+    fail("a basic string in the config uses an escape this reader cannot decode")
+
+
 def toml_value(match):
     """A string token decoded: a literal as written, a basic string with its escapes."""
     kind = match.lastgroup
@@ -1298,10 +1318,7 @@ def toml_value(match):
         # TOML drops a newline that directly follows the opening quotes.
         value = value.split("\n", 1)[1]
     if kind.startswith("basic"):
-        try:
-            value = json.loads('"' + value + '"', strict=False)
-        except ValueError:
-            fail("a basic string in a config path allowlist uses an escape this reader cannot decode")
+        value = TOML_ESCAPE.sub(toml_unescape, value)
     return value
 
 

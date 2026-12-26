@@ -1278,31 +1278,53 @@ def build(root, listfile, directory):
         fail(f"cannot record the text views: {exc}")
 
 
-TOML_STRING = re.compile(
+TOML_TOKEN = re.compile(
     r"'''(?P<literal_lines>.*?)'''"
     r'|"""(?P<basic_lines>(?:\\.|[^\\])*?)"""'
     r"|'(?P<literal>[^'\n]*)'"
     r'|"(?P<basic>(?:\\.|[^"\\\n])*)"'
+    r"|(?P<comment>#[^\n]*)"
+    r"|(?P<newline>\n)"
+    r"|(?P<code>[^'\"#\n]+|['\"])",
+    re.S,
 )
 
 
-def toml_strings(text):
-    """Every TOML string on one line, decoded: a literal as written, a basic string with its escapes."""
-    values = []
-    for match in TOML_STRING.finditer(text):
-        value = match.group(match.lastgroup)
-        if match.lastgroup.startswith("basic"):
-            try:
-                value = json.loads('"' + value + '"', strict=False)
-            except ValueError:
-                fail("a basic string in a config path allowlist uses an escape this reader cannot decode")
-        values.append(value)
-    return values
+def toml_value(match):
+    """A string token decoded: a literal as written, a basic string with its escapes."""
+    kind = match.lastgroup
+    value = match.group(kind)
+    if kind.endswith("_lines") and value.startswith(("\n", "\r\n")):
+        # TOML drops a newline that directly follows the opening quotes.
+        value = value.split("\n", 1)[1]
+    if kind.startswith("basic"):
+        try:
+            value = json.loads('"' + value + '"', strict=False)
+        except ValueError:
+            fail("a basic string in a config path allowlist uses an escape this reader cannot decode")
+    return value
 
 
-def closes_array(text):
-    """True when a `]` outside every string and comment on the line ends the array."""
-    return "]" in TOML_STRING.sub("", text).split("#", 1)[0]
+def toml_lines(text):
+    """Each line of a TOML text as (its code, its strings decoded).
+
+    The code is the line without its comment, each string written as "". A
+    multi-line string stays on the line that opens it, so no line inside it is
+    read as code, and a `#` or a quote inside a string is never a comment.
+    """
+    lines, code, strings = [], [], []
+    for match in TOML_TOKEN.finditer(text):
+        kind = match.lastgroup
+        if kind == "newline":
+            lines.append(("".join(code).strip(), strings))
+            code, strings = [], []
+        elif kind == "code":
+            code.append(match.group(kind))
+        elif kind != "comment":
+            code.append('""')
+            strings.append(toml_value(match))
+    lines.append(("".join(code).strip(), strings))
+    return lines
 
 
 def path_allowlists(config):
@@ -1320,20 +1342,18 @@ def path_allowlists(config):
     defined = set()
     tables = []
     with open(config, encoding="utf-8") as handle:
-        lines = handle.read().splitlines()
-    for line in lines:
-        text = line.strip()
-        extend = re.match(r'^path\s*=\s*"((?:[^"\\]|\\.)*)"', text)
-        if extend and table == "extend":
-            base = json.loads('"' + extend.group(1) + '"')
+        lines = toml_lines(handle.read())
+    for text, strings in lines:
+        if re.match(r'^path\s*=\s*""$', text) and table == "extend":
+            base = strings[0]
             continue
         if collecting is not None:
-            collecting.extend(toml_strings(text))
-            if closes_array(text):
+            collecting.extend(strings)
+            if "]" in text:
                 collecting = None
             continue
-        # A header may carry spaces inside its brackets and a trailing comment.
-        header = re.match(r"^\[\[?\s*([A-Za-z_.]+)\s*\]\]?\s*(?:#.*)?$", text)
+        # A header may carry spaces inside its brackets; its comment is already gone.
+        header = re.match(r"^\[\[?\s*([A-Za-z_.]+)\s*\]\]?$", text)
         if header:
             name = header.group(1)
             if name == "rules":
@@ -1350,21 +1370,19 @@ def path_allowlists(config):
                 target = global_paths if table == "global" else rule_paths.setdefault(rule, [])
                 tables.append({"target": target, "paths": [], "and": False, "other": False})
             continue
-        ident = re.match(r'^id\s*=\s*"([^"]+)"', text)
-        if ident and table == "rule" and rule is None:
-            rule = ident.group(1)
+        if re.match(r'^id\s*=\s*""$', text) and table == "rule" and rule is None:
+            rule = strings[0]
             defined.add(rule)
             continue
         if table not in ("global", "rule-allow"):
             continue
         if re.match(r"^condition\s*=", text):
-            tables[-1]["and"] = [value.strip().upper() for value in toml_strings(text)] == ["AND"]
+            tables[-1]["and"] = [value.strip().upper() for value in strings] == ["AND"]
         elif re.match(r"^(regexes|stopwords|commits)\s*=", text):
             tables[-1]["other"] = True
         elif re.match(r"^paths\s*=\s*\[", text):
-            rest = text.split("[", 1)[1]
-            tables[-1]["paths"].extend(toml_strings(rest))
-            if not closes_array(rest):
+            tables[-1]["paths"].extend(strings)
+            if "]" not in text.split("[", 1)[1]:
                 collecting = tables[-1]["paths"]
     for found in tables:
         if not (found["and"] and found["other"]):

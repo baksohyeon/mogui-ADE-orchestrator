@@ -16,8 +16,9 @@
 #   7. Every gitleaks call names its ignore file, and every stdin call runs
 #      from a folder with no .gitleaksignore (a static check).
 #   8. The views read the config and the fingerprints as gitleaks does: a path
-#      list in any TOML string form, an AND allowlist's path only with its other
-#      conditions, a rule anchored at byte 0, and a fingerprint in use as live.
+#      list in any TOML string form, multi-line included, with its comments
+#      ignored, an AND allowlist's path only with its other conditions, a rule
+#      anchored at byte 0, and a fingerprint in use as live.
 #
 # Every key is built from parts at run time so this committed file never holds
 # a literal token; only a scratch repository, discarded on exit, does.
@@ -428,6 +429,19 @@ paths = [
   '''^gen/[a-z]+/''',
   '''^out/''',
 ]"
+
+# A multi-line string is one pattern, and a comment holds none: either misread
+# would yield an empty or bare ^ pattern that exempts every path.
+MULTILINE_PATHS="${CONFIG_HEAD}
+[[allowlists]]
+paths = [ '''
+^gen/''' ]"
+config_case "a multi-line string path exempts its path" 0 gen/u.txt "${MULTILINE_PATHS}"
+config_case "a multi-line string path exempts no other path" 1 other/u.txt "${MULTILINE_PATHS}"
+
+config_case "a quoted word in a comment after a path list exempts nothing" 1 other/u.txt "${CONFIG_HEAD}
+[[allowlists]]
+paths = ['^gen/'] # \"^\" means start of path"
 
 # AND needs the regex to match as well, which the views do not check, so the
 # path alone exempts nothing; the condition may follow the lists it joins.

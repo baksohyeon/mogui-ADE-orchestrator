@@ -314,3 +314,16 @@ def test_lookup_without_a_projects_dir_is_undecidable() -> None:
 
     assert result.returncode == 2
     assert "no transcript found" in result.stderr
+
+
+def test_request_body_copies_are_not_assistant_turns() -> None:
+    """api-request-blob and api-request-shape copy earlier assistant messages."""
+    result = run(
+        "--transcript",
+        str(FIXTURES / "model_drift_audit_request_blob.jsonl"),
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "no transition" in result.stdout
+    assert "claude-opus-5=3" in result.stdout
+    assert "<missing>" not in result.stdout

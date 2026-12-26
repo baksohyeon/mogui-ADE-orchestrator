@@ -1471,22 +1471,26 @@ def message(variant):
 
     The headers end at the first empty line. The message is taken from the
     object itself, which keeps everything after a NUL byte (a log format cuts
-    the message there). An `encoding` header names the charset the message is
-    in; it is decoded as git shows it, and an unknown or undecodable charset is
-    exit 2. The variant "spaced" adds a leading space, which moves the first
-    bytes off byte 0 so a message that starts with MZ, %PDF or BZh is not
-    skipped as a binary; "plain" keeps a rule anchored at the start matching.
+    the message there). The variants "plain" and "spaced" are the raw bytes:
+    "spaced" adds a leading space, which moves the first bytes off byte 0 so a
+    message that starts with MZ, %PDF or BZh is not skipped as a binary;
+    "plain" keeps a rule anchored at the start matching. The variant "decoded"
+    is the text as git shows it, for a message with an `encoding` header: a
+    charset name Python accepts and git does not convert (u16, cp273) can turn
+    ASCII into other characters, so the decoded text only adds a view and never
+    replaces the raw bytes. An unknown or undecodable charset is exit 2.
     """
     head, _, body = sys.stdin.buffer.read().partition(b"\n\n")
-    charset = None
-    for line in head.split(b"\n"):
-        if line.startswith(b"encoding "):
-            charset = line[len(b"encoding "):].strip().decode("ascii", "replace")
-    if charset:
-        try:
-            body = body.decode(charset).encode("utf-8")
-        except (LookupError, UnicodeError) as exc:
-            fail(f"cannot decode a commit message as {charset}: {exc}")
+    if variant == "decoded":
+        charset = None
+        for line in head.split(b"\n"):
+            if line.startswith(b"encoding "):
+                charset = line[len(b"encoding "):].strip().decode("ascii", "replace")
+        if charset:
+            try:
+                body = body.decode(charset).encode("utf-8")
+            except (LookupError, UnicodeError) as exc:
+                fail(f"cannot decode a commit message as {charset}: {exc}")
     sys.stdout.buffer.write((b" " if variant == "spaced" else b"") + body)
 
 
@@ -1600,15 +1604,28 @@ scan_commit_trees() {
   done < "${sha_list}"
 }
 
+commit_message_variants() {
+  # The views of one commit's message (text_views.py message): the raw bytes
+  # twice, and the decoded text as a third view when an encoding header exists.
+  # scan_commit_messages and the staleness check share this one list.
+  local sha="$1"
+  if git cat-file commit "${sha}" | awk '/^$/ { exit } /^encoding / { found = 1 } END { exit !found }'; then
+    echo "plain spaced decoded"
+  else
+    echo "plain spaced"
+  fi
+}
+
 scan_commit_messages() {
   # gitleaks does not read commit messages: a key present only in a message
   # returns no findings while the same key in file content is found. Measured,
   # which is why this loop exists. Each message is the commit object's own text
-  # (text_views.py message), decoded per its encoding header as git shows it,
-  # and scanned twice: as is, so a rule anchored at the start of the message
-  # still matches, and with a leading space, because the engine skips input
-  # whose first bytes look like a binary (MZ, %PDF, BZh). A log format cuts a
-  # message at a NUL byte, so the object is read directly.
+  # (text_views.py message) and scanned as its raw bytes twice: as is, so a rule
+  # anchored at the start of the message still matches, and with a leading
+  # space, because the engine skips input whose first bytes look like a binary
+  # (MZ, %PDF, BZh). A message with an encoding header is scanned a third time
+  # as the text git shows. A log format cuts a message at a NUL byte, so the
+  # object is read directly.
   local range="$1"
   local count=0 sha variant
   local sha_list="${WORK_DIR}/commits-to-scan"
@@ -1620,7 +1637,7 @@ scan_commit_messages() {
   fi
   while IFS= read -r sha; do
     [[ -z "${sha}" ]] && continue
-    for variant in plain spaced; do
+    for variant in $(commit_message_variants "${sha}"); do
       report_index=$((report_index + 1))
       engine_rc=0
       git cat-file commit "${sha}" \
@@ -1903,8 +1920,8 @@ if [[ "${MODE}" == "tracked" && -f "${GITLEAKSIGNORE}" ]] \
     ufm_index=0
     while IFS= read -r sha; do
       [[ -z "${sha}" ]] && continue
-      # The same two readings of the message as scan_commit_messages.
-      for variant in plain spaced; do
+      # The same readings of the message as scan_commit_messages.
+      for variant in $(commit_message_variants "${sha}"); do
         ufm_index=$((ufm_index + 1))
         engine_rc=0
         git cat-file commit "${sha}" \

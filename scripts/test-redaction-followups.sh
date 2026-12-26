@@ -193,6 +193,43 @@ else
   fail "the EUC-KR fixture commit has no encoding header"
 fi
 
+# The raw bytes are scanned whatever the encoding header says: a charset name
+# Python decodes and git does not convert (u16, utf-16-le, cp273) turns an ASCII
+# token into other characters without an error, so the decoded text only adds a
+# view. The message is padded to an even length so the two-byte codecs accept it.
+encoded_message_case() {
+  local charset="$1" want="$2" label="$3" text="aws = ${REAL_KEY}" out rc=0
+  new_case
+  printf 'x\n' > "${CASE}/x.txt"
+  git -C "${CASE}" add -A
+  # git strips trailing blanks, so the pad goes inside the line.
+  if [ $(( (${#text} + 1) % 2 )) -ne 0 ]; then text="aws  = ${REAL_KEY}"; fi
+  printf '%s\n' "${text}" > "${WORK_DIR}/enc.txt"
+  git -C "${CASE}" -c "i18n.commitEncoding=${charset}" commit -q -F "${WORK_DIR}/enc.txt"
+  if ! git -C "${CASE}" cat-file commit HEAD | grep -qi "^encoding ${charset}"; then
+    fail "${label} (the fixture commit has no encoding ${charset} header)"
+    return
+  fi
+  out="$("${SCAN}" --repo-root "${CASE}" --range HEAD~1..HEAD 2>&1)" || rc=$?
+  if [ "${rc}" -eq "${want}" ] && { [ "${want}" -ne 1 ] || printf '%s\n' "${out}" | grep -F '  commit:' | grep -q '\[aws_access_key\]'; }; then
+    ok "${label}"
+  else
+    fail "${label} (exit ${rc}, expected ${want} with an aws_access_key finding on the commit)"
+    printf '%s\n' "${out}" | head -4 | sed 's/^/       /'
+  fi
+}
+encoded_message_case u16 1 "a token in a message with encoding u16 is found"
+encoded_message_case utf-16-le 1 "a token in a message with encoding utf-16-le is found"
+encoded_message_case cp273 1 "a token in a message with encoding cp273 is found"
+encoded_message_case ISO-8859-1 1 "a token in an ASCII message with encoding ISO-8859-1 is found"
+
+new_case
+printf 'x\n' > "${CASE}/x.txt"
+git -C "${CASE}" add -A
+printf 'test: clean message\n' > "${WORK_DIR}/clean.txt"
+git -C "${CASE}" commit -q -F "${WORK_DIR}/clean.txt"
+check_scan "a plain UTF-8 message with no token has 0 findings (range)" 0 "" "" --range HEAD~1..HEAD
+
 # A rule anchored at the start of the message still matches the subject.
 new_case
 printf 'x\n' > "${CASE}/x.txt"

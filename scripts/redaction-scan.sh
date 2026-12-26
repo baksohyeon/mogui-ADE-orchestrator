@@ -783,6 +783,11 @@ mkdir -p "${REPORTS}"
 report_index=0
 RANGE_IGNORE_SCANNED=0
 GITLEAKS_IGNORE_ARGS=()
+# Range mode checks the tip's committed file the same way, below.
+if [[ "${MODE}" != "range" && -L "${TARGET_ROOT}/.gitleaksignore" ]]; then
+  echo "redaction-scan: FAIL — .gitleaksignore is a symlink and is refused; commit the fingerprints as a regular file" >&2
+  exit 1
+fi
 
 annotate_report() {
   local report_path="$1"
@@ -900,7 +905,9 @@ for number, line in enumerate(lines, start=1):
             )
         )
 with open(filtered, "w", encoding="utf-8") as out:
-    out.write("".join(line + "\n" for line in kept))
+    # A leading space moves the first line off byte 0, so a path part that
+    # starts with MZ or %PDF is not skipped as a binary; line numbers hold.
+    out.write(" " + "".join(line + "\n" for line in kept))
 with open(report, "w", encoding="utf-8") as out:
     json.dump(findings, out)
 PY
@@ -961,10 +968,14 @@ def tip_has(path):
     if blob.returncode == 0:
         if work_root.exists():
             shutil.rmtree(work_root)
-        target = work_root / pathlib.Path(path)
+        # The copy under check and the engine's report live in different
+        # folders, so no tracked path (report.json, view.txt) can be the report.
+        files_root = work_root / "files"
+        target = files_root / pathlib.Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(blob.stdout)
-        report = work_root / "report.json"
+        report = work_root / "out" / "report.json"
+        report.parent.mkdir(parents=True, exist_ok=True)
         run = subprocess.run(
             [
                 engine_shell,
@@ -985,7 +996,7 @@ def tip_has(path):
                 "--",
                 path,
             ],
-            cwd=work_root,
+            cwd=files_root,
             capture_output=True,
             check=False,
         )
@@ -1003,6 +1014,7 @@ def tip_has(path):
         for number, body in enumerate(text_views.variants(blob.stdout), 1):
             view_dir = work_root / f"tip-view-{number}"
             view_dir.mkdir(parents=True, exist_ok=True)
+            report.parent.mkdir(parents=True, exist_ok=True)
             (view_dir / "view.txt").write_bytes(body)
             run = subprocess.run(
                 [engine_shell, engine, "gitleaks", "dir", "--gitleaks-ignore-path", empty_ignore,
@@ -1124,43 +1136,50 @@ scan_path() {
     return 0
   fi
 
+  # gitleaks honors -- as the end-of-options marker, so a path that starts with
+  # a dash is a path; the repository-relative path stays unchanged so anchored
+  # path allowlists see the real path.
   engine_rc=0
   if [[ -n "${scan_root}" ]]; then
     if [[ "${#GITLEAKS_IGNORE_ARGS[@]}" -gt 0 ]]; then
-      ( cd "${scan_root}" && run_engine gitleaks dir "${path}" \
+      ( cd "${scan_root}" && run_engine gitleaks dir \
         "${GITLEAKS_IGNORE_ARGS[@]}" \
         --config "${CONFIG}" \
         --no-banner \
         --exit-code 0 \
         --report-format json \
         --report-path "${REPORTS}/${report_index}.json" \
+        -- "${path}" \
         >/dev/null 2>&1 ) || engine_rc=$?
     else
-      ( cd "${scan_root}" && run_engine gitleaks dir "${path}" \
+      ( cd "${scan_root}" && run_engine gitleaks dir \
         --config "${CONFIG}" \
         --no-banner \
         --exit-code 0 \
         --report-format json \
         --report-path "${REPORTS}/${report_index}.json" \
+        -- "${path}" \
         >/dev/null 2>&1 ) || engine_rc=$?
     fi
   else
     if [[ "${#GITLEAKS_IGNORE_ARGS[@]}" -gt 0 ]]; then
-      run_engine gitleaks dir "${path}" \
+      run_engine gitleaks dir \
         "${GITLEAKS_IGNORE_ARGS[@]}" \
         --config "${CONFIG}" \
         --no-banner \
         --exit-code 0 \
         --report-format json \
         --report-path "${REPORTS}/${report_index}.json" \
+        -- "${path}" \
         >/dev/null 2>&1 || engine_rc=$?
     else
-      run_engine gitleaks dir "${path}" \
+      run_engine gitleaks dir \
         --config "${CONFIG}" \
         --no-banner \
         --exit-code 0 \
         --report-format json \
         --report-path "${REPORTS}/${report_index}.json" \
+        -- "${path}" \
         >/dev/null 2>&1 || engine_rc=$?
     fi
   fi
@@ -1190,6 +1209,8 @@ scan_path() {
 # config and by the same .gitleaksignore fingerprints as a finding in the file
 # itself. Any file that cannot be read, any view that cannot be written, and any
 # engine failure is exit 2.
+# Limit: a view is named N.txt, so a rule scoped by `path` (the default
+# hashicorp-tf-password reads only .tf and .hcl) cannot fire on a view, only on the real file.
 TEXT_VIEWS_DIR="${WORK_DIR}/text-views"
 TEXT_VIEWS_PY="${WORK_DIR}/text_views.py"
 cat > "${TEXT_VIEWS_PY}" <<'PY'
@@ -1247,13 +1268,18 @@ def build(root, listfile, directory):
             continue
         rel = os.fsdecode(raw)
         source = os.path.join(root, rel)
-        # The fingerprint file is checked line by line elsewhere; a symlink is
-        # not followed here, as gitleaks does not follow it either.
-        if rel == ".gitleaksignore" or os.path.islink(source) or not os.path.isfile(source):
+        # The fingerprint file is checked line by line elsewhere. A symlink is
+        # read as its stored target text, which is what a push publishes and what
+        # range mode extracts from the commit.
+        linked = os.path.islink(source)
+        if rel == ".gitleaksignore" or not (linked or os.path.isfile(source)):
             continue
         try:
-            with open(source, "rb") as handle:
-                data = handle.read()
+            if linked:
+                data = os.fsencode(os.readlink(source))
+            else:
+                with open(source, "rb") as handle:
+                    data = handle.read()
         except OSError as exc:
             fail(f"cannot read {rel} to scan it as text: {exc}")
         index += 1
@@ -1290,7 +1316,8 @@ def path_allowlists(config):
             if "]" in text.split("#")[0].replace("'''", ""):
                 collecting = None
             continue
-        header = re.match(r"^\[\[?([A-Za-z_.]+)\]?\]$", text)
+        # A header may carry spaces inside its brackets and a trailing comment.
+        header = re.match(r"^\[\[?\s*([A-Za-z_.]+)\s*\]\]?\s*(?:#.*)?$", text)
         if header:
             name = header.group(1)
             if name == "rules":
@@ -1372,9 +1399,35 @@ def finish(directory, config, reports, ignore, with_fingerprints):
         json.dump(kept, handle)
 
 
+def message(variant):
+    """A commit object read from stdin, as the text of its message on stdout.
+
+    The headers end at the first empty line. The message is taken from the
+    object itself, which keeps everything after a NUL byte (a log format cuts
+    the message there). An `encoding` header names the charset the message is
+    in; it is decoded as git shows it, and an unknown or undecodable charset is
+    exit 2. The variant "spaced" adds a leading space, which moves the first
+    bytes off byte 0 so a message that starts with MZ, %PDF or BZh is not
+    skipped as a binary; "plain" keeps a rule anchored at the start matching.
+    """
+    head, _, body = sys.stdin.buffer.read().partition(b"\n\n")
+    charset = None
+    for line in head.split(b"\n"):
+        if line.startswith(b"encoding "):
+            charset = line[len(b"encoding "):].strip().decode("ascii", "replace")
+    if charset:
+        try:
+            body = body.decode(charset).encode("utf-8")
+        except (LookupError, UnicodeError) as exc:
+            fail(f"cannot decode a commit message as {charset}: {exc}")
+    sys.stdout.buffer.write((b" " if variant == "spaced" else b"") + body)
+
+
 if __name__ == "__main__":
     command = sys.argv[1]
-    if command == "build":
+    if command == "message":
+        message(sys.argv[2])
+    elif command == "build":
         build(sys.argv[2], sys.argv[3], sys.argv[4])
     elif command == "finish":
         finish(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6] == "1")
@@ -1483,9 +1536,14 @@ scan_commit_trees() {
 scan_commit_messages() {
   # gitleaks does not read commit messages: a key present only in a message
   # returns no findings while the same key in file content is found. Measured,
-  # which is why this loop exists.
+  # which is why this loop exists. Each message is the commit object's own text
+  # (text_views.py message), decoded per its encoding header as git shows it,
+  # and scanned twice: as is, so a rule anchored at the start of the message
+  # still matches, and with a leading space, because the engine skips input
+  # whose first bytes look like a binary (MZ, %PDF, BZh). A log format cuts a
+  # message at a NUL byte, so the object is read directly.
   local range="$1"
-  local count=0 sha
+  local count=0 sha variant
   local sha_list="${WORK_DIR}/commits-to-scan"
   local list_rc=0
   git log --format=%H "${range}" > "${sha_list}" 2>/dev/null || list_rc=$?
@@ -1495,23 +1553,27 @@ scan_commit_messages() {
   fi
   while IFS= read -r sha; do
     [[ -z "${sha}" ]] && continue
-    report_index=$((report_index + 1))
-    engine_rc=0
-    git log -1 --format=%B "${sha}" \
-      | run_engine gitleaks stdin \
-          --config "${CONFIG}" \
-          --no-banner \
-          --exit-code 0 \
-          --report-format json \
-          --report-path "${REPORTS}/${report_index}.json" \
-          >/dev/null 2>&1 || engine_rc=$?
-    if [[ "${engine_rc}" -ne 0 ]]; then
-      echo "redaction-scan: FAIL — gitleaks failed on commit ${sha:0:12} message (engine error, not a finding)" >&2
-      exit 2
-    fi
-    if [[ -s "${REPORTS}/${report_index}.json" ]]; then
-      annotate_report "${REPORTS}/${report_index}.json" "commit_message" "commit:${sha:0:12}"
-    fi
+    for variant in plain spaced; do
+      report_index=$((report_index + 1))
+      engine_rc=0
+      git cat-file commit "${sha}" \
+        | "${PYTHON}" -I "${TEXT_VIEWS_PY}" message "${variant}" \
+        | run_engine gitleaks stdin \
+            --config "${CONFIG}" \
+            --no-banner \
+            --exit-code 0 \
+            --report-format json \
+            --report-path "${REPORTS}/${report_index}.json" \
+            >/dev/null 2>&1 || engine_rc=$?
+      if [[ "${engine_rc}" -ne 0 ]]; then
+        # A message that cannot be decoded has named its charset just above.
+        echo "redaction-scan: FAIL — could not scan commit ${sha:0:12} message (engine error, not a finding)" >&2
+        exit 2
+      fi
+      if [[ -s "${REPORTS}/${report_index}.json" ]]; then
+        annotate_report "${REPORTS}/${report_index}.json" "commit_message" "commit:${sha:0:12}"
+      fi
+    done
     count=$((count + 1))
   done < "${sha_list}"
   COMMIT_MESSAGES_SCANNED="${count}"
@@ -1543,7 +1605,7 @@ if [[ "${MODE}" == "range" ]]; then
   RANGE_TIP_IGNORE_TYPE="$(git cat-file -t "${RANGE_TIP}:.gitleaksignore" 2>/dev/null || true)"
   if [[ "${RANGE_TIP_IGNORE_TYPE}" == "blob" ]]; then
     if [[ "$(git ls-tree "${RANGE_TIP}" -- .gitleaksignore | cut -c1-6)" == "120000" ]]; then
-      echo "redaction-scan: FAIL — range tip .gitleaksignore is a symlink; commit fingerprints as a regular file" >&2
+      echo "redaction-scan: FAIL — range tip .gitleaksignore is a symlink and is refused; commit the fingerprints as a regular file" >&2
       exit 1
     fi
     mkdir -p "${RANGE_TIP_IGNORE_ROOT}"
@@ -1698,6 +1760,9 @@ file_count=0
 while IFS= read -r -d '' path; do
   [[ -z "${path}" ]] && continue
   file_count=$((file_count + 1))
+  # A tracked symlink is judged by its stored target text, in every mode, in
+  # one place: build_text_views reads the link target (range mode extracts the
+  # committed blob, which is that text). The engine does not follow a link.
   scan_path "${path}"
 done < "${FILES_LIST}"
 # Range mode built the views of every commit's files in scan_commit_tree.
@@ -1736,13 +1801,14 @@ if [[ "${MODE}" == "tracked" && -f "${GITLEAKSIGNORE}" ]] \
     [[ -f "${path}" ]] || continue
     ufi_index=$((ufi_index + 1))
     engine_rc=0
-    run_engine gitleaks dir "${path}" \
+    run_engine gitleaks dir \
       --config "${CONFIG}" \
       --no-banner \
       --exit-code 0 \
       --report-format json \
       --report-path "${UNFILTERED_REPORTS}/${ufi_index}.json" \
       -i "${NO_IGNORE_DIR}" \
+      -- "${path}" \
       >/dev/null 2>&1 || engine_rc=$?
     if [[ "${engine_rc}" -ne 0 ]]; then
       echo "redaction-scan: FAIL — gitleaks failed on ${path} during the fingerprint-staleness check (engine error, not a finding)" >&2
@@ -1768,24 +1834,28 @@ if [[ "${MODE}" == "tracked" && -f "${GITLEAKSIGNORE}" ]] \
     ufm_index=0
     while IFS= read -r sha; do
       [[ -z "${sha}" ]] && continue
-      ufm_index=$((ufm_index + 1))
-      engine_rc=0
-      ( cd "${NO_IGNORE_DIR}" && git -C "${TARGET_ROOT}" log -1 --format=%B "${sha}" \
-        | run_engine gitleaks stdin \
-            --config "${CONFIG}" \
-            --no-banner \
-            --exit-code 0 \
-            --report-format json \
-            --report-path "${UNFILTERED_REPORTS}/commit-${ufm_index}.json" \
-            -i "${NO_IGNORE_DIR}" \
-            >/dev/null 2>&1 ) || engine_rc=$?
-      if [[ "${engine_rc}" -ne 0 ]]; then
-        echo "redaction-scan: FAIL — gitleaks failed on commit ${sha:0:12} message during the fingerprint-staleness check (engine error, not a finding)" >&2
-        exit 2
-      fi
-      if grep -q '"RuleID"' "${UNFILTERED_REPORTS}/commit-${ufm_index}.json"; then
-        annotate_report "${UNFILTERED_REPORTS}/commit-${ufm_index}.json" "commit_message" "commit:${sha:0:12}"
-      fi
+      # The same two readings of the message as scan_commit_messages.
+      for variant in plain spaced; do
+        ufm_index=$((ufm_index + 1))
+        engine_rc=0
+        ( cd "${NO_IGNORE_DIR}" && git -C "${TARGET_ROOT}" cat-file commit "${sha}" \
+          | "${PYTHON}" -I "${TEXT_VIEWS_PY}" message "${variant}" \
+          | run_engine gitleaks stdin \
+              --config "${CONFIG}" \
+              --no-banner \
+              --exit-code 0 \
+              --report-format json \
+              --report-path "${UNFILTERED_REPORTS}/commit-${ufm_index}.json" \
+              -i "${NO_IGNORE_DIR}" \
+              >/dev/null 2>&1 ) || engine_rc=$?
+        if [[ "${engine_rc}" -ne 0 ]]; then
+          echo "redaction-scan: FAIL — could not scan commit ${sha:0:12} message during the fingerprint-staleness check (engine error, not a finding)" >&2
+          exit 2
+        fi
+        if grep -q '"RuleID"' "${UNFILTERED_REPORTS}/commit-${ufm_index}.json"; then
+          annotate_report "${UNFILTERED_REPORTS}/commit-${ufm_index}.json" "commit_message" "commit:${sha:0:12}"
+        fi
+      done
     done < "${WORK_DIR}/commits-to-scan"
   fi
 
@@ -2003,7 +2073,6 @@ def base_findings(file_):
                 engine,
                 "gitleaks",
                 "dir",
-                file_,
                 "--config",
                 str(config),
                 "--no-banner",
@@ -2013,6 +2082,8 @@ def base_findings(file_):
                 "json",
                 "--report-path",
                 str(report_path),
+                "--",
+                file_,
             ],
             cwd=evidence_dir,
             capture_output=True,

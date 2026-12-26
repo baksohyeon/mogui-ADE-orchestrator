@@ -162,16 +162,16 @@ regexes = [
   '''(?i)^not-a-real[a-z-]*$''',
 ]
 paths = [
-  # Files whose whole purpose is to carry patterns.
-  '''scripts/redaction-scan\.sh''',
-  '''scripts/redaction-allowlist\.txt''',
-  '''config/gitleaks\.toml''',
-  # Build products. `gitleaks dir` walks the working tree including untracked
-  # output, and compiled bytecode yields matches that are noise: measured as 57
-  # findings from __pycache__ against 0 in tracked content.
-  '''__pycache__/''',
-  '''\.pyc$''',
-  '''\.orca/''',
+  # Files whose whole purpose is to carry patterns, by their exact repository
+  # path: an unanchored entry also exempted scripts/redaction-scan.sh.bak and
+  # docs/scripts/redaction-scan.sh.
+  '''^scripts/redaction-scan\.sh$''',
+  '''^scripts/redaction-allowlist\.txt$''',
+  '''^config/gitleaks\.toml$''',
+  # No build-product entry (__pycache__/, .pyc, .orca/) belongs here. They were
+  # meant for untracked output that `gitleaks dir` walks, but this scanner hands
+  # the engine one tracked path at a time (scan_path), so untracked output is
+  # never read and an entry could only exempt a tracked file of that name.
 ]
 
 [[allowlists]]

@@ -203,22 +203,29 @@ def read_capped(path):
 
 
 def git_commit_args(args):
-    """(the tokens after `commit`, the -C dirs before it) for `git [options] commit`, else None."""
-    dirs = []
+    """(the tokens after `commit`, the -C dirs before it, the --work-tree value or None) for `git [options] commit`, else None."""
+    dirs, work_tree = [], None
     i = 0
     while i < len(args) and args[i].startswith("-"):
-        if args[i] in GIT_VALUE_OPTIONS and i + 1 < len(args):
+        if args[i].startswith("--work-tree="):
+            work_tree = args[i].partition("=")[2]
+        elif args[i] in GIT_VALUE_OPTIONS and i + 1 < len(args):
             if args[i] == "-C":
                 dirs.append(args[i + 1])
+            elif args[i] == "--work-tree":
+                work_tree = args[i + 1]
             i += 1
         i += 1
     if i < len(args) and args[i] == "commit":
-        return args[i + 1:], dirs
+        return args[i + 1:], dirs, work_tree
     return None
 
 
 def commit_message_sources(args):
-    """(-m/--message values, -F/--file paths) of `git commit` tokens; a cluster such as -am counts."""
+    """(-m/--message values, -F/--file paths) of `git commit` tokens; a cluster such as -am counts.
+
+    As git does, --no-message drops the -m values before it, and only the last -F names the message.
+    """
     messages, files = [], []
     i = 0
     while i < len(args):
@@ -226,12 +233,18 @@ def commit_message_sources(args):
         i += 1
         if tok == "--":
             break
+        if tok == "--no-message":
+            messages = []
+            continue
         if tok.startswith("--"):
             name, eq, value = tok.partition("=")
             if name in ("--message", "--file") and (eq or i < len(args)):
                 if not eq:
                     value, i = args[i], i + 1
-                (messages if name == "--message" else files).append(value)
+                if name == "--message":
+                    messages.append(value)
+                else:
+                    files = [value]
             continue
         if not tok.startswith("-"):
             continue
@@ -244,7 +257,7 @@ def commit_message_sources(args):
                 if ch == "m":
                     messages.append(value)
                 elif ch == "F":
-                    files.append(value)
+                    files = [value]
                 break
     return messages, files
 
@@ -254,15 +267,22 @@ def git_commit_texts(args, cwd):
     parsed = git_commit_args(args)
     if parsed is None:
         return []
-    commit_args, dirs = parsed
+    commit_args, dirs, work_tree = parsed
     messages, files = commit_message_sources(commit_args)
     texts = [(m, "git commit -m") for m in messages]
+    base = os.path.join(cwd, *dirs)
     for path in files:
         if path == "-":
             continue
-        content = read_capped(os.path.join(cwd, *dirs, path))
-        if content is not None:
-            texts.append((content, "git commit -F"))
+        # From outside the --work-tree folder, git reads a relative -F path under that folder, so both
+        # places are read rather than modelling which one git picks.
+        places = [os.path.join(base, path)]
+        if work_tree is not None:
+            places.append(os.path.join(base, work_tree, path))
+        for place in dict.fromkeys(os.path.normpath(p) for p in places):
+            content = read_capped(place)
+            if content is not None:
+                texts.append((content, "git commit -F"))
     return texts
 
 

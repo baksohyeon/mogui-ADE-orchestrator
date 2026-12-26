@@ -25,8 +25,10 @@ module is used by the hook and contains one copy of the regular expressions.
   table above, and `orca orchestration send`/`reply` bodies (`--body`, `--text`, and
   `--body-file` content when the named file is readable and under the scan size cap
   below). A `-F`/`--file` path for `git commit` is read relative to the session's cwd and
-  any `-C <dir>` given before `commit`, under the same size cap; `-F -` (stdin) is not
-  read. Parsing is best-effort: the command line is tokenized with `shlex` and split on
+  any `-C <dir>` given before `commit`, and also under a `--work-tree` folder given there,
+  under the same size cap; `-F -` (stdin) is not read. As git does, only the last `-F`
+  names the message, and `--no-message` drops the `-m` values before it. Parsing is
+  best-effort: the command line is tokenized with `shlex` and split on
   `; && || | ( ) <newline>` into segments, so a `bd`/`orca`/`git` call on a line after
   another command is still its own segment. A leading `VAR=value` env prefix and an
   absolute path to the `bd`/`orca`/`git` binary are recognized. A command outside this
@@ -65,6 +67,15 @@ skipped whole, with the `time-mask-warn: skipped (ValueError)` notice above. So 
 write or `git commit -m` inside that segment is neither denied nor warned; one in another
 segment of the same command line is still checked. This gap is kept as it is: widening
 the parser to guess at a broken command would trade it for false denies.
+
+## Known gap: a shell comment is read as text
+
+The tokenizer does not treat `#` as a comment, so a masked time in a trailing comment
+(`bd remember "at 13:30" # was 13:3x`) is denied although the shell never passes it to
+`bd`. Drop or rephrase the comment. Reading `#` as a comment the way `shlex` does would miss
+two writes the shell does make: a `#` inside a word (`-m fix#13:3x`) is not a comment to the
+shell, and a comment swallows the newline that ends it, so a `bd` call on the next line
+would join the commented command's segment and go unread.
 
 ## Channel
 

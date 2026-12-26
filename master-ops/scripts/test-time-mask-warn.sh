@@ -144,6 +144,23 @@ elif kind == "commit_dir_file":
     with open(os.path.join(cwd, "sub", "dirmsg"), "w", encoding="utf-8") as fh:
         fh.write(text + "\n")
     bash("git -C sub commit --file=dirmsg")
+elif kind == "commit_work_tree":
+    # git, run from outside --work-tree, reads -F under it; the session cwd holds no such file.
+    os.makedirs(os.path.join(cwd, "wt"), exist_ok=True)
+    with open(os.path.join(cwd, "wt", "wtmsg"), "w", encoding="utf-8") as fh:
+        fh.write(text + "\n")
+    bash("git --git-dir=wt/.git --work-tree=wt commit -F wtmsg")
+elif kind in ("commit_two_files", "commit_two_files_last"):
+    # git commits only the last -F file.
+    masked_first = kind == "commit_two_files"
+    for name, body in (("first.txt", text if masked_first else "at 13:30"), ("last.txt", "at 13:30" if masked_first else text)):
+        with open(os.path.join(cwd, name), "w", encoding="utf-8") as fh:
+            fh.write(body + "\n")
+    bash("git commit -F first.txt -F last.txt")
+elif kind == "commit_no_message":
+    bash(f'git commit -m "{text}" --no-message -m "at 13:30"')
+elif kind == "commit_after_no_message":
+    bash(f'git commit -m ok --no-message -m "{text}"')
 elif kind == "commit_am":
     bash(f'git commit -am "{text}"')
 elif kind == "commit_attached":
@@ -253,6 +270,11 @@ expect_clean "git -C repo commit -m ok -m (exact minute)" commit_dir_repeat "at 
 expect_deny "git commit -F msgfile (relative to the session cwd)" commit_file "$KOREAN_MASKED"
 expect_clean "git commit -F msgfile (exact minute)" commit_file "17시 20분"
 expect_deny "git -C sub commit --file=dirmsg" commit_dir_file "$MASKED"
+expect_deny "git --work-tree=wt commit -F (read under the work tree)" commit_work_tree "$MASKED"
+expect_clean "git commit -F masked -F exact (git keeps the last file)" commit_two_files "$MASKED"
+expect_deny "git commit -F exact -F masked" commit_two_files_last "$MASKED"
+expect_clean "git commit -m masked --no-message -m exact (git drops the first)" commit_no_message "$MASKED"
+expect_deny "git commit -m ok --no-message -m masked" commit_after_no_message "$MASKED"
 expect_deny "git commit -am" commit_am "$MASKED"
 expect_deny "git commit -m attached value" commit_attached "$MASKED"
 expect_deny "git commit --amend --message=" commit_amend_message_eq "$MASKED"
@@ -588,8 +610,9 @@ mutate_size_cap "Edit size cap"      's/len(new_string) > MAX_SCAN_CHARS/False/'
 mutate_size_cap "body-file size cap" 's/os.path.getsize(path) > MAX_SCAN_CHARS/False/'      oversized_bodyfile
 mutate "bd note"              's/elif sub == "note":/elif False:/'                                        note               remember
 mutate "git commit -m"        's/texts = \[(m, "git commit -m") for m in messages\]/texts = []/'          commit_m           commit_file
-mutate "git commit -F"        's/content = read_capped(os.path.join(cwd, \*dirs, path))/content = None/'  commit_file        commit_m
-mutate "git -C dir for -F"    's/os.path.join(cwd, \*dirs, path)/os.path.join(cwd, path)/'               commit_dir_file    commit_file
+mutate "git commit -F"        's/content = read_capped(place)/content = None/'                             commit_file        commit_m
+mutate "git -C dir for -F"    's/base = os.path.join(cwd, \*dirs)/base = cwd/'                               commit_dir_file    commit_file
+mutate "git --work-tree for -F" 's/places.append(os.path.join(base, work_tree, path))/pass/'                commit_work_tree   commit_file
 mutate "git commit -am cluster" 's/^COMMIT_VALUE_SHORTS = .*/COMMIT_VALUE_SHORTS = ""/'                   commit_am          commit_amend_message_eq
 
 # The deny rows must be failable: a hook that only warns on bd, or a wrapper that drops

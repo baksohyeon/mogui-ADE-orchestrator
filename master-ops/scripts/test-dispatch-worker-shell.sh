@@ -42,4 +42,16 @@ guard() { # path to write
 }
 [ "$(guard "$pad")" = 0 ] || fail "the guard refuses the scratch folder"
 [ "$(guard "$TMP/elsewhere")" = 2 ] || fail "the guard no longer refuses a folder outside the write root"
+
+# A linked part of the scratch path is refused before mkdir, and nothing is created through it.
+for part in .review .review/scratch .review/scratch/tmp; do
+  linked="$TMP/linked-$(printf '%s' "$part" | tr '/.' '__')"
+  git init -q "$linked"
+  mkdir -p "$TMP/outside" "$(dirname "$linked/$part")"
+  ln -s "$TMP/outside" "$linked/$part"
+  if bash -c ". '$TMP/fns.sh'; write_worker_settings task_l '$linked'" >/dev/null 2>&1; then
+    fail "write_worker_settings accepted a symlinked $part"
+  fi
+  [ -z "$(ls -A "$TMP/outside")" ] || fail "write_worker_settings created files through a symlinked $part"
+done
 echo "dispatch worker-shell tests passed"

@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""PreToolUse(Bash|Write|Edit) hook: warn on a minute-fuzzed time in newly written text.
+"""PreToolUse(Bash|Write|Edit) hook: deny or warn on a minute-fuzzed time in newly written text.
 
-The owner decision on 2026-12-07 is warn-only: a masked time in newly written text is
-reported and logged; the write is never blocked. Checked surfaces:
-  Bash    the text a command writes through `bd comments add`, `bd close --reason`/`-r`,
-          `bd create` (positional title, `--title`, `--description`/`-d`), `bd update`
-          (notes, append-notes, description, `-d`), `bd remember`, and
-          `orca orchestration send`/`reply` bodies (--body, --text, and --body-file
+The owner decision on 2026-12-26: a masked time in a bd write or a git commit message
+denies the call (exit 2, the reason on stderr); every other surface below only warns, as
+decided on 2026-12-07. Checked surfaces:
+  Bash    deny: the text a command writes through `bd comments add`, `bd close
+          --reason`/`-r`, `bd create` (positional title, `--title`, `--description`/`-d`),
+          `bd update` (notes, append-notes, description, `-d`), `bd remember`, `bd note`
+          (positional text), and `git commit` (also `git -C <dir> commit`) `-m`/`--message`
+          values and `-F`/`--file` content when the file is readable and under the size cap.
+          warn: `orca orchestration send`/`reply` bodies (--body, --text, and --body-file
           content when the file is readable and under the size cap). A leading
-          `VAR=value` env prefix and an absolute path to the `bd`/`orca` binary are both
+          `VAR=value` env prefix and an absolute path to the `bd`/`orca`/`git` binary are
           recognized; a command line is also split on a newline, so a later line is its
           own segment.
   Write   new content for a file under memory/ or docs/ (resolved from this hook's own
@@ -20,13 +23,14 @@ reported and logged; the write is never blocked. Checked surfaces:
           `old_string` itself is never read, but text moved or quoted from it is still
           part of `new_string`, so moving or quoting a masked time still warns.
 
-A finding prints one line per masked time (first 5, then a count of the rest) to
-stderr, adds the same text to Claude's context as `hookSpecificOutput.additionalContext`,
-and logs one event line to the shared hook fire log. Exit-0 stderr is not otherwise
-surfaced to the agent or the operator, except through Claude Code's own debug logging;
-see docs/runbooks/time-mask-warn.md. No `permissionDecision` is ever set: the call always
-proceeds. Any error fails open (exit 0); the one exception is a short diagnostic line to
-stderr, not stdout.
+A deny prints one `BLOCKED:` line per masked time on a deny surface (first 5, then a
+count of the rest) to stderr, nothing on stdout, logs verdict `block`, and exits 2, the
+shape of the other blocking hooks here; the wrapper passes exit 2 through and turns any
+other status into 0. A warning prints one line per masked time (same cap) to stderr, adds
+the same text to Claude's context as `hookSpecificOutput.additionalContext`, logs verdict
+`warn`, and exits 0. Exit-0 stderr is not otherwise surfaced to the agent or the operator,
+except through Claude Code's own debug logging; see docs/runbooks/time-mask-warn.md. Any
+error fails open (exit 0); the one exception is a short diagnostic line to stderr.
 
 The colon-form pattern (13:3x, 13:Mx) and English/Korean approximate forms are imported
 from time_mask_patterns.py. The import is deferred into main()'s try so a missing or
@@ -46,6 +50,15 @@ sys.path.insert(0, HOOKS_DIR)
 
 TIME_PATTERNS = ()
 ADVICE = "write the exact minute, anchored to one named event"
+CLOCK_ADVICE = "read the clock (date +%H:%M) and write the exact minute, anchored to one named event"
+
+# Owner decision 2026-12-26: a masked time in these commands' text is denied.
+BLOCKING_COMMANDS = ("bd", "git")
+DENY_EXIT = 2
+# git options before the subcommand that take the next token as their value.
+GIT_VALUE_OPTIONS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env")
+# git commit short options whose value is the rest of the cluster or the next token.
+COMMIT_VALUE_SHORTS = "mFcCt"
 
 # Scope root for Write/Edit: the operations repository, derived from this file's own
 # location (two levels above scripts/hooks/), not the caller's cwd. A test may override
@@ -178,8 +191,109 @@ def command_name(tokens):
     return os.path.basename(tokens[i]), i
 
 
-def texts_from_segment(tokens):
-    """(text, surface) pairs a bd/orca invocation writes into durable or sent text."""
+def read_capped(path):
+    """The text of `path` when it is a readable file under the scan cap, else None."""
+    try:
+        if not os.path.isfile(path) or os.path.getsize(path) > MAX_SCAN_CHARS:
+            return None
+        with open(path, encoding="utf-8", errors="ignore") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def git_commit_args(args):
+    """(the tokens after `commit`, the -C dirs before it, the --work-tree value or None) for `git [options] commit`, else None."""
+    dirs, work_tree = [], None
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        if args[i].startswith("--work-tree="):
+            work_tree = args[i].partition("=")[2]
+        elif args[i] in GIT_VALUE_OPTIONS and i + 1 < len(args):
+            if args[i] == "-C":
+                dirs.append(args[i + 1])
+            elif args[i] == "--work-tree":
+                work_tree = args[i + 1]
+            i += 1
+        i += 1
+    if i < len(args) and args[i] == "commit":
+        return args[i + 1:], dirs, work_tree
+    return None
+
+
+def commit_message_sources(args):
+    """(-m/--message values, -F/--file paths) of `git commit` tokens; a cluster such as -am counts.
+
+    As git does, --no-message drops the -m values before it, and only the last -F names the message.
+    """
+    messages, files = [], []
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        i += 1
+        if tok == "--":
+            break
+        if tok == "--no-message":
+            messages = []
+            continue
+        if tok.startswith("--"):
+            name, eq, value = tok.partition("=")
+            if name in ("--message", "--file") and (eq or i < len(args)):
+                if not eq:
+                    value, i = args[i], i + 1
+                if name == "--message":
+                    messages.append(value)
+                else:
+                    files = [value]
+            continue
+        if not tok.startswith("-"):
+            continue
+        cluster = tok[1:]
+        for j, ch in enumerate(cluster):
+            if ch in COMMIT_VALUE_SHORTS:
+                value = cluster[j + 1:]
+                if not value and i < len(args):
+                    value, i = args[i], i + 1
+                if ch == "m":
+                    messages.append(value)
+                elif ch == "F":
+                    files = [value]
+                break
+    return messages, files
+
+
+def git_commit_texts(args, cwd):
+    """(text, surface) pairs a `git commit` message carries; -F is read relative to cwd and -C."""
+    parsed = git_commit_args(args)
+    if parsed is None:
+        return []
+    commit_args, dirs, work_tree = parsed
+    messages, files = commit_message_sources(commit_args)
+    texts = [(m, "git commit -m") for m in messages]
+    base = os.path.join(cwd, *dirs)
+    for path in files:
+        if path == "-":
+            continue
+        # From outside the --work-tree folder, git reads a relative -F path under that folder, so both
+        # places are read rather than modelling which one git picks.
+        places = [os.path.join(base, path)]
+        if work_tree is not None:
+            places.append(os.path.join(base, work_tree, path))
+        # Each place is opened as joined, so `link/../msg` follows the link as git does;
+        # the resolved path only keeps one file from being read twice.
+        read = set()
+        for place in places:
+            if os.path.realpath(place) in read:
+                continue
+            read.add(os.path.realpath(place))
+            content = read_capped(place)
+            if content is not None:
+                texts.append((content, "git commit -F"))
+    return texts
+
+
+def texts_from_segment(tokens, cwd):
+    """(text, surface) pairs a bd/orca/git invocation writes into durable or sent text."""
     texts = []
     name, idx = command_name(tokens)
     if name is None:
@@ -207,29 +321,31 @@ def texts_from_segment(tokens):
             texts.extend((v, f"bd {sub} --append-notes") for v in flag_values(rest, "--append-notes"))
             if sub == "create" and rest and not rest[0].startswith("-"):
                 texts.append((rest[0], "bd create (positional title)"))
+        elif sub == "note":
+            pos = positional_tokens(rest, {"--file"})
+            if len(pos) >= 2:
+                texts.append((" ".join(pos[1:]), "bd note"))
     elif name == "orca" and len(args) >= 2 and args[0] == "orchestration" and args[1] in ("send", "reply"):
         rest = args[2:]
         label = f"orca orchestration {args[1]}"
         texts.extend((v, f"{label} --body") for v in flag_values(rest, "--body"))
         texts.extend((v, f"{label} --text") for v in flag_values(rest, "--text"))
         for path in flag_values(rest, "--body-file"):
-            if path == "-" or not os.path.isfile(path):
-                continue
-            try:
-                if os.path.getsize(path) > MAX_SCAN_CHARS:
-                    continue
-                with open(path, encoding="utf-8", errors="ignore") as fh:
-                    texts.append((fh.read(), f"{label} --body-file"))
-            except OSError:
-                pass
+            content = None if path == "-" else read_capped(path)
+            if content is not None:
+                texts.append((content, f"{label} --body-file"))
+    elif name == "git":
+        texts.extend(git_commit_texts(args, cwd))
     return texts
 
 
-def bash_findings(command):
+def bash_findings(command, cwd):
+    """(surface, masked text, blocks) for each masked time a bd/orca/git command writes."""
     findings = []
     for tokens in segment_bash(command):
-        for text, surface in texts_from_segment(tokens):
-            findings.extend((surface, match) for match in find_time_matches(text))
+        blocks = command_name(tokens)[0] in BLOCKING_COMMANDS
+        for text, surface in texts_from_segment(tokens, cwd):
+            findings.extend((surface, match, blocks) for match in find_time_matches(text))
     return findings
 
 
@@ -255,7 +371,7 @@ def write_findings(tool_input):
     except OSError:
         return []
     new_lines = (line for line in content.splitlines() if line not in existing_lines)
-    return [("Write " + file_path, match) for line in new_lines for match in find_time_matches(line)]
+    return [("Write " + file_path, match, False) for line in new_lines for match in find_time_matches(line)]
 
 
 def edit_findings(tool_input):
@@ -263,7 +379,19 @@ def edit_findings(tool_input):
     new_string = tool_input.get("new_string")
     if not is_tracked_path(file_path) or not isinstance(new_string, str) or len(new_string) > MAX_SCAN_CHARS:
         return []
-    return [("Edit " + file_path, match) for match in find_time_matches(new_string)]
+    return [("Edit " + file_path, match, False) for match in find_time_matches(new_string)]
+
+
+def finding_lines(findings, prefix, advice):
+    """One stderr line per finding (first 5), then a count of the rest."""
+    lines = [
+        f"[time-mask-warn] {prefix}{surface}: masked time '{text}': {advice}"
+        for surface, text, _ in findings[:MAX_PRINTED_FINDINGS]
+    ]
+    remaining = len(findings) - len(lines)
+    if remaining > 0:
+        lines.append(f"[time-mask-warn] ...and {remaining} more masked time(s) not shown")
+    return lines
 
 
 def command_text(tool_input):
@@ -352,7 +480,7 @@ def main():
         event_name = f"PreToolUse({tool_name})"
 
         if tool_name == "Bash":
-            findings = bash_findings(command_text(tool_input))
+            findings = bash_findings(command_text(tool_input), cwd)
         elif tool_name == "Write":
             findings = write_findings(tool_input)
         elif tool_name == "Edit":
@@ -361,23 +489,25 @@ def main():
             log_event(event_name, cwd, "skip")
             return 0
 
+        blocking = [finding for finding in findings if finding[2]]
+        if blocking:
+            verdict = "block"
+            target = str(blocking[0][1])
+            for line in finding_lines(blocking, "BLOCKED: ", CLOCK_ADVICE):
+                print(line, file=sys.stderr)
+            log_event(event_name, cwd, verdict, session_id, target)
+            return DENY_EXIT
         if findings:
             verdict = "warn"
             target = str(findings[0][1])
-            lines = [
-                f"[time-mask-warn] {surface}: masked time '{text}': {ADVICE}"
-                for surface, text in findings[:MAX_PRINTED_FINDINGS]
-            ]
-            remaining = len(findings) - len(lines)
-            if remaining > 0:
-                lines.append(f"[time-mask-warn] ...and {remaining} more masked time(s) not shown")
+            lines = finding_lines(findings, "", ADVICE)
             for line in lines:
                 print(line, file=sys.stderr)
             context = " | ".join(lines)
             output = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": context}}
             print(json.dumps(output, ensure_ascii=False))
         log_event(event_name, cwd, verdict, session_id, target)
-    except Exception as exc:  # fail open: a warn hook must never block a call
+    except Exception as exc:  # fail open: an error must never block a call
         log_event(event_name, cwd, "skip")
         print(f"time-mask-warn: skipped ({type(exc).__name__})", file=sys.stderr)
     return 0

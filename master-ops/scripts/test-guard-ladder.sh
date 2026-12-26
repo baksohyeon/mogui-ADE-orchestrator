@@ -325,8 +325,9 @@ for pair in "cd /x|/x" "cd -P /x|/x" "cd -|-" "cd -- -dir|-dir" "cd|" "cd -- /y|
   [ "$got" = "$want" ] && ok "cd target: '$cmd' -> '$want'" || fail "cd target: '$cmd' expected '$want' got '$got'"
 done
 
-# time-mask: the shadow is detached, so a held state lock does not delay the hook
-TM="{\"session_id\":\"tm-$$\",\"tool_name\":\"Bash\",\"cwd\":\"$T\",\"tool_input\":{\"command\":\"bd remember 13:3x\"}}"
+# time-mask: the shadow is detached, so a held state lock does not delay the hook. An orca body is
+# a surface that only warns; a bd write is denied and logs verdict block, which the ladder does not take.
+TM="{\"session_id\":\"tm-$$\",\"tool_name\":\"Bash\",\"cwd\":\"$T\",\"tool_input\":{\"command\":\"orca orchestration send --body 13:3x\"}}"
 mkdir -p "$T/tm-state.json.lock"
 t0=$(python3 -c 'import time;print(time.time())')
 printf '%s' "$TM" | MOGUI_HOOK_FIRE_LOG="$T/tm.jsonl" MOGUI_GUARD_LADDER_STATE="$T/tm-state.json" MOGUI_TIME_MASK_OPS_ROOT="$T" bash "$S/hooks/time-mask-warn.sh" >/dev/null 2>&1
@@ -477,7 +478,7 @@ done
 SEC_CD_EQ="{\"session_id\":\"sec-$$\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cd /tmp/project=blue\"}}"
 sec_run bash-bare-cd-warn.sh "$SEC_CD_EQ"
 grep -q '"target":"/tmp/project=blue"' "$T/sec.jsonl" && ok "bare-cd: a path holding = that is not an assignment keeps its target" || fail "bare-cd: the path /tmp/project=blue lost its target"
-SEC_TM="{\"session_id\":\"sec-$$\",\"tool_name\":\"Bash\",\"cwd\":\"$T\",\"tool_input\":{\"command\":\"bd remember 'API_TOKEN=$SECRET at 13:3x'\"}}"
+SEC_TM="{\"session_id\":\"sec-$$\",\"tool_name\":\"Bash\",\"cwd\":\"$T\",\"tool_input\":{\"command\":\"orca orchestration send --body 'API_TOKEN=$SECRET at 13:3x'\"}}"
 sec_run time-mask-warn.sh "$SEC_TM" MOGUI_TIME_MASK_OPS_ROOT="$T"
 grep -q '"verdict": "warn"' "$T/sec.jsonl" || fail "time-mask: the hook did not warn, the secret row would be vacuous"
 leaks && fail "time-mask: the env-assignment value reached the fire log or state" || ok "time-mask: target is the masked time only, no value"

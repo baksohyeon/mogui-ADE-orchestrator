@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# PreToolUse(Bash|Write|Edit) warn hook: a masked time in newly written text is reported
-# and logged, the call is never blocked. One row per surface; see
-# docs/runbooks/time-mask-warn.md.
+# PreToolUse(Bash|Write|Edit) time-mask hook: a masked time in a bd write or a git commit
+# message denies the call (exit 2); on every other surface it is reported and logged and
+# the call proceeds. One row per surface; see docs/runbooks/time-mask-warn.md.
 set -u
 D="$(cd "$(dirname "$0")" && pwd)/hooks"; F=0
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -125,6 +125,74 @@ elif kind == "large_command_under_cap_fast":
 elif kind == "remember_many_matches":
     repeated = " ".join([text] * 7)
     bash(f'bd remember "{repeated}"')
+elif kind == "orca_many_matches":
+    repeated = " ".join([text] * 7)
+    bash(f'orca orchestration send --body "{repeated}"')
+elif kind == "note":
+    bash(f'bd note bd-1 "{text}"')
+elif kind == "commit_m":
+    bash(f'git commit -m "{text}"')
+elif kind == "commit_dir_repeat":
+    bash(f'git -C repo commit -m ok -m "{text}"')
+elif kind == "commit_file":
+    with open(os.path.join(cwd, "msgfile"), "w", encoding="utf-8") as fh:
+        fh.write("subject\n\n" + text + "\n")
+    bash("git commit -F msgfile")
+elif kind == "commit_dir_file":
+    # A name only sub/ holds, so a hook that ignores -C finds no file at all.
+    os.makedirs(os.path.join(cwd, "sub"), exist_ok=True)
+    with open(os.path.join(cwd, "sub", "dirmsg"), "w", encoding="utf-8") as fh:
+        fh.write(text + "\n")
+    bash("git -C sub commit --file=dirmsg")
+elif kind == "commit_work_tree":
+    # git, run from outside --work-tree, reads -F under it; the session cwd holds no such file.
+    os.makedirs(os.path.join(cwd, "wt"), exist_ok=True)
+    with open(os.path.join(cwd, "wt", "wtmsg"), "w", encoding="utf-8") as fh:
+        fh.write(text + "\n")
+    bash("git --git-dir=wt/.git --work-tree=wt commit -F wtmsg")
+elif kind == "commit_link_parent":
+    # link/../lmsg follows the link: git reads ext/lmsg, never repo/lmsg.
+    os.makedirs(os.path.join(cwd, "repo"), exist_ok=True)
+    os.makedirs(os.path.join(cwd, "ext", "nested"), exist_ok=True)
+    link = os.path.join(cwd, "repo", "link")
+    if not os.path.islink(link):
+        os.symlink(os.path.join("..", "ext", "nested"), link)
+    for rel, body in ((("ext", "lmsg"), text), (("repo", "lmsg"), "at 13:30")):
+        with open(os.path.join(cwd, *rel), "w", encoding="utf-8") as fh:
+            fh.write(body + "\n")
+    bash("git -C repo commit -F link/../lmsg")
+elif kind == "commit_work_tree_dot":
+    # --work-tree=. names the same file twice; it is read once, so one BLOCKED line.
+    with open(os.path.join(cwd, "dotmsg"), "w", encoding="utf-8") as fh:
+        fh.write(text + "\n")
+    bash("git --work-tree=. commit -F dotmsg")
+elif kind in ("commit_two_files", "commit_two_files_last"):
+    # git commits only the last -F file.
+    masked_first = kind == "commit_two_files"
+    for name, body in (("first.txt", text if masked_first else "at 13:30"), ("last.txt", "at 13:30" if masked_first else text)):
+        with open(os.path.join(cwd, name), "w", encoding="utf-8") as fh:
+            fh.write(body + "\n")
+    bash("git commit -F first.txt -F last.txt")
+elif kind == "commit_no_message":
+    bash(f'git commit -m "{text}" --no-message -m "at 13:30"')
+elif kind == "commit_after_no_message":
+    bash(f'git commit -m ok --no-message -m "{text}"')
+elif kind == "commit_am":
+    bash(f'git commit -am "{text}"')
+elif kind == "commit_attached":
+    bash(f'git commit -m"{text}"')
+elif kind == "commit_amend_message_eq":
+    bash(f'git commit --amend --message="{text}"')
+elif kind == "commit_heredoc":
+    bash("git commit -m \"$(cat <<'EOF'\nsubject\n\n" + text + "\nEOF\n)\"")
+elif kind == "commit_editor":
+    bash(f'echo "{text}" && git commit --amend')
+elif kind == "commit_stdin":
+    bash(f'echo "{text}" | git commit -F -')
+elif kind == "tag_m":
+    bash(f'git tag -a v1 -m "{text}"')
+elif kind == "unparseable":
+    bash(f'bd remember "{text}')
 PY
 }
 
@@ -149,15 +217,6 @@ expect_flag() { # label kind text [cwd_override]
   fi
 }
 
-expect_flag_match() { # label kind text expected_match
-  run_hook "$2" "$3"
-  if [ "$RC" -eq 0 ] && printf '%s' "$STDERR" | grep -qF -- "$4" && printf '%s' "$STDOUT" | grep -q '"additionalContext"' && assert_no_block; then
-    echo "  ok:   $1 flagged, exit 0, no block decision"
-  else
-    echo "  FAIL: $1 rc=$RC stderr='$STDERR' stdout='$STDOUT'"; F=1
-  fi
-}
-
 expect_clean() { # label kind text [cwd_override]
   run_hook "$2" "$3" "${4:-}"
   if [ "$RC" -eq 0 ] && [ -z "$STDOUT" ] && assert_no_block; then
@@ -167,26 +226,98 @@ expect_clean() { # label kind text [cwd_override]
   fi
 }
 
+# A blocking surface (bd writes, git commit messages) denies the call: exit 2, the BLOCKED
+# line naming the masked text and the clock advice on stderr, nothing on stdout.
+expect_deny() { # label kind text [masked part of text, default all of it]
+  run_hook "$2" "$3"
+  if [ "$RC" -eq 2 ] && [ -z "$STDOUT" ] && printf '%s' "$STDERR" | grep -q '^\[time-mask-warn\] BLOCKED: ' \
+    && printf '%s' "$STDERR" | grep -qF -- "'${4:-$3}'" && printf '%s' "$STDERR" | grep -qF -- "$CLOCK_ADVICE"; then
+    echo "  ok:   $1 denied, exit 2, masked text and clock advice on stderr"
+  else
+    echo "  FAIL: $1 not denied rc=$RC stderr='$STDERR' stdout='$STDOUT'"; F=1
+  fi
+}
+
+# A warn-only surface keeps its output byte for byte: exit 0, one JSON line on stdout.
+expect_warn_exact() { # label kind text surface
+  run_hook "$2" "$3"
+  local want
+  want="{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"additionalContext\": \"[time-mask-warn] $4: masked time '$3': write the exact minute, anchored to one named event\"}}"
+  if [ "$RC" -eq 0 ] && [ "$STDOUT" = "$want" ]; then
+    echo "  ok:   $1 warns only, exit 0, output unchanged"
+  else
+    echo "  FAIL: $1 rc=$RC stdout='$STDOUT' want='$want'"; F=1
+  fi
+}
+
 MASKED="13:3x"
 EXACT="13:30"
 KOREAN_MASKED="17시 2x분"
 MASKED_PAREN="13:3x)"
+CLOCK_ADVICE="read the clock (date +%H:%M) and write the exact minute"
 
+# Owner decision 2026-12-26: bd writes and commit messages block.
 for row in comments_add:"bd comments add" close_reason:"bd close --reason" \
            create_title:"bd create --title" create_description:"bd create --description" \
            update_notes:"bd update --notes" update_append_notes:"bd update --append-notes" \
-           update_description:"bd update --description" remember:"bd remember" \
-           orca_send_body:"orca send --body" orca_reply_text:"orca reply --text" \
+           update_description:"bd update --description" remember:"bd remember" note:"bd note"; do
+  kind="${row%%:*}"; label="${row#*:}"
+  expect_deny "$label" "$kind" "$MASKED"
+  expect_clean "$label (exact minute)" "$kind" "$EXACT"
+done
+
+# Every other surface stays warn-only.
+for row in orca_send_body:"orca send --body" orca_reply_text:"orca reply --text" \
            orca_bodyfile:"orca send --body-file" write_memory:"Write memory/" \
            write_docs:"Write docs/" edit_memory:"Edit memory/" edit_docs:"Edit docs/"; do
   kind="${row%%:*}"; label="${row#*:}"
   expect_flag "$label" "$kind" "$MASKED"
   expect_clean "$label (exact minute)" "$kind" "$EXACT"
 done
+expect_warn_exact "orca send --body" orca_send_body "$MASKED" "orca orchestration send --body"
+expect_warn_exact "Write docs/" write_docs "$MASKED" "Write $T/docs/note.md"
+expect_warn_exact "Edit memory/" edit_memory "$MASKED" "Edit $T/memory/note.md"
 
-expect_flag "bd remember (Korean hour)" remember "$KOREAN_MASKED"
-expect_flag_match "masked clock before a closing delimiter" remember "$MASKED_PAREN" "$MASKED"
-expect_flag "approximate clock" remember "about 13:30"
+# Commit messages: -m/--message (repeated, clustered, attached) and -F/--file content.
+expect_deny "git commit -m" commit_m "fix at 16:4x" "16:4x"
+expect_clean "git commit -m (exact minute)" commit_m "fix at 16:40"
+expect_deny "git -C repo commit -m ok -m" commit_dir_repeat "about 16:30"
+expect_clean "git -C repo commit -m ok -m (exact minute)" commit_dir_repeat "at 16:30"
+expect_deny "git commit -F msgfile (relative to the session cwd)" commit_file "$KOREAN_MASKED"
+expect_clean "git commit -F msgfile (exact minute)" commit_file "17시 20분"
+expect_deny "git -C sub commit --file=dirmsg" commit_dir_file "$MASKED"
+expect_deny "git --work-tree=wt commit -F (read under the work tree)" commit_work_tree "$MASKED"
+expect_deny "git -C repo commit -F link/../lmsg (follows the link as git does)" commit_link_parent "$MASKED"
+run_hook commit_work_tree_dot "$MASKED"
+if [ "$RC" -eq 2 ] && [ "$(printf '%s\n' "$STDERR" | grep -c '^\[time-mask-warn\] BLOCKED: ')" -eq 1 ]; then
+  echo "  ok:   git --work-tree=. commit -F reads the file once: one BLOCKED line"
+else
+  echo "  FAIL: git --work-tree=. commit -F rc=$RC stderr='$STDERR'"; F=1
+fi
+expect_clean "git commit -F masked -F exact (git keeps the last file)" commit_two_files "$MASKED"
+expect_deny "git commit -F exact -F masked" commit_two_files_last "$MASKED"
+expect_clean "git commit -m masked --no-message -m exact (git drops the first)" commit_no_message "$MASKED"
+expect_deny "git commit -m ok --no-message -m masked" commit_after_no_message "$MASKED"
+expect_deny "git commit -am" commit_am "$MASKED"
+expect_deny "git commit -m attached value" commit_attached "$MASKED"
+expect_deny "git commit --amend --message=" commit_amend_message_eq "$MASKED"
+expect_deny "git commit -m with a heredoc body" commit_heredoc "$MASKED"
+expect_clean "git commit -m with a heredoc body (exact minute)" commit_heredoc "$EXACT"
+expect_clean "git commit --amend in the editor (no -m/-F) is out of scope" commit_editor "$MASKED"
+expect_clean "git commit -F - (stdin) is not read" commit_stdin "$MASKED"
+expect_clean "git tag -m is not a commit" tag_m "$MASKED"
+
+# Known gap, kept as it is: a segment the tokenizer cannot parse is skipped and logged.
+run_hook unparseable "$MASKED"
+if [ "$RC" -eq 0 ] && [ -z "$STDOUT" ] && [ "$STDERR" = "time-mask-warn: skipped (ValueError)" ]; then
+  echo "  ok:   unparseable command skipped, exit 0, one diagnostic line"
+else
+  echo "  FAIL: unparseable command rc=$RC stdout='$STDOUT' stderr='$STDERR'"; F=1
+fi
+
+expect_deny "bd remember (Korean hour)" remember "$KOREAN_MASKED"
+expect_deny "masked clock before a closing delimiter" remember "$MASKED_PAREN" "$MASKED"
+expect_deny "approximate clock" remember "about 13:30"
 expect_clean "approximate clock with an invalid minute" remember "about 13:300"
 expect_clean "approximate clock with an invalid hour" remember "about 25:30"
 expect_clean "punctuation is not a masked minute" remember "13:!x"
@@ -208,8 +339,8 @@ expect_flag "Edit memory/ (cwd = ops root, worker-style)" edit_memory "$MASKED" 
 expect_flag "Edit memory/ (cwd = one level above ops root, master-style)" edit_memory "$MASKED" "$T/.."
 
 # M2: a non-string cwd must not crash the hook; it fails open.
-run_hook remember "$MASKED" __NONSTRING__
-if [ "$RC" -eq 0 ] && assert_no_block; then
+run_hook orca_send_body "$MASKED" __NONSTRING__
+if [ "$RC" -eq 0 ] && assert_no_block && printf '%s' "$STDOUT" | grep -q '"additionalContext"'; then
   echo "  ok:   non-string cwd, exit 0 (fails open)"
 else
   echo "  FAIL: non-string cwd rc=$RC stdout='$STDOUT' stderr='$STDERR'"; F=1
@@ -283,34 +414,34 @@ check_diagnostic_mutant() {
 }
 check_diagnostic_mutant
 
-# M2: a bad MOGUI_PYTHON must fall back to python3 and still exit 0.
+# M2: a bad MOGUI_PYTHON must fall back to python3, which then runs the hook: a bd write
+# with a masked time is still denied (exit 2), which a wrapper that ran nothing could not show.
 json=$(payload remember "$MASKED")
 printf '%s' "$json" | MOGUI_PYTHON=/nonexistent/no-such-python MOGUI_HOOK_FIRE_LOG="$T/fire-badpy.jsonl" MOGUI_TIME_MASK_OPS_ROOT="$T" "$H" >/dev/null 2>&1
 rc=$?
-if [ "$rc" -eq 0 ]; then
-  echo "  ok:   bad MOGUI_PYTHON falls back to python3, exit 0"
+if [ "$rc" -eq 2 ]; then
+  echo "  ok:   bad MOGUI_PYTHON falls back to python3, which denies (exit 2)"
 else
   echo "  FAIL: bad MOGUI_PYTHON rc=$rc"; F=1
 fi
 
 # M3: bd forms beyond the first round's flag set.
-expect_flag "bd create (positional title)" create_positional_title "$MASKED"
+expect_deny "bd create (positional title)" create_positional_title "$MASKED"
 expect_clean "bd create (positional title, exact)" create_positional_title "$EXACT"
-expect_flag "bd create -d" create_dash_d "$MASKED"
-expect_flag "bd close -r" close_dash_r "$MASKED"
-expect_flag "bd remember after a newline" remember_after_newline "$MASKED"
+expect_deny "bd create -d" create_dash_d "$MASKED"
+expect_deny "bd close -r" close_dash_r "$MASKED"
+expect_deny "bd remember after a newline" remember_after_newline "$MASKED"
 run_hook remember_unbalanced_quote "$MASKED"
-if [ "$RC" -eq 0 ] && printf '%s' "$STDERR" | grep -qF -- "$MASKED" \
-   && printf '%s' "$STDERR" | grep -qF -- "time-mask-warn: skipped (ValueError)" \
-   && printf '%s' "$STDOUT" | grep -q '"additionalContext"' && assert_no_block; then
-  echo "  ok:   bd remember after an unbalanced quote warns and reports the skipped segment"
+if [ "$RC" -eq 2 ] && [ -z "$STDOUT" ] && printf '%s' "$STDERR" | grep -qF -- "BLOCKED: bd remember: masked time '$MASKED'" \
+   && printf '%s' "$STDERR" | grep -qF -- "time-mask-warn: skipped (ValueError)"; then
+  echo "  ok:   bd remember after an unbalanced quote is denied and reports the skipped segment"
 else
   echo "  FAIL: unbalanced-quote fallback diagnostic rc=$RC stderr='$STDERR' stdout='$STDOUT'"; F=1
 fi
-expect_flag "bd remember after an inline hash" remember_hash "$MASKED"
-expect_flag "bd remember (VAR=value env prefix)" remember_env_prefix "$MASKED"
-expect_flag "bd close --reason=value" remember_flag_equals "$MASKED"
-expect_flag "bd remember (absolute path to bd)" remember_abs_path "$MASKED"
+expect_deny "bd remember after an inline hash" remember_hash "$MASKED"
+expect_deny "bd remember (VAR=value env prefix)" remember_env_prefix "$MASKED"
+expect_deny "bd close --reason=value" remember_flag_equals "$MASKED"
+expect_deny "bd remember (absolute path to bd)" remember_abs_path "$MASKED"
 
 # M4: a Bash command over the scan size cap is skipped, not scanned (fails open).
 expect_clean "Oversized Bash command (over the scan cap) is skipped" oversized_command_skipped "$MASKED"
@@ -318,24 +449,31 @@ expect_clean "Oversized Write content is skipped" oversized_write "$MASKED"
 expect_clean "Oversized Edit new_string is skipped" oversized_edit "$MASKED"
 expect_clean "Oversized --body-file content is skipped" oversized_bodyfile "$MASKED"
 
-# M4: a large but under-cap Bash command still warns and finishes quickly.
+# M4: a large but under-cap Bash command is still scanned (its bd write is denied) and finishes quickly.
 start_ts=$(date +%s)
 run_hook large_command_under_cap_fast "$MASKED"
 end_ts=$(date +%s)
 elapsed=$(( end_ts - start_ts ))
-if [ "$RC" -eq 0 ] && [ "$elapsed" -le 5 ] && printf '%s' "$STDOUT" | grep -q '"additionalContext"'; then
-  echo "  ok:   large (under-cap) Bash command still warns and finishes in ${elapsed}s"
+if [ "$RC" -eq 2 ] && [ "$elapsed" -le 5 ] && printf '%s' "$STDERR" | grep -qF -- "$MASKED"; then
+  echo "  ok:   large (under-cap) Bash command still scanned and denied in ${elapsed}s"
 else
-  echo "  FAIL: large command rc=$RC elapsed=${elapsed}s stdout='$STDOUT'"; F=1
+  echo "  FAIL: large command rc=$RC elapsed=${elapsed}s stderr='$STDERR'"; F=1
 fi
 
-# L1: findings are capped to the first 5 plus a count of the rest.
+# L1: findings are capped to the first 5 plus a count of the rest, on the deny and the warn path.
 run_hook remember_many_matches "$MASKED"
+printed=$(printf '%s' "$STDERR" | grep -c '^\[time-mask-warn\] BLOCKED: ')
+if [ "$RC" -eq 2 ] && [ "$printed" -eq 5 ] && printf '%s' "$STDERR" | grep -q '^\[time-mask-warn\] ...and 2 more masked time'; then
+  echo "  ok:   deny findings capped to first 5 plus a count"
+else
+  echo "  FAIL: deny findings cap rc=$RC printed=$printed stderr='$STDERR'"; F=1
+fi
+run_hook orca_many_matches "$MASKED"
 printed=$(printf '%s' "$STDERR" | grep -c '^\[time-mask-warn\]')
 if [ "$RC" -eq 0 ] && [ "$printed" -eq 6 ] && printf '%s' "$STDERR" | grep -q 'and 2 more masked time'; then
-  echo "  ok:   findings capped to first 5 plus a count"
+  echo "  ok:   warn findings capped to first 5 plus a count"
 else
-  echo "  FAIL: findings cap rc=$RC printed=$printed stderr='$STDERR'"; F=1
+  echo "  FAIL: warn findings cap rc=$RC printed=$printed stderr='$STDERR'"; F=1
 fi
 
 # L2: every call logs one event line to the fire log.
@@ -374,22 +512,24 @@ PY
 }
 check_default_root_master_cwd
 
-# L3 (exit code): the hook's own exit code is 0 for every input, checked directly against
-# the Python script directly, with the wrapper omitted, which forces exit 0 regardless
-# of what Python returns. A direct sys.exit(2) mutant must fail this check.
-check_direct_exit_code() { # label kind text
-  local label="$1" kind="$2" text="$3"
+# L3 (exit code): the hook's own exit code, checked directly against the Python script
+# with the wrapper omitted, which passes exit 2 through and turns every other status
+# into 0. Only a deny exits 2; a direct sys.exit(2) mutant on a warn surface must fail
+# this check.
+check_direct_exit_code() { # label kind text [want_rc]
+  local label="$1" kind="$2" text="$3" want="${4:-0}"
   local json rc
   json=$(payload "$kind" "$text")
   printf '%s' "$json" | MOGUI_HOOK_FIRE_LOG="$T/fire-direct.jsonl" python3 "$D/time_mask_warn.py" >/dev/null 2>&1
   rc=$?
-  if [ "$rc" -eq 0 ]; then
-    echo "  ok:   direct Python exit code 0 for $label"
+  if [ "$rc" -eq "$want" ]; then
+    echo "  ok:   direct Python exit code $want for $label"
   else
-    echo "  FAIL: direct Python exit code for $label rc=$rc"; F=1
+    echo "  FAIL: direct Python exit code for $label rc=$rc want=$want"; F=1
   fi
 }
-check_direct_exit_code "a warning input" remember "$MASKED"
+check_direct_exit_code "a warning input" orca_send_body "$MASKED"
+check_direct_exit_code "a blocking input" remember "$MASKED" 2
 check_direct_exit_code "a clean input" remember "$EXACT"
 direct_rc=$(printf 'not json' | MOGUI_HOOK_FIRE_LOG="$T/fire-direct.jsonl" python3 "$D/time_mask_warn.py" >/dev/null 2>&1; echo $?)
 if [ "$direct_rc" -eq 0 ]; then
@@ -404,7 +544,7 @@ check_exit2_mutant() {
   sed 's/print(json.dumps(output, ensure_ascii=False))/print(json.dumps(output, ensure_ascii=False))\n            sys.exit(2)/' \
     "$D/time_mask_warn.py" > "$m/time_mask_warn.py"
   local json rc
-  json=$(payload remember "$MASKED")
+  json=$(payload orca_send_body "$MASKED")
   printf '%s' "$json" | MOGUI_HOOK_FIRE_LOG="$T/fire-exit2.jsonl" MOGUI_TIME_MASK_OPS_ROOT="$T" python3 "$m/time_mask_warn.py" >/dev/null 2>&1
   rc=$?
   if [ "$rc" -eq 0 ]; then
@@ -437,7 +577,7 @@ mutate() { # label sed-expr probe_kind control_kind
   json=$(payload "$control" "$MASKED")
   out=$(printf '%s' "$json" | MOGUI_HOOK_FIRE_LOG="$T/fire-mutant.jsonl" MOGUI_TIME_MASK_OPS_ROOT="$T" "$m/time-mask-warn.sh" 2>&1 1>/dev/null)
   if printf '%s' "$out" | grep -qF -- "$MASKED"; then
-    echo "  ok:   mutant '$label' control ($control) still warns"
+    echo "  ok:   mutant '$label' control ($control) still flags"
   else
     echo "  FAIL: mutant '$label' also silenced control ($control): $out"; F=1
   fi
@@ -463,9 +603,9 @@ mutate_size_cap() { # label sed-expr probe_kind
   json=$(payload remember "$MASKED")
   out=$(printf '%s' "$json" | MOGUI_HOOK_FIRE_LOG="$T/fire-mutant.jsonl" MOGUI_TIME_MASK_OPS_ROOT="$T" "$m/time-mask-warn.sh" 2>&1 1>/dev/null)
   if printf '%s' "$out" | grep -qF -- "$MASKED"; then
-    echo "  ok:   mutant '$label' control still warns"
+    echo "  ok:   mutant '$label' control still flags"
   else
-    echo "  FAIL: mutant '$label' control lost its warning"; F=1
+    echo "  FAIL: mutant '$label' control lost its finding"; F=1
   fi
   rm -rf "$m"
 }
@@ -491,6 +631,34 @@ mutate "bd close --reason=value" 's/flag_values(rest, "--reason")/[]/'          
 mutate_size_cap "Write size cap"     's/len(content) > MAX_SCAN_CHARS/False/'               oversized_write
 mutate_size_cap "Edit size cap"      's/len(new_string) > MAX_SCAN_CHARS/False/'            oversized_edit
 mutate_size_cap "body-file size cap" 's/os.path.getsize(path) > MAX_SCAN_CHARS/False/'      oversized_bodyfile
+mutate "bd note"              's/elif sub == "note":/elif False:/'                                        note               remember
+mutate "git commit -m"        's/texts = \[(m, "git commit -m") for m in messages\]/texts = []/'          commit_m           commit_file
+mutate "git commit -F"        's/content = read_capped(place)/content = None/'                             commit_file        commit_m
+mutate "git -C dir for -F"    's/base = os.path.join(cwd, \*dirs)/base = cwd/'                               commit_dir_file    commit_file
+mutate "git --work-tree for -F" 's/places.append(os.path.join(base, work_tree, path))/pass/'                commit_work_tree   commit_file
+mutate "git commit -am cluster" 's/^COMMIT_VALUE_SHORTS = .*/COMMIT_VALUE_SHORTS = ""/'                   commit_am          commit_amend_message_eq
+
+# The deny rows must be failable: a hook that only warns on bd, or a wrapper that drops
+# exit 2, makes a masked bd write exit 0, which expect_deny rejects.
+check_deny_mutant() { # label sed-expr-for-py sed-expr-for-wrapper
+  local m; m=$(mktemp -d)
+  cp "$D/time_mask_patterns.py" "$m/"
+  sed "$2" "$D/time_mask_warn.py" > "$m/time_mask_warn.py"
+  sed "$3" "$D/time-mask-warn.sh" > "$m/time-mask-warn.sh"
+  chmod +x "$m/time-mask-warn.sh"
+  local json rc
+  json=$(payload remember "$MASKED")
+  printf '%s' "$json" | MOGUI_HOOK_FIRE_LOG="$T/fire-mutant.jsonl" MOGUI_TIME_MASK_OPS_ROOT="$T" "$m/time-mask-warn.sh" >/dev/null 2>&1
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
+    echo "  ok:   mutant '$1' caught: a masked bd write exits 0, so the deny rows fail"
+  else
+    echo "  FAIL: mutant '$1' still exits $rc (mutant ineffective)"; F=1
+  fi
+  rm -rf "$m"
+}
+check_deny_mutant "bd and git only warn" 's/^BLOCKING_COMMANDS = .*/BLOCKING_COMMANDS = ()/' 's/^$//'
+check_deny_mutant "wrapper drops exit 2" 's/^$//' 's/^\[ "\$?" -eq 2 \] && exit 2$//'
 
 check_fallback_diagnostic_mutant() {
   local m; m=$(mktemp -d)
@@ -520,7 +688,7 @@ check_block_decision_mutant() {
 
   local saved_H="$H"
   H="$m/time-mask-warn.sh"
-  run_hook remember "$MASKED"
+  run_hook orca_send_body "$MASKED"
   if assert_no_block; then
     echo "  FAIL: deny-decision mutant was not caught (stdout carries a block key, assertion still passed)"; F=1
   else

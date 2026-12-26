@@ -1,6 +1,6 @@
 # Standing rules
 
-Nine named rule blocks, each a `## <name>` heading. A contract's front matter
+Ten named rule blocks, each a `## <name>` heading. A contract's front matter
 may name any subset of these under `standing_rules: [...]`; `scripts/dispatch`
 reads the named blocks and appends their text to the dispatched spec, so a
 worker receives the rule as part of its own task text instead of needing a
@@ -16,6 +16,8 @@ names them, the same way it always appends the worker token budget line
 below the standing-rule blocks. Naming one explicitly in `standing_rules` is
 harmless (the gate accepts it as a known block, same as the others) but has
 no further effect, since the wrapper was going to add it anyway.
+A fourth, `worker-shell`, ships the same way but only to a Claude brief, the
+runtime whose write-root guard it describes.
 
 ## headless
 
@@ -133,3 +135,23 @@ a runtime whose session does not load skills by name should pass that
 skill file's own path in the brief instead (`~/`-relative or
 workspace-relative, never `/Users/<user>/`, so redaction does not fail the
 contract closed).
+
+## worker-shell
+
+A guard checks every shell command and file edit against one write root, your
+worktree. Reading is free everywhere.
+
+- Write logs, copies, temporary files, proof copies and experiments to
+  `.review/scratch/` in the worktree. `/tmp` and `/private/tmp` are outside
+  the write root.
+- Change files with the Edit or Write tool, whose target the guard checks
+  against the write root. For a bulk change, write a script to
+  `.review/scratch/` with the Write tool and run it.
+- Stay in the worktree. The guard refuses a `cd` that leaves it, such as
+  `cd ../../docs && cat a.md`, even though the command only reads. Read
+  another checkout with `git -C <path>` or an absolute path in the command
+  itself: `cat /full/path/docs/a.md`.
+- Write paths out in full. A redirection or `mkdir` whose target the guard
+  cannot resolve, such as `echo x > $UNSET/out.txt`, is refused.
+- When the shell is zsh, quote globs, `[ ]` and `?` in arguments; an
+  unmatched glob stops the command, and an unquoted variable does not split.

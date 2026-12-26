@@ -100,6 +100,24 @@ def _scratch_dirs(repo: Path) -> list[Path]:
     return list((repo / ".review" / "scratch").glob("home.*"))
 
 
+def _wait_for_wrapper(proc: subprocess.Popen, repo: Path) -> tuple[int | None, list[int] | None]:
+    """Wait for the wrapper; also report any pids alive at the moment scratch is first seen gone.
+
+    Returns ``(rc, live_pids)``; ``rc`` is None on timeout. ``live_pids`` is None when scratch
+    was never seen gone while a tracked process lived, so the ordering result survives a later exit.
+    """
+
+    pids = _group_pids(repo)
+    deadline = time.monotonic() + WRAPPER_TIMEOUT_S
+    while proc.poll() is None and time.monotonic() < deadline:
+        if not _scratch_dirs(repo):
+            live = [pid for pid in pids if _alive(pid)]
+            if live:
+                return proc.wait(timeout=WRAPPER_TIMEOUT_S), live
+        time.sleep(POLL_S / 5)
+    return proc.poll(), None
+
+
 def _judge(repo: Path, rc: int, expected_rc: int) -> str | None:
     pids = _group_pids(repo)
     all_gone = _wait_until(lambda: not any(_alive(pid) for pid in pids), GONE_TIMEOUT_S)
@@ -135,10 +153,11 @@ def _run_scenario(scenario: str, repo: Path) -> str | None:
             return f"MARKER_TIMEOUT: child never wrote its pid within {MARKER_TIMEOUT_S}s"
         if is_signal:
             os.kill(proc.pid, SIGNALS[scenario])
-        try:
-            rc = proc.wait(timeout=WRAPPER_TIMEOUT_S)
-        except subprocess.TimeoutExpired:
+        rc, removed_early = _wait_for_wrapper(proc, repo)
+        if rc is None:
             return f"WRAPPER_HUNG: still running {WRAPPER_TIMEOUT_S}s after {scenario}"
+        if removed_early is not None:
+            return f"SCRATCH_REMOVED_UNDER_LIVE_CHILD: scratch gone while {removed_early} alive, rc={rc}"
         expected = 128 + int(SIGNALS[scenario]) if is_signal else (FAIL_STATUS if scenario == "fail" else 0)
         found = _judge(repo, rc, expected)
         if found is not None:
@@ -147,8 +166,13 @@ def _run_scenario(scenario: str, repo: Path) -> str | None:
         return None
     finally:
         if proc.poll() is None:
-            proc.kill()
-            proc.wait(timeout=WRAPPER_TIMEOUT_S)
+            # TERM first: a working wrapper stops its own child group, which a marker-less child needs.
+            proc.terminate()
+            try:
+                proc.wait(timeout=GONE_TIMEOUT_S * 3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=WRAPPER_TIMEOUT_S)
         for pid in _group_pids(repo):
             if _alive(pid):
                 try:

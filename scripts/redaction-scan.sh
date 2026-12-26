@@ -1474,14 +1474,16 @@ def message(variant):
     the message there). The variants "plain" and "spaced" are the raw bytes:
     "spaced" adds a leading space, which moves the first bytes off byte 0 so a
     message that starts with MZ, %PDF or BZh is not skipped as a binary;
-    "plain" keeps a rule anchored at the start matching. The variant "decoded"
-    is the text as git shows it, for a message with an `encoding` header: a
+    "plain" keeps a rule anchored at the start matching. The variants "decoded"
+    and "decoded-spaced" are the same two readings of the text as git shows it
+    (decoded first, then the space added), for a message with an `encoding`
+    header: a
     charset name Python accepts and git does not convert (u16, cp273) can turn
     ASCII into other characters, so the decoded text only adds a view and never
     replaces the raw bytes. An unknown or undecodable charset is exit 2.
     """
     head, _, body = sys.stdin.buffer.read().partition(b"\n\n")
-    if variant == "decoded":
+    if variant.startswith("decoded"):
         charset = None
         for line in head.split(b"\n"):
             if line.startswith(b"encoding "):
@@ -1491,7 +1493,8 @@ def message(variant):
                 body = body.decode(charset).encode("utf-8")
             except (LookupError, UnicodeError) as exc:
                 fail(f"cannot decode a commit message as {charset}: {exc}")
-    sys.stdout.buffer.write((b" " if variant == "spaced" else b"") + body)
+    spaced = variant in ("spaced", "decoded-spaced")
+    sys.stdout.buffer.write((b" " if spaced else b"") + body)
 
 
 if __name__ == "__main__":
@@ -1605,14 +1608,22 @@ scan_commit_trees() {
 }
 
 commit_message_variants() {
-  # The views of one commit's message (text_views.py message): the raw bytes
-  # twice, and the decoded text as a third view when an encoding header exists.
-  # scan_commit_messages and the staleness check share this one list.
-  local sha="$1"
-  if git cat-file commit "${sha}" | awk '/^$/ { exit } /^encoding / { found = 1 } END { exit !found }'; then
-    echo "plain spaced decoded"
-  else
-    echo "plain spaced"
+  # Sets COMMIT_MESSAGE_VARIANTS to the views of one commit's message
+  # (text_views.py message): the raw bytes twice, and the decoded text twice
+  # more when an encoding header exists. scan_commit_messages and the staleness
+  # check share this one list. The object is read to a file first, so awk reads
+  # all of it (no SIGPIPE on a large message under pipefail) and a git failure
+  # is exit 2 rather than a missing header.
+  local sha="$1" object="${WORK_DIR}/commit-object"
+  if ! git cat-file commit "${sha}" > "${object}"; then
+    echo "redaction-scan: FAIL: cannot read commit ${sha:0:12}" >&2
+    exit 2
+  fi
+  COMMIT_MESSAGE_VARIANTS="plain spaced"
+  # LC_ALL=C: a message body that is not valid in the locale (EUC-KR, EBCDIC)
+  # must not stop awk before it answers.
+  if LC_ALL=C awk '/^$/ { in_body = 1 } !in_body && /^encoding / { found = 1 } END { exit !found }' "${object}"; then
+    COMMIT_MESSAGE_VARIANTS="plain spaced decoded decoded-spaced"
   fi
 }
 
@@ -1637,7 +1648,8 @@ scan_commit_messages() {
   fi
   while IFS= read -r sha; do
     [[ -z "${sha}" ]] && continue
-    for variant in $(commit_message_variants "${sha}"); do
+    commit_message_variants "${sha}"
+    for variant in ${COMMIT_MESSAGE_VARIANTS}; do
       report_index=$((report_index + 1))
       engine_rc=0
       git cat-file commit "${sha}" \
@@ -1921,7 +1933,8 @@ if [[ "${MODE}" == "tracked" && -f "${GITLEAKSIGNORE}" ]] \
     while IFS= read -r sha; do
       [[ -z "${sha}" ]] && continue
       # The same readings of the message as scan_commit_messages.
-      for variant in $(commit_message_variants "${sha}"); do
+      commit_message_variants "${sha}"
+      for variant in ${COMMIT_MESSAGE_VARIANTS}; do
         ufm_index=$((ufm_index + 1))
         engine_rc=0
         git cat-file commit "${sha}" \

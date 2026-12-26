@@ -251,6 +251,40 @@ commit="$(printf 'tree %s\nparent %s\nauthor A <a@example.com> 1 +0000\ncommitte
 git -C "${CASE}" update-ref HEAD "${commit}"
 check_scan "a message in an unknown encoding is exit 2 (range)" 2 "" "" --range HEAD~1..HEAD
 
+# The unknown charset stays exit 2 when the message is large: the header check
+# reads the whole object, so it is not cut short by an early exit under pipefail.
+new_case
+printf 'x\n' > "${CASE}/x.txt"
+git -C "${CASE}" add -A
+git -C "${CASE}" commit -q -m "test: clean message"
+tree="$(git -C "${CASE}" rev-parse 'HEAD^{tree}')"
+commit="$({
+  printf 'tree %s\nparent %s\nauthor A <a@example.com> 1 +0000\ncommitter A <a@example.com> 1 +0000\nencoding no-such-charset\n\nsubject\n\n' \
+    "${tree}" "$(git -C "${CASE}" rev-parse HEAD)"
+  head -c 2097152 /dev/zero | tr '\0' 'a'
+  printf '\n'
+} | git -C "${CASE}" hash-object -t commit -w --stdin --literally)"
+git -C "${CASE}" update-ref HEAD "${commit}"
+check_scan "a 2 MiB message in an unknown encoding is exit 2 (range)" 2 "" "" --range HEAD~1..HEAD
+
+# A decoded message that starts with MZ is read with a leading space too: the
+# engine skips input whose first bytes look like a binary, so the decoded text
+# needs the same spaced view as the raw bytes. The message is cp273 (EBCDIC) so
+# the raw bytes hold none of the rule's letters.
+new_case
+printf 'x\n' > "${CASE}/x.txt"
+git -C "${CASE}" add -A
+git -C "${CASE}" commit -q -m "test: clean message"
+tree="$(git -C "${CASE}" rev-parse 'HEAD^{tree}')"
+commit="$({
+  printf 'tree %s\nparent %s\nauthor A <a@example.com> 1 +0000\ncommitter A <a@example.com> 1 +0000\nencoding cp273\n\n' \
+    "${tree}" "$(git -C "${CASE}" rev-parse HEAD)"
+  printf 'MZPRIVATEVALUE123\n' | python3 -I -c 'import sys; sys.stdout.buffer.write(sys.stdin.read().encode("cp273"))'
+} | git -C "${CASE}" hash-object -t commit -w --stdin --literally)"
+git -C "${CASE}" update-ref HEAD "${commit}"
+scan_with_rules "private_value|private value|PRIVATEVALUE[0-9]+" --range HEAD~1..HEAD
+expect_commit_finding "a rule word at the start of a decoded cp273 message that starts with MZ is found" private_value
+
 # The root .gitleaksignore is the other text this scan hands to the engine after
 # editing it: a path part that starts with MZ must still be scanned.
 new_case

@@ -40,7 +40,12 @@ WRAPPER_TIMEOUT_S = 20.0  # the wrapper's own grace plus KILL waits add up to 6s
 GONE_TIMEOUT_S = 3.0
 POLL_S = 0.05
 
-SIGNALS = {"HUP": signal.SIGHUP, "INT": signal.SIGINT, "TERM": signal.SIGTERM}
+# signal.SIGHUP does not exist on Windows, where the tests are skipped but the module is still imported.
+SIGNALS = (
+    {name: getattr(signal, f"SIG{name}") for name in ("HUP", "INT", "TERM")}
+    if os.name == "posix"
+    else {}
+)
 FAIL_STATUS = 7
 # Blocks on a same-group grandchild, so the property covers the whole group, not one pid.
 BLOCKING_CHILD = (

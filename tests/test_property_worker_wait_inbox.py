@@ -27,6 +27,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import signal
 import subprocess
 import sys
@@ -62,7 +63,6 @@ RANDOM_CASES = 100
 ENUM_MAX_LEN = 2
 RANDOM_MAX_LEN = 5
 BUG13_BASE_SEED = 20261271
-BUG14_BASE_SEED = 20261281
 BUG14_DIR_BASE_SEED = 20261291
 BUG15_BASE_SEED = 20261301
 BUG16_BASE_SEED = 20261311
@@ -80,18 +80,24 @@ def _load_script(name: str) -> ModuleType:
     return module
 
 
-def _run_cases(prop: Callable[[Sequence], str | None], domain: Sequence, base_seed: int, max_len: int) -> int:
-    """Random cases from `base_seed`, then every short sequence; return the case count."""
+def _distinct_cases(domain: Sequence, base_seed: int, max_len: int) -> list[tuple[object, tuple]]:
+    """Every short sequence, then seeded random ones, with repeated sequences dropped."""
 
-    ran = check_property(
-        prop,
-        seeded_sequences(domain, base_seed=base_seed, count=RANDOM_CASES, min_len=1, max_len=max_len),
-    )
-    ran += check_property(
-        prop,
-        ((f"enum{index}", steps) for index, steps in enumerate(enumerate_sequences(domain, max_len=ENUM_MAX_LEN))),
-    )
-    return ran
+    seen: set[tuple] = set()
+    cases: list[tuple[object, tuple]] = []
+    enumerated = ((f"enum{i}", steps) for i, steps in enumerate(enumerate_sequences(domain, max_len=ENUM_MAX_LEN)))
+    random_cases = seeded_sequences(domain, base_seed=base_seed, count=RANDOM_CASES, min_len=1, max_len=max_len)
+    for label, steps in (*enumerated, *random_cases):
+        if steps not in seen:
+            seen.add(steps)
+            cases.append((label, steps))
+    return cases
+
+
+def _run_cases(prop: Callable[[Sequence], str | None], domain: Sequence, base_seed: int, max_len: int) -> int:
+    """Run `prop` over the distinct cases; return how many distinct sequences ran."""
+
+    return check_property(prop, _distinct_cases(domain, base_seed, max_len))
 
 
 # ---------------------------------------------------------------------------
@@ -116,6 +122,7 @@ REAPER_ACTIONS = (
     "branch_deleted:feature",
     "branch_left:feature:not merged",
 )
+ACTION_HEAD = re.compile(r"^[a-z_]+:")
 # Both namings of "the pane was closed" and "the worktree removal was requested or done".
 ACTION_TAKEN_PREFIXES = (
     "terminal_closed:",
@@ -137,31 +144,32 @@ def _bug13_reaped(mod: ModuleType, monkeypatch: pytest.MonkeyPatch, actions: Seq
     return mod._reap_open_pane("task_1")["reaped"]
 
 
-def _emitted_literal_starts(source: str) -> set[str]:
-    """Leading text of every string or f-string literal in `source`, docstrings excluded."""
+def _emitted_action_prefixes(source: str) -> set[str]:
+    """Heads shaped `name:` of every f-string in `source`.
 
-    tree = ast.parse(source)
-    docstrings = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}
-    starts: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings:
-            starts.add(node.value)
-        elif isinstance(node, ast.JoinedStr) and node.values:
+    The reaper builds each action as an f-string, so a plain string, a comment or
+    a docstring that happens to hold a prefix is not an emitter.
+    """
+
+    prefixes: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.JoinedStr) and node.values:
             head = node.values[0]
-            if isinstance(head, ast.Constant) and isinstance(head.value, str):
-                starts.add(head.value)
-    return starts
+            match = isinstance(head, ast.Constant) and isinstance(head.value, str) and ACTION_HEAD.match(head.value)
+            if match:
+                prefixes.add(match.group(0))
+    return prefixes
 
 
-def test_worker_wait_bug13_reaper_actions_cover_every_emitted_prefix() -> None:
-    # Arrange: the tested action list must track what the reaper really emits.
-    starts = _emitted_literal_starts(WORKER_REAP_SOURCE.read_text(encoding="utf-8"))
+def test_worker_wait_bug13_tested_actions_are_exactly_the_emitted_prefixes() -> None:
+    # Arrange: the tested action list must track what the reaper really emits, both ways.
+    emitted = _emitted_action_prefixes(WORKER_REAP_SOURCE.read_text(encoding="utf-8"))
+    tested = {action.split(":", 1)[0] + ":" for action in REAPER_ACTIONS}
+
     # Act / Assert
-    for action in REAPER_ACTIONS:
-        prefix = action.split(":", 1)[0] + ":"
-        assert any(text.startswith(prefix) for text in starts), f"worker_reap.py no longer emits {prefix}"
-    for prefix in ACTION_TAKEN_PREFIXES:
-        assert any(text.startswith(prefix) for text in starts), f"worker_reap.py no longer emits {prefix}"
+    assert emitted - tested == set(), f"worker_reap.py emits prefixes REAPER_ACTIONS does not cover: {sorted(emitted - tested)}"
+    assert tested - emitted == set(), f"REAPER_ACTIONS lists prefixes worker_reap.py no longer emits: {sorted(tested - emitted)}"
+    assert set(ACTION_TAKEN_PREFIXES) <= emitted
 
 
 def test_worker_wait_bug13_reaped_matches_taken_actions_in_either_naming(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -180,7 +188,7 @@ def test_worker_wait_bug13_reaped_matches_taken_actions_in_either_naming(monkeyp
     ran = _run_cases(prop, REAPER_ACTIONS, BUG13_BASE_SEED, RANDOM_MAX_LEN)
 
     # Assert
-    assert ran == RANDOM_CASES + sum(len(REAPER_ACTIONS) ** n for n in range(1, ENUM_MAX_LEN + 1))
+    assert ran == len(_distinct_cases(REAPER_ACTIONS, BUG13_BASE_SEED, RANDOM_MAX_LEN))
 
 
 def test_worker_wait_bug13_selector_backed_reap_reads_as_reaped(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -201,10 +209,11 @@ def test_worker_wait_bug13_selector_backed_reap_reads_as_reaped(monkeypatch: pyt
 
 LOCK_STATES = ("absent", "empty", "live", "dead", "garbage")
 LOCK_CHOICES = ("none", "other")  # "other": run the second acquirer to completion at this race point
-LOCK_DOMAIN = tuple((state, choice) for state in LOCK_STATES for choice in LOCK_CHOICES)
+LOCK_SCHEDULE_LEN = 4
+LOCK_SCHEDULES = sum(len(LOCK_CHOICES) ** n for n in range(1, LOCK_SCHEDULE_LEN + 1))
 LIVE_PID, DEAD_PID = "111", "222"
 LOCK_CONTENT = {"absent": None, "empty": "", "live": LIVE_PID, "dead": DEAD_PID, "garbage": "not-a-pid"}
-NEVER_BLOCKED_STATES = frozenset({"absent", "empty", "dead"})
+NEVER_BLOCKED_STATES = frozenset({"absent", "empty", "dead", "garbage"})
 RUN_ID = "run_prop"
 
 
@@ -212,7 +221,7 @@ class _LockRace:
     """Runs a second acquirer inside the first at a race point, chosen by a schedule.
 
     Race points are the steps between check and act: the lock file open, the
-    liveness probe, and the stale-lock unlink. The k-th point reached consults
+    flock call, the liveness probe, and the stale-lock unlink. The k-th point reached consults
     `schedule[k % len(schedule)]`. The second acquirer runs at most once and is
     never preempted itself, so every case is one fixed order of steps.
     """
@@ -272,16 +281,28 @@ def _race_hooks(monkeypatch: pytest.MonkeyPatch, mod: ModuleType, holder: list[_
         return real_unlink(self, *args, **kwargs)
 
     monkeypatch.setattr(mod, "_pid_alive", fake_pid_alive)
+    fcntl_module = getattr(mod, "fcntl", None)
+    if fcntl_module is not None:
+        real_flock = fcntl_module.flock
+
+        def fake_flock(fd, operation):  # noqa: ANN001, ANN202
+            # A blocking flock would wait forever on the other acquirer's lock, so fail here instead.
+            assert operation & fcntl_module.LOCK_NB, "a blocking flock would hang the waiter: LOCK_NB is missing"
+            fire()
+            return real_flock(fd, operation)
+
+        monkeypatch.setattr(fcntl_module, "flock", fake_flock)
     monkeypatch.setattr(os, "open", fake_open)
     monkeypatch.setattr(pathlib.Path, "unlink", fake_unlink)
     yield
 
 
 def _bug14_race_property(
-    mod: ModuleType, monkeypatch: pytest.MonkeyPatch, holder: list[_LockRace]
+    mod: ModuleType, monkeypatch: pytest.MonkeyPatch, holder: list[_LockRace], state: str
 ) -> Callable[[Sequence], str | None]:
-    def prop(steps: Sequence[tuple[str, str]]) -> str | None:
-        state = steps[0][0]
+    """Property over a schedule of choices; the starting lockfile state is fixed per property."""
+
+    def prop(schedule: Sequence[str]) -> str | None:
         with tempfile.TemporaryDirectory() as tmp:
             lock_dir = Path(tmp) / "locks"
             lock_dir.mkdir()
@@ -289,7 +310,7 @@ def _bug14_race_property(
             if content is not None:
                 (lock_dir / f"{RUN_ID}.lock").write_text(content, encoding="utf-8")
             monkeypatch.setattr(mod, "_lock_dir", lambda: lock_dir)
-            race = _LockRace(mod, [choice for _state, choice in steps])
+            race = _LockRace(mod, schedule)
             holder.append(race)
             held: list[object] = []
             try:
@@ -309,20 +330,38 @@ def _bug14_race_property(
     return prop
 
 
+def _check_lock_states(monkeypatch: pytest.MonkeyPatch, states: Sequence[str]) -> int:
+    """Run the lock property for every state over every schedule; return the distinct case count."""
+
+    mod = _load_script("worker-wait")
+    holder: list[_LockRace] = []
+    ran = 0
+    # The hooks stay installed for every case; each case activates its own race.
+    with _race_hooks(monkeypatch, mod, holder):
+        for state in states:
+            cases = ((f"{state}:{'/'.join(s)}", s) for s in enumerate_sequences(LOCK_CHOICES, max_len=LOCK_SCHEDULE_LEN))
+            ran += check_property(_bug14_race_property(mod, monkeypatch, holder, state), cases)
+    return ran
+
+
 @skip_windows_exec_surface
 @requires_flock
 def test_worker_wait_bug14_lock_is_exclusive_and_never_blocked_forever(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Arrange
-    mod = _load_script("worker-wait")
-    holder: list[_LockRace] = []
-    prop = _bug14_race_property(mod, monkeypatch, holder)
+    # Act
+    ran = _check_lock_states(monkeypatch, LOCK_STATES)
 
-    # Act: the hooks stay installed for every case; each case activates its own race.
-    with _race_hooks(monkeypatch, mod, holder):
-        ran = _run_cases(prop, LOCK_DOMAIN, BUG14_BASE_SEED, RANDOM_MAX_LEN)
+    # Assert: every (state, schedule) pair is distinct and exhaustive, so there is no seed.
+    assert ran == len(LOCK_STATES) * LOCK_SCHEDULES
+
+
+@skip_windows_exec_surface
+@requires_flock
+def test_worker_wait_bug14_race_dead_pid_admits_one_holder(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Act: a dead pid is the only state in which two acquirers both see a stale lock.
+    ran = _check_lock_states(monkeypatch, ("dead",))
 
     # Assert
-    assert ran == RANDOM_CASES + sum(len(LOCK_DOMAIN) ** n for n in range(1, ENUM_MAX_LEN + 1))
+    assert ran == LOCK_SCHEDULES
 
 
 @skip_windows_exec_surface
@@ -356,7 +395,7 @@ def test_worker_wait_bug14_lock_directory_follows_mogui_state_dir(monkeypatch: p
     ran = _run_cases(prop, run_ids, BUG14_DIR_BASE_SEED, RANDOM_MAX_LEN)
 
     # Assert
-    assert ran == RANDOM_CASES + sum(len(run_ids) ** n for n in range(1, ENUM_MAX_LEN + 1))
+    assert ran == len(_distinct_cases(run_ids, BUG14_DIR_BASE_SEED, RANDOM_MAX_LEN))
 
 
 # ---------------------------------------------------------------------------
@@ -372,13 +411,14 @@ ABSENT = _Absent()
 ID_FIELDS = ("top_camel", "top_snake", "payload_camel", "payload_snake")
 ID_KEYS = ("dispatchId", "dispatch_id", "dispatchId", "dispatch_id")
 MESSAGE_TYPES = ("worker_done", "status")
-# One step is a message: its type, then one value for each of the four id fields.
+# One step is a message: its type, then one value for each of the four id fields. 123 is a
+# non-string id, which is not an id. The extra steps carry a null or absent payload.
 DRAIN_DOMAIN = tuple(
     (kind, *values)
     for kind in MESSAGE_TYPES
     for values in (
         (a, b, c, d)
-        for a in (ABSENT, None, "", "ctx_top_camel")
+        for a in (ABSENT, None, "", "ctx_top_camel", 123)
         for b in (ABSENT, None, "", "ctx_top_snake")
         for c in (ABSENT, None, "", "ctx_payload_camel")
         for d in (ABSENT, None, "", "ctx_payload_snake")
@@ -386,20 +426,31 @@ DRAIN_DOMAIN = tuple(
 )
 
 
+DRAIN_EXTRA = tuple(
+    ("worker_done", top, ABSENT, ABSENT, ABSENT, shape)
+    for top in (ABSENT, None, "ctx_top_camel")
+    for shape in ("null", "absent")
+)
+
+
 def _drain_message(index: int, step: tuple) -> dict[str, object]:
-    kind, *values = step
+    kind, *values = step[:5]
+    shape = step[5] if len(step) > 5 else "dict"
     message: dict[str, object] = {"id": f"msg_{index}", "type": kind, "from": "w1", "subject": "done"}
     payload: dict[str, object] = {}
     for position, (key, value) in enumerate(zip(ID_KEYS, values, strict=True)):
         if value is ABSENT:
             continue
         (message if position < 2 else payload)[key] = value
-    message["payload"] = payload
+    if shape == "dict":
+        message["payload"] = payload
+    elif shape == "null":
+        message["payload"] = None
     return message
 
 
 def _expected_drain_id(step: tuple) -> str:
-    return next((v for v in step[1:] if isinstance(v, str) and v), "")
+    return next((v for v in step[1:5] if isinstance(v, str) and v), "")
 
 
 class _FakeProcess:
@@ -447,7 +498,7 @@ def test_inbox_drain_bug15_first_non_empty_dispatch_id_reaches_the_ledger(
 ) -> None:
     # Arrange
     mod = _load_script("inbox-drain")
-    sample = DRAIN_DOMAIN
+    sample = DRAIN_DOMAIN + DRAIN_EXTRA
 
     def prop(steps: Sequence[tuple]) -> str | None:
         code, ledger_ids = _drain_once(mod, monkeypatch, steps)
@@ -462,7 +513,7 @@ def test_inbox_drain_bug15_first_non_empty_dispatch_id_reaches_the_ledger(
     # Act
     ran = check_property(
         prop,
-        seeded_sequences(sample, base_seed=BUG15_BASE_SEED, count=RANDOM_CASES, min_len=1, max_len=3),
+        seeded_sequences(sample, base_seed=BUG15_BASE_SEED, count=RANDOM_CASES, min_len=2, max_len=3),
     )
     ran += check_property(prop, ((f"single{i}", (step,)) for i, step in enumerate(sample)))
 
@@ -515,6 +566,8 @@ ORCA_ANSWERS = (
     ("error-object", 0, '{"ok":false,"error":{"code":"run_not_found","message":"no such run"}}', False),
     ("ok-envelope-exit1", 1, OK_EMPTY, False),
     ("ok-envelope-exit2", 2, OK_MESSAGE, False),
+    ("keepalive-only", 0, KEEPALIVE, False),
+    ("messages-without-ok", 0, '{"result":{"messages":[]}}', False),
     ("empty-output", 0, "", False),
     ("not-json", 0, "orca printed a plain line", False),
     ("json-array", 0, "[1,2]", False),
@@ -555,10 +608,11 @@ def test_inbox_monitor_bug16_once_exits_zero_only_for_a_successful_read(
         return None
 
     # Act
-    ran = _run_cases(prop, ORCA_ANSWERS, BUG16_BASE_SEED, RANDOM_MAX_LEN)
+    # Each answer is an independent read, so a longer sequence adds no case: run each answer once.
+    ran = check_property(prop, ((answer[0], (answer,)) for answer in ORCA_ANSWERS))
 
     # Assert
-    assert ran == RANDOM_CASES + sum(len(ORCA_ANSWERS) ** n for n in range(1, ENUM_MAX_LEN + 1))
+    assert ran == len(ORCA_ANSWERS)
     capsys.readouterr()
 
 

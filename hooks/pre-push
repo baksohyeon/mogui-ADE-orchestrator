@@ -17,16 +17,26 @@
 # both only when their objects are present in this clone. $2 is the destination
 # git is about to push to, after url.*.pushInsteadOf and pushurl, so no local
 # ref name (refs/remotes/*, a branch or tag called origin/main) decides what is
-# known. When git would read $2 as a remote name (a remote.<$2>.* key in any
-# config scope or from git -c, .git/remotes, .git/branches), or any
-# url.*.insteadOf is set (ls-remote would rewrite the address a second time),
-# the listing is skipped and only the stdin remote sha counts as known, which
-# can only widen the scan. Limit: for a new branch the hook asks the destination
-# which commits it already has and does not scan those, so a server, transport
-# or remote helper that answers that listing from a different repository than
-# the one receiving the push, or a destination changed between the listing and
-# the push, can make the hook skip commits that the destination claimed to
-# have. When ls-remote fails the hook exits 2 without naming
+# known. When git would read $2 as a remote name (a remote.<$2>.* key that git
+# config reports, including global and git -c settings, or .git/remotes or
+# .git/branches), or any url.*.insteadOf is set (ls-remote would rewrite the
+# address a second time), the listing is skipped and only the stdin remote sha
+# counts as known, which can only widen the scan.
+#
+# Limits. Listing: for every pushed ref the hook treats the commits the
+# destination lists (a second connection, git ls-remote) as already there and
+# does not scan them, so a server, transport or remote helper that answers the
+# listing from a different repository than the one receiving the push, or a
+# destination changed between the listing and the push, can make the hook skip
+# commits the destination claimed to have. Configuration: the skips read
+# configuration with git config; settings that send the push or the listing
+# somewhere else without git config seeing them the same way (an exported
+# GIT_CONFIG; remote.<name>.receivepack, uploadpack or similar commands aimed
+# at another repository) are outside what the hook checks. Such configuration
+# aimed at a repository that already holds the pushed commits bypasses the hook
+# as --no-verify does.
+#
+# When ls-remote fails the hook exits 2 without naming
 # the remote (the hook prints no remote name or URL at all: text after a
 # helper:: prefix is defined by the helper, so no pattern could strip a
 # credential from it); the listing runs with GIT_TERMINAL_PROMPT=0, which turns

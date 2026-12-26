@@ -15,6 +15,9 @@
 #      committed one never exempts a commit message there.
 #   7. Every gitleaks call names its ignore file, and every stdin call runs
 #      from a folder with no .gitleaksignore (a static check).
+#   8. The views read the config and the fingerprints as gitleaks does: a path
+#      list in any TOML string form, an AND allowlist's path only with its other
+#      conditions, a rule anchored at byte 0, and a fingerprint in use as live.
 #
 # Every key is built from parts at run time so this committed file never holds
 # a literal token; only a scratch repository, discarded on exit, does.
@@ -409,6 +412,65 @@ git -C "${CASE}" add .gitleaksignore
 git -C "${CASE}" commit -q -m "test: add ignore file"
 check_scan "a committed tip .gitleaksignore does not exempt a commit-message key (range)" 1 "" "" --range HEAD~2..HEAD
 
+# --- 8. the views read the config and the fingerprints as gitleaks does -------
+
+config_case "a path list of literal strings exempts its path" 0 gen/u.txt "${CONFIG_HEAD}
+[[allowlists]]
+paths = ['^gen/']"
+
+config_case "a path list of basic strings exempts its path" 0 gen/u.txt "${CONFIG_HEAD}
+[[allowlists]]
+paths = [\"^gen/\"]"
+
+config_case "a ] inside a pattern does not end a path list" 0 out/u.txt "${CONFIG_HEAD}
+[[allowlists]]
+paths = [
+  '''^gen/[a-z]+/''',
+  '''^out/''',
+]"
+
+# AND needs the regex to match as well, which the views do not check, so the
+# path alone exempts nothing; the condition may follow the lists it joins.
+config_case "an AND allowlist's path alone does not exempt a view finding" 1 fixtures/u.txt "${CONFIG_HEAD}
+[[allowlists]]
+paths = ['''^fixtures/''']
+regexes = ['''^SAFE\$''']
+condition = \"AND\""
+
+config_case "an AND allowlist with paths only still exempts its path" 0 fixtures/u.txt "${CONFIG_HEAD}
+[[allowlists]]
+condition = \"AND\"
+paths = ['''^fixtures/''']"
+
+# A rule anchored at the start of the text, in a file the engine skips by name.
+ANCHORED_VALUE="PRIVATE""VALUE123"
+new_case
+printf '%s\n' "${ANCHORED_VALUE}" > "${CASE}/anchored.bin"
+commit_all
+for mode_args in "" "--range HEAD~1..HEAD"; do
+  # shellcheck disable=SC2086 # the mode arguments are meant to split
+  scan_with_rules 'anchored_value|a value at the start of a file|^PRIVATEVALUE[0-9]+' ${mode_args}
+  if [ "${RC}" -eq 1 ] && printf '%s\n' "${OUT}" | grep -F '  anchored.bin:' | grep -q '\[anchored_value\]'; then
+    ok "a rule anchored at the start finds a value at byte 0 of a skipped file (${mode_args:-tracked})"
+  else
+    fail "a rule anchored at the start missed byte 0 of anchored.bin (${mode_args:-tracked}; exit ${RC})"
+  fi
+done
+
+# A fingerprint that only a view's finding matches is in use, not stale.
+new_case
+printf 'aws = %s\n' "${REAL_KEY}" > "${CASE}/plain.bin"
+printf 'plain.bin:aws_access_key:1\n' > "${CASE}/.gitleaksignore"
+commit_all
+stale_rc=0
+stale_out="$("${SCAN}" --repo-root "${CASE}" 2>&1)" || stale_rc=$?
+if [ "${stale_rc}" -eq 0 ] && printf '%s\n' "${stale_out}" | grep -q 'stale-fingerprints=0'; then
+  ok "a fingerprint that exempts a view finding is not reported stale"
+else
+  fail "a fingerprint that exempts a view finding was reported stale (exit ${stale_rc})"
+  printf '%s\n' "${stale_out}" | grep -i 'stale' | head -4 | sed 's/^/       /'
+fi
+
 # --- 7. every gitleaks call names its ignore file ----------------------------
 # A static check, so a new call cannot go without. A shell call goes through
 # run_engine and runs to the end of its backslash continuation; a shell stdin
@@ -416,7 +478,8 @@ check_scan "a committed tip .gitleaksignore does not exempt a commit-message key
 # folder. A call built as a Python list runs to its closing bracket, and a
 # Python stdin call also names the folder it runs from.
 
-static_out="$(python3 -I - "${SCAN}" <<'PY'
+static_rc=0
+static_out="$("${REDACTION_PYTHON:-python3}" -I - "${SCAN}" <<'PY'
 import re
 import sys
 
@@ -441,8 +504,11 @@ for match in re.finditer(r'"gitleaks",\s*"(' + VERBS + r')"', text):
 for offset, why in bad:
     print(f"line {text.count(chr(10), 0, offset) + 1} {why}")
 PY
-)"
-if [ -z "${static_out}" ]; then
+)" || static_rc=$?
+# A checker that did not run reports nothing, which must not read as a pass.
+if [ "${static_rc}" -ne 0 ]; then
+  fail "the static check of the gitleaks calls did not run (exit ${static_rc})"
+elif [ -z "${static_out}" ]; then
   ok "every gitleaks call names its ignore file, and every stdin call runs from a folder it names"
 else
   fail "gitleaks calls that break the rule: $(printf '%s' "${static_out}" | tr '\n' ';')"

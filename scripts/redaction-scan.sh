@@ -1184,8 +1184,10 @@ scan_path() {
 # under a neutral name that no skip rule matches:
 #   v1  a leading space (moves the signature off byte 0, keeps every line
 #       number) and the control bytes deleted, which reads UTF-16 as ASCII;
-#   v2  only when control bytes exist: the same, with each control byte turned
-#       into a space, so a NUL-delimited token is not glued to its neighbours.
+#   v2  the same without the leading space, so a rule anchored at the start of
+#       the text still matches a file the engine skips by name;
+#   v3  only when control bytes exist: v1 with each control byte turned into a
+#       space, so a NUL-delimited token is not glued to its neighbours.
 # The views are built and read back by text_views.py, which reports each finding
 # under the file's real path and line, exempted by the path allowlists in the
 # config and by the same .gitleaksignore fingerprints as a finding in the file
@@ -1213,7 +1215,8 @@ def fail(message):
 
 def variants(data):
     """The byte strings one file is scanned as, besides the file itself."""
-    out = [b" " + data.translate(None, CONTROL)]
+    deleted = data.translate(None, CONTROL)
+    out = [b" " + deleted, deleted]
     spaced = data.translate(TO_SPACE)
     if spaced != data:
         out.append(b" " + spaced)
@@ -1275,16 +1278,47 @@ def build(root, listfile, directory):
         fail(f"cannot record the text views: {exc}")
 
 
+TOML_STRING = re.compile(
+    r"'''(?P<literal_lines>.*?)'''"
+    r'|"""(?P<basic_lines>(?:\\.|[^\\])*?)"""'
+    r"|'(?P<literal>[^'\n]*)'"
+    r'|"(?P<basic>(?:\\.|[^"\\\n])*)"'
+)
+
+
+def toml_strings(text):
+    """Every TOML string on one line, decoded: a literal as written, a basic string with its escapes."""
+    values = []
+    for match in TOML_STRING.finditer(text):
+        value = match.group(match.lastgroup)
+        if match.lastgroup.startswith("basic"):
+            try:
+                value = json.loads('"' + value + '"', strict=False)
+            except ValueError:
+                fail("a basic string in a config path allowlist uses an escape this reader cannot decode")
+        values.append(value)
+    return values
+
+
+def closes_array(text):
+    """True when a `]` outside every string and comment on the line ends the array."""
+    return "]" in TOML_STRING.sub("", text).split("#", 1)[0]
+
+
 def path_allowlists(config):
     """(global path regexes, {rule id: path regexes}) of a config and what it extends.
 
     A rule the extending config defines again replaces the extended rule, with
     its allowlist, as gitleaks does; only the extended rules it leaves alone
-    keep their path allowlists.
+    keep their path allowlists. An allowlist with condition AND exempts a path
+    only together with its regexes, stopwords or commits, which this reader does
+    not check, so such a table's paths exempt nothing here: a view finding under
+    them is kept, and a .gitleaksignore fingerprint is what clears it.
     """
     global_paths, rule_paths = [], {}
     table, rule, collecting, base = None, None, None, None
     defined = set()
+    tables = []
     with open(config, encoding="utf-8") as handle:
         lines = handle.read().splitlines()
     for line in lines:
@@ -1294,8 +1328,8 @@ def path_allowlists(config):
             base = json.loads('"' + extend.group(1) + '"')
             continue
         if collecting is not None:
-            collecting.extend(re.findall(r"'''(.*?)'''", text))
-            if "]" in text.split("#")[0].replace("'''", ""):
+            collecting.extend(toml_strings(text))
+            if closes_array(text):
                 collecting = None
             continue
         # A header may carry spaces inside its brackets and a trailing comment.
@@ -1312,18 +1346,29 @@ def path_allowlists(config):
                 table = "extend"
             else:
                 table = None
+            if table in ("global", "rule-allow"):
+                target = global_paths if table == "global" else rule_paths.setdefault(rule, [])
+                tables.append({"target": target, "paths": [], "and": False, "other": False})
             continue
         ident = re.match(r'^id\s*=\s*"([^"]+)"', text)
         if ident and table == "rule" and rule is None:
             rule = ident.group(1)
             defined.add(rule)
             continue
-        if re.match(r"^paths\s*=\s*\[", text) and table in ("global", "rule-allow"):
-            target = global_paths if table == "global" else rule_paths.setdefault(rule, [])
+        if table not in ("global", "rule-allow"):
+            continue
+        if re.match(r"^condition\s*=", text):
+            tables[-1]["and"] = [value.strip().upper() for value in toml_strings(text)] == ["AND"]
+        elif re.match(r"^(regexes|stopwords|commits)\s*=", text):
+            tables[-1]["other"] = True
+        elif re.match(r"^paths\s*=\s*\[", text):
             rest = text.split("[", 1)[1]
-            target.extend(re.findall(r"'''(.*?)'''", rest))
-            if "]" not in rest.replace("'''", ""):
-                collecting = target
+            tables[-1]["paths"].extend(toml_strings(rest))
+            if not closes_array(rest):
+                collecting = tables[-1]["paths"]
+    for found in tables:
+        if not (found["and"] and found["other"]):
+            found["target"].extend(found["paths"])
     if base:
         base_global, base_rules = path_allowlists(base)
         global_paths = global_paths + base_global
@@ -1351,8 +1396,10 @@ def finish(directory, config, reports, ignore, with_fingerprints):
                     # gitleaks reads a backslash in a fingerprint path as a slash.
                     path = parsed["path"].replace("\\", "/").removeprefix("./")
                     fingerprints.add((path, parsed["rule"], int(parsed["line"])))
-    kept = []
-    for number in (1, 2):
+    # Every finding before the fingerprints are applied, for the stale-fingerprint
+    # check: a fingerprint that only a view's finding matches is still in use.
+    kept, unfiltered = [], []
+    for number in (1, 2, 3):
         report = os.path.join(directory, f"v{number}.json")
         if not os.path.isfile(report):
             continue
@@ -1371,14 +1418,17 @@ def finish(directory, config, reports, ignore, with_fingerprints):
             rule = row.get("RuleID")
             if any(re.search(p, path) for p in global_paths + rule_paths.get(rule, [])):
                 continue
-            if (path, rule, row.get("StartLine")) in fingerprints:
-                continue
             row["File"] = path
             row["Fingerprint"] = f"{path}:{rule}:{row.get('StartLine')}"
             row["Origin"] = "file_content"
+            unfiltered.append(row)
+            if (path, rule, row.get("StartLine")) in fingerprints:
+                continue
             kept.append(row)
     with open(os.path.join(reports, "text-views.json"), "w", encoding="utf-8") as handle:
         json.dump(kept, handle)
+    with open(os.path.join(directory, "unfiltered.json"), "w", encoding="utf-8") as handle:
+        json.dump(unfiltered, handle)
 
 
 def message(variant):
@@ -1427,7 +1477,7 @@ build_text_views() {
 scan_text_views() {
   [[ -f "${TEXT_VIEWS_DIR}/map.jsonl" ]] || return 0
   local view report
-  for view in v1 v2; do
+  for view in v1 v2 v3; do
     [[ -d "${TEXT_VIEWS_DIR}/${view}" ]] || continue
     report="${TEXT_VIEWS_DIR}/${view}.json"
     engine_rc=0
@@ -1796,6 +1846,14 @@ if [[ "${MODE}" == "tracked" && -f "${GITLEAKSIGNORE}" ]] \
       annotate_report "${UNFILTERED_REPORTS}/${ufi_index}.json" "file_content"
     fi
   done < "${FILES_LIST}"
+  # A file the engine skips is found only through its text views, whose findings
+  # text_views.py finish kept before applying the fingerprints.
+  if [[ -f "${TEXT_VIEWS_DIR}/unfiltered.json" ]]; then
+    cp "${TEXT_VIEWS_DIR}/unfiltered.json" "${UNFILTERED_REPORTS}/text-views.json" || {
+      echo "redaction-scan: FAIL — could not read the text-view findings for the fingerprint-staleness check" >&2
+      exit 2
+    }
+  fi
 
   # Commit-message findings (scan_commit_messages above) use gitleaks' stdin
   # fingerprint shape (no file, so "" instead of a path) and never appear in

@@ -54,6 +54,13 @@ regex = '''Bearer [A-Za-z0-9._\-]{24,}'''
 id = "assignment_secret"
 description = "Hardcoded secret assignment"
 regex = '''(?i)(api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|password|passwd)\s*[=:]\s*['"][^'"\s]{8,}['"]'''
+  [rules.allowlist]
+  # The secret of this rule is the key name, so a fake VALUE is excused here, on
+  # the match, and only when the quoted value is exactly the fake.
+  regexTarget = "match"
+  regexes = [
+    '''(?i)[=:]\s*['"](your[_-]api[_-]key|changeme|replace_me)['"]$''',
+  ]
 
 [[rules]]
 id = "dotenv_export"
@@ -130,32 +137,29 @@ regex = '''\b[A-Za-z0-9._-]+\.(internal|corp|local)(?:\.[\p{L}\p{M}\p{N}_-]+)*(?
   ]
 
 [[allowlists]]
-# Placeholder text used in documentation or test fixtures. `regexTarget =
-# "line"` exempts the entire line, so these entries should match only true
-# placeholders, never real secrets that happen to be on the same line.
-regexTarget = "line"
+# A finding whose whole secret value is a known fake is documentation, not
+# exposure. The target is the secret and every regex is anchored at both ends,
+# so only a value that IS the fake is excused. A word anywhere else on the
+# line, a key name such as `dummy_token`, or a real value that merely contains
+# a fake prefix, excuses nothing. The words `xxx`, `todo`, `dummy`, `fake_`,
+# `test_secret`, `placeholder`, `redacted`, `insert_`, `sample only`,
+# `example.com` and `example-product` are not listed: each can be part of a key
+# name or of a real value, and none is a secret by itself.
+# Measured with gitleaks 8.30.1: `regexes` is what excuses these; `stopwords`
+# did not.
+# `assignment_secret` captures only the key name as its secret, so a fake value
+# in a quoted assignment is excused by that rule's own allowlist above.
+regexTarget = "secret"
 regexes = [
-  '''(?i)example\.com''',
-  '''(?i)example\-product''',
-  '''(?i)your_api_key''',
-  '''(?i)your\-api\-key''',
-  '''(?i)changeme''',
-  '''(?i)placeholder''',
-  '''(?i)redacted''',
-  '''(?i)xxx''',
-  '''(?i)todo''',
-  '''(?i)insert_''',
-  '''(?i)replace_me''',
-  '''(?i)dummy''',
-  '''(?i)fake_''',
-  '''(?i)test_secret''',
-  '''(?i)sk\-test\-''',
-  '''(?i)sk\-ant\-api03\-test''',
-  '''(?i)ghp_example''',
-  '''(?i)xoxb\-example''',
-  '''(?i)AKIAIOSFODNN7EXAMPLE''',
-  '''(?i)not\-a\-real''',
-  '''(?i)sample\ only''',
+  '''(?i)^your[_-]api[_-]key$''',
+  '''(?i)^changeme$''',
+  '''(?i)^replace_me$''',
+  '''(?i)^sk-test-[a-z0-9-]*$''',
+  '''(?i)^sk-ant-api03-test[a-z0-9_-]*$''',
+  '''(?i)^ghp_example[a-z0-9]*$''',
+  '''(?i)^xoxb-example[a-z0-9-]*$''',
+  '''^AKIAIOSFODNN7EXAMPLE$''',
+  '''(?i)^not-a-real[a-z-]*$''',
 ]
 paths = [
   # Files whose whole purpose is to carry patterns.

@@ -540,6 +540,10 @@ fi
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "${WORK_DIR}"' EXIT
 CONFIG="${BASE_CONFIG}"
+# An ignore file with no fingerprints, for an engine call that must not read a
+# .gitleaksignore it was not given (range mode, the text views).
+EMPTY_IGNORE="${WORK_DIR}/empty.gitleaksignore"
+: > "${EMPTY_IGNORE}"
 
 # Keep priority changes on the engine process. The wrapper is a file so the
 # Python probes below use the same platform behavior as the shell calls.
@@ -909,7 +913,7 @@ PY
 
 apply_tip_fingerprints() {
   [[ "${RANGE_TIP_IGNORE_TYPE:-}" == "blob" ]] || return 0
-  if ! "${PYTHON}" - "${RANGE_GIT_REPORT}" "${REPORTS}" "${RANGE_TIP_IGNORE_ROOT}/.gitleaksignore" "${RANGE_TIP}" "${CONFIG}" "${ENGINE_WRAPPER}" "${ENGINE_SHELL}" "${RANGE_EMPTY_IGNORE}" "${WORK_DIR}/tip-check" <<'PY'
+  if ! "${PYTHON}" - "${RANGE_GIT_REPORT}" "${REPORTS}" "${RANGE_TIP_IGNORE_ROOT}/.gitleaksignore" "${RANGE_TIP}" "${CONFIG}" "${ENGINE_WRAPPER}" "${ENGINE_SHELL}" "${RANGE_EMPTY_IGNORE}" "${WORK_DIR}/tip-check" "${TEXT_VIEWS_PY}" <<'PY'
 import json
 import pathlib
 import re
@@ -917,7 +921,9 @@ import shutil
 import subprocess
 import sys
 
-report_path, reports, ignore_path, tip, config, engine, engine_shell, empty_ignore, work = sys.argv[1:]
+report_path, reports, ignore_path, tip, config, engine, engine_shell, empty_ignore, work, views_py = sys.argv[1:]
+sys.path.insert(0, str(pathlib.Path(views_py).parent))
+import text_views
 FINGERPRINT = re.compile(
     r"^(?:(?P<commit>[0-9a-f]{7,64}):)?(?P<path>[^\s:]+):(?P<rule>[^\s:]+):(?P<line>[0-9]+)$"
 )
@@ -992,6 +998,27 @@ def tip_has(path):
         for row in json.loads(report.read_text(encoding="utf-8")):
             found.add((row.get("RuleID"), row.get("StartLine"), row.get("Secret", "")))
         shutil.rmtree(work_root)
+        # The same text views the range scan read, so a finding that came from
+        # a view is matched against the tip's view of the file.
+        for number, body in enumerate(text_views.variants(blob.stdout), 1):
+            view_dir = work_root / f"tip-view-{number}"
+            view_dir.mkdir(parents=True, exist_ok=True)
+            (view_dir / "view.txt").write_bytes(body)
+            run = subprocess.run(
+                [engine_shell, engine, "gitleaks", "dir", "--gitleaks-ignore-path", empty_ignore,
+                 "--config", config, "--no-banner", "--exit-code", "0", "--report-format", "json",
+                 "--report-path", str(report), "--", "view.txt"],
+                cwd=view_dir, capture_output=True, check=False,
+            )
+            if run.returncode != 0 or not report.is_file():
+                print(
+                    f"redaction-scan: FAIL — gitleaks failed on the tip text view of {path} (engine error, not a finding)",
+                    file=sys.stderr,
+                )
+                raise SystemExit(2)
+            for row in json.loads(report.read_text(encoding="utf-8")):
+                found.add((row.get("RuleID"), row.get("StartLine"), row.get("Secret", "")))
+            shutil.rmtree(work_root)
     tip_findings[path] = found
     return found
 
@@ -1148,6 +1175,252 @@ scan_path() {
   fi
 }
 
+# Text views. gitleaks does not read every file it is given: its default config
+# allowlists paths by name (.bin, .svg, .pdf, node_modules, package-lock.json
+# and others), and the engine skips a file whose first bytes carry a known
+# binary signature (%PDF, MZ, BZh, SQLite). A token in such a file passed.
+# Measured with 8.30.1. So every scanned file's bytes are also scanned as text,
+# under a neutral name that no skip rule matches:
+#   v1  a leading space (moves the signature off byte 0, keeps every line
+#       number) and the control bytes deleted, which reads UTF-16 as ASCII;
+#   v2  only when control bytes exist: the same, with each control byte turned
+#       into a space, so a NUL-delimited token is not glued to its neighbours.
+# The views are built and read back by text_views.py, which reports each finding
+# under the file's real path and line, exempted by the path allowlists in the
+# config and by the same .gitleaksignore fingerprints as a finding in the file
+# itself. Any file that cannot be read, any view that cannot be written, and any
+# engine failure is exit 2.
+TEXT_VIEWS_DIR="${WORK_DIR}/text-views"
+TEXT_VIEWS_PY="${WORK_DIR}/text_views.py"
+cat > "${TEXT_VIEWS_PY}" <<'PY'
+import json
+import os
+import re
+import sys
+
+CONTROL = bytes(list(range(0, 9)) + [11] + list(range(14, 32)))
+TO_SPACE = bytes.maketrans(CONTROL, b" " * len(CONTROL))
+FINGERPRINT = re.compile(r"^(?P<path>[^\s:]+):(?P<rule>[^\s:]+):(?P<line>[0-9]+)$")
+
+
+def fail(message):
+    print(f"redaction-scan: FAIL: {message}", file=sys.stderr)
+    raise SystemExit(2)
+
+
+def variants(data):
+    """The byte strings one file is scanned as, besides the file itself."""
+    out = [b" " + data.translate(None, CONTROL)]
+    spaced = data.translate(TO_SPACE)
+    if spaced != data:
+        out.append(b" " + spaced)
+    return out
+
+
+def write_views(directory, index, data):
+    for number, body in enumerate(variants(data), 1):
+        folder = os.path.join(directory, f"v{number}")
+        try:
+            os.makedirs(folder, exist_ok=True)
+            with open(os.path.join(folder, f"{index}.txt"), "wb") as handle:
+                handle.write(body)
+        except OSError as exc:
+            fail(f"cannot write the text view of file {index}: {exc}")
+
+
+def build(root, listfile, directory):
+    """Write the views of every listed file under root; remember path by index."""
+    try:
+        os.makedirs(directory, exist_ok=True)
+        mapfile = os.path.join(directory, "map.jsonl")
+        index = 0
+        if os.path.exists(mapfile):
+            with open(mapfile, encoding="utf-8") as handle:
+                index = sum(1 for _ in handle)
+        with open(listfile, "rb") as handle:
+            names = handle.read().split(b"\0")
+    except OSError as exc:
+        fail(f"cannot prepare the text views: {exc}")
+    entries = []
+    for raw in names:
+        if not raw:
+            continue
+        rel = os.fsdecode(raw)
+        source = os.path.join(root, rel)
+        # The fingerprint file is checked line by line elsewhere; a symlink is
+        # not followed here, as gitleaks does not follow it either.
+        if rel == ".gitleaksignore" or os.path.islink(source) or not os.path.isfile(source):
+            continue
+        try:
+            with open(source, "rb") as handle:
+                data = handle.read()
+        except OSError as exc:
+            fail(f"cannot read {rel} to scan it as text: {exc}")
+        index += 1
+        write_views(directory, index, data)
+        entries.append({"i": index, "path": rel})
+    try:
+        with open(mapfile, "a", encoding="utf-8") as handle:
+            for entry in entries:
+                handle.write(json.dumps(entry) + "\n")
+    except OSError as exc:
+        fail(f"cannot record the text views: {exc}")
+
+
+def path_allowlists(config):
+    """(global path regexes, {rule id: path regexes}) of a config and what it extends.
+
+    A rule the extending config defines again replaces the extended rule, with
+    its allowlist, as gitleaks does; only the extended rules it leaves alone
+    keep their path allowlists.
+    """
+    global_paths, rule_paths = [], {}
+    table, rule, collecting, base = None, None, None, None
+    defined = set()
+    with open(config, encoding="utf-8") as handle:
+        lines = handle.read().splitlines()
+    for line in lines:
+        text = line.strip()
+        extend = re.match(r'^path\s*=\s*"((?:[^"\\]|\\.)*)"', text)
+        if extend and table == "extend":
+            base = json.loads('"' + extend.group(1) + '"')
+            continue
+        if collecting is not None:
+            collecting.extend(re.findall(r"'''(.*?)'''", text))
+            if "]" in text.split("#")[0].replace("'''", ""):
+                collecting = None
+            continue
+        header = re.match(r"^\[\[?([A-Za-z_.]+)\]?\]$", text)
+        if header:
+            name = header.group(1)
+            if name == "rules":
+                table, rule = "rule", None
+            elif name.startswith("rules.allowlist"):
+                table = "rule-allow"
+            elif name == "allowlists":
+                table = "global"
+            elif name == "extend":
+                table = "extend"
+            else:
+                table = None
+            continue
+        ident = re.match(r'^id\s*=\s*"([^"]+)"', text)
+        if ident and table == "rule" and rule is None:
+            rule = ident.group(1)
+            defined.add(rule)
+            continue
+        if re.match(r"^paths\s*=\s*\[", text) and table in ("global", "rule-allow"):
+            target = global_paths if table == "global" else rule_paths.setdefault(rule, [])
+            rest = text.split("[", 1)[1]
+            target.extend(re.findall(r"'''(.*?)'''", rest))
+            if "]" not in rest.replace("'''", ""):
+                collecting = target
+    if base:
+        base_global, base_rules = path_allowlists(base)
+        global_paths = global_paths + base_global
+        for name, patterns in base_rules.items():
+            if name not in defined:
+                rule_paths.setdefault(name, []).extend(patterns)
+    return global_paths, rule_paths
+
+
+def finish(directory, config, reports, ignore, with_fingerprints):
+    """Rewrite the view findings as the files' own findings; write one report."""
+    mapfile = os.path.join(directory, "map.jsonl")
+    paths = {}
+    with open(mapfile, encoding="utf-8") as handle:
+        for raw in handle:
+            entry = json.loads(raw)
+            paths[entry["i"]] = entry["path"]
+    global_paths, rule_paths = path_allowlists(config)
+    fingerprints = set()
+    if with_fingerprints and ignore:
+        with open(ignore, encoding="utf-8", errors="replace") as handle:
+            for raw in handle:
+                parsed = FINGERPRINT.match(raw.strip())
+                if parsed:
+                    # gitleaks reads a backslash in a fingerprint path as a slash.
+                    path = parsed["path"].replace("\\", "/").removeprefix("./")
+                    fingerprints.add((path, parsed["rule"], int(parsed["line"])))
+    kept = []
+    for number in (1, 2):
+        report = os.path.join(directory, f"v{number}.json")
+        if not os.path.isfile(report):
+            continue
+        try:
+            with open(report, encoding="utf-8") as handle:
+                rows = json.load(handle)
+        except (OSError, json.JSONDecodeError) as exc:
+            fail(f"invalid gitleaks report {report} for the text views: {exc}")
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            fail(f"invalid gitleaks report {report} for the text views: not a list of findings")
+        for row in rows:
+            match = re.search(r"([0-9]+)\.txt$", row.get("File", ""))
+            if not match or int(match.group(1)) not in paths:
+                fail("a text view finding names a file that is not in the view map")
+            path = paths[int(match.group(1))]
+            rule = row.get("RuleID")
+            if any(re.search(p, path) for p in global_paths + rule_paths.get(rule, [])):
+                continue
+            if (path, rule, row.get("StartLine")) in fingerprints:
+                continue
+            row["File"] = path
+            row["Fingerprint"] = f"{path}:{rule}:{row.get('StartLine')}"
+            row["Origin"] = "file_content"
+            kept.append(row)
+    with open(os.path.join(reports, "text-views.json"), "w", encoding="utf-8") as handle:
+        json.dump(kept, handle)
+
+
+if __name__ == "__main__":
+    command = sys.argv[1]
+    if command == "build":
+        build(sys.argv[2], sys.argv[3], sys.argv[4])
+    elif command == "finish":
+        finish(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6] == "1")
+    else:
+        fail(f"unknown text views command {command}")
+PY
+
+build_text_views() {
+  # <root> <NUL-separated list of repository-relative paths under root>
+  if ! "${PYTHON}" -I "${TEXT_VIEWS_PY}" build "$1" "$2" "${TEXT_VIEWS_DIR}"; then
+    exit 2
+  fi
+}
+
+scan_text_views() {
+  [[ -f "${TEXT_VIEWS_DIR}/map.jsonl" ]] || return 0
+  local view report
+  for view in v1 v2; do
+    [[ -d "${TEXT_VIEWS_DIR}/${view}" ]] || continue
+    report="${TEXT_VIEWS_DIR}/${view}.json"
+    engine_rc=0
+    ( cd "${TEXT_VIEWS_DIR}" && run_engine gitleaks dir \
+        --gitleaks-ignore-path "${EMPTY_IGNORE}" \
+        --config "${CONFIG}" \
+        --no-banner \
+        --exit-code 0 \
+        --report-format json \
+        --report-path "${report}" \
+        -- "${view}" >/dev/null 2>&1 ) || engine_rc=$?
+    if [[ "${engine_rc}" -ne 0 || ! -f "${report}" ]]; then
+      echo "redaction-scan: FAIL — gitleaks failed on the text views (engine error, not a finding)" >&2
+      exit 2
+    fi
+  done
+  # Tracked and staged mode apply the working-tree fingerprints here; range mode
+  # applies the tip's, together with its own findings, in apply_tip_fingerprints.
+  local with_fingerprints=0 ignore=""
+  if [[ "${MODE}" != "range" ]]; then
+    with_fingerprints=1
+    [[ -f "${TARGET_ROOT}/.gitleaksignore" ]] && ignore="${TARGET_ROOT}/.gitleaksignore"
+  fi
+  if ! "${PYTHON}" -I "${TEXT_VIEWS_PY}" finish "${TEXT_VIEWS_DIR}" "${CONFIG}" "${REPORTS}" "${ignore}" "${with_fingerprints}"; then
+    exit 2
+  fi
+}
+
 scan_commit_tree() {
   local sha="$1"
   local tree_root="${WORK_DIR}/tree-${sha}"
@@ -1188,6 +1461,7 @@ scan_commit_tree() {
     fi
     scan_path "${path}" "${tree_root}"
   done < "${files_path}"
+  build_text_views "${tree_root}" "${files_path}"
   rm -rf "${tree_root:?}"
 }
 
@@ -1263,8 +1537,7 @@ fi
 # in the same path at the range base revision.
 RANGE_GIT_REPORT="${WORK_DIR}/range-git.json"
 if [[ "${MODE}" == "range" ]]; then
-  RANGE_EMPTY_IGNORE="${WORK_DIR}/empty.gitleaksignore"
-  : > "${RANGE_EMPTY_IGNORE}"
+  RANGE_EMPTY_IGNORE="${EMPTY_IGNORE}"
   GITLEAKS_IGNORE_ARGS=(--gitleaks-ignore-path "${RANGE_EMPTY_IGNORE}")
   RANGE_TIP_IGNORE_ROOT="${WORK_DIR}/range-tip-ignore"
   RANGE_TIP_IGNORE_TYPE="$(git cat-file -t "${RANGE_TIP}:.gitleaksignore" 2>/dev/null || true)"
@@ -1427,6 +1700,11 @@ while IFS= read -r -d '' path; do
   file_count=$((file_count + 1))
   scan_path "${path}"
 done < "${FILES_LIST}"
+# Range mode built the views of every commit's files in scan_commit_tree.
+if [[ "${MODE}" != "range" ]]; then
+  build_text_views "${TARGET_ROOT}" "${FILES_LIST}"
+fi
+scan_text_views
 
 if [[ "${MODE}" == "range" && "${RANGE_TIP_IGNORE_TYPE}" == "blob" ]]; then
   apply_tip_fingerprints

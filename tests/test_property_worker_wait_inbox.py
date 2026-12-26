@@ -424,6 +424,7 @@ def _drain_once(mod: ModuleType, monkeypatch: pytest.MonkeyPatch, steps: Sequenc
     return code, ledger_ids
 
 
+@skip_windows_exec_surface
 def test_inbox_drain_bug15_first_non_empty_dispatch_id_reaches_the_ledger(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -453,6 +454,7 @@ def test_inbox_drain_bug15_first_non_empty_dispatch_id_reaches_the_ledger(
     capsys.readouterr()
 
 
+@skip_windows_exec_surface
 def test_inbox_drain_bug15_null_top_level_id_does_not_hide_the_payload_id(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

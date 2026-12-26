@@ -24,9 +24,9 @@ REDACTION_ALLOW_LARGE=1 scripts/redaction-scan.sh --range "$remote_sha..$local_s
 scripts/redaction-scan.sh --commit-messages "$remote_sha..$local_sha"
 ```
 
-`REDACTION_ALLOW_LARGE=1` only bypasses the size gate for `--range`; full-tree
-and `--staged` scans ignore it. The `--allow-large` flag requires `--range` and
-exits 2 in other modes.
+`REDACTION_ALLOW_LARGE=1` only bypasses the size gate for `--range` and
+`--history`; full-tree and `--staged` scans ignore it. The `--allow-large` flag
+requires `--range` or `--history` and exits 2 in other modes.
 
 - **Fail-closed:** any match that is not exempted → exit 1.
 - **Engine:** gitleaks does the matching. The script scopes the scan to tracked content, scans commit messages, translates the organization rules, and reports what it covered.
@@ -143,38 +143,17 @@ Document / test placeholders (`example.com`, `YOUR_API_KEY`, `sk-test-…`, AWS 
 
 ## Wire as `pre-push` hook
 
-This repo has no husky/lefthook. Use a local git hook (not committed under `.git/`):
+The repository ships `hooks/pre-push`. Enable it once per clone:
 
 ```bash
-# from repo root
-cat > .git/hooks/pre-push <<'HOOK'
-#!/usr/bin/env bash
-set -euo pipefail
-# stdin: <local_ref> <local_sha> <remote_ref> <remote_sha>
-zero=0000000000000000000000000000000000000000
-while read -r local_ref local_sha remote_ref remote_sha; do
-  if [[ "${local_sha}" = "${zero}" ]]; then
-    continue   # delete
-  fi
-  if [[ "${remote_sha}" = "${zero}" ]]; then
-    range="${local_sha}"
-    # new branch: scan all commits reachable from local tip not on main default — fall back to full tree
-    scripts/redaction-scan.sh || exit 1
-  else
-    scripts/redaction-scan.sh --range "${remote_sha}..${local_sha}" || exit 1
-  fi
-done
-# Always also scan the full tree at tip (catches un-changed but still-tracked leaks)
-scripts/redaction-scan.sh
-HOOK
-chmod +x .git/hooks/pre-push
+git config core.hooksPath hooks
 ```
 
-Optional shared hook path (team machines):
+For each pushed ref the hook scans every commit reachable from the pushed sha that the destination does not already have. What the destination has is read from the destination itself: the remote sha git puts on stdin and the tips `git ls-remote "$2"` lists, each counted only when its object is present in this clone. `$2` is the URL git is about to push to, after `pushurl` and `url.*.pushInsteadOf`, and no local remote-tracking ref decides what is known. The hook scans with `--range` from that known set, or with `--history <sha>` when nothing is known (an empty or first-push remote). A ref with nothing new passes. When `git ls-remote` fails the hook exits 2, because what the remote has is then unknown, and it does not name the remote (the hook prints no remote name or URL at all, because text after a `helper::` prefix is defined by the helper and no pattern could strip a credential from it); the listing runs with `GIT_TERMINAL_PROMPT=0`, which turns git's own credential prompt off (ssh may still ask), so a remote that needs credentials typed at git's prompt fails here. The presence check on listed tips runs with `GIT_NO_LAZY_FETCH=1` (git 2.44 and later; older git ignores it), so a partial clone does not fetch to answer it. When a range scan fails (a `--history` scan prints no hint) over a range built from the listed tips and the remote has tips that a plain `git fetch` would bring (refs matching a source of `remote.<name>.fetch` and no negative `^` refspec of it; not `refs/pull/*`) that this clone lacks, the hook says how many commits were scanned and that fetching from that remote (`git fetch <remote>`) may reduce the range. A push by URL gets no such hint, because `git fetch <URL>` brings only `HEAD`, and neither does a remote with `remote.<name>.pushurl` set, because `git fetch <name>` then reads another repository. The hook lists the destination string git pushed to, unchanged (it does not rewrite a local path, so the `.git` suffix, `~`, symlinks and `CDPATH` are resolved by git's own code), with the two skips above; a destination that cannot be listed makes the hook exit 2. The hook's exit status is the highest code any ref produced. A ref whose sha is not a commit (a tag of a blob or a tree) exits 2 naming the ref; an annotated tag of a commit is scanned as that commit. The hook never scans the working tree in place of a pushed commit; with no ref to scan (empty stdin, deletions only) it scans the tracked tree. Limits. Listing: for every pushed ref the hook treats the commits the destination lists (a second connection, `git ls-remote`) as already there and does not scan them, so a server, transport or remote helper that answers the listing from a different repository than the one receiving the push, or a destination changed between the listing and the push, can make the hook skip commits the destination claimed to have. Configuration: the skips read configuration with `git config`; settings that send the push or the listing somewhere else without `git config` seeing them the same way (an exported `GIT_CONFIG`; `remote.<name>.receivepack`, `uploadpack` or similar commands aimed at another repository) are outside what the hook checks. Such configuration aimed at a repository that already holds the pushed commits bypasses the hook as `--no-verify` does. When git would read `$2` as a remote name (a `remote.<$2>.*` key that `git config` reports, including global and `git -c` settings, or `.git/remotes` or `.git/branches`), or any `url.*.insteadOf` is set, the listing is skipped and only the stdin remote sha counts as known, which can only widen the scan. The hook covers accidental under-scan; a hand-written ref, `git replace`, `--no-verify` and an edited hook are out of scope, and the message of an annotated tag object is not scanned (only the commit it points at).
 
-```bash
-git config core.hooksPath .githooks   # if you later commit a .githooks/pre-push
-```
+### `--history REV`
+
+`scripts/redaction-scan.sh --history REV` scans every commit reachable from `REV`, the root commit included, and their messages. A merge commit's own changes and every commit message are scanned as well. It has no base revision, so there is no base-content evidence and no finding is downgraded to a warning. A `.gitleaksignore` fingerprint (`path:rule:line`) in the tip tree still exempts a finding that is present at the tip (measured: exit 0), and did not exempt a finding that lives only in an earlier commit (measured: exit 1 with the fingerprints listed). The size preflight runs over the same history. On this repository's own history it reports 877 files and about 64 MB, below the 1 GiB limit, and the full scan of `HEAD` took about 10 minutes on a laptop, so a first push of a large history is slow.
 
 ## Manual audit before first public push
 

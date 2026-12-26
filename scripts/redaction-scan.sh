@@ -9,12 +9,13 @@
 #   scripts/redaction-scan.sh                 # all tracked files (default)
 #   scripts/redaction-scan.sh --staged        # index / staged only
 #   scripts/redaction-scan.sh --range A..B    # files changed in a range, and those commits' messages
-#   scripts/redaction-scan.sh --range A..B --allow-large  # proceed past the range size limit
+#   scripts/redaction-scan.sh --history REV   # every commit reachable from REV, root included, and their messages
+#   scripts/redaction-scan.sh --range A..B --allow-large  # (or --history REV --allow-large) proceed past the size limit
 #   scripts/redaction-scan.sh --commit-messages A..B   # message scan in any mode
 #   scripts/redaction-scan.sh --repo-root PATH         # scan PATH's repository instead of this one
 #   REDACTION_REPO_ROOT=PATH scripts/redaction-scan.sh # same, when a flag cannot be passed
 #   REDACTION_MAX_RANGE_BYTES=BYTES                  # override the 1 GiB range preflight limit
-#   REDACTION_ALLOW_LARGE=1                          # continue an oversized --range scan
+#   REDACTION_ALLOW_LARGE=1                          # continue an oversized --range or --history scan
 #   REDACTION_DISABLE_PRIORITY=1                     # keep the engine at normal priority
 #   An empty REDACTION_REPO_ROOT is treated as unset (today's behaviour); an empty
 #   or missing --repo-root operand is a usage error (exit 2).
@@ -60,6 +61,9 @@ BASE_CONFIG="${REPO_ROOT}/config/gitleaks.toml"
 LEGACY_ALLOWLIST="${REDACTION_ALLOWLIST:-${SCRIPT_DIR}/redaction-allowlist.txt}"
 MODE="tracked"
 RANGE=""
+HISTORY_MODE=0
+RANGE_SELECTED=0
+RANGE_CONFLICT_MESSAGE="redaction-scan: --range and --history cannot be combined or repeated"
 RANGE_BASE=""
 RANGE_RIGHT=""
 RANGE_TIP=""
@@ -115,17 +119,37 @@ resolve_workspace_root() {
 }
 
 usage() {
-  sed -n '2,46p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,47p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --staged) MODE="staged"; shift ;;
     --range)
+      if [[ "${RANGE_SELECTED}" == "1" ]]; then
+        echo "${RANGE_CONFLICT_MESSAGE}" >&2
+        exit 2
+      fi
+      RANGE_SELECTED=1
       MODE="range"
       RANGE="${2:-}"
       if [[ -z "${RANGE}" || "${RANGE}" != *..* ]]; then
         echo "redaction-scan: --range requires A..B" >&2
+        exit 2
+      fi
+      shift 2
+      ;;
+    --history)
+      if [[ "${RANGE_SELECTED}" == "1" ]]; then
+        echo "${RANGE_CONFLICT_MESSAGE}" >&2
+        exit 2
+      fi
+      RANGE_SELECTED=1
+      MODE="range"
+      HISTORY_MODE=1
+      RANGE="${2:-}"
+      if [[ -z "${RANGE}" || "${RANGE}" == *..* || "${RANGE}" == ^* || "${RANGE}" == -* ]]; then
+        echo "redaction-scan: --history requires one revision, not a range or an exclusion" >&2
         exit 2
       fi
       shift 2
@@ -159,7 +183,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ "${ALLOW_LARGE_FLAG}" == "1" && "${MODE}" != "range" ]]; then
-  echo "redaction-scan: --allow-large requires --range" >&2
+  echo "redaction-scan: --allow-large requires --range or --history" >&2
   exit 2
 fi
 
@@ -302,7 +326,11 @@ list_scan_files() {
   case "${MODE}" in
     tracked) git ls-files -z ;;
     staged)  git diff --cached --name-only -z --diff-filter=ACMRT ;;
-    range)   git diff --no-renames --name-only -z --diff-filter=ACMRT "${RANGE}" ;;
+    # History mode has no base to diff against: the commit-aware scans cover
+    # every commit, root included, so there is no separate tip file list.
+    range)
+      [[ "${HISTORY_MODE}" == "1" ]] \
+        || git diff --no-renames --name-only -z --diff-filter=ACMRT "${RANGE}" ;;
   esac
 }
 
@@ -314,7 +342,11 @@ if [[ -n "${RANGE}" ]] && ! git rev-list --max-count=0 "${RANGE}" >/dev/null 2>&
   exit 2
 fi
 if [[ "${MODE}" == "range" ]]; then
-  if [[ "${RANGE}" == *...* ]]; then
+  if [[ "${HISTORY_MODE}" == "1" ]]; then
+    # Every commit reachable from the tip, root included. No base: the merge
+    # commit base diff and the base evidence lookup stay off (RANGE_BASE empty).
+    RANGE_RIGHT="${RANGE}"
+  elif [[ "${RANGE}" == *...* ]]; then
     RANGE_LEFT="${RANGE%%...*}"
     RANGE_RIGHT="${RANGE#*...}"
     if [[ -z "${RANGE_LEFT}" || -z "${RANGE_RIGHT}" ]] \
@@ -365,7 +397,7 @@ GITLINK_MODE = "160000"
 ZERO_OID = "0" * 40
 ZERO_MODE = "000000"
 raw_log = subprocess.run(
-    ["git", "log", "--raw", "--no-renames", "--no-abbrev", "-z", "--format=", diff_merges, range_spec],
+    ["git", "log", "--raw", "--root", "--no-renames", "--no-abbrev", "-z", "--format=", diff_merges, range_spec],
     capture_output=True,
     check=False,
 )
@@ -476,7 +508,7 @@ import sys
 
 range_spec, diff_merges = sys.argv[1:]
 numstat = subprocess.run(
-    ["git", "log", "--numstat", "--no-renames", "--no-abbrev", "-z", "--format=", diff_merges, range_spec],
+    ["git", "log", "--numstat", "--root", "--no-renames", "--no-abbrev", "-z", "--format=", diff_merges, range_spec],
     capture_output=True,
     check=False,
 )

@@ -11,6 +11,64 @@
 # intermediate commit and is gone from the final tree — the one real leak this
 # repository has had was exactly that shape.
 #
+# Each pushed ref is scanned on what it adds to the remote it is pushed to. The
+# commits the hook treats as already on that remote are the ones reachable from
+# the remote sha git puts on stdin and from the tips `git ls-remote "$2"` lists,
+# both only when their objects are present in this clone. $2 is the destination
+# git is about to push to, after url.*.pushInsteadOf and pushurl, so no local
+# ref name (refs/remotes/*, a branch or tag called origin/main) decides what is
+# known. When git would read $2 as a remote name (a remote.<$2>.* key that git
+# config reports, including global and git -c settings, or .git/remotes or
+# .git/branches), or any url.*.insteadOf is set (ls-remote would rewrite the
+# address a second time), the listing is skipped and only the stdin remote sha
+# counts as known, which can only widen the scan.
+#
+# Limits. Listing: for every pushed ref the hook treats the commits the
+# destination lists (a second connection, git ls-remote) as already there and
+# does not scan them, so a server, transport or remote helper that answers the
+# listing from a different repository than the one receiving the push, or a
+# destination changed between the listing and the push, can make the hook skip
+# commits the destination claimed to have. Configuration: the skips read
+# configuration with git config; settings that send the push or the listing
+# somewhere else without git config seeing them the same way (an exported
+# GIT_CONFIG; remote.<name>.receivepack, uploadpack or similar commands aimed
+# at another repository) are outside what the hook checks. Such configuration
+# aimed at a repository that already holds the pushed commits bypasses the hook
+# as --no-verify does.
+#
+# When ls-remote fails the hook exits 2 without naming
+# the remote (the hook prints no remote name or URL at all: text after a
+# helper:: prefix is defined by the helper, so no pattern could strip a
+# credential from it); the listing runs with GIT_TERMINAL_PROMPT=0, which turns
+# git's own credential prompt off (ssh may still ask), so a remote that needs
+# credentials typed at git's prompt fails here, and there is no unscanned way
+# through. Whether an object is present is checked with GIT_NO_LAZY_FETCH=1
+# (git 2.44 and later), so a partial clone does not fetch to answer it; older
+# git ignores the variable. When a range scan fails and a configured remote has
+# tips a plain git fetch would bring (refs matching remote.<name>.fetch and no
+# negative refspec) that this clone lacks, the hook says that git fetch may
+# reduce the range; a push by URL gets no such hint, because git fetch <URL>
+# brings only HEAD, and neither does a remote with remote.<name>.pushurl set,
+# because git fetch then reads another repository. The hook lists the
+# destination string git pushed to, unchanged (no rewrite of a local path, so
+# suffixes, ~, symlinks and CDPATH are resolved by git's own code), with the two
+# skips above; a destination that cannot be listed exits 2. The exit status is the highest
+# code any ref produced. Each ref is
+# scanned with --range from the known set, or with --history (every commit
+# reachable from the sha, root included) when nothing is known. A ref with
+# nothing new passes without a scan. A ref whose sha is not a commit, such as a
+# tag of a blob or a tree, exits 2 naming the ref; an annotated tag of a commit
+# is scanned as that commit. Each scan's exit code counts toward the hook's, and
+# the working tree never stands in for a pushed commit; only a push naming no
+# ref to scan (empty stdin, deletions only) falls back to the tracked tree scan.
+#
+# Threat model. In scope: accidental under-scan by ordinary use, such as stale
+# or pruned tracking refs, other remotes, URL rewrites, first pushes and tags.
+# Out of scope: deliberate local circumvention (hand-written refs, git replace,
+# --no-verify, editing this hook). The hook is opt-in. Not covered: the message
+# and tagger line of an annotated tag object, which is pushed but is not a commit;
+# only the commit it points at is scanned.
+#
 # The scan honors the caller's environment and its default lookup: a workspace
 # root or legacy home rules file is used when REDACTION_EXTRA_PATTERNS is unset,
 # while an explicit path wins. The hook does not demand rules, deliberately,
@@ -21,37 +79,155 @@
 set -euo pipefail
 
 repo_root=$(git rev-parse --show-toplevel)
+scanner="$repo_root/scripts/redaction-scan.sh"
 zero=0000000000000000000000000000000000000000
+# $1 and $2 can carry a credential in a form only a remote helper defines, so no
+# output of this hook is derived from them, and every command that takes them
+# has its stderr silenced.
+remote_name=${1:-}
+remote_url=${2:-}
 status=0
-scanned_any=false
+saw_pushed_ref=false
 
-while read -r _local_ref local_sha _remote_ref remote_sha; do
+# The hook's exit status is the highest code any ref produced.
+raise_status() {
+  [ "$1" -le "$status" ] || status=$1
+}
+advertised_loaded=false
+advertised_tips=""
+advertised_missing=0
+
+# Prints "<id> <type>" for each argument followed by $1 (a revision suffix, or
+# nothing for the object itself); "missing" when this clone lacks it. A partial
+# clone must not fetch an absent object just to answer this question.
+object_status() {
+  local line
+  while read -r line; do printf '%s%s\n' "$line" "$1"; done \
+    | GIT_NO_LAZY_FETCH=1 git cat-file --batch-check='%(objectname) %(objecttype)'
+}
+present_commits() {
+  local id kind
+  object_status '^{commit}' | while read -r id kind; do
+    if [ "$kind" = commit ]; then printf '%s\n' "$id"; fi
+  done
+}
+
+# Prints the id of each "<id> <ref>" line of stdin whose ref a plain `git fetch`
+# of the configured remote would bring: refs matching a source of
+# remote.<name>.fetch and no negative (^) refspec of it. Not refs/pull/* and the
+# like. A push by URL has no fetch refspecs (git fetch <URL> brings only HEAD),
+# so nothing counts and no hint is given.
+fetchable_ids() {
+  local patterns pattern id ref wanted
+  patterns=$(git config --get-all "remote.${1:-}.fetch" 2>/dev/null || true)
+  while read -r id ref; do
+    ref=${ref%'^{}'}
+    wanted=false
+    while read -r pattern; do
+      pattern=${pattern#+}
+      pattern=${pattern%%:*}
+      [ -n "$pattern" ] || continue
+      if [ "${pattern:0:1}" = '^' ]; then
+        # shellcheck disable=SC2053
+        if [[ $ref == ${pattern:1} ]]; then wanted=false; break; fi
+      else
+        # shellcheck disable=SC2053
+        if [[ $ref == $pattern ]]; then wanted=true; fi
+      fi
+    done <<< "$patterns"
+    if [ "$wanted" = true ]; then printf '%s\n' "$id"; fi
+  done
+}
+
+# Sets advertised_tips from the destination itself, once per push. Exits 2 when
+# the destination cannot be listed.
+load_advertised_tips() {
+  local listing sha
+  advertised_loaded=true
+  # ls-remote re-reads its argument as a remote name and applies url.*.insteadOf
+  # again, so it might list another repository than the one git pushes to. When
+  # that cannot be ruled out nothing but the stdin remote sha counts as known.
+  # The string is passed to ls-remote exactly as git gave it to this hook (no
+  # rewrite: git adds .git, expands ~ and walks symlinks in its own way).
+  # git knows the string as a remote name (from config, .git/remotes or .git/branches): ls-remote would read it as one.
+  if git remote get-url -- "$remote_url" >/dev/null 2>&1; then
+    return 0
+  fi
+  # get-url sees only remotes the repository holds: any remote.<that string>.* key from another scope counts too.
+  local key
+  while read -r key; do
+    # The complete subsection: remote.dest.git.backup.url is another remote than dest.git.
+    if [ "${key%.*}" = "remote.$remote_url" ]; then return 0; fi
+  done <<< "$(git config --name-only --get-regexp '^remote\.' 2>/dev/null || true)"
+  if [ -n "$(git config --get-regexp '^url\..*\.insteadof$' 2>/dev/null || true)" ]; then
+    return 0
+  fi
+  if [ -z "$remote_url" ] || ! listing=$(GIT_TERMINAL_PROMPT=0 git ls-remote -- "$remote_url" 2>/dev/null); then
+    echo "pre-push: cannot list the refs of the remote this push goes to, so what it already has is unknown; the listing turns git's own credential prompt off (GIT_TERMINAL_PROMPT=0; ssh may still ask), so a remote that needs credentials typed at git's prompt fails here; check that the remote is reachable, then push again" >&2
+    exit 2
+  fi
+  advertised_tips=$(
+    while read -r sha _; do printf '%s\n' "$sha"; done <<< "$listing" | present_commits
+  )
+  # Tips a `git fetch` would bring that this clone lacks (by object, not by
+  # whether it peels to a commit): a clone that has not fetched.
+  advertised_missing=$(
+    fetchable_ids "$remote_name" <<< "$listing" | sort -u | object_status '' \
+      | grep -c ' missing$' || true
+  )
+  # With a separate push URL, git fetch <name> reads another repository than the
+  # one listed here, so fetching cannot be said to help.
+  if [ -n "$(git config --get "remote.$remote_name.pushurl" 2>/dev/null || true)" ]; then
+    advertised_missing=0
+  fi
+}
+
+while read -r _local_ref local_sha remote_ref remote_sha; do
   # Deleting a remote ref pushes nothing scannable.
   [ "$local_sha" = "$zero" ] && continue
-  if [ "$remote_sha" = "$zero" ]; then
-    # New ref: the remote has no tip to diff against. Anchor on the default
-    # branch when one is known; a repository where even that fails falls
-    # through to the whole tree scan below.
-    base=$(git merge-base "$local_sha" origin/main 2>/dev/null) || base=""
-  elif git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
-    base=$remote_sha
-  else
-    # A forced update can advertise a remote tip whose object this clone never
-    # fetched. Handing the scan a range it cannot walk used to read as a clean
-    # empty scan; the scan now exits 2 on that, and the hook does not hand it
-    # one in the first place.
-    base=$(git merge-base "$local_sha" origin/main 2>/dev/null) || base=""
+  saw_pushed_ref=true
+  if ! commit_sha=$(git rev-parse --verify --quiet "$local_sha^{commit}"); then
+    echo "pre-push: cannot scan $remote_ref: $local_sha is not a commit (a tag of a blob or tree?); push a commit or leave this ref out" >&2
+    raise_status 2
+    continue
   fi
-  if [ -n "$base" ] && [ "$base" != "$local_sha" ]; then
-    "$repo_root/scripts/redaction-scan.sh" --range "$base..$local_sha" || status=$?
-    scanned_any=true
+  [ "$advertised_loaded" = true ] || load_advertised_tips
+  known=$advertised_tips
+  if [ "$remote_sha" != "$zero" ]; then
+    known="$known $(printf '%s\n' "$remote_sha" | present_commits)"
+  fi
+  # The tips are commit ids, so word splitting them is safe.
+  # shellcheck disable=SC2086
+  if [ -n "${known// /}" ] && [ "$(git rev-list --count "$commit_sha" --not $known)" = 0 ]; then
+    continue # nothing new: the remote already has everything this ref points at
+  fi
+  base=""
+  # shellcheck disable=SC2086
+  [ -z "${known// /}" ] || base=$(git merge-base "$commit_sha" $known 2>/dev/null) || base=""
+  if [ -z "$base" ]; then
+    scan_flag=--history
+    scan_arg=$commit_sha
+  else
+    scan_flag=--range
+    scan_arg="$base..$commit_sha"
+  fi
+  scan_rc=0
+  "$scanner" "$scan_flag" "$scan_arg" </dev/null || scan_rc=$?
+  if [ "$scan_rc" -ne 0 ]; then
+    raise_status "$scan_rc"
+    # A clone behind the remote may scan commits the remote already has; fetching can shrink the range.
+    if [ -n "$base" ] && [ "$advertised_missing" -gt 0 ]; then
+      echo "pre-push: the scan of $remote_ref covered $(git rev-list --count "$scan_arg") commits, and the remote this push goes to has $advertised_missing fetchable ref tip(s) this clone lacks; fetching from that remote ('git fetch <remote>') may reduce the range when those tips cover scanned commits" >&2
+    fi
   fi
 done
 
-# No ranges resolved (empty stdin, ref deletions only, or no usable base):
-# fall back to the tracked tree scan rather than passing silently.
-if [ "$scanned_any" = false ]; then
-  "$repo_root/scripts/redaction-scan.sh" || status=$?
+# Nothing was pushed (empty stdin or ref deletions only): scan the tracked
+# tree, as before. A pushed ref is never replaced by a scan of the working tree.
+if [ "$saw_pushed_ref" = false ]; then
+  tree_rc=0
+  "$scanner" || tree_rc=$?
+  raise_status "$tree_rc"
 fi
 
 exit "$status"

@@ -146,7 +146,8 @@ load_advertised_tips() {
   # get-url sees only remotes the repository holds: any remote.<that string>.* key from another scope counts too.
   local key
   while read -r key; do
-    case $key in "remote.$remote_url."*) return 0 ;; esac
+    # The complete subsection: remote.dest.git.backup.url is another remote than dest.git.
+    if [ "${key%.*}" = "remote.$remote_url" ]; then return 0; fi
   done <<< "$(git config --name-only --get-regexp '^remote\.' 2>/dev/null || true)"
   if [ -n "$(git config --get-regexp '^url\..*\.insteadof$' 2>/dev/null || true)" ]; then
     return 0

@@ -18,6 +18,13 @@ from windows_exec_surface import skip_windows_exec_surface
 
 pytestmark = skip_windows_exec_surface
 
+
+@pytest.fixture(autouse=True)
+def _no_inherited_git_location(monkeypatch):
+    """A GIT_DIR from the caller (a hook, a CI step) must not redirect the fixture's git calls."""
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"):
+        monkeypatch.delenv(name, raising=False)
+
 REPO = Path(__file__).resolve().parents[1]
 HOOK = REPO / "hooks" / "pre-push"
 SCANNER = REPO / "scripts" / "redaction-scan.sh"
@@ -692,7 +699,7 @@ def test_legacy_remotes_file_named_like_the_destination(tmp_path):
     fx = populated(tmp_path)
     tip, _program, env = decoy_layout(tmp_path, fx)
     remotes = fx.repo / ".git" / "remotes"
-    remotes.mkdir()
+    remotes.mkdir(exist_ok=True)
     (remotes / "dest.git").write_text(f"URL: {env['DECOY']}\n")
 
     assert_lands_scanned(fx, tip, fx.push("foo", "main", "feat", env=env))
@@ -702,7 +709,7 @@ def test_legacy_branches_file_named_like_the_destination(tmp_path):
     fx = populated(tmp_path)
     tip, _program, env = decoy_layout(tmp_path, fx)
     branches = fx.repo / ".git" / "branches"
-    branches.mkdir()
+    branches.mkdir(exist_ok=True)
     (branches / "dest.git").write_text(f"{env['DECOY']}\n")
 
     assert_lands_scanned(fx, tip, fx.push("foo", "main", "feat", env=env))
@@ -757,6 +764,23 @@ def test_file_url_with_a_global_uploadpack_for_that_string(tmp_path):
     assert_lands_scanned(
         fx, tip, fx.push(url, "main", "feat", env={**env, "GIT_CONFIG_GLOBAL": str(global_config)})
     )
+
+
+def test_a_remote_whose_name_only_starts_with_the_destination_does_not_skip_the_listing(tmp_path):
+    fx = populated(tmp_path)
+    real = fx.repo / "dest.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(real)], check=True)
+    fx.bares["real"] = real
+    (fx.repo / ".git" / "info" / "exclude").write_text("scripts/\nconfig/\nhooks/\ndest.git/\n")
+    git(fx.repo, "push", "--no-verify", str(real), "main")
+    main = git(fx.repo, "rev-parse", "main")
+    tip = feature_branch(fx)
+    git(fx.repo, "remote", "add", "dest.git.backup", str(tmp_path / "elsewhere.git"))
+
+    done = fx.push("dest.git", "feat")
+
+    assert done.returncode == 0, done.stderr
+    assert fx.calls() == [f"--range {main}..{tip}"]
 
 
 def test_an_empty_destination_still_exits_2_with_the_fixed_phrase(tmp_path):

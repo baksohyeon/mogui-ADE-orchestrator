@@ -33,9 +33,10 @@
 # negative refspec) that this clone lacks, the hook says that git fetch may
 # reduce the range; a push by URL gets no such hint, because git fetch <URL>
 # brings only HEAD, and neither does a remote with remote.<name>.pushurl set,
-# because git fetch then reads another repository. A local destination is
-# resolved physically (cd -P), as git does, before it is listed; one that
-# cannot be entered exits 2 with a fixed message. The exit status is the highest
+# because git fetch then reads another repository. The hook lists the
+# destination string git pushed to, unchanged (no rewrite of a local path, so
+# suffixes, ~, symlinks and CDPATH are resolved by git's own code), with the two
+# skips above; a destination that cannot be listed exits 2. The exit status is the highest
 # code any ref produced. Each ref is
 # scanned with --range from the known set, or with --history (every commit
 # reachable from the sha, root included) when nothing is known. A ref with
@@ -130,14 +131,9 @@ load_advertised_tips() {
   # ls-remote re-reads its argument as a remote name and applies url.*.insteadOf
   # again, so it might list another repository than the one git pushes to. When
   # that cannot be ruled out nothing but the stdin remote sha counts as known.
-  if [ -d "$remote_url" ]; then
-    # Resolve it physically, the way git does, so a symlink or a .. next to one
-    # cannot make this name another repository than the one git pushes to.
-    if ! remote_url=$(cd -P -- "$remote_url" 2>/dev/null && pwd -P); then
-      echo "pre-push: cannot enter the local destination of this push, so what it already has is unknown; check that it can be entered, then push again" >&2
-      exit 2
-    fi
-  elif [ -n "$(git config --get "remote.$remote_url.url" 2>/dev/null || true)" ]; then
+  # The string is passed to ls-remote exactly as git gave it to this hook (no
+  # rewrite: git adds .git, expands ~ and walks symlinks in its own way).
+  if [ -n "$(git config --get "remote.$remote_url.url" 2>/dev/null || true)" ]; then
     return 0
   fi
   if [ -n "$(git config --get-regexp '^url\..*\.insteadof$' 2>/dev/null || true)" ]; then

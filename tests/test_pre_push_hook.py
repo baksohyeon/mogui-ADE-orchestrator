@@ -616,10 +616,86 @@ def test_a_symlink_and_dotdot_destination_is_resolved_the_way_git_does(tmp_path)
     assert tip in fx.scanned()
 
 
+def link_layout(tmp_path: Path, fx: Fixture, with_decoy: bool) -> None:
+    """../link is a symlink to a plain directory; git delivers to ../link.git beside the symlink."""
+    plain = tmp_path / "elsewhere" / "plain"
+    plain.mkdir(parents=True)
+    (tmp_path / "link").symlink_to(Path("elsewhere") / "plain")
+    real = tmp_path / "link.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(real)], check=True)
+    fx.bares["real"] = real
+    if with_decoy:
+        decoy = tmp_path / "elsewhere" / "plain.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(decoy)], check=True)
+        fx.bares["decoy"] = decoy
+        git(fx.repo, "push", "--no-verify", str(decoy), "main", "feat")
+
+
+def test_a_symlink_to_a_plain_directory_next_to_the_real_destination(tmp_path):
+    fx = populated(tmp_path)
+    tip = feature_branch(fx)
+    link_layout(tmp_path, fx, with_decoy=True)
+
+    done = fx.push("../link", "main", "feat")
+
+    assert done.returncode == 0, done.stderr
+    assert tip in fx.landed()["real"]
+    assert tip in fx.scanned()
+
+
+def test_a_symlink_layout_without_a_decoy_still_pushes(tmp_path):
+    fx = populated(tmp_path)
+    tip = feature_branch(fx)
+    link_layout(tmp_path, fx, with_decoy=False)
+
+    done = fx.push("../link", "main", "feat")
+
+    assert done.returncode == 0, done.stderr
+    assert tip in fx.landed()["real"]
+
+
+def test_a_tilde_destination_is_expanded_by_git_not_read_as_a_directory(tmp_path):
+    fx = populated(tmp_path)
+    tip = feature_branch(fx)
+    home = tmp_path / "home"
+    home.mkdir()
+    real = home / "m.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(real)], check=True)
+    fx.bares["real"] = real
+    decoy = fx.repo / "~" / "m.git"
+    decoy.parent.mkdir()
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(decoy)], check=True)
+    fx.bares["decoy"] = decoy
+    (fx.repo / ".git" / "info" / "exclude").write_text("scripts/\nconfig/\nhooks/\n~/\n")
+    git(fx.repo, "push", "--no-verify", str(decoy), "main", "feat")
+
+    done = fx.push("~/m.git", "main", "feat", env={"HOME": str(home)})
+
+    assert done.returncode == 0, done.stderr
+    assert tip in fx.landed()["real"]
+    assert tip in fx.scanned()
+
+
+def test_a_relative_destination_with_cdpath_set_still_pushes(tmp_path):
+    fx = populated(tmp_path)
+    tip = feature_branch(fx)
+    dest = fx.repo / "dest.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(dest)], check=True)
+    fx.bares["real"] = dest
+    (tmp_path / "cdp" / "dest.git").mkdir(parents=True)
+    (fx.repo / ".git" / "info" / "exclude").write_text("scripts/\nconfig/\nhooks/\ndest.git/\n")
+
+    done = fx.push("dest.git", "main", "feat", env={"CDPATH": str(tmp_path / "cdp")})
+
+    assert done.returncode == 0, done.stderr
+    assert tip in fx.landed()["real"]
+    assert tip in fx.scanned()
+
+
 @pytest.mark.skipif(
     getattr(os, "geteuid", lambda: 1)() == 0, reason="root can enter any directory"
 )
-def test_a_local_destination_that_cannot_be_entered_exits_2_with_a_fixed_message(tmp_path):
+def test_a_local_destination_that_cannot_be_listed_exits_2_with_a_fixed_message(tmp_path):
     fx = populated(tmp_path)
     tip = feature_branch(fx)
     locked = tmp_path / "NOENTER"
@@ -633,7 +709,7 @@ def test_a_local_destination_that_cannot_be_entered_exits_2_with_a_fixed_message
         locked.chmod(0o755)
 
     assert direct.returncode == 2
-    assert "cannot enter the local destination of this push" in direct.stderr
+    assert "cannot list the refs of the remote this push goes to" in direct.stderr
     assert "NOENTER" not in direct.stdout + direct.stderr
 
 

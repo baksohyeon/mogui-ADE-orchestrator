@@ -13,6 +13,11 @@ Both halves are deterministic: no threads and no sleeps. A second holder (the co
 started inside the first caller's call stack at one named point, on a second open file
 description of the same lock file, so the real `flock` decides who wins. Every step runs under a
 `signal.alarm` bound, and each case asserts that its chosen point fired. POSIX `fcntl` only.
+
+After a successful `apply_proposal`, every view (index, host copies, Beads values) is compared with
+what the script's own renderers give for the reloaded bodies, and every view write is checked to
+happen under the lock. Of the failures, only a lock refusal is covered: it comes before any write,
+so nothing may have changed. A failure inside `apply()` is not part of BUG-20 and is not tested here.
 """
 
 from __future__ import annotations
@@ -31,23 +36,19 @@ from pathlib import Path
 
 import pytest
 
-from property_support import check_property, enumerate_sequences, seeded_sequences
+from property_support import check_property
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "master-ops/scripts/memory-curate"
 
 requires_posix = pytest.mark.skipif(os.name == "nt", reason="the flock lock is POSIX only")
 
-RANDOM_CASES = 100
-ENUM_MAX_LEN = 2
-RANDOM_MAX_LEN = 4
-UNLOCK_BASE_SEED = 20261420
-APPLY_BASE_SEED = 20261421
 STEP_TIMEOUT_S = 5
 FIRST_PID = "1111"
 SECOND_PID = "2222"
 PROPOSAL_ID = "promote-rule-a"
 ANSWER_NOTE = "Owner answer (2026-12-27): approve"
+NEW_DESCRIPTION = "Promoted rule"  # the index line carries the description, so the patch moves the index too
 
 
 def _load_curate() -> types.ModuleType:
@@ -76,24 +77,10 @@ def _hang_guard(seconds: int) -> Iterator[None]:
         signal.signal(signal.SIGALRM, previous)
 
 
-def _distinct_cases(domain: Sequence, base_seed: int) -> list[tuple[object, tuple]]:
-    """Every short sequence, then seeded random ones, with repeated sequences dropped."""
+def _cases(domain: Sequence) -> list[tuple[object, tuple]]:
+    """One case per (point, mode) step. Every step builds a fresh directory, so longer sequences add nothing."""
 
-    seen: set[tuple] = set()
-    cases: list[tuple[object, tuple]] = []
-    enumerated = ((f"enum{i}", steps) for i, steps in enumerate(enumerate_sequences(domain, max_len=ENUM_MAX_LEN)))
-    random_cases = seeded_sequences(domain, base_seed=base_seed, count=RANDOM_CASES, min_len=1, max_len=RANDOM_MAX_LEN)
-    for label, steps in (*enumerated, *random_cases):
-        if steps not in seen:
-            seen.add(steps)
-            cases.append((label, steps))
-    return cases
-
-
-def _enumerated_floor(domain: Sequence) -> int:
-    """Distinct sequences of length 1 and 2 over `domain`: n + n*n, whatever the random cases add."""
-
-    return len(domain) + len(domain) ** 2
+    return [(f"{point}/{mode}", ((point, mode),)) for point, mode in domain]
 
 
 class _PidOs:
@@ -270,10 +257,10 @@ def test_memory_curate_bug20_unlock_second_holder_pid_survives_every_release_poi
     prop = _unlock_property(monkeypatch)
 
     # Act
-    ran = check_property(prop, _distinct_cases(UNLOCK_STEPS, UNLOCK_BASE_SEED))
+    ran = check_property(prop, _cases(UNLOCK_STEPS))
 
     # Assert
-    assert ran >= _enumerated_floor(UNLOCK_STEPS)
+    assert ran == len(UNLOCK_STEPS)
 
 
 @requires_posix
@@ -321,7 +308,7 @@ APPLY_POINTS = ("before_lock", *SPAN_POINTS, "after_lock_release")
 APPLY_STEPS = tuple((point, mode) for point in APPLY_POINTS for mode in SECOND_MODES)
 BODY_NAME = "rule-a"
 BODY_TEXT = (
-    "---\nname: rule-a\ndescription: Test rule\ntype: feedback\ntier: L2\nstatus: active\n"
+    "---\nname: rule-a\ndescription: Test rule\ntype: feedback\ntier: L1\nstatus: active\n"
     "superseded_by: \nsuperseded_on: \nupdated: 2026-12-11\nsource: test\n---\n\nOriginal body.\n"
 )
 
@@ -383,6 +370,8 @@ class _ApplyHarness:
             is_body = path == harness.body_path
             if is_body:
                 harness.fire("before_body_write")
+            elif harness.armed and harness.body_changed():
+                harness.check_write_is_locked(path)
             result = real_write(path, content)
             if is_body:
                 harness.fire("after_body_write")
@@ -402,6 +391,16 @@ class _ApplyHarness:
 
     def body_changed(self) -> bool:
         return ANSWER_NOTE in self.body_path.read_text(encoding="utf-8")
+
+    def check_write_is_locked(self, path: Path) -> None:
+        """Record a view write; a contender that can take the lock at that moment means the write is unlocked."""
+
+        self.view_writes.append(path.name)
+        try:
+            with self.real_lock(self.memory_dir):
+                self.unlocked_writes.append(path.name)
+        except self.module.MeasureError:
+            return
 
     def fire(self, point: str) -> None:
         if self.fired or point != self.point or not self.armed:
@@ -430,6 +429,21 @@ class _ApplyHarness:
             "kv": dict(self.bd.kv),
         }
 
+    def stale_views(self) -> list[str]:
+        """Names of the views that differ from what the script's own renderers give for the reloaded bodies."""
+
+        module = self.module
+        bodies = module.load_bodies(self.memory_dir)
+        host = {body.path.name: module._marker_body(body) for body in module.active_bodies(bodies)}
+        host[module.INDEX_NAME] = module._host_index(bodies)
+        expected = {
+            "index": module.render_index(bodies),
+            "host": host,
+            "bd": module._expected_bd_values(bodies),
+        }
+        actual = self.views()
+        return [name for name, value in expected.items() if actual[name] != value]
+
     def run(self, point: str, mode: str) -> tuple[str, str | None]:
         """Return the call's outcome ("ok" or the error text) after it ran with the contender at `point`."""
 
@@ -439,7 +453,7 @@ class _ApplyHarness:
             (self.memory_dir / ".curate" / "proposals").mkdir(parents=True)
             self.body_path = self.memory_dir.resolve() / f"{BODY_NAME}.md"
             self.body_path.write_text(BODY_TEXT, encoding="utf-8")
-            patch = {"id": PROPOSAL_ID, "path": f"{BODY_NAME}.md", "updates": {"tier": "L0"}}
+            patch = {"id": PROPOSAL_ID, "path": f"{BODY_NAME}.md", "updates": {"tier": "L0", "description": NEW_DESCRIPTION}}
             (self.memory_dir / ".curate" / "proposals" / f"{PROPOSAL_ID}.patch").write_text(
                 json.dumps(patch) + "\n", encoding="utf-8"
             )
@@ -451,6 +465,7 @@ class _ApplyHarness:
             self.before_views = self.views()
             self.point, self.mode = point, mode
             self.fired, self.contender, self.refusal = False, None, None
+            self.view_writes, self.unlocked_writes = [], []
             outcome = "ok"
             self.armed = True
             with _hang_guard(STEP_TIMEOUT_S):
@@ -467,6 +482,7 @@ class _ApplyHarness:
                         self.contender.close()
             self.after_body = self.body_path.read_text(encoding="utf-8")
             self.after_views = self.views()
+            self.stale = self.stale_views() if outcome == "ok" else []
             return outcome, self.refusal
 
 
@@ -479,23 +495,24 @@ def _apply_property(monkeypatch: pytest.MonkeyPatch) -> Callable[[Sequence], str
             where = f"step {index} ({point}, {mode})"
             if not harness.fired:
                 return f"POINT_NOT_REACHED: {point} never fired at {where}"
-            body_changed = harness.after_body != harness.before_body
-            views_changed = harness.after_views != harness.before_views
             if point in SPAN_POINTS and refusal is None:
                 return f"LOCK_GAP: a contender took the curation lock at {point} inside apply_proposal at {where}"
             if refusal is not None and not refusal.rsplit("pid ", 1)[-1].isdigit():
                 return f"PID_UNKNOWN: contender was refused with {refusal!r} at {where}"
-            if body_changed != views_changed:
-                return (
-                    f"OUT_OF_STEP: body changed={body_changed} but views changed={views_changed} "
-                    f"after outcome {outcome!r} at {where}"
-                )
-            if outcome == "ok" and not body_changed:
-                return f"NO_EFFECT: apply_proposal returned without changing anything at {where}"
-            if outcome != "ok" and (body_changed or views_changed):
-                return f"PARTIAL_FAILURE: {outcome!r} left a change behind at {where}"
-            if outcome == "ok" and point != "before_lock" and 'tier: "L0"' not in harness.after_body:
+            if outcome != "ok":
+                # Only a lock refusal is covered: it comes before any write, so nothing may have changed.
+                if "curation lock is held" not in outcome:
+                    return f"UNEXPECTED_FAILURE: {outcome!r} at {where}"
+                if harness.after_body != harness.before_body or harness.after_views != harness.before_views:
+                    return f"WRITE_BEFORE_REFUSAL: {outcome!r} left a change behind at {where}"
+                continue
+            if 'tier: "L0"' not in harness.after_body:
                 return f"WRONG_BODY: the tier update is missing after a successful call at {where}"
+            if harness.unlocked_writes:
+                return f"LATE_WRITE: {harness.unlocked_writes} written while a contender could take the lock at {where}"
+            stale = harness.stale
+            if stale:
+                return f"STALE_VIEW: {stale} do not match the script's own rendering of the new body at {where}"
         return None
 
     return prop
@@ -509,10 +526,10 @@ def test_memory_curate_bug20_apply_lock_spans_body_write_and_apply_at_every_poin
     prop = _apply_property(monkeypatch)
 
     # Act
-    ran = check_property(prop, _distinct_cases(APPLY_STEPS, APPLY_BASE_SEED))
+    ran = check_property(prop, _cases(APPLY_STEPS))
 
     # Assert
-    assert ran >= _enumerated_floor(APPLY_STEPS)
+    assert ran == len(APPLY_STEPS)
 
 
 @requires_posix

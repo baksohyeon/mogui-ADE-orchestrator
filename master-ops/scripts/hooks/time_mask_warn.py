@@ -279,7 +279,13 @@ def git_commit_texts(args, cwd):
         places = [os.path.join(base, path)]
         if work_tree is not None:
             places.append(os.path.join(base, work_tree, path))
-        for place in dict.fromkeys(os.path.normpath(p) for p in places):
+        # Each place is opened as joined, so `link/../msg` follows the link as git does;
+        # the resolved path only keeps one file from being read twice.
+        read = set()
+        for place in places:
+            if os.path.realpath(place) in read:
+                continue
+            read.add(os.path.realpath(place))
             content = read_capped(place)
             if content is not None:
                 texts.append((content, "git commit -F"))

@@ -150,6 +150,22 @@ elif kind == "commit_work_tree":
     with open(os.path.join(cwd, "wt", "wtmsg"), "w", encoding="utf-8") as fh:
         fh.write(text + "\n")
     bash("git --git-dir=wt/.git --work-tree=wt commit -F wtmsg")
+elif kind == "commit_link_parent":
+    # link/../lmsg follows the link: git reads ext/lmsg, never repo/lmsg.
+    os.makedirs(os.path.join(cwd, "repo"), exist_ok=True)
+    os.makedirs(os.path.join(cwd, "ext", "nested"), exist_ok=True)
+    link = os.path.join(cwd, "repo", "link")
+    if not os.path.islink(link):
+        os.symlink(os.path.join("..", "ext", "nested"), link)
+    for rel, body in ((("ext", "lmsg"), text), (("repo", "lmsg"), "at 13:30")):
+        with open(os.path.join(cwd, *rel), "w", encoding="utf-8") as fh:
+            fh.write(body + "\n")
+    bash("git -C repo commit -F link/../lmsg")
+elif kind == "commit_work_tree_dot":
+    # --work-tree=. names the same file twice; it is read once, so one BLOCKED line.
+    with open(os.path.join(cwd, "dotmsg"), "w", encoding="utf-8") as fh:
+        fh.write(text + "\n")
+    bash("git --work-tree=. commit -F dotmsg")
 elif kind in ("commit_two_files", "commit_two_files_last"):
     # git commits only the last -F file.
     masked_first = kind == "commit_two_files"
@@ -271,6 +287,13 @@ expect_deny "git commit -F msgfile (relative to the session cwd)" commit_file "$
 expect_clean "git commit -F msgfile (exact minute)" commit_file "17시 20분"
 expect_deny "git -C sub commit --file=dirmsg" commit_dir_file "$MASKED"
 expect_deny "git --work-tree=wt commit -F (read under the work tree)" commit_work_tree "$MASKED"
+expect_deny "git -C repo commit -F link/../lmsg (follows the link as git does)" commit_link_parent "$MASKED"
+run_hook commit_work_tree_dot "$MASKED"
+if [ "$RC" -eq 2 ] && [ "$(printf '%s\n' "$STDERR" | grep -c '^\[time-mask-warn\] BLOCKED: ')" -eq 1 ]; then
+  echo "  ok:   git --work-tree=. commit -F reads the file once: one BLOCKED line"
+else
+  echo "  FAIL: git --work-tree=. commit -F rc=$RC stderr='$STDERR'"; F=1
+fi
 expect_clean "git commit -F masked -F exact (git keeps the last file)" commit_two_files "$MASKED"
 expect_deny "git commit -F exact -F masked" commit_two_files_last "$MASKED"
 expect_clean "git commit -m masked --no-message -m exact (git drops the first)" commit_no_message "$MASKED"

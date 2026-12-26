@@ -28,11 +28,7 @@ from pathlib import Path
 import pytest
 
 from property_support import check_property
-
-posix_only = pytest.mark.skipif(
-    os.name != "posix",
-    reason="with-scratch-home is a bash script that relies on POSIX process groups",
-)
+from windows_exec_surface import skip_windows_exec_surface
 
 WRAPPER = Path(__file__).resolve().parents[1] / "master-ops" / "scripts" / "with-scratch-home"
 MARKER_TIMEOUT_S = 5.0
@@ -47,12 +43,20 @@ SIGNALS = (
     else {}
 )
 FAIL_STATUS = 7
+# The child records its HOME while the directory exists, so the test knows scratch was there.
+RECORD_HOME = '[ -d "$HOME" ] && echo "$HOME" > "$1/home.path"; '
+PUBLISH_PID = 'echo $$ > "$1/child.tmp"; mv "$1/child.tmp" "$1/child.pid"; '
 # Blocks on a same-group grandchild, so the property covers the whole group, not one pid.
+# On TERM it lingers 0.3s and then records whether its HOME is already gone, so a wrapper that
+# removes scratch before stopping the group, or exits without waiting for it, is caught.
 BLOCKING_CHILD = (
-    'sleep 300 >/dev/null 2>&1 & echo $! > "$1/grandchild.pid"; '
-    'echo $$ > "$1/child.tmp"; mv "$1/child.tmp" "$1/child.pid"; wait'
+    RECORD_HOME
+    + 'trap \'sleep 0.3; [ -d "$HOME" ] || : > "$1/home-gone"; exit 0\' TERM; '
+    + 'sleep 300 >/dev/null 2>&1 & echo $! > "$1/grandchild.pid"; '
+    + PUBLISH_PID
+    + "wait"
 )
-EXITING_CHILD = 'echo $$ > "$1/child.tmp"; mv "$1/child.tmp" "$1/child.pid"; exit "$2"'
+EXITING_CHILD = RECORD_HOME + PUBLISH_PID + 'exit "$2"'
 
 
 def _default_signals() -> None:
@@ -100,32 +104,51 @@ def _scratch_dirs(repo: Path) -> list[Path]:
     return list((repo / ".review" / "scratch").glob("home.*"))
 
 
-def _wait_for_wrapper(proc: subprocess.Popen, repo: Path) -> tuple[int | None, list[int] | None]:
-    """Wait for the wrapper; also report any pids alive at the moment scratch is first seen gone.
+def _kill_group(repo: Path) -> None:
+    """KILL the child's whole process group, if any member is still alive.
 
-    Returns ``(rc, live_pids)``; ``rc`` is None on timeout. ``live_pids`` is None when scratch
-    was never seen gone while a tracked process lived, so the ordering result survives a later exit.
+    The child is its group's leader (the wrapper makes it one), so its pid is the group id.
     """
 
     pids = _group_pids(repo)
-    deadline = time.monotonic() + WRAPPER_TIMEOUT_S
-    while proc.poll() is None and time.monotonic() < deadline:
-        if not _scratch_dirs(repo):
-            live = [pid for pid in pids if _alive(pid)]
-            if live:
-                return proc.wait(timeout=WRAPPER_TIMEOUT_S), live
-        time.sleep(POLL_S / 5)
-    return proc.poll(), None
+    if not any(_alive(pid) for pid in pids):
+        return
+    child_pid = _read_pid(repo / "child.pid")
+    if child_pid is not None:
+        try:
+            os.killpg(child_pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def _scratch_existed(repo: Path) -> bool:
+    """True when the child saw its HOME as a directory directly under the repo's scratch root."""
+
+    try:
+        home = Path((repo / "home.path").read_text(encoding="utf-8").strip())
+    except OSError:
+        return False
+    return home.parent.resolve() == (repo / ".review" / "scratch").resolve()
 
 
 def _judge(repo: Path, rc: int, expected_rc: int) -> str | None:
-    pids = _group_pids(repo)
-    all_gone = _wait_until(lambda: not any(_alive(pid) for pid in pids), GONE_TIMEOUT_S)
+    """Judge the state at the instant the wrapper has exited: no grace period."""
+
+    live = [pid for pid in _group_pids(repo) if _alive(pid)]
     scratch = _scratch_dirs(repo)
-    if not all_gone and not scratch:
-        return f"SCRATCH_REMOVED_UNDER_LIVE_CHILD: rc={rc} live={[p for p in pids if _alive(p)]}"
-    if not all_gone:
-        return f"CHILD_SURVIVED: rc={rc} live={[p for p in pids if _alive(p)]}"
+    if not _scratch_existed(repo):
+        return f"SCRATCH_MISSING: the child never saw its HOME under .review/scratch, rc={rc}"
+    if live and not scratch:
+        return f"SCRATCH_REMOVED_UNDER_LIVE_CHILD: rc={rc} live={live}"
+    if (repo / "home-gone").exists():
+        return f"SCRATCH_REMOVED_UNDER_LIVE_CHILD: the child's HOME was gone while it still ran, rc={rc}"
+    if live:
+        return f"CHILD_SURVIVED: rc={rc} live={live}"
     if scratch:
         return f"SCRATCH_LEFT: rc={rc} dirs={[p.name for p in scratch]}"
     if rc != expected_rc:
@@ -153,11 +176,10 @@ def _run_scenario(scenario: str, repo: Path) -> str | None:
             return f"MARKER_TIMEOUT: child never wrote its pid within {MARKER_TIMEOUT_S}s"
         if is_signal:
             os.kill(proc.pid, SIGNALS[scenario])
-        rc, removed_early = _wait_for_wrapper(proc, repo)
-        if rc is None:
+        try:
+            rc = proc.wait(timeout=WRAPPER_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
             return f"WRAPPER_HUNG: still running {WRAPPER_TIMEOUT_S}s after {scenario}"
-        if removed_early is not None:
-            return f"SCRATCH_REMOVED_UNDER_LIVE_CHILD: scratch gone while {removed_early} alive, rc={rc}"
         expected = 128 + int(SIGNALS[scenario]) if is_signal else (FAIL_STATUS if scenario == "fail" else 0)
         found = _judge(repo, rc, expected)
         if found is not None:
@@ -173,12 +195,7 @@ def _run_scenario(scenario: str, repo: Path) -> str | None:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=WRAPPER_TIMEOUT_S)
-        for pid in _group_pids(repo):
-            if _alive(pid):
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+        _kill_group(repo)
 
 
 def _scenario_property(steps) -> str | None:
@@ -188,7 +205,7 @@ def _scenario_property(steps) -> str | None:
         return _run_scenario(steps[0], repo)
 
 
-@posix_only
+@skip_windows_exec_surface
 @pytest.mark.parametrize("scenario", ["HUP", "INT", "TERM"])
 def test_bug17_signal_stops_group_before_scratch_is_removed(scenario: str) -> None:
     ran = check_property(_scenario_property, [(scenario, (scenario,))])
@@ -196,7 +213,7 @@ def test_bug17_signal_stops_group_before_scratch_is_removed(scenario: str) -> No
     assert ran == 1
 
 
-@posix_only
+@skip_windows_exec_surface
 @pytest.mark.parametrize("scenario", ["normal", "fail"])
 def test_bug17_child_exit_keeps_status_and_removes_scratch(scenario: str) -> None:
     ran = check_property(_scenario_property, [(scenario, (scenario,))])

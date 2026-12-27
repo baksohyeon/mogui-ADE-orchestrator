@@ -355,12 +355,18 @@ a, b = socket.socketpair()
 with open(out, "wb") as o, open(err, "wb") as e:
     proc = subprocess.Popen(sys.argv[4:], stdin=b, stdout=o, stderr=e)
     b.close()
-    a.sendall(payload.encode("utf-8", "surrogatepass"))
-    a.shutdown(socket.SHUT_WR)
+    try:
+        a.sendall(payload.encode("utf-8", "surrogatepass"))
+        a.shutdown(socket.SHUT_WR)
+    except (BrokenPipeError, ConnectionResetError):
+        pass  # the child exited without reading: Linux answers even a zero-byte send with EPIPE; its own exit status is the result
     sys.exit(proc.wait())
 PY
-python3 "$T/sockrun.py" "" "$T/stdout" "$T/stderr" bash -c '[ -S /dev/stdin ] && [ ! -p /dev/stdin ] && [ ! -f /dev/stdin ]' \
-  && ok "socket harness: the hook's stdin really is a socket, neither pipe nor file" || fail "socket harness: stdin is not a socket"
+if python3 "$T/sockrun.py" "" "$T/stdout" "$T/stderr" bash -c '[ -S /dev/stdin ] && [ ! -p /dev/stdin ] && [ ! -f /dev/stdin ]' 2>"$T/sockrun.err"; then
+  ok "socket harness: the hook's stdin really is a socket, neither pipe nor file"
+else
+  fail "socket harness: child exit $? (stdin is not a socket, or the harness failed): $(tail -n 1 "$T/sockrun.err")"
+fi
 sock_hook() { # root hook payload [env...] : the hook with a socket on stdin, shadow in the foreground
   local r="$1" hook="$2" payload="$3"
   shift 3

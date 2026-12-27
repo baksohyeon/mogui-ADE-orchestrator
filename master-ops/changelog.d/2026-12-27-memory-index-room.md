@@ -1,0 +1,3 @@
+# The memory index lists active memories only and descriptions are capped
+
+`scripts/memory-curate` now leaves room in `memory/MEMORY.md` for new owner rules. The index lists active memories only, so superseded entries no longer take index bytes while their bodies stay on disk and stay reachable through the successor that I1 already requires to be active. A new check, I9, fails an active memory whose `description` is over 280 UTF-8 bytes and names the file. `scripts/test-memory-curate-index-room.sh` covers the superseded entry and the cap, and `docs/runbooks/memory-state-machine.md` lists I9. The template ships no memory bodies, so no description was shortened here.

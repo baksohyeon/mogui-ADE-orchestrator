@@ -220,6 +220,7 @@
     "scripts/test-measure.sh",
     "scripts/test-memory-curate-claim-recheck.sh",
     "scripts/test-memory-curate-i4-hook.sh",
+    "scripts/test-memory-curate-index-room.sh",
     "scripts/test-memory-curate.sh",
     "scripts/test-memory-link-check.sh",
     "scripts/test-merge-ready.sh",

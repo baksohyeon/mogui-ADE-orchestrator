@@ -70,6 +70,9 @@ HOST_INLINE_BUDGET_CHARS = 5897
 COMPACT_PRIME_PATH = ".beads/PRIME.md"
 MAX_INDEX_LINES = 200
 MAX_INDEX_BYTES = 25000
+# I9 caps one description, measured in UTF-8 bytes because the index limit above is in bytes (Korean costs 3 per
+# character). 280 trims only the long tail, whose text is a rule summary rather than an index hook.
+MAX_DESCRIPTION_BYTES = 280
 STALE_DAYS = 30
 BD_METADATA_KEYS = {"schema_version"}
 BD_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
@@ -506,16 +509,10 @@ def active_bodies(bodies: Iterable[Body]) -> list[Body]:
 
 
 def render_index(bodies: Iterable[Body]) -> str:
-    active = active_bodies(bodies)
-    superseded = sorted((body for body in bodies if body.parse_error == "" and body.status == "superseded"), key=lambda item: item.name)
+    # A superseded body stays on disk and is reached through its successor; the index lists active memories only.
     lines = ["# Memory index", "", "## Active", ""]
-    for body in active:
+    for body in active_bodies(bodies):
         lines.append(f"- [{body.name}]({body.path.name}): {_one_line(body.description)}")
-    if superseded:
-        lines.extend(["", "## Superseded", ""])
-        for body in superseded:
-            target = body.superseded_by or "unknown"
-            lines.append(f"- [{body.name}]({body.path.name}): superseded by {target}")
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -570,7 +567,7 @@ def _check_index(memory_dir: Path, bodies: list[Body]) -> list[Violation]:
         violations.append(Violation("I2", str(path), "derived index differs from Git bodies"))
     for line_number, line in enumerate(actual.splitlines(), 1):
         stripped = line.strip()
-        if not stripped or stripped.startswith("#") or stripped == "## Active" or stripped == "## Superseded":
+        if not stripped or stripped.startswith("#"):
             continue
         if not re.fullmatch(r"- \[[^\]]+\]\([^)]*\): ?[^\n]*", stripped):
             violations.append(Violation("I3", f"{path}:{line_number}", "index entry must be one pointer line"))
@@ -710,6 +707,11 @@ def check(bodies: list[Body], bd: BdClient, host_dir: Path | None = None, memory
         names[body.name] = body
         if body.status == "superseded" and not any(item.name == body.superseded_by and item.status == "active" for item in bodies):
             violations.append(Violation("I1", str(body.path), f"superseded_by does not name an active body: {body.superseded_by}"))
+        description_bytes = len(_one_line(body.description).encode("utf-8"))
+        if body.status == "active" and description_bytes > MAX_DESCRIPTION_BYTES:
+            violations.append(
+                Violation("I9", str(body.path), f"description has {description_bytes} UTF-8 bytes; limit is {MAX_DESCRIPTION_BYTES}; shorten it to an index hook")
+            )
         try:
             updated = dt.date.fromisoformat(body.updated)
         except ValueError:

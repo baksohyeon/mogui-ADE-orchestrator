@@ -4738,7 +4738,9 @@ CODEX_ROLLOUT_REASON=""
 CODEX_ROLLOUT_SESSION_ID=""
 if [ "$TGLOB_EXPLICIT" = 1 ]; then
   PROBE_STATE="explicit-glob"
-elif DERIVED_GLOB=$(transcript_glob_for "$RUNTIME" "$RESOLVED_WORKTREE_PATH"); then
+# A reused pane given no --worktree has no RESOLVED_WORKTREE_PATH; its own path is the one the pre-inject model
+# check already scopes by.
+elif DERIVED_GLOB=$(transcript_glob_for "$RUNTIME" "${RESOLVED_WORKTREE_PATH:-${REUSED_TERMINAL_WORKTREE_PATH:-}}"); then
   TGLOB=$DERIVED_GLOB
   case "$RUNTIME" in
     codex)

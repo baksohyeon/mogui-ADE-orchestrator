@@ -171,6 +171,20 @@ else
   fail "(e) rc=$status out=$(printf '%s' "$out" | grep 'reused pane' | tr '\n' ';')"
 fi
 
+# (f) a reused pane with no --worktree and a transcript on the tier's model: step 5 scopes the
+# registered probe to the pane's own transcript folder instead of reporting the model unavailable.
+set_transcript claude-sonnet-5-5
+run_dispatch
+register_line=$(grep -w register "$work/gate.log" | head -1)
+if [ "$status" -eq 0 ] \
+    && printf '%s\n' "$register_line" | grep -q -- "--model-probe-cmd" \
+    && printf '%s\n' "$register_line" | grep -qF "$transcript_dir" \
+    && ! printf '%s\n' "$out" | grep -q 'model=unavailable'; then
+  ok "(f) reused pane, no --worktree: register probe scoped to the pane transcript folder (exit $status)"
+else
+  fail "(f) rc=$status register=$register_line out=$(printf '%s' "$out" | grep -i 'probe' | tr '\n' ';')"
+fi
+
 CWD_AFTER="$(ls -A)"
 [ "$CWD_BEFORE" = "$CWD_AFTER" ] || fail "the run added files to the working directory"
 exit "$F"

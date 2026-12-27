@@ -191,6 +191,7 @@
     "scripts/test-dispatch-rejected-model.sh",
     "scripts/test-dispatch-required-infra.sh",
     "scripts/test-dispatch-resume-settings.sh",
+    "scripts/test-dispatch-reused-pane-model.sh",
     "scripts/test-dispatch-runtime.sh",
     "scripts/test-dispatch-smoke.sh",
     "scripts/test-dispatch-split-brain.sh",

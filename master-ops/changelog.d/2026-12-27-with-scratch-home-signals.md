@@ -1,0 +1,3 @@
+# with-scratch-home stops the group on every terminating signal
+
+`scripts/with-scratch-home` now stops the command's process group on USR1, USR2, PIPE, QUIT and ALRM as it already did on INT, TERM and HUP (exit 128+N, group reaped before the scratch directory is removed). Before, those signals ran only the EXIT cleanup: the directory was removed under a live command (USR1, USR2, PIPE, ALRM), or QUIT killed the helper and left both the command and the directory behind. A background process the command leaves in its group when it exits is also stopped before the directory is removed, and the command's own status is kept. `tests/test_property_with_scratch_home.py` gains `bigsignals` tests for each signal and the lingering case; `docs/runbooks/ops-ci.md` lists the signals.

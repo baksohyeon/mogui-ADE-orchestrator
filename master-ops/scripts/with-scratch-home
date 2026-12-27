@@ -6,8 +6,10 @@
 # environment, else from the caller's real ~/.local/share/mise when that exists, so mise shims keep resolving to what is
 # installed instead of downloading tools over GitHub's unauthenticated API. MOGUI_RUNTIME_ROOT uses the caller's value,
 # else the installed runtime root, and is exported when the selected directory exists.
-# The command runs in its own process group; INT, TERM and HUP stop that group and reap the command. Processes that leave the
-# group through setsid or their own job control can survive cleanup.
+# The command runs in its own process group; INT, TERM, HUP, USR1, USR2, PIPE, QUIT and ALRM stop that group and reap the
+# command (exit 128+N). A background process the command leaves in the group when it exits is stopped the same way, and
+# the command's own status is kept. Processes that leave the group through setsid or their own job control can survive
+# cleanup.
 # The command is dispatched through bash, so a shell builtin such as cd or : runs the same as a direct invocation,
 # and a command that cannot be exec'd exits 127 (not found) or 126 (not executable), bash's own conventions.
 # A symlinked .review or .review/scratch is refused, since it would put HOME outside the worktree.
@@ -55,7 +57,7 @@ pid_alive() { kill -0 "$1" 2>/dev/null; }
 # "wait" returned but before "rc=$?" records the status, it waits on the already-exited child to retain its status.
 stop() {
   local pid=$child waited=0 code=$1 gone=""
-  trap '' INT TERM HUP
+  trap '' INT TERM HUP USR1 USR2 PIPE QUIT ALRM
   if [ -z "$pid" ]; then set +u; pid=$!; set -u; fi
   if [ -n "$rc" ]; then
     code=$rc
@@ -114,6 +116,10 @@ trap cleanup EXIT
 trap 'stop 130' INT
 trap 'stop 143' TERM
 trap 'stop 129' HUP
+# The other catchable terminating signals stop the group the same way; the number is read from kill -l, since it differs by OS.
+for sig in USR1 USR2 PIPE QUIT ALRM; do
+  trap "stop $((128 + $(kill -l "$sig")))" "$sig"
+done
 
 scratch_tmp="$scratch/tmp"
 mkdir "$scratch_tmp" || exit 2
@@ -153,5 +159,7 @@ child=$!
 set +m
 wait "$child"
 rc=$?
+# A background process the command left in its group is stopped like a signal would stop it, keeping the command's status.
+if [ -n "$job_control" ] && group_alive "$child"; then stop "$rc"; fi
 finished=1
 exit "$rc"

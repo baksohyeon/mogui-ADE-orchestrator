@@ -509,7 +509,8 @@ def active_bodies(bodies: Iterable[Body]) -> list[Body]:
 
 
 def render_index(bodies: Iterable[Body]) -> str:
-    # A superseded body stays on disk and is reached through its successor; the index lists active memories only.
+    # A superseded body stays on disk (find it by searching the bodies for its successor's name in superseded_by); the
+    # index lists active memories only.
     lines = ["# Memory index", "", "## Active", ""]
     for body in active_bodies(bodies):
         lines.append(f"- [{body.name}]({body.path.name}): {_one_line(body.description)}")

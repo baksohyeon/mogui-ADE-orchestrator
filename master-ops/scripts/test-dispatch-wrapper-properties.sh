@@ -233,7 +233,12 @@ append_codex_authorized_egress_unused() {/'
   first_out=$(bash "$run/cmd.sh" 2>&1); first_rc=$?
   second_rc=$(cat "$work/race-second.sh.rc" 2>/dev/null || echo none)
   delivered=$(find "$RUN_STATE/dispatch-contracts" -type f -name '*-contract.md' 2>/dev/null)
-  tokens=0; [ -n "$delivered" ] && tokens=$(grep -c '^## Acknowledgement token' $delivered)
+  # One delivered file is the passing case; two files, or an unreadable one, must not read as a pass or crash the compare.
+  tokens=0
+  if [ -n "$delivered" ]; then
+    tokens=$(cat $delivered 2>/dev/null | grep -c '^## Acknowledgement token')
+    [ "$(printf '%s\n' "$delivered" | wc -l | tr -d ' ')" -eq 1 ] || tokens=-1
+  fi
   leftover=$(find "$RUN_STATE/dispatch-contracts" -name '.stage-*' 2>/dev/null | wc -l | tr -d ' ')
   RUN_STATE=
   if [ ! -e "$work/race-flag" ]; then

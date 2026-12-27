@@ -45,8 +45,9 @@ copy (for Claude Code: the auto-memory directory, pointer files plus index).
 - I7 times in bodies are absolute and to the minute where a time is given (charter §7).
 - I8 links resolve or are classified by `memory-link-check`.
 - I9 an active item's `description` is an index hook of at most 280 UTF-8 bytes (`MAX_DESCRIPTION_BYTES`; the rule itself
-  lives in the body). The index lists active items only; a superseded body stays on disk and is reached through its
-  successor, which I1 requires to be active.
+  lives in the body). The index lists active items only; a superseded body stays on disk, and
+  `superseded_by` names its active successor (which I1 requires). The link runs from the old body to the new one only,
+  so find a superseded body by searching the Git bodies for `superseded_by: <successor name>`.
 
 ### Transitions
 

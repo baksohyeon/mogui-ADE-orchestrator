@@ -83,7 +83,9 @@ pinned_python=$("${MOGUI_PYTHON:-python3}" -c 'import sys; print(sys.executable)
 printf '#!/bin/sh\nexec "%s" "$@"\n' "$pinned_python" > "$fake_bin/python3"
 chmod +x "$fake_bin/python3"
 printf '#!/bin/bash\nexit 0\n' > "$fake_bin/sleep"
-chmod +x "$fake_bin/sleep"
+# dispatch refuses a launch without bd on PATH (the required-infra check); the runner may not have it installed.
+printf '#!/bin/bash\nexit 0\n' > "$fake_bin/bd"
+chmod +x "$fake_bin/sleep" "$fake_bin/bd"
 
 transcript_dir="$home/.claude/projects/$(printf '%s' "$pane_wt" | sed 's|[/.]|-|g')"
 

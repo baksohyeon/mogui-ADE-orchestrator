@@ -4105,11 +4105,15 @@ reused_pane_model_outcome() {
 # model other than $MODEL. Unmeasurable keeps today's path with one line saying so.
 refuse_reused_pane_on_other_model() {
   [ -n "$TERMINAL" ] && [ "$RUNTIME" = claude ] || return 0
-  local glob outcome file=""
+  local glob outcome file="" pane_path=""
   if [ "$TGLOB_EXPLICIT" = 1 ]; then
     glob=$TGLOB
   else
-    glob=$(transcript_glob_for claude "${WORKTREE:-${REUSED_TERMINAL_WORKTREE_PATH:-}}") || glob=""
+    # Measure the pane the contract is injected into. --worktree names where the
+    # worker runs, and the two differ when the caller reuses a pane for another
+    # checkout; falling back to --worktree only when the pane path is unknown.
+    pane_path=$(terminal_worktree_path "$TERMINAL")
+    glob=$(transcript_glob_for claude "${pane_path:-${WORKTREE:-}}") || glob=""
   fi
   if [ -z "$glob" ]; then
     outcome="unmeasured pane worktree unknown"

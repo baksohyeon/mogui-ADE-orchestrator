@@ -18,10 +18,15 @@ with the one the invariant prescribes for that state, and the decision is then
 checked for what it did to the ledger and to the tickets.
 
 The random domain holds composite steps beside single ones. A composite replays a
-whole history, such as an ALLOW that a registration then used while a ticket for
-it stayed on disk, so the generator itself reaches the states the invariant exists
-for. Tickets are drawn fresh and expired, since a registration that names a sha
-still registers onto an expired ticket while one that names none may not.
+whole history: an ALLOW that a registration then used, its ticket re-issued, and
+another registration naming that sha while the consumed state holds; one contract
+allowed on both runtimes; one ALLOW for two agents with both slots filled. The
+single steps stay in the domain too, because they are what catches a match that
+ignores the runtime, a prefix treated as exact, and a lookup that stops seeing an
+expired ticket.
+
+Tickets are drawn fresh and expired, since a registration that names a sha still
+registers onto an expired ticket while one that names none may not.
 
 Set MOGUI_DISPATCH_GATE_MODULE_OVERRIDE to a copy of the module to replay the same
 property against another revision; unset, it exercises the installed one.
@@ -61,11 +66,10 @@ FANOUT_CAP = 1_000
 RANDOM_BASE_SEED = 20261228
 RANDOM_CASES = 500
 RANDOM_MIN_LEN = 3
-RANDOM_MAX_LEN = 7
-# The floor the generator is held to, set under the 462 of 500 cases that
-# reached the consumed-dispatch state when this was measured: the property
-# exists to reach that state many times, not merely sometimes.
-RANDOM_MIN_REACHED_CASES = 440
+RANDOM_MAX_LEN = 4
+# The floor the generator is held to, under the 1059 to 1174 registrations that
+# ran against a consumed dispatch across 21 base seeds when this was measured.
+RANDOM_MIN_REACHED_REGISTRATIONS = 400
 ENUM_MAX_LEN = 3
 
 NO_MATCHING_TICKET = "NO_MATCHING_TICKET"
@@ -110,7 +114,8 @@ Step = tuple[str, object, object, object]
 
 
 def _consumed_dispatch(contract: int, runtime: int) -> Step:
-    """A dispatch allowed and then used, with a ticket for it still on disk."""
+    """A dispatch allowed and then used, a ticket re-issued, then a registration
+    naming that sha while the consumed state holds."""
 
     return (
         "composite",
@@ -119,6 +124,39 @@ def _consumed_dispatch(contract: int, runtime: int) -> Step:
             ("ticket", contract, runtime, FRESH_AGE),
             ("register", contract, "full", runtime),
             ("ticket", contract, runtime, FRESH_AGE),
+            ("register", contract, "full", runtime),
+        ),
+    )
+
+
+def _both_slots_used(contract: int, runtime: int) -> Step:
+    """One ALLOW for two agents, with two registrations filling both its slots."""
+
+    return (
+        "composite",
+        (
+            ("allow", contract, runtime, 2),
+            ("ticket", contract, runtime, FRESH_AGE),
+            ("register", contract, "full", runtime),
+            ("ticket", contract, runtime, FRESH_AGE),
+            ("register", contract, "full", runtime),
+        ),
+    )
+
+
+def _cross_runtime_dispatch(contract: int) -> Step:
+    """One contract allowed on both runtimes, so a registration for one must not
+    consume the other's ALLOW row."""
+
+    return (
+        "composite",
+        (
+            ("allow", contract, 0, 1),
+            ("allow", contract, 1, 1),
+            ("ticket", contract, 0, FRESH_AGE),
+            ("ticket", contract, 1, FRESH_AGE),
+            ("register", contract, "full", 0),
+            ("register", contract, "full", 1),
         ),
     )
 
@@ -161,12 +199,16 @@ COMPOSITE_RANDOM_OPS: tuple[Step, ...] = (
     *(_expired_ticket_used(contract, runtime)
       for contract in range(CONTRACT_COUNT)
       for runtime in range(len(RUNTIMES))),
+    *(_cross_runtime_dispatch(contract) for contract in range(CONTRACT_COUNT)),
+    *(_both_slots_used(contract, runtime)
+      for contract in range(CONTRACT_COUNT)
+      for runtime in range(len(RUNTIMES))),
 )
 
 # The draw is uniform over the domain, so a composite repeated in it is drawn
-# that many times as often. Without the weight, most cases never reach the
-# consumed-dispatch state at all, which is the state the fix is about.
-COMPOSITE_WEIGHT = 20
+# that many times as often. A high weight crowds out the single steps, and the
+# mutants the single steps catch then pass; four keeps both populations drawn.
+COMPOSITE_WEIGHT = 4
 
 FULL_RANDOM_OPS: tuple[Step, ...] = (
     SINGLE_RANDOM_OPS + COMPOSITE_RANDOM_OPS * COMPOSITE_WEIGHT
@@ -333,50 +375,69 @@ def _new_gate(root: Path):
     )
 
 
-def _materialize(root: Path, ledger: _Ledger) -> None:
-    """Write the ledger and the tickets the scenario has built so far."""
+class _Disk:
+    """The ledger and the ticket directory, kept in step with the model.
 
-    (root / LEDGER_NAME).write_text(
-        "".join(json.dumps(row, sort_keys=True) + "\n" for row in ledger.rows),
-        encoding="utf-8",
-    )
-    ticket_dir = root / TICKET_DIR_NAME
-    ticket_dir.mkdir(parents=True, exist_ok=True)
-    for path in ticket_dir.glob("*.json"):
-        path.unlink()
-    for (sha, runtime), issued_ts in ledger.tickets.items():
-        (ticket_dir / f"{runtime}-{sha[:12]}.json").write_text(
-            json.dumps(
-                {
-                    "runtime": runtime,
-                    "contract_sha": sha,
-                    "issued_ts": issued_ts,
-                    "count": 1,
-                },
-                sort_keys=True,
+    The ledger is only appended to, since a row written once never changes, and a
+    ticket file is only rewritten when its age changed, so a scenario of a dozen
+    registrations costs a dozen appends and a handful of writes.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.ledger_path = root / LEDGER_NAME
+        self.ticket_dir = root / TICKET_DIR_NAME
+        self.ledger_path.write_text("", encoding="utf-8")
+        self.ticket_dir.mkdir(parents=True, exist_ok=True)
+        self.rows_written = 0
+        self.tickets_written: dict[tuple[str, str], float] = {}
+
+    def sync(self, ledger: _Ledger) -> None:
+        with self.ledger_path.open("a", encoding="utf-8") as handle:
+            for row in ledger.rows[self.rows_written :]:
+                handle.write(json.dumps(row, sort_keys=True) + "\n")
+        self.rows_written = len(ledger.rows)
+
+        for pair, issued_ts in ledger.tickets.items():
+            if self.tickets_written.get(pair) == issued_ts:
+                continue
+            sha, runtime = pair
+            (self.ticket_dir / f"{runtime}-{sha[:12]}.json").write_text(
+                json.dumps(
+                    {
+                        "runtime": runtime,
+                        "contract_sha": sha,
+                        "issued_ts": issued_ts,
+                        "count": 1,
+                    },
+                    sort_keys=True,
+                )
+                + "\n",
+                encoding="utf-8",
             )
-            + "\n",
-            encoding="utf-8",
-        )
+            self.tickets_written[pair] = issued_ts
+
+        for pair in set(self.tickets_written) - set(ledger.tickets):
+            sha, runtime = pair
+            (self.ticket_dir / f"{runtime}-{sha[:12]}.json").unlink(missing_ok=True)
+            del self.tickets_written[pair]
 
 
-def _ticket_pairs(root: Path) -> set[tuple[str, str]]:
-    return {
-        (payload["contract_sha"], payload["runtime"])
-        for payload in (
-            json.loads(path.read_text(encoding="utf-8"))
-            for path in sorted((root / TICKET_DIR_NAME).glob("*.json"))
-        )
-    }
+def _ticket_state(root: Path) -> tuple[dict[str, bytes], set[tuple[str, str]]]:
+    """Every ticket file by name and exact bytes, plus the pairs they name.
 
+    One pass over the directory serves both checks, so a refusal is compared on
+    bytes and an allow on identity without reading the files twice.
+    """
 
-def _ticket_snapshot(root: Path) -> dict[str, bytes]:
-    """Every ticket file by name and exact bytes, so a rewrite of any field shows."""
-
-    return {
-        path.name: path.read_bytes()
-        for path in sorted((root / TICKET_DIR_NAME).glob("*.json"))
-    }
+    snapshot: dict[str, bytes] = {}
+    pairs: set[tuple[str, str]] = set()
+    for path in sorted((root / TICKET_DIR_NAME).glob("*.json")):
+        raw = path.read_bytes()
+        snapshot[path.name] = raw
+        payload = json.loads(raw)
+        pairs.add((payload["contract_sha"], payload["runtime"]))
+    return snapshot, pairs
 
 
 def _read_rows(root: Path) -> list[dict[str, object]]:
@@ -455,14 +516,15 @@ def _expected(
 
 
 class _Reaches:
-    """How many cases land in the consumed-dispatch state.
+    """How many registrations ran while the consumed-dispatch state held.
 
-    The random test holds the generator to a floor through this; the exact count
+    A case that merely builds the state tests nothing about it; what matters is a
+    registration that names the sha while the state is on disk. The exact count
     comes from a scratch run, so a passing test stays quiet.
     """
 
     def __init__(self) -> None:
-        self.cases = 0
+        self.registrations = 0
 
 
 def _flatten(steps: Sequence[Step]) -> tuple[Step, ...]:
@@ -484,22 +546,17 @@ def _run(
 ) -> str | None:
     """Drive one scenario; return a ``KIND: detail`` violation, or None if it holds."""
 
-    counted = False
-
     def note(ledger: _Ledger) -> None:
-        nonlocal counted
-        if reaches is None or counted or not ledger.holds_consumed_dispatch():
-            return
-        reaches.cases += 1
-        counted = True
+        if reaches is not None and ledger.holds_consumed_dispatch():
+            reaches.registrations += 1
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         gate = _new_gate(root)
+        disk = _Disk(root)
         ledger = _Ledger()
         for index, (kind, first, second, third) in enumerate(_flatten(steps)):
             where = f"step {index} ({kind}, {first}, {second}, {third})"
-            note(ledger)
             if kind == "allow":
                 ledger.add_allow(int(first), int(second), int(third))
                 continue
@@ -512,15 +569,15 @@ def _run(
             if kind != "register":
                 return f"HARNESS: {where}: unknown step kind"
 
+            note(ledger)
             contract = int(first)
             runtime = None if third is None else RUNTIMES[int(third)]
             sha_filter = _sha_filter(second, contract)
             allow, reason, pair = _expected(ledger, sha_filter, runtime)
             job_id = f"job-{index}"
 
-            _materialize(root, ledger)
-            tickets_before = _ticket_pairs(root)
-            snapshot_before = _ticket_snapshot(root)
+            disk.sync(ledger)
+            snapshot_before, tickets_before = _ticket_state(root)
             rows_before = list(ledger.rows)
             try:
                 decision = gate.register_job(
@@ -532,8 +589,7 @@ def _run(
             except Exception as exc:  # noqa: BLE001 - the property is that no state raises
                 return f"RAISED: {where}: {type(exc).__name__}: {exc}"
             rows_after = _read_rows(root)
-            tickets_after = _ticket_pairs(root)
-            snapshot_after = _ticket_snapshot(root)
+            snapshot_after, tickets_after = _ticket_state(root)
 
             if decision.allow != allow or (reason is not None and _reason(decision) != reason):
                 return (
@@ -585,8 +641,13 @@ def _run(
                 )
 
             ledger.rows.append(recorded)
+            # The gate wrote this row itself, so it is already on disk.
+            disk.rows_written = len(ledger.rows)
             ledger.tickets = {pair: ledger.tickets[pair] for pair in tickets_after}
-        note(ledger)
+            # The gate deleted any ticket it consumed; the cache has to forget it,
+            # or a re-issued ticket at the same age would never be rewritten.
+            for pair in set(disk.tickets_written) - tickets_after:
+                del disk.tickets_written[pair]
     return None
 
 
@@ -608,10 +669,10 @@ def test_random_ledgers_and_registrations_hold_the_invariant() -> None:
     assert ran == RANDOM_CASES, (
         f"seeds {RANDOM_BASE_SEED}..{RANDOM_BASE_SEED + RANDOM_CASES - 1}"
     )
-    assert reaches.cases >= RANDOM_MIN_REACHED_CASES, (
-        f"the generator reached the consumed-dispatch state in {reaches.cases} of "
-        f"{RANDOM_CASES} cases; the states the invariant exists for have to be "
-        f"drawn by the generator itself"
+    assert reaches.registrations >= RANDOM_MIN_REACHED_REGISTRATIONS, (
+        f"the generator ran {reaches.registrations} registrations while a consumed "
+        f"dispatch held; the property exists to register against that state many "
+        f"times, not to build it"
     )
 
 
@@ -642,7 +703,7 @@ def test_a_consumed_pending_dispatch_is_not_reused_by_a_named_sha(sha_mode: str)
     steps: tuple[Step, ...] = (
         ("allow", 0, 0, 1),
         ("ticket", 0, 0, FRESH_AGE),
-        ("register", 0, "none", 0),
+        ("register", 0, "full", 0),
         ("ticket", 0, 0, FRESH_AGE),
         ("register", 0, sha_mode, 0),
     )

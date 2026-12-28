@@ -106,10 +106,26 @@ def description_at_cap_passes():
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def migrated_korean_description_fits_the_cap_and_checks_clean():
+    cap = module.MAX_DESCRIPTION_BYTES
+    root = work_root / "migrated"
+    memory = root / "memory"
+    memory.mkdir(parents=True)
+    path = memory / "korean.md"
+    migrated = module._migrated_body(path, "korean", "본문\n", "host:korean.md", description="가" * 160)
+    size = len(migrated.description.encode("utf-8"))
+    assert 0 < size <= cap, f"migrated description has {size} bytes; cap is {cap}"
+    assert set(migrated.description) == {"가"}, "the cut split a character"
+    path.write_text(module.render_body(migrated), encoding="utf-8")
+    result = apply_cli(root)
+    assert result.returncode == 0 and "I9" not in result.stdout + result.stderr, result.stdout + result.stderr
+
+
 case("superseded memory is absent from the index", superseded_memory_is_absent_from_index)
 case("superseded_by naming no active memory still fails the check", superseded_by_must_name_an_active_memory)
 case("description over the cap fails and names the file", description_over_cap_fails_naming_the_file)
 case("description exactly at the cap passes", description_at_cap_passes)
+case("migrated long Korean description fits the cap and checks clean", migrated_korean_description_fits_the_cap_and_checks_clean)
 
 if failed:
     print(f"test-memory-curate-index-room: FAILED ({failed} case(s))")

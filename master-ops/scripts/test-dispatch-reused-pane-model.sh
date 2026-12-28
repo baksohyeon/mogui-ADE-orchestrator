@@ -187,6 +187,44 @@ else
   fail "(f) rc=$status register=$register_line out=$(printf '%s' "$out" | grep -i 'probe' | tr '\n' ';')"
 fi
 
+# (g) Claude Code writes <synthetic> assistant entries (for example on API errors): one next to the
+# tier's model is not a different model.
+set_transcript claude-sonnet-5-5 '<synthetic>' claude-sonnet-5-5
+run_dispatch
+if [ "$status" -eq 0 ] && reached 'task-create' && ! printf '%s\n' "$out" | grep -q 'synthetic'; then
+  ok "(g) tier model plus a <synthetic> entry: dispatch proceeds (exit $status)"
+else
+  fail "(g) rc=$status out=$(printf '%s' "$out" | tail -4)"
+fi
+
+# (h) a dated id (MODEL-YYYYMMDD) is the listed alias's own model; any other suffix is not.
+set_transcript claude-sonnet-5-5-20251001
+run_dispatch
+if [ "$status" -eq 0 ] && reached 'task-create'; then
+  ok "(h) dated transcript id on the alias --model: dispatch proceeds (exit $status)"
+else
+  fail "(h) rc=$status out=$(printf '%s' "$out" | tail -4)"
+fi
+for other in claude-sonnet-5-5-2025 claude-sonnet-5-5-20251001x claude-sonnet-5-5-latest; do
+  set_transcript claude-sonnet-5-5 "$other"
+  run_dispatch
+  if [ "$status" -eq "$REFUSE_EXIT" ] && printf '%s\n' "$out" | grep -qF "measured=$other" && ! reached 'task-create'; then
+    ok "(h) $other is another model: exit $status"
+  else
+    fail "(h) $other rc=$status (want $REFUSE_EXIT) out=$(printf '%s' "$out" | tail -4)"
+  fi
+done
+
+# (i) another model next to the tier's model and a <synthetic> entry still refuses.
+set_transcript claude-sonnet-5-5 '<synthetic>' claude-opus-5-5
+run_dispatch
+if [ "$status" -eq "$REFUSE_EXIT" ] && printf '%s\n' "$out" | grep -q 'measured=claude-opus-5-5' \
+    && ! printf '%s\n' "$out" | grep -q 'measured=.*synthetic' && ! reached 'task-create'; then
+  ok "(i) tier model, <synthetic> and opus: exit $status, only opus named"
+else
+  fail "(i) rc=$status (want $REFUSE_EXIT) out=$(printf '%s' "$out" | tail -4)"
+fi
+
 CWD_AFTER="$(ls -A)"
 [ "$CWD_BEFORE" = "$CWD_AFTER" ] || fail "the run added files to the working directory"
 exit "$F"

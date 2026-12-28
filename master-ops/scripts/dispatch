@@ -4086,10 +4086,16 @@ reused_pane_model_outcome() {
       case "$out" in
         *transcript_error=*|*unconfigured*|*"invalid limit"*) echo "unmeasured transcript unreadable"; return 0;;
       esac
+      # <synthetic> is Claude Code's own marker on error entries, and MODEL-YYYYMMDD is
+      # the dated form of MODEL; neither names a different model. $MODEL is matched as
+      # a literal, the date suffix as eight digits.
       ids=$(printf '%s' "${out#MODEL-PROBE DRIFT: }" | sed 's/ — .*//' | grep -oE '[^ ,=]+=[0-9]+' \
-        | cut -d= -f1 | grep -vxF -e '<missing>' -e "$MODEL" | tr '\n' ' ' || true)
+        | cut -d= -f1 | grep -vxF -e '<missing>' -e '<synthetic>' -e "$MODEL" \
+        | grep -vxE "$(printf '%s' "$MODEL" | sed 's/[][\.*^$+?(){}|]/\\&/g')-[0-9]{8}" | tr '\n' ' ' || true)
       ids=${ids% }
-      if [ -n "$ids" ]; then echo "different $ids"; else echo "unmeasured no model in transcript"; fi;;
+      if [ -n "$ids" ]; then echo "different $ids"
+      elif printf '%s' "$out" | grep -qF -e "$MODEL"; then echo same
+      else echo "unmeasured no model in transcript"; fi;;
     *) echo "unmeasured probe gave no reading";;
   esac
 }

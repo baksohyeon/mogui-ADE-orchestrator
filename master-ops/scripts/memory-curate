@@ -455,6 +455,11 @@ def _one_line(value: str) -> str:
     return " ".join(value.split())
 
 
+def _clip_utf8(value: str, limit: int) -> str:
+    """Cut to at most `limit` UTF-8 bytes; errors="ignore" drops a character the cut would split."""
+    return value.encode("utf-8")[:limit].decode("utf-8", errors="ignore").rstrip()
+
+
 def render_body(body: Body) -> str:
     standard: dict[str, str] = dict([
         ("name", body.name),
@@ -1179,7 +1184,7 @@ def _migrated_body(
     first = next((line.strip("# ") for line in text.splitlines() if line.strip()), name)
     return Body(
         name=name,
-        description=_one_line(description or first)[:160],
+        description=_clip_utf8(_one_line(description or first), MAX_DESCRIPTION_BYTES),
         type=body_type if body_type in VALID_TYPES else "reference",
         tier=tier,
         status="active",

@@ -67,8 +67,8 @@ RANDOM_BASE_SEED = 20261228
 RANDOM_CASES = 500
 RANDOM_MIN_LEN = 3
 RANDOM_MAX_LEN = 4
-# The floor the generator is held to, under the 279 to 341 registrations that
-# could select a consumed dispatch across 21 base seeds when this was measured.
+# The floor the generator is held to, under the 278 to 340 registrations that
+# selected a consumed dispatch across 21 base seeds when this was measured.
 RANDOM_MIN_REACHED_REGISTRATIONS = 250
 ENUM_MAX_LEN = 3
 
@@ -495,7 +495,13 @@ def _expected(
     sha_filter: str | None,
     runtime: str | None,
 ) -> tuple[bool, str | None, tuple[str, str] | None]:
-    """The decision the invariant prescribes, and the pair it may register onto."""
+    """The decision the invariant prescribes, and the pair the gate selects.
+
+    The third value is the pair this registration selects, whether it is then
+    allowed or refused, and None when ambiguity or a missing ticket means it
+    selects nothing. That is what says whether a case exercised a consumed
+    dispatch rather than merely building one.
+    """
 
     all_tickets = sorted(
         pair for pair in ledger.tickets if runtime is None or pair[1] == runtime
@@ -510,7 +516,7 @@ def _expected(
             pair = matching[0]
             if ledger.pending_for(pair):
                 return True, None, pair
-            return False, NO_MATCHING_TICKET, None
+            return False, NO_MATCHING_TICKET, pair
         # No ticket carries this sha. The gate refuses while any ticket exists at
         # all, and otherwise falls back to the pending rows themselves, where two
         # rows for one contract are as ambiguous as two contracts.
@@ -543,30 +549,25 @@ def _expected(
     pair = tickets[0]
     if ledger.pending_for(pair):
         return True, None, pair
-    return False, NO_MATCHING_TICKET, None
+    return False, NO_MATCHING_TICKET, pair
 
 
 class _Reaches:
-    """How many registrations could select a consumed dispatch.
+    """How many registrations actually selected a consumed dispatch.
 
-    A case that merely builds the state tests nothing about it. This counts a
-    registration only when the consumed pair is one it could pick: same contract
-    sha when a sha is named, same runtime when a runtime is named, and both when
-    neither is. The exact count comes from a scratch run, so a passing test stays
-    quiet.
+    The expected decision already says which pair a registration may register
+    onto, so a case counts only when that pair is one whose dispatch was allowed,
+    then used, with its ticket still on disk. An expired ticket the no-sha path
+    cannot select, or an ambiguity that refuses before selection, does not count.
+    The exact count comes from a scratch run, so a passing test stays quiet.
     """
 
     def __init__(self) -> None:
         self.registrations = 0
 
-    def note(self, ledger: _Ledger, sha_filter: str | None, runtime: str | None) -> None:
-        for pair in ledger.consumed_pairs():
-            if sha_filter is not None and not pair[0].startswith(sha_filter):
-                continue
-            if runtime is not None and pair[1] != runtime:
-                continue
+    def note(self, ledger: _Ledger, pair: tuple[str, str] | None) -> None:
+        if pair is not None and pair in ledger.consumed_pairs():
             self.registrations += 1
-            return
 
 
 def _flatten(steps: Sequence[Step]) -> tuple[Step, ...]:
@@ -588,13 +589,9 @@ def _run(
 ) -> str | None:
     """Drive one scenario; return a ``KIND: detail`` violation, or None if it holds."""
 
-    def note(
-        ledger: _Ledger,
-        sha_filter: str | None,
-        runtime: str | None,
-    ) -> None:
+    def note(ledger: _Ledger, pair: tuple[str, str] | None) -> None:
         if reaches is not None:
-            reaches.note(ledger, sha_filter, runtime)
+            reaches.note(ledger, pair)
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -618,8 +615,8 @@ def _run(
             contract = int(first)
             runtime = None if third is None else RUNTIMES[int(third)]
             sha_filter = _sha_filter(second, contract)
-            note(ledger, sha_filter, runtime)
             allow, reason, pair = _expected(ledger, sha_filter, runtime)
+            note(ledger, pair)
             job_id = f"job-{index}"
 
             disk.sync(ledger)
@@ -735,9 +732,9 @@ def test_random_ledgers_and_registrations_hold_the_invariant() -> None:
         f"seeds {RANDOM_BASE_SEED}..{RANDOM_BASE_SEED + RANDOM_CASES - 1}"
     )
     assert reaches.registrations >= RANDOM_MIN_REACHED_REGISTRATIONS, (
-        f"the generator ran {reaches.registrations} registrations while a consumed "
-        f"dispatch held; the property exists to register against that state many "
-        f"times, not to build it"
+        f"the generator ran {reaches.registrations} registrations that selected a "
+        f"consumed dispatch; the property exists to register against that state "
+        f"many times, not to build it"
     )
 
 

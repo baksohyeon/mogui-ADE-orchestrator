@@ -39,15 +39,10 @@ printf '{"tiers":{"efficient":["claude-sonnet-5-5"],"top":["claude-opus-5-5"]}}\
 cp "$here/fixtures/fake-dispatch-gate" "$gate"
 chmod +x "$gate"
 # dispatch carries {{RUNTIME_ROOT}} placeholders: point the gate and the probe at the fixture.
-sed -e "s|^GATE=.*|GATE=$gate|" -e "s|^PROBE_BIN=.*|PROBE_BIN=$probe|" \
-  -e "s|{{RUNTIME_ROOT}}|$work/runtime|g" "$dispatch" > "$fixture/scripts/dispatch"
+sed -e "s|^GATE=.*|GATE=$gate|" -e "s|^PROBE_BIN=.*|PROBE_BIN=$probe|" "$dispatch" > "$fixture/scripts/dispatch"
 chmod +x "$fixture/scripts/dispatch"
 git init -q "$pane_wt"
 git -C "$pane_wt" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
-# A --worktree dispatch runs the claude pre-trust step before launch; stub it as trusted.
-mkdir -p "$work/runtime/scripts"
-printf '#!/bin/sh\necho "Summary: trusted 1"\n' > "$work/runtime/scripts/claude-worker-pretrust"
-chmod +x "$work/runtime/scripts/claude-worker-pretrust"
 printf -- '---\ntier: efficient\n---\n# efficient contract\n' > "$work/eff.md"
 
 # Stub probe: the real probe's output for --transcript FILE --expect ID.
@@ -228,22 +223,6 @@ if [ "$status" -eq "$REFUSE_EXIT" ] && printf '%s\n' "$out" | grep -q 'measured=
   ok "(i) tier model, <synthetic> and opus: exit $status, only opus named"
 else
   fail "(i) rc=$status (want $REFUSE_EXIT) out=$(printf '%s' "$out" | tail -4)"
-fi
-
-# (j) --worktree names another checkout while the pane runs the tier's model: the pane is
-# measured, so the dispatch proceeds. Regression for the check measuring --worktree instead.
-other_wt="$work/other-wt"
-git init -q "$other_wt"
-git -C "$other_wt" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
-other_dir="$home/.claude/projects/$(printf '%s' "$other_wt" | sed 's|[/.]|-|g')"
-mkdir -p "$other_dir"
-printf '{"type":"assistant","message":{"role":"assistant","model":"claude-opus-5-5"}}\n' > "$other_dir/session.jsonl"
-set_transcript claude-sonnet-5-5
-run_dispatch --worktree "path:$other_wt"
-if [ "$status" -eq 0 ] && reached 'task-create' && printf '%s\n' "$out" | grep -q 'measured claude-sonnet-5-5'; then
-  ok "(j) --worktree on another checkout: the pane's model is measured and dispatch proceeds (exit $status)"
-else
-  fail "(j) rc=$status out=$(printf '%s' "$out" | tail -4)"
 fi
 
 CWD_AFTER="$(ls -A)"

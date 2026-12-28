@@ -67,9 +67,9 @@ RANDOM_BASE_SEED = 20261228
 RANDOM_CASES = 500
 RANDOM_MIN_LEN = 3
 RANDOM_MAX_LEN = 4
-# The floor the generator is held to, under the 1059 to 1174 registrations that
-# ran against a consumed dispatch across 21 base seeds when this was measured.
-RANDOM_MIN_REACHED_REGISTRATIONS = 400
+# The floor the generator is held to, under the 279 to 341 registrations that
+# could select a consumed dispatch across 21 base seeds when this was measured.
+RANDOM_MIN_REACHED_REGISTRATIONS = 250
 ENUM_MAX_LEN = 3
 
 NO_MATCHING_TICKET = "NO_MATCHING_TICKET"
@@ -347,6 +347,15 @@ class _Ledger:
             for pair in self.tickets
         )
 
+    def consumed_pairs(self) -> list[tuple[str, str]]:
+        """Every pair whose dispatch was allowed, then used, with its ticket on disk."""
+
+        return sorted(
+            pair
+            for pair in self.tickets
+            if self.registered_for(pair) > 0 and not self.pending_for(pair)
+        )
+
 
 def _new_gate(root: Path):
     policy = root / "model-tier-policy.json"
@@ -421,6 +430,28 @@ class _Disk:
             sha, runtime = pair
             (self.ticket_dir / f"{runtime}-{sha[:12]}.json").unlink(missing_ok=True)
             del self.tickets_written[pair]
+
+
+def _consumed_names(
+    snapshot_before: dict[str, bytes],
+    snapshot_after: dict[str, bytes],
+    consumed: set[tuple[str, str]],
+) -> set[str]:
+    """The ticket file names the consumed pairs lived in, gone or not.
+
+    A consumed ticket is normally deleted, so its pair is simply absent. This
+    names the file instead, so the byte comparison can exclude it by name.
+    """
+
+    names: set[str] = set()
+    for name, raw in snapshot_before.items():
+        if name not in snapshot_after:
+            names.add(name)
+            continue
+        payload = json.loads(raw)
+        if (payload["contract_sha"], payload["runtime"]) in consumed:
+            names.add(name)
+    return names
 
 
 def _ticket_state(root: Path) -> tuple[dict[str, bytes], set[tuple[str, str]]]:
@@ -516,15 +547,26 @@ def _expected(
 
 
 class _Reaches:
-    """How many registrations ran while the consumed-dispatch state held.
+    """How many registrations could select a consumed dispatch.
 
-    A case that merely builds the state tests nothing about it; what matters is a
-    registration that names the sha while the state is on disk. The exact count
-    comes from a scratch run, so a passing test stays quiet.
+    A case that merely builds the state tests nothing about it. This counts a
+    registration only when the consumed pair is one it could pick: same contract
+    sha when a sha is named, same runtime when a runtime is named, and both when
+    neither is. The exact count comes from a scratch run, so a passing test stays
+    quiet.
     """
 
     def __init__(self) -> None:
         self.registrations = 0
+
+    def note(self, ledger: _Ledger, sha_filter: str | None, runtime: str | None) -> None:
+        for pair in ledger.consumed_pairs():
+            if sha_filter is not None and not pair[0].startswith(sha_filter):
+                continue
+            if runtime is not None and pair[1] != runtime:
+                continue
+            self.registrations += 1
+            return
 
 
 def _flatten(steps: Sequence[Step]) -> tuple[Step, ...]:
@@ -546,9 +588,13 @@ def _run(
 ) -> str | None:
     """Drive one scenario; return a ``KIND: detail`` violation, or None if it holds."""
 
-    def note(ledger: _Ledger) -> None:
-        if reaches is not None and ledger.holds_consumed_dispatch():
-            reaches.registrations += 1
+    def note(
+        ledger: _Ledger,
+        sha_filter: str | None,
+        runtime: str | None,
+    ) -> None:
+        if reaches is not None:
+            reaches.note(ledger, sha_filter, runtime)
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -569,10 +615,10 @@ def _run(
             if kind != "register":
                 return f"HARNESS: {where}: unknown step kind"
 
-            note(ledger)
             contract = int(first)
             runtime = None if third is None else RUNTIMES[int(third)]
             sha_filter = _sha_filter(second, contract)
+            note(ledger, sha_filter, runtime)
             allow, reason, pair = _expected(ledger, sha_filter, runtime)
             job_id = f"job-{index}"
 
@@ -638,6 +684,25 @@ def _run(
                 return (
                     f"WRONG_TICKET: {where}: consumed {sorted(consumed)}, "
                     f"want {sorted(expected_consumed)}"
+                )
+            # The surviving tickets have to be byte-identical: an allow that also
+            # rewrites an untouched ticket's count is the same defect a refusal
+            # that writes would be.
+            surviving = {
+                name: raw
+                for name, raw in snapshot_after.items()
+                if name in snapshot_before
+                and name not in _consumed_names(snapshot_before, snapshot_after, consumed)
+            }
+            changed = sorted(
+                name
+                for name, raw in surviving.items()
+                if snapshot_before[name] != raw
+            )
+            if changed:
+                return (
+                    f"ALLOW_REWROTE: {where}: an allowed registration changed the "
+                    f"ticket files {changed} it did not consume"
                 )
 
             ledger.rows.append(recorded)

@@ -251,6 +251,14 @@ def _ticket_pairs(root: Path) -> set[tuple[str, str]]:
     }
 
 
+def _ticket_snapshot(root: Path) -> dict[str, bytes]:
+    """Every ticket file by name and exact bytes, so a rewrite of any field shows."""
+
+    return {
+        path.name: path.read_bytes() for path in sorted((root / "tickets").glob("*.json"))
+    }
+
+
 def _read_rows(root: Path) -> list[dict[str, object]]:
     path = root / "ledger.jsonl"
     if not path.exists():
@@ -346,6 +354,7 @@ def _run(steps: "tuple[Step, ...] | list[Step]") -> str | None:
 
             _materialize(root, ledger)
             tickets_before = _ticket_pairs(root)
+            snapshot_before = _ticket_snapshot(root)
             rows_before = list(ledger.rows)
             try:
                 decision = gate.register_job(
@@ -358,6 +367,7 @@ def _run(steps: "tuple[Step, ...] | list[Step]") -> str | None:
                 return f"RAISED: {where}: {type(exc).__name__}: {exc}"
             rows_after = _read_rows(root)
             tickets_after = _ticket_pairs(root)
+            snapshot_after = _ticket_snapshot(root)
 
             if decision.allow != allow or (reason is not None and _reason(decision) != reason):
                 return (
@@ -367,8 +377,11 @@ def _run(steps: "tuple[Step, ...] | list[Step]") -> str | None:
             if not allow:
                 if rows_after != rows_before:
                     return f"REFUSAL_WROTE: {where}: a refused registration changed the ledger"
-                if tickets_after != tickets_before:
-                    return f"REFUSAL_CONSUMED: {where}: a refused registration changed the tickets"
+                if snapshot_after != snapshot_before:
+                    return (
+                        f"REFUSAL_TOUCHED: {where}: a refused registration changed the "
+                        f"ticket files from {sorted(snapshot_before)} to {sorted(snapshot_after)}"
+                    )
                 continue
 
             assert pair is not None
@@ -398,8 +411,12 @@ def _run(steps: "tuple[Step, ...] | list[Step]") -> str | None:
                     f"pending rows for {pair}"
                 )
             consumed = tickets_before - tickets_after
-            if consumed and consumed != {pair}:
-                return f"WRONG_TICKET: {where}: consumed {sorted(consumed)}, want {pair}"
+            expected_consumed = {pair} if pair in tickets_before else set()
+            if consumed != expected_consumed:
+                return (
+                    f"WRONG_TICKET: {where}: consumed {sorted(consumed)}, "
+                    f"want {sorted(expected_consumed)}"
+                )
 
             ledger.rows.append(recorded)
             ledger.tickets = {kept: 1 for kept in tickets_after}

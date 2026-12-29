@@ -180,6 +180,7 @@
     "scripts/test-python-floor.sh",
     "scripts/test-redaction-read-token.sh",
     "scripts/test-seat-check.sh",
+    "scripts/test-seat-state-guard.sh",
     "scripts/test-selfcheck-state-isolation.sh",
     "scripts/test-source-skill-hashes.sh",
     "scripts/test-template-currency-line.sh",

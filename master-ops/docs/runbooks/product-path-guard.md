@@ -56,9 +56,3 @@ The owner replaced the guard wholesale on 2026-12-28: the second parser pass, th
 allowlist, the master Bash warn switch, the settings.json shell check, the ssh/scp/rsync grammar and
 the failed-`cd` rule are gone. The entry path, `MOGUI_WORKER_WRITE_ROOT`, `MOGUI_RUNTIME_HINT` and
 the fire-log line are unchanged, so no settings file moves.
-
-## Measuring it
-
-`scripts/measure-product-path-guard.sh` reads the hook fire log
-(`$MOGUI_HOOK_FIRE_LOG`, default `~/.mogui/hook-fire-log.jsonl`) and prints calls and refusals per
-session kind.

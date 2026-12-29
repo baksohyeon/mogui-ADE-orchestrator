@@ -27,7 +27,7 @@ object there. Keys may include or omit the `.sh` suffix, and values explain the 
 
 ```json
 "intentionally_unwired_hooks": {
-  "compact-rehydration-hook.sh": "the seat does not use compact rehydration"
+  "seat-peer-warn.sh": "the seat runs one session at a time"
 }
 ```
 

@@ -319,11 +319,11 @@ INFRA_MCP="$TMP/mcp-block.sh"
   sed -n '/^codex_mcp_reachable() {/,/^}/p;/^infra_mcp_status() {/,/^}/p' "$SELFCHECK_BIN"
   echo 'infra_mcp_status "$1"'
 } > "$INFRA_MCP"
-printf '[mcp_servers.ctx]\nenabled = false\n' > "$TMP/codex.toml"
+printf '[mcp_servers.code-review-graph]\nenabled = false\n' > "$TMP/codex.toml"
 echo '{}' > "$TMP/claude.json"
 echo '{}' > "$TMP/claude-settings.json"
 out=$(CODEX_MCP_CONFIG="$TMP/codex.toml" CLAUDE_MCP_CONFIG="$TMP/claude.json" CLAUDE_USER_SETTINGS="$TMP/claude-settings.json" \
-  WORKSPACE_ROOT="$TMP" OPS_DIR="$TMP" MASTER_HOST_RUNTIME=claude bash "$INFRA_MCP" ctx 2>&1 || true)
+  WORKSPACE_ROOT="$TMP" OPS_DIR="$TMP" MASTER_HOST_RUNTIME=claude bash "$INFRA_MCP" code-review-graph 2>&1 || true)
 expect "Codex-disabled entry keeps its reason" "disabled in Codex config" "$out"
 
 echo "----"

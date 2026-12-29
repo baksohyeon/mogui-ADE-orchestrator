@@ -96,30 +96,9 @@ if [ "${1:-}" = '--version' ]; then
   echo 'orca fixture 0.0.0'
   exit 0
 fi
-if [ "${1:-}" = 'search' ]; then
-  printf '%s\n' '{"ok":true,"result":{"sessionsByAgent":{"claude":1,"codex":0}}}'
-  exit 0
-fi
 exit 0
 ORCA
   chmod +x "$fixture_ops/scripts/orca"
-  cat >"$fixture_ops/scripts/ctx" <<'CTX'
-#!/bin/bash
-if [ "${1:-}" = "status" ]; then
-  printf '%s\n' '{"daemon":{"jobs":{"core_refresh":{"progress":{"providers":["claude"]}}}}}'
-  exit 0
-fi
-if [ "${1:-}" = "sources" ]; then
-  printf '%s\n' 'all sources available'
-  exit 0
-fi
-if [ "${1:-}" = "upgrade" ] && [ "${2:-}" = "status" ] && [ "${3:-}" = "--format" ] && [ "${4:-}" = "json" ]; then
-  printf '%s\n' '{"current_version":"2.4.1","state":{"status":"up_to_date","latest_version":"2.4.1"}}'
-  exit 0
-fi
-exit 1
-CTX
-  chmod +x "$fixture_ops/scripts/ctx"
   cat >"$fixture_ops/scripts/code-review-graph" <<'CRG'
 #!/bin/bash
 echo 'code-review-graph 2.4.0'
@@ -132,7 +111,7 @@ CRG
   touch "$fixture_product/.code-review-graph/graph.db"
   printf '%s\n' "{\"product_repositories\":[\"$fixture_product\"]}" >"$fixture_ops/config/instance-runtime.json"
   printf '%s\n' "{\"repos\":[{\"path\":\"$fixture_ops\",\"alias\":\"ops\"},{\"path\":\"$fixture_product\",\"alias\":\"fixture-product\"}]}" >"$fixture_home/registry.json"
-  printf '%s\n' '{"mcpServers":{"ctx":{},"code-review-graph":{}}}' >"$fixture_home/.claude.json"
+  printf '%s\n' '{"mcpServers":{"code-review-graph":{}}}' >"$fixture_home/.claude.json"
   printf '%s\n' '{"mcpServers":{"code-review-graph":{"command":"code-review-graph","args":["code-review-graph@2.4.0","serve"]}}}' >"$fixture_home/mcp-servers.json"
   printf '%s\n' '{"memories":{},"kv":{},"audit":{}}' >"$WORK/harness-state.json"
   export MOGUI_MASTER_HOST_RUNTIME=claude

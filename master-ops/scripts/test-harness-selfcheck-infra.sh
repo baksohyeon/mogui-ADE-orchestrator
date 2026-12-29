@@ -1,5 +1,5 @@
 #!/bin/bash
-# Regression test for the ctx/code-review-graph `Infra:` checks in
+# Regression test for the code-review-graph `Infra:` checks in
 # harness-selfcheck.sh (#317 stage 1: warn when required infra is missing,
 # unreachable, or stale; never touch the script's exit code).
 #
@@ -55,7 +55,7 @@ INFRA_BLOCK="$TMP/infra-block.sh"
   echo 'echo "Self-check summary: $blocking_warnings blocking warning(s), $informational_warnings informational warning(s)"'
 } > "$INFRA_BLOCK"
 
-if [ ! -s "$INFRA_BLOCK" ] || ! grep -q '^ctx_warn=""$' "$INFRA_BLOCK"; then
+if [ ! -s "$INFRA_BLOCK" ] || ! grep -q '^crg_warn=""$' "$INFRA_BLOCK"; then
   echo "FAIL: no Infra: block found in $SELFCHECK_BIN (pre-#317 state, e.g. origin/main)"
   echo "----"
   echo "passed: 0  failed: 1"
@@ -91,44 +91,7 @@ CODEX_MCP_CONFIG="$TMP/codex-config.toml"
 CRG_REGISTRY="$TMP/registry.json"
 CRG_MCP_CONFIG="$TMP/mcp-servers.json"
 REPO_A="$TMP/repo-a"
-CTX_SOURCES_FILE="$TMP/ctx-sources.txt"
 INSTANCE_RUNTIME_CONFIG="$TMP/instance-runtime.json"
-
-# $1 = orca stub's claude-session count, $2 = its codex-session count.
-write_stub_orca() {
-  local claude_n="$1" codex_n="$2"
-  cat > "$BIN_DIR/orca" <<EOF
-#!/bin/bash
-printf '%s\n' '{"ok": true, "result": {"sessionsByAgent": {"claude": $claude_n, "codex": $codex_n}}}'
-EOF
-  chmod +x "$BIN_DIR/orca"
-}
-
-# $1 = space-separated list of providers ctx reports as indexed. $2 =
-# optional `ctx upgrade status --format json` body (#328 follow-up;
-# default: up to date at 2.4.1), for the ctx-upgrade cases below.
-write_stub_ctx() {
-  local providers_json upgrade_json
-  providers_json=$(python3 -c "import json, sys; print(json.dumps(sys.argv[1].split()))" "$1")
-  upgrade_json=${2:-'{"current_version": "2.4.1", "state": {"status": "up_to_date", "latest_version": "2.4.1"}}'}
-  cat > "$BIN_DIR/ctx" <<EOF
-#!/bin/bash
-if [ "\$1" = "status" ]; then
-  printf '%s\n' '{"daemon": {"jobs": {"core_refresh": {"progress": {"providers": $providers_json}}}}}'
-  exit 0
-fi
-if [ "\$1" = "sources" ]; then
-  cat "$CTX_SOURCES_FILE"
-  exit 0
-fi
-if [ "\$1" = "upgrade" ] && [ "\$2" = "status" ] && [ "\$3" = "--format" ] && [ "\$4" = "json" ]; then
-  printf '%s\n' '$upgrade_json'
-  exit 0
-fi
-exit 1
-EOF
-  chmod +x "$BIN_DIR/ctx"
-}
 
 # $1 = launcher command name, $2 = pinned package spec (args[0]). Round 2
 # (#317): harness-selfcheck.sh now reads both from this file instead of
@@ -156,13 +119,10 @@ EOF
 }
 
 reset_fixture() {
-  rm -f "$BIN_DIR/orca" "$BIN_DIR/ctx" "$BIN_DIR/code-review-graph"
-  write_stub_orca 10 5
-  write_stub_ctx "claude codex"
+  rm -f "$BIN_DIR/code-review-graph"
   write_stub_crg ok
   write_mcp_servers_config code-review-graph code-review-graph@2.4.0
-  printf 'all sources available\n' > "$CTX_SOURCES_FILE"
-  printf '{"mcpServers": {"ctx": {}, "code-review-graph": {}}}\n' > "$CLAUDE_MCP_CONFIG"
+  printf '{"mcpServers": {"code-review-graph": {}}}\n' > "$CLAUDE_MCP_CONFIG"
   printf '{}\n' > "$CLAUDE_USER_SETTINGS"
   printf '' > "$CODEX_MCP_CONFIG"
   rm -rf "${WORKSPACE_ROOT:?}/.claude" "${WORKSPACE_ROOT:?}/.mcp.json"
@@ -231,118 +191,8 @@ exit_codes=()
 
 # (a) All present, registered, covering, fresh: no WARN anywhere.
 reset_fixture
-check "(a) all good: ctx line present, no WARN" "Infra: ctx OK" "WARN" 0
 check "(a) all good: code-review-graph line present, no WARN" "Infra: code-review-graph OK" "WARN" 0
 exit_codes+=("$(run_infra >/dev/null 2>&1; echo $?)")
-
-# (b) ctx's indexed providers lack claude while Orca reports claude sessions.
-reset_fixture
-write_stub_ctx "codex"
-printf '! Claude Code history location could not be selected safely\nthe selected history path uses a symlink component; use a trusted real path with --path\n\nHint: Resolve the issue and retry\n' > "$CTX_SOURCES_FILE"
-check "(b) ctx missing claude coverage is named" "Infra: ctx WARN does not cover: claude" "" 0
-check "(b) ctx warning increments the summary" "Self-check summary: 1 blocking warning(s), 0 informational warning(s)" "" 0
-exit_codes+=("$(run_infra >/dev/null 2>&1; echo $?)")
-
-# Round 2, Important #1: orca search --index-status --json parsing fine but
-# carrying no result.sessionsByAgent must read as undecided, never as a
-# vacuous OK -- round 1's sessions_by_agent() returned {} for this shape,
-# which the coverage loop treats the same as "measured, nothing to report".
-reset_fixture
-cat > "$BIN_DIR/orca" <<'EOF'
-#!/bin/bash
-printf '%s\n' '{"ok": true}'
-EOF
-chmod +x "$BIN_DIR/orca"
-check "orca status missing result.sessionsByAgent is undecided, never OK" \
-  "Infra: ctx WARN undecided (orca search --index-status --json has no result.sessionsByAgent)" "Infra: ctx OK" 0
-
-# Round 2, Important #1: ctx reporting zero indexed providers warns on its
-# own, even when Orca has no claude/codex sessions to compare against --
-# an index that covers nothing is never a clean pass.
-reset_fixture
-write_stub_ctx ""
-check "ctx with zero indexed providers warns, never OK" \
-  "Infra: ctx WARN ctx has indexed no providers" "Infra: ctx OK" 0
-
-# #328 follow-up (from the #317 seat postmortem): ctx-upgrade warns on a
-# reported State error, even when the main ctx check above is otherwise
-# clean.
-reset_fixture
-write_stub_ctx "claude codex" '{"current_version": "1.3.2", "state": {"status": "error", "latest_version": "2.2.1"}}'
-check "ctx-upgrade warns on a reported State error" \
-  "Infra: ctx-upgrade WARN ctx upgrade status reports State error" "ctx-upgrade OK" 0
-
-# ctx-upgrade warns when the installed version is numerically behind the
-# latest version ctx last recorded, comparing as dotted integers (not
-# strings, where "2.10.0" would sort before "2.9.0").
-reset_fixture
-write_stub_ctx "claude codex" '{"current_version": "2.9.0", "state": {"status": "up_to_date", "latest_version": "2.10.0"}}'
-check "ctx-upgrade warns when behind the latest recorded version" \
-  "Infra: ctx-upgrade WARN ctx 2.9.0 is behind 2.10.0" "ctx-upgrade OK" 0
-
-# ctx-upgrade is OK when current and latest match.
-reset_fixture
-write_stub_ctx "claude codex" '{"current_version": "2.4.1", "state": {"status": "up_to_date", "latest_version": "2.4.1"}}'
-check "ctx-upgrade OK when current matches the latest recorded version" "Infra: ctx-upgrade OK" "ctx-upgrade WARN" 0
-
-# ctx-upgrade warns, naming the bound, on a timeout -- independent of the
-# main ctx check's own timeout handling.
-reset_fixture
-cat > "$BIN_DIR/ctx" <<'EOF'
-#!/bin/bash
-if [ "$1" = "status" ]; then
-  printf '%s\n' '{"daemon": {"jobs": {"core_refresh": {"progress": {"providers": ["claude", "codex"]}}}}}'
-  exit 0
-fi
-if [ "$1" = "sources" ]; then
-  exit 0
-fi
-if [ "$1" = "upgrade" ] && [ "$2" = "status" ]; then
-  sleep 5
-fi
-exit 1
-EOF
-chmod +x "$BIN_DIR/ctx"
-INFRA_TIMEOUT_SECONDS=1
-check "ctx-upgrade warns naming the bound on a timeout" "Infra: ctx-upgrade WARN timed out after 1s" "ctx-upgrade OK" 0
-unset INFRA_TIMEOUT_SECONDS
-
-# ctx-upgrade warns, never crashes, on unparseable output.
-reset_fixture
-cat > "$BIN_DIR/ctx" <<'EOF'
-#!/bin/bash
-if [ "$1" = "status" ]; then
-  printf '%s\n' '{"daemon": {"jobs": {"core_refresh": {"progress": {"providers": ["claude", "codex"]}}}}}'
-  exit 0
-fi
-if [ "$1" = "sources" ]; then
-  exit 0
-fi
-if [ "$1" = "upgrade" ] && [ "$2" = "status" ]; then
-  printf 'not json\n'
-  exit 0
-fi
-exit 1
-EOF
-chmod +x "$BIN_DIR/ctx"
-check "ctx-upgrade warns naming the parse failure, never crashes" \
-  "Infra: ctx-upgrade WARN could not parse ctx upgrade status" "ctx-upgrade OK" 0
-
-# ctx-upgrade warns when ctx itself is absent from PATH, the same as the
-# main ctx check. A real ctx install elsewhere on this host's own PATH
-# (outside $BIN_DIR) would otherwise be found instead of "absent", the same
-# gap (d) below guards against for code-review-graph.
-reset_fixture
-rm -f "$BIN_DIR/ctx"
-ORIGINAL_SAFE_PATH="$SAFE_PATH"
-real_ctx=$(PATH="$SAFE_PATH" command -v ctx 2>/dev/null) || true
-if [ -n "$real_ctx" ]; then
-  real_ctx_dir=$(dirname "$real_ctx")
-  SAFE_PATH=$(printf '%s' "$SAFE_PATH" | tr ':' '\n' | grep -vF "$real_ctx_dir" | tr '\n' ':')
-  SAFE_PATH="${SAFE_PATH%:}"
-fi
-check "ctx-upgrade warns when ctx is absent from PATH" "Infra: ctx-upgrade WARN absent from PATH" "ctx-upgrade OK" 0
-SAFE_PATH="$ORIGINAL_SAFE_PATH"
 
 # (c) A graph updated 30 days ago warns with the day count.
 reset_fixture
@@ -461,16 +311,16 @@ check "(d) absent from PATH warns without crashing" "Infra: code-review-graph WA
 exit_codes+=("$(run_infra >/dev/null 2>&1; echo $?)")
 SAFE_PATH="$ORIGINAL_SAFE_PATH"
 
-# (e) The exit code is the same across (a) through (d) above.
+# (e) The exit code is the same across (a), (c) and (d) above.
 all_same=1
 for code in "${exit_codes[@]}"; do
   [ "$code" = "${exit_codes[0]}" ] || all_same=0
 done
 if [ "$all_same" -eq 1 ]; then
-  echo "ok   - (e) exit code is the same across (a)-(d): ${exit_codes[*]}"
+  echo "ok   - (e) exit code is the same across (a), (c), (d): ${exit_codes[*]}"
   pass=$((pass + 1))
 else
-  echo "FAIL - (e) exit code differs across (a)-(d): ${exit_codes[*]}"
+  echo "FAIL - (e) exit code differs across (a), (c), (d): ${exit_codes[*]}"
   fail=$((fail + 1))
 fi
 
@@ -554,8 +404,8 @@ rm -f "$WORKSPACE_ROOT/.mcp.json"
 # under projects[<path>].mcpServers in the same file top-level mcpServers
 # lives in, counts as reachable the same way a user-scope entry does.
 reset_fixture
-printf '{"mcpServers": {}, "projects": {"%s": {"mcpServers": {"ctx": {}}}}}\n' "$WORKSPACE_ROOT" > "$CLAUDE_MCP_CONFIG"
-check "a Claude local-scope project entry is reachable" "Infra: ctx OK" "ctx WARN" 0
+printf '{"mcpServers": {}, "projects": {"%s": {"mcpServers": {"code-review-graph": {}}}}}\n' "$WORKSPACE_ROOT" > "$CLAUDE_MCP_CONFIG"
+check "a Claude local-scope project entry is reachable" "Infra: code-review-graph OK" "code-review-graph WARN" 0
 
 # Round 2, coordinator review: a non-dict, non-empty `projects` value
 # (`[] or {}` already falls back to {} on its own, same as a missing key,
@@ -566,18 +416,18 @@ check "a Claude local-scope project entry is reachable" "Infra: ctx OK" "ctx WAR
 # downstream of the crash point would otherwise be found.
 reset_fixture
 printf '{"mcpServers": {}, "projects": ["not-a-mapping"]}\n' > "$CLAUDE_MCP_CONFIG"
-printf '{"mcpServers": {"ctx": {}}}\n' > "$WORKSPACE_ROOT/.mcp.json"
+printf '{"mcpServers": {"code-review-graph": {}}}\n' > "$WORKSPACE_ROOT/.mcp.json"
 printf '{"enableAllProjectMcpServers": true}\n' > "$CLAUDE_USER_SETTINGS"
-check "a non-object projects value does not block the .mcp.json lookup after it" "Infra: ctx OK" "ctx WARN" 0
+check "a non-object projects value does not block the .mcp.json lookup after it" "Infra: code-review-graph OK" "code-review-graph WARN" 0
 rm -f "$WORKSPACE_ROOT/.mcp.json"
 
 # A commented-out Codex table header is not a registration: TOML treats
-# `# [mcp_servers.ctx]` as a comment, so a substring match that ignores the
-# leading `#` would read this host as having ctx reachable when it does not.
+# `# [mcp_servers.code-review-graph]` as a comment, so a substring match that ignores the
+# leading `#` would read this host as having the tool reachable when it does not.
 reset_fixture
 printf '{"mcpServers": {}}\n' > "$CLAUDE_MCP_CONFIG"
-printf '# [mcp_servers.ctx]\ncommand = "uvx"\n' > "$CODEX_MCP_CONFIG"
-check "a commented-out Codex table header is not a registration" "Infra: ctx WARN runs, but not registered" "" 0
+printf '# [mcp_servers.code-review-graph]\ncommand = "uvx"\n' > "$CODEX_MCP_CONFIG"
+check "a commented-out Codex table header is not a registration" "Infra: code-review-graph WARN runs, but not registered" "" 0
 
 # #328 follow-up (owner direction): registration is judged for the host
 # actually running the check, not either host. A Claude-hosted seat (the
@@ -586,7 +436,7 @@ check "a commented-out Codex table header is not a registration" "Infra: ctx WAR
 # Claude-hosted seat whose only registration was Codex's -- and the WARN
 # names which host it measured.
 reset_fixture
-printf '{"mcpServers": {"ctx": {}}}\n' > "$CLAUDE_MCP_CONFIG"
+printf '{"mcpServers": {}}\n' > "$CLAUDE_MCP_CONFIG"
 printf '{"mcpServers": {"code-review-graph": {}}}\n' > "$WORKSPACE_ROOT/.mcp.json"
 mkdir -p "$WORKSPACE_ROOT/.claude"
 printf '{"disabledMcpjsonServers": ["code-review-graph"]}\n' > "$WORKSPACE_ROOT/.claude/settings.local.json"
@@ -599,18 +449,18 @@ rm -f "$WORKSPACE_ROOT/.mcp.json"
 # registration either.
 reset_fixture
 MOGUI_MASTER_HOST_RUNTIME=codex
-printf '{"mcpServers": {"ctx": {}}}\n' > "$CLAUDE_MCP_CONFIG"
+printf '{"mcpServers": {"code-review-graph": {}}}\n' > "$CLAUDE_MCP_CONFIG"
 printf '' > "$CODEX_MCP_CONFIG"
 check "a Codex-hosted seat does not accept a Claude-only registration" \
-  "Infra: ctx WARN runs, but registered for claude, not codex" "ctx OK" 0
+  "Infra: code-review-graph WARN runs, but registered for claude, not codex" "code-review-graph OK" 0
 MOGUI_MASTER_HOST_RUNTIME=claude
 
 # Symmetric case: a Codex-hosted seat with its own active registration is OK.
 reset_fixture
 MOGUI_MASTER_HOST_RUNTIME=codex
 printf '{"mcpServers": {}}\n' > "$CLAUDE_MCP_CONFIG"
-printf '[mcp_servers.ctx]\ncommand = "uvx"\n' > "$CODEX_MCP_CONFIG"
-check "a Codex-hosted seat with its own registration is OK" "Infra: ctx OK" "ctx WARN" 0
+printf '[mcp_servers.code-review-graph]\ncommand = "uvx"\n' > "$CODEX_MCP_CONFIG"
+check "a Codex-hosted seat with its own registration is OK" "Infra: code-review-graph OK" "code-review-graph WARN" 0
 MOGUI_MASTER_HOST_RUNTIME=claude
 
 # An unmeasurable host (no MOGUI_MASTER_HOST_RUNTIME, no instance-runtime.json
@@ -620,13 +470,13 @@ MOGUI_MASTER_HOST_RUNTIME=claude
 reset_fixture
 MOGUI_MASTER_HOST_RUNTIME=""
 check "an unmeasurable host warns naming itself, never OK" \
-  "Infra: ctx WARN runs, but registered for claude, but this session's own host is unmeasurable" "ctx OK" 0
+  "Infra: code-review-graph WARN runs, but registered for claude, but this session's own host is unmeasurable" "code-review-graph OK" 0
 MOGUI_MASTER_HOST_RUNTIME=claude
 
 # Round 2, Important #3: a Codex table with `enabled = false` is not
 # reachable, even though the table header itself matches.
 reset_fixture
-printf '{"mcpServers": {"ctx": {}}}\n' > "$CLAUDE_MCP_CONFIG"
+printf '{"mcpServers": {}}\n' > "$CLAUDE_MCP_CONFIG"
 printf '[mcp_servers.code-review-graph]\nenabled = false\ncommand = "uvx"\n' > "$CODEX_MCP_CONFIG"
 check "a Codex entry with enabled = false is not reachable" \
   "Infra: code-review-graph WARN runs, but disabled in Codex config" "code-review-graph OK" 0
@@ -638,7 +488,7 @@ check "a Codex entry with enabled = false is not reachable" \
 # Claude-hosted seat.
 reset_fixture
 MOGUI_MASTER_HOST_RUNTIME=codex
-printf '{"mcpServers": {"ctx": {}}}\n' > "$CLAUDE_MCP_CONFIG"
+printf '{"mcpServers": {}}\n' > "$CLAUDE_MCP_CONFIG"
 printf '[mcp_servers."code-review-graph"]\ncommand = "uvx"\n' > "$CODEX_MCP_CONFIG"
 check "a quoted Codex table header is accepted" "Infra: code-review-graph OK" "code-review-graph WARN" 0
 MOGUI_MASTER_HOST_RUNTIME=claude
@@ -651,7 +501,7 @@ reset_fixture
 MOGUI_MASTER_HOST_RUNTIME=""
 mkdir -p "$OPS_DIR/config"
 printf '{"master_host_runtime": "codex", "product_repositories": ["%s"]}\n' "$REPO_A" > "$INSTANCE_RUNTIME_CONFIG"
-printf '{"mcpServers": {"ctx": {}}}\n' > "$CLAUDE_MCP_CONFIG"
+printf '{"mcpServers": {}}\n' > "$CLAUDE_MCP_CONFIG"
 printf '[mcp_servers.code-review-graph]\ncommand = "uvx"\n' > "$CODEX_MCP_CONFIG"
 check "a host read from config/instance-runtime.json is honored" "Infra: code-review-graph OK" "code-review-graph WARN" 0
 MOGUI_MASTER_HOST_RUNTIME=claude

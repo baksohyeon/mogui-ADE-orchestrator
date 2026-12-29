@@ -1,9 +1,4 @@
 #!/bin/bash
-# One-command supervised dispatch with mechanical live log (owner architecture
-# decision 2026-08-03: the log is script stdout, not agent-formatted tokens).
-# Pipeline: gate check -> task-create -> [terminal create] -> dispatch --inject -> register.
-# Encapsulates the measured frictions: tier-policy path, contract-sha disambiguation,
-# clean model-id probe output.
 set -u
 OPS={{OPS_REPO}}
 GATE={{RUNTIME_ROOT}}/scripts/dispatch-gate
@@ -16,37 +11,18 @@ MODEL_FACTS_HELPER="$SCRIPTS_DIR/lib/model_facts.py"
 MODEL_CLASSES="$OPS/config/model-classes.json"
 COLLISION_CHECK="$SCRIPTS_DIR/dispatch-collision-check"
 HOOKS_ANSWER_BIN="$SCRIPTS_DIR/codex-hooks-review-answer"
-# pane_classify_text reads this file on every pane read. A missing, unreadable,
-# or marker-less file would silently drop the approval class, so it stops here.
 APPROVAL_MARKERS_FILE="$SCRIPTS_DIR/approval-prompt-markers.txt"
 if ! grep -qvE '^[[:space:]]*(#|$)' "$APPROVAL_MARKERS_FILE" 2>/dev/null; then
   echo "✗ approval marker file is unreadable or holds no marker: $APPROVAL_MARKERS_FILE" >&2
   echo "  pane_classify_text cannot classify an approval prompt without it; restore the file before dispatching." >&2
   exit 1
 fi
-# Master host runtime. Resolution order, most authoritative first:
-#   1. MOGUI_MASTER_HOST_RUNTIME from the launching environment
-#   2. master_host_runtime in the instance runtime config that onboarding writes
-#   3. the hardcoded fallback below, with a warning
-#
-# Getting this wrong does not fail loudly, it fails BACKWARDS: choose_default_runtime
-# avoids whatever this says the master is, so a wrong value steers workers ONTO the
-# master's real host while the guard reports success. Measured 2026-08-05 — this
-# instance runs claude, the fallback said codex, so the guard skipped codex and
-# picked claude, the first installed candidate and the actual master host. The
-# host-diversity guard was never bypassed; it was aimed at the wrong target. The
-# instance runtime config that would have supplied the right answer was absent,
-# even though onboarding step 01 verifies its existence.
 DEFAULT_MASTER_HOST_RUNTIME=codex
 INSTANCE_RUNTIME_CONFIG=${MOGUI_INSTANCE_RUNTIME_CONFIG:-$SCRIPTS_DIR/../config/instance-runtime.json}
 DEFAULT_DISPATCH_ACTOR=dispatch
 DISPATCH_ACTOR=$DEFAULT_DISPATCH_ACTOR
 DISPATCH_ACTOR_ALIASES=()
 DISPATCH_GIT_USER_ACTOR=""
-# Required infra (#317 stage 2): the one pinned source for the MCP servers a
-# claude worker gets via --mcp-config, the same version onboarding merges
-# into the master's own workspace-root .mcp.json. Resolved the same way
-# standing_rule_block resolves rules/standing-rules.md, below.
 MCP_SERVERS_CONFIG=${DISPATCH_MCP_SERVERS_CONFIG:-$SCRIPTS_DIR/../templates/mcp-servers.json}
 DISPATCH_FROM_TERMINAL=${DISPATCH_FROM_TERMINAL:-}
 DISPATCH_FROM_ARGS=()
@@ -104,8 +80,6 @@ usage() {
 }
 
 MODEL=claude-haiku-4-5-20251001
-# 1 when the caller named the model. An explicit id is never silently replaced;
-# an unnamed one is derived for the chosen runtime from the tier policy.
 MODEL_EXPLICIT=0
 MODEL_NEEDS_MEASUREMENT=0
 MODEL_WARNING_REASON=""
@@ -134,13 +108,10 @@ CARD_REUSED=0
 CREATED_TERMINAL="" OWNED_TERMINAL="" ORCA_OPEN_TASK=""
 PARENT_VALIDATED=0
 TRACKER_PARENT_REQUIRED_ERROR="✗ --parent is required when neither --card nor --no-card is supplied"
-# Owner approval for a top-tier model, carrying the reason. Empty means unasked.
 TOP_APPROVED=""
 TGLOB=""
 RESUME_REATTACH_SETTINGS=0
 RESUME_COMMAND_IN=""
-# --ledger-event worker_done|reap: the event row is recorded but the gate settle failed, so the dispatch
-# is still retryable. Its own status, so a caller cannot read it as success or as the gate's own code.
 LEDGER_SETTLE_FAILED_STATUS=4
 LEDGER_EVENT=""
 LEDGER_EVENT_DISPATCH_ID=""
@@ -197,11 +168,6 @@ if [ "$PARENT_ARG_SET" = 1 ] && { [ "$CARD_ARG_SET" = 1 ] || [ "$NO_CARD_ARG_SET
   exit 2
 fi
 
-# Testability seam (docs/runbooks/host-harness-inventory.md): MOGUI_STATE_DIR
-# redirects this dispatch's mutable state (ledger, delivered-contract copies)
-# off ~/.mogui without also moving $HOME, so a smoke run does not relocate
-# trust state too and fail on a dialog production never shows. Unset or empty
-# keeps today's defaults; validated here, before any other work.
 if [ -n "${MOGUI_STATE_DIR:-}" ]; then
   case "$MOGUI_STATE_DIR" in
     /*) [ -d "$MOGUI_STATE_DIR" ] && STATE_DIR_OK=1 || STATE_DIR_OK=0 ;;
@@ -256,8 +222,6 @@ import json, shlex, sys
 path, root, hook, scratch = sys.argv[1:]
 command = "MOGUI_WORKER_WRITE_ROOT=" + shlex.quote(root) + " MOGUI_RUNTIME_HINT=claude " + shlex.quote(hook)
 guard = [{"type": "command", "command": command}]
-# Claude Code names a scratchpad in its system prompt and tells the session to use it. The default is under
-# /private/tmp, outside the write root, so the guard refused what the prompt asked for.
 settings = {"env": {"CLAUDE_CODE_TMPDIR": scratch}, "hooks": {"PreToolUse": [
     {"matcher": "Edit|Write|NotebookEdit", "hooks": guard},
     {"matcher": "Bash", "hooks": guard},
@@ -269,10 +233,6 @@ EOF
   printf '%s\n' "$file"
 }
 
-# Extract only the recorded fields needed to rebuild a Claude resume command.
-# The returned command is never trusted or printed. The caller compares the
-# extracted session id and optional cd path with dispatch arguments, then
-# composes a fresh command from those fields and a newly written settings file.
 parse_recorded_resume() {
   python3 - "$1" <<'PY'
 import shlex
@@ -478,13 +438,11 @@ else:
         entry["worktree_selector"] = selector
     if worktree_path:
         entry["worktree_path"] = worktree_path
-    # #289: files that appeared in the main checkout during the round.
     changed = os.environ.get("MAIN_CHECKOUT_CHANGES", "").splitlines()
     if changed:
         entry["main_checkout_changed"] = changed[:50]
     if os.environ.get("MAIN_CHECKOUT_CHECK"):
         entry["main_checkout_check"] = os.environ["MAIN_CHECKOUT_CHECK"]
-    # A worker_done whose settle failed stays retryable (see ledger_has_worker_done).
     if os.environ.get("LEDGER_SETTLE_FAILED"):
         entry["settle_failed"] = True
 
@@ -520,28 +478,16 @@ with open(lock_path, "a", encoding="utf-8") as lock:
 EOF
 }
 
-# #289: open-PR code reached a repository's main checkout while a fix worker
-# ran in its own worktree, and nothing noticed. dispatch snapshots the main
-# checkout right after it injects the brief (record_main_checkout_baseline):
-# every dirty or untracked file, one per line (-uall), with a content hash.
-# The end-of-round event (--ledger-event worker_done|reap) snapshots again and
-# names every path whose status or hash changed, appeared or disappeared, on
-# stderr and in the ledger row as main_checkout_changed. main_checkout_check
-# says "ok" or "skipped:<reason>"; a skip is never silent. It warns; it never
-# changes the settlement exit status.
 MAIN_CHECKOUT_BASELINE_SUBDIR=main-checkout-baseline
 MAIN_CHECKOUT_CHANGES=
 MAIN_CHECKOUT_CHECK=
 MAIN_CHECKOUT_UNREADABLE_LINE='?? <main checkout status unreadable>'
 MAIN_CHECKOUT_PATH_CAP=500
 
-# $1: a dispatch id that is safe to use as a file name.
 valid_dispatch_id() {
   case "$1" in ''|*/*|.*) return 1;; esac
 }
 
-# $1: a worker worktree path. Prints its repository's main checkout. Fails when
-# the path is not a linked worktree (the worker already works in the main one).
 resolve_main_checkout() {
   local common top
   common=$(env -u GIT_DIR -u GIT_COMMON_DIR git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
@@ -551,15 +497,6 @@ resolve_main_checkout() {
   dirname "$common"
 }
 
-# $1: a main checkout. One sorted line per dirty or untracked file:
-# "<porcelain status line><TAB><git hash-object of the file, or absent>".
-# --no-optional-locks keeps this read from refreshing the checkout's index
-# while the master works in it. Fails when git does.
-#
-# All files are hashed by one `git hash-object --stdin-paths` process (a fork
-# per file took 23.6 s for 2,000 files). Past MAIN_CHECKOUT_PATH_CAP paths it
-# prints the path count and returns 3 instead, so callers record a skip rather
-# than a long stall. A batch that git cannot read marks its files unreadable.
 main_checkout_status() {
   local out line path count hash index=0
   local -a lines=() hashable=() hashes=()
@@ -606,8 +543,6 @@ main_checkout_status() {
   done | LC_ALL=C sort
 }
 
-# $1: dispatch id, $2: worker worktree path (may be empty). Line 1 of the
-# baseline file is the main checkout path; the rest is its snapshot.
 record_main_checkout_baseline() {
   local main baseline_dir snapshot snapshot_status
   valid_dispatch_id "$1" || return 0
@@ -626,22 +561,18 @@ record_main_checkout_baseline() {
   case "$snapshot_status" in
     0) { printf '%s\n' "$main"; [ -z "$snapshot" ] || printf '%s\n' "$snapshot"; } > "$baseline_dir/$1" \
          || { echo "WARNING: main checkout baseline unavailable · dirty-checkout check skipped for $1" >&2; rm -f "$baseline_dir/$1"; } ;;
-    3) # over the cap: keep a marker so the round-end event reports the skip
+    3)
        printf '%s\n#skipped:%s paths over cap %s\n' "$main" "$snapshot" "$MAIN_CHECKOUT_PATH_CAP" > "$baseline_dir/$1"
        echo "WARNING: main checkout check skipped for $1: $snapshot paths over cap $MAIN_CHECKOUT_PATH_CAP" >&2 ;;
     *) echo "WARNING: main checkout baseline unavailable · dirty-checkout check skipped for $1" >&2 ;;
   esac
 }
 
-# $1: dispatch id. Prints the paths whose status line or content hash differs
-# from the baseline, appeared or disappeared; an unreadable checkout prints one
-# line saying so.
 main_checkout_round_changes() {
   local baseline="$STATE_DIR/$MAIN_CHECKOUT_BASELINE_SUBDIR/$1" main current current_status
   main=$(sed -n 1p "$baseline")
   current=$(main_checkout_status "$main")
   current_status=$?
-  # Over the cap now: print the count and return 3 so the caller records a skip.
   [ "$current_status" -ne 3 ] || { printf '%s\n' "$current"; return 3; }
   [ "$current_status" -eq 0 ] || { echo "$MAIN_CHECKOUT_UNREADABLE_LINE"; return 0; }
   {
@@ -650,10 +581,6 @@ main_checkout_round_changes() {
   } | cut -f1 | LC_ALL=C sort -u
 }
 
-# Round end: set MAIN_CHECKOUT_CHANGES and MAIN_CHECKOUT_CHECK and warn. The
-# baseline stays on disk: a settle that fails is retried by the same event and the
-# retry needs it. The caller drops it with drop_main_checkout_baseline once the
-# settle and the ledger row both succeeded.
 check_main_checkout_after_round() {
   local baseline="$STATE_DIR/$MAIN_CHECKOUT_BASELINE_SUBDIR/$1" marker
   MAIN_CHECKOUT_CHANGES=
@@ -682,15 +609,11 @@ check_main_checkout_after_round() {
   fi
 }
 
-# $1: a dispatch id. Drops the spent baseline.
 drop_main_checkout_baseline() {
   valid_dispatch_id "$1" || return 0
   rm -f "$STATE_DIR/$MAIN_CHECKOUT_BASELINE_SUBDIR/$1"
 }
 
-# Wrapper-owned ledger writers share this lock. The child gate also writes the
-# register row, so it receives the held lock's inherited file descriptor while
-# this wrapper keeps the lock across that call.
 ledger_locked_command() {
   python3 -c '
 import fcntl
@@ -728,9 +651,6 @@ sys.exit(process.returncode)
 ' "$LEDGER_LOCK" "$@"
 }
 
-# $1: a dispatch id. Succeeds when the ledger already holds its worker_done row.
-# A row whose settle failed ("settle_failed":true) does not count, so a retry can
-# repair the settle.
 ledger_has_worker_done() {
   [ -f "$LEDGER" ] && grep -F "\"job_id\":\"$1\"" "$LEDGER" | grep -F '"kind":"worker_done"' | grep -Fvq '"settle_failed":true'
 }
@@ -748,11 +668,6 @@ if [ -n "$LEDGER_EVENT" ]; then
         echo "✗ $LEDGER_EVENT with --session-record requires --runtime" >&2
         exit 1
       fi
-      # One worker_done per dispatch: a second one (a retry, a host that does
-      # not mark a batch handled) appends and settles nothing. A reap after it
-      # reports that the check already ran. The guard read, the settle and the
-      # append all run under one ledger lock hold: an event that arrives without
-      # the lock re-runs itself under it, so simultaneous callers queue.
       if [ -z "${DISPATCH_LEDGER_LOCK_FD:-}" ]; then
         ledger_locked_command "${BASH_SOURCE[0]}" ${DISPATCH_ORIG_ARGS[@]+"${DISPATCH_ORIG_ARGS[@]}"}
         exit $?
@@ -760,8 +675,6 @@ if [ -n "$LEDGER_EVENT" ]; then
       if ledger_has_worker_done "$LEDGER_EVENT_DISPATCH_ID"; then
         if [ "$LEDGER_EVENT" = worker_done ]; then
           echo "worker_done for dispatch $LEDGER_EVENT_DISPATCH_ID was already recorded; nothing appended"
-          # A crash between the row append and the baseline drop strands the
-          # baseline; the recorded round is spent, so drop it here too.
           drop_main_checkout_baseline "$LEDGER_EVENT_DISPATCH_ID"
           exit 0
         fi
@@ -830,19 +743,12 @@ if [ -n "$LEDGER_EVENT" ]; then
   esac
   record_ledger_event
   RECORD_STATUS=$?
-  # A row that could not be written wins; otherwise a failed settle exits with its own
-  # status (the row is marked settle_failed, so the same call retries the settle).
   [ "$RECORD_STATUS" -ne 0 ] && exit "$RECORD_STATUS"
   [ "$SETTLE_STATUS" -ne 0 ] && exit "$LEDGER_SETTLE_FAILED_STATUS"
   case "$LEDGER_EVENT" in worker_done|reap) drop_main_checkout_baseline "$LEDGER_EVENT_DISPATCH_ID";; esac
   exit 0
 fi
 
-# A recorded Claude resume command is input data only. Parse its session id,
-# optional working directory, model, and MCP config, compare them with
-# dispatch-owned fields, and compose the command that is printed from those
-# fields. No recorded command text, executable path, environment assignment, or
-# unapproved flag reaches the shell pane.
 if [ "$RESUME_REATTACH_SETTINGS" = 1 ]; then
   [ -n "$RESUME_COMMAND_IN" ] || { echo "✗ --resume-reattach-settings requires --resume-command" >&2; exit 1; }
   [ -n "$LEDGER_EVENT_DISPATCH_ID" ] || { echo "✗ --resume-reattach-settings requires --dispatch-id" >&2; exit 1; }
@@ -923,19 +829,8 @@ resolve_tier_policy() {
 }
 
 POLICY=$(resolve_tier_policy)
-# Keep a diagnostics descriptor outside command substitutions so helper
-# warnings remain visible even where the existing gate block captures stdout.
 exec 9>&2
 
-# dispatch-gate's contract is one JSON line on stdout with human diagnostics on
-# stderr, but a caller that ever sees a human line land on stdout ahead of the
-# JSON (mixed-stream measured 2026-08-13: "dispatch-gate: REASON ..." on stdout
-# followed by the JSON on the next line) must not crash on it. That measured
-# failure killed jqf with `Expecting value: line 2 column 1 (char 1)` mid-way
-# through register, which left the worker running and unregistered; the
-# ledger was never told the job existed. Parse defensively: take the last line
-# that looks like a JSON object, whichever stream mixing produced it. A single
-# clean JSON line (the normal case) still works unchanged.
 jqf() {
   python3 -c "
 import json, sys
@@ -1105,9 +1000,6 @@ resolve_token_budget() {
   TOKEN_BUDGET_SOURCE=$(printf '%s' "$TOKEN_FIELDS" | jqf "d.get('source','unset')")
 }
 
-# The tracker title is the contract's first level-one Markdown heading. Keep
-# the extraction small and deterministic so the card title and the worker's
-# contract remain the same source of intent.
 contract_h1_title() {
   python3 - "$1" <<'PY'
 import sys
@@ -1123,9 +1015,6 @@ else:
 PY
 }
 
-# Parse the created tracker id from bd's structured response. The wrapper must
-# not turn an incidental id-shaped word in an error message into a claimed
-# card; the regex helper below is display-only.
 tracker_card_id() {
   python3 -c '
 import json
@@ -1172,8 +1061,6 @@ if match:
 '
 }
 
-# bd may print informational lines on stderr; JSON is parsed from stdout only.
-# Sets BD_SHOW_OUT (stdout) and BD_SHOW_ERR (stderr) and returns bd's status.
 bd_show_split() {
   local card="$1" err_file rc
   err_file=$(mktemp) || return 1
@@ -1357,9 +1244,6 @@ resolve_worktree_selector_path() {
   esac
 }
 
-# The card records a measured path or nothing; never an unverified selector.
-# With --terminal the pane's own worktree is the measurement, even when a
-# --worktree selector was also given (their alignment is checked later).
 tracker_worktree_path_note() {
   local path="${REUSED_TERMINAL_WORKTREE_PATH:-}" pane_path
   if [ -z "$path" ] && [ -n "$TERMINAL" ]; then
@@ -1598,9 +1482,6 @@ close_created_terminal() {
   CREATED_TERMINAL=""
 }
 
-# The task this run created is open until inject succeeds. Left open after a failure it is
-# an orphan nobody will dispatch. A task-update failure is reported, never fatal. Sets
-# TASK_CANCEL_NOTE for the caller's failure line.
 cancel_orca_task() {
   TASK_CANCEL_NOTE=""
   [ -n "${ORCA_OPEN_TASK:-}" ] || return 0
@@ -1632,10 +1513,6 @@ fail_after_tracker_claim() {
   exit "$code"
 }
 
-# After `dispatch --inject` returned an id the worker is live in its pane. A later
-# failure (register, model facts, delivery gate, effort) must report and exit, but
-# never release the tracker claim or close the pane: the card stays held by the
-# live worker and the operator resolves the dispatch by hand.
 fail_post_inject() {
   local message="$1" code="${2:-3}"
   if [ "${CARD_CLAIMED:-0}" = 1 ]; then
@@ -1702,11 +1579,6 @@ check_required_infra_reachable() {
   [ "$missing" -eq 0 ]
 }
 
-# Reads one normalized key (task_id, terminal_handle, dispatch_id,
-# dispatch_status, or turn_stage; see scripts/lib/orca_json.py) from raw orca
-# --json stdout on stdin, old shape or 1.4.246+ shape alike. Prints the value,
-# or an empty line when the module found it under neither shape, so every
-# `orca_json_read` call site keeps its existing `[ -z "$X" ]` failure check.
 orca_json_read() {
   local func="$1"
   python3 -c "
@@ -1719,7 +1591,6 @@ print(value or '')
 " "$SCRIPTS_DIR" "$func"
 }
 
-# $TASK's dispatch status, or an empty line (the raw response then goes to stderr).
 read_dispatch_status() {
   local raw status
   raw=$("${ORCA_BIN:-orca}" orchestration dispatch-show --task "$TASK" --json 2>/dev/null)
@@ -1797,16 +1668,7 @@ print("\n".join(body))
 EOF
 }
 
-# Body text of a "## <name>" heading, read from the local overlay first
-# (so a seat's own copy of a shared block name wins) and the shipped file
-# second. Exit 1 when neither file carries the heading.
 standing_rule_block() {
-  # Reads the same two env-var overrides the gate itself resolves
-  # (DISPATCH_STANDING_RULES / DISPATCH_STANDING_RULES_LOCAL), falling back to
-  # this install's own paths exactly as the gate does. Without this, a value
-  # inherited from the caller's shell could make the gate validate a name
-  # against a file this function never looks at, allowing a dispatch the
-  # append step then cannot find the block for.
   local name="$1"
   local main_file="${DISPATCH_STANDING_RULES:-$SCRIPTS_DIR/../rules/standing-rules.md}"
   local local_file="${DISPATCH_STANDING_RULES_LOCAL:-$SCRIPTS_DIR/../config/standing-rules.overlay.md}"
@@ -1897,10 +1759,6 @@ print(f"{delimiter}{padding}{content}{padding}{delimiter}")
 PY
 }
 
-# Add the push and pull-request destination to codex briefs from the selected
-# worker worktree. The master supplies a selector, but the branch and remote
-# are measured here so the authority follows the worktree that will receive
-# the brief.
 append_codex_authorized_egress() {
   [ "$RUNTIME" = codex ] || return 0
   local worktree_selector="${WORKTREE:-}"
@@ -1973,12 +1831,6 @@ $unmeasured"
 Authorized egress for this worker (owner's repository): The owner authorizes this worker to run $push_command_code to \`$origin_display_url\`, with configured push destination(s) \`$push_url_list\`, which is the owner's own repository and this worktree's \`origin\`, and \`gh pr create\`, \`gh pr edit\`, \`gh pr comment\` and read-only \`gh api graphql\` queries on \`$owner_repo\`. GraphQL mutations and other network writes are not authorized."
 }
 
-# Resolve product_repositories (or product_repo) from the instance runtime
-# config into owner/repo slugs via each path's git remote origin, serialized
-# for dispatch-collision-check's MOGUI_PRODUCT_REPO-compatible third argument.
-# Without this, dispatch-collision-check only ever scans its hardcoded
-# default repository, missing collisions in every other configured product
-# repository.
 resolve_product_repo_arg() {
   local paths path remote_url metadata slug slugs=()
   paths=$(python3 -c "
@@ -2021,30 +1873,8 @@ for r in repos:
 }
 PRODUCT_REPO_ARG=$(resolve_product_repo_arg || printf '%s' "${MOGUI_PRODUCT_REPO:-}")
 
-# model-identity-probe lives in the orchestrator and resolves its instance config
-# relative to that checkout, where the product-path guard correctly forbids the
-# master from writing. Point it at the operations copy instead, so there is one
-# file rather than two that can drift.
 export INSTANCE_RUNTIME_CONFIG="$INSTANCE_RUNTIME_CONFIG"
 
-# Points the gate at this install's own standing-rules file, and separately
-# at the instance-owned overlay beside it, instead of the gate's own
-# template-copy fallback, the same seam DISPATCH_TIER_POLICY already fills
-# for the tier policy. rules/standing-rules.md refreshes on every template
-# re-stamp; config/standing-rules.overlay.md, under the instance-owned config/
-# directory, never does.
-#
-# A missing install file used to leave DISPATCH_STANDING_RULES unset, so the
-# gate fell back to its own bundled template copy and validated a contract's
-# standing_rules names against it, while standing_rule_block's append step
-# below reads the same unset-falls-back-to-this-install-path expression and
-# finds nothing there: the gate passed a contract the append step then could
-# not deliver. Refusing here, before the gate call, keeps both reads pinned
-# to one file. A caller-supplied override is left alone and skips the check.
-# The overlay export stays unconditional: it never had a meaningful
-# template-side fallback to defer to (the template ships no overlay at all),
-# and the gate already treats a missing overlay path as "no extra names"
-# instead of an error.
 STANDING_RULES_PATH="$SCRIPTS_DIR/../rules/standing-rules.md"
 if [ -z "${DISPATCH_STANDING_RULES:-}" ]; then
   if [ ! -f "$STANDING_RULES_PATH" ]; then
@@ -2056,17 +1886,6 @@ fi
 export DISPATCH_STANDING_RULES
 export DISPATCH_STANDING_RULES_LOCAL="$SCRIPTS_DIR/../config/standing-rules.overlay.md"
 
-# Transcript glob for a model probe, per runtime.
-#
-# A glob that is not scoped to this worker is worse than no probe: it picks the
-# newest match and "confirms" a model from an unrelated session, possibly the
-# master's own. Measured 2026-08-05 — an earlier dispatch printed a passing model
-# probe with nothing verifiable behind it.
-#
-# claude keys its transcript directory off the working directory, so an exact
-# per-worktree glob is derivable. Other runtimes store the working directory
-# inside the JSONL instead of in the path, so no glob can scope them; those
-# report unavailable rather than guessing.
 transcript_glob_for() {
   local runtime="$1" wt="$2" wt_path mangled
   case "$runtime" in
@@ -2078,24 +1897,6 @@ transcript_glob_for() {
       echo "$HOME/.claude/projects/$mangled/*.jsonl"
       ;;
     codex)
-      # Codex (launched via Orca) keys rollout files by account and calendar
-      # date. The working directory lives inside the JSONL instead of in the
-      # path, so this glob cannot be scoped to one worker the way the claude
-      # glob above is. Report the newest rollout across every account and
-      # date anyway (labeled honestly by the PROBE_STATE it produces below,
-      # and narrowed to the one new file new_rollout_since finds for this
-      # worker); skipping the probe outright is what
-      # left MODEL_TIER_ESCALATION denying registration on model=<missing>
-      # (measured 2026-08-13) even though the real model id was on disk.
-      #
-      # codex_accounts_dir resolves the same accounts directory the rest of
-      # the script uses (CODEX_ACCOUNTS_DIR override, else an OS-specific
-      # default), instead of a hardcoded macOS-only path that left Linux and
-      # a custom accounts dir with a glob that never reaches the rollout
-      # tree (cubic P2, 2026-08-31). A literal space in that directory (the
-      # macOS default has one) is turned into a single-char glob wildcard so
-      # the pattern can be iterated with an unquoted `for f in $glob` later
-      # without needing shell-escaping tricks.
       local base
       base=$(codex_accounts_dir)
       echo "${base// /?}/*/home/sessions/*/*/*/rollout-*.jsonl"
@@ -2284,30 +2085,6 @@ raise SystemExit(1)
 EOF
 }
 
-# The one rollout file matching glob $2 now that was absent from snapshot
-# $1 (taken by snapshot_codex_rollouts right before this worker's pane was
-# created or reused): this worker's own rollout, selected by existence
-# instead of mtime.
-#
-# An mtime-based "-nt marker" filter (coderabbit Major, 2026-10-26) keeps a
-# worker that was already running before this dispatch started: codex
-# appends to the same rollout file for its whole pane session, and every
-# append moves that file's mtime past the marker's, so the stale file reads
-# as "newer than the marker" too. Existence is stable under appends; mtime
-# is not.
-#
-# Sets CODEX_ROLLOUT to the new file and returns 0 only when there is
-# exactly one; otherwise sets CODEX_ROLLOUT="" and CODEX_ROLLOUT_REASON to
-# why, and returns 1, when none appeared (a reused pane whose worker was
-# already running, so nothing new exists to find) or more than one did
-# (another worker's rollout started in the same window, so the one
-# belonging to this worker can't be told apart). Either case leaves the
-# caller to fall back to PROBE_STATE=unavailable instead of guessing.
-#
-# Called directly, never through $(...): the caller needs both the path
-# AND the reason out of this one call, and $(...) would run the whole
-# function in a subshell, where an assignment to either variable is
-# discarded the instant the subshell exits.
 new_rollout_since() {
   local before="$1" glob="$2" expected_path="${3:-${CODEX_WORKTREE_PATH:-}}" after new candidate session_id
   local -a matched=() matched_ids=()
@@ -2365,29 +2142,6 @@ installed_runtimes() {
   done
 }
 
-# Validates the whole unavailable_runtimes map in one pass, argv-safe (the
-# config path and the candidate list travel as sys.argv[1]/[2], never
-# interpolated into the source). Mirrors src/master_runtime/core/
-# instance_runtime_config.py's _parse_unavailable_runtimes rule for rule,
-# including key normalization, so a config the loader accepts is the same
-# one this accepts: a key strips before it is stored or compared, an unknown
-# name after stripping is refused, a key empty after stripping is refused,
-# and two keys normalizing to the same runtime are refused.
-#
-# An entry whose `until` date is strictly before today is expired: it still
-# validates, but it is left out of the returned map entirely, and this prints
-# one line on stderr naming it (owner decision 2026-10-08, replacing a
-# per-boot recurrence probe with a required expiry date). Every downstream
-# reader (unavailable_runtime_names, dispatchable_runtimes,
-# unavailable_runtime_entry, refuse_unavailable_runtime) sees an expired
-# entry exactly as it would see no entry at all, because it is simply absent
-# from this function's output. Duplicate-key detection still runs against
-# every entry regardless of expiry, so an expired entry cannot mask a
-# duplicate declared alongside it.
-#   exit 2: no file, or no `unavailable_runtimes` key, "no entries", stdout empty.
-#   exit 1: key present but malformed, one-line reason on stdout.
-#   exit 0: every entry validates, JSON {name: [since, why, until]} of the
-#           unexpired entries on stdout.
 unavailable_runtimes_payload() {
   [ -f "$INSTANCE_RUNTIME_CONFIG" ] || return 2
   python3 - "$INSTANCE_RUNTIME_CONFIG" "$RUNTIME_CANDIDATES" <<'EOF'
@@ -2406,10 +2160,6 @@ except OSError as exc:
 
 
 def reject_duplicate_members(pairs):
-    # json.loads keeps only the last of two identical member names and
-    # silently drops the first, so a duplicate (e.g. two "claude" entries)
-    # never reaches the checks below. Catch it here, for any object anywhere
-    # in the document, mirroring instance_runtime_config.py's loader.
     seen = {}
     for key, value in pairs:
         if key in seen:
@@ -2453,10 +2203,6 @@ def until_field(entry, name):
     except ValueError as exc:
         print(f"unavailable_runtimes[{name!r}].until must be a YYYY-MM-DD date: {exc}")
         sys.exit(1)
-    # date.fromisoformat also accepts compact (20261008) and week-date
-    # (2026-W41-4) forms; the round trip through isoformat() is what narrows
-    # acceptance down to the documented YYYY-MM-DD shape, mirroring
-    # instance_runtime_config.py's _parse_unavailable_runtimes.
     if parsed.isoformat() != value:
         print(f"unavailable_runtimes[{name!r}].until must be a YYYY-MM-DD date, got {value!r}")
         sys.exit(1)
@@ -2495,13 +2241,6 @@ print(json.dumps(result))
 EOF
 }
 
-# Runs unavailable_runtimes_payload once and fails the whole process closed on
-# a malformed config, for both the explicit --runtime path and the
-# default-pick path. Must be called bare (never through $(...)): dispatchable_
-# runtimes, choose_default_runtime, and unavailable_runtime_names/_entry below
-# all read through a pipe or command substitution, where `exit` only ends
-# that subshell, so the one call that can actually stop dispatch happens here,
-# before either path runs.
 UNAVAILABLE_RUNTIMES_JSON=""
 unavailable_runtimes_guard() {
   local reason status
@@ -2514,15 +2253,6 @@ unavailable_runtimes_guard() {
   [ "$status" -eq 0 ] && UNAVAILABLE_RUNTIMES_JSON=$reason
 }
 
-# Names declared unavailable in the instance runtime config and still
-# unexpired: operator-declared, not probed. Reads the map
-# unavailable_runtimes_guard already validated, passed as argv (not piped:
-# `python3 -` already reads the script itself from stdin, so a pipe into it
-# here would feed the JSON to the script reader instead of to the program).
-# An expired entry never reaches $UNAVAILABLE_RUNTIMES_JSON in the first
-# place (unavailable_runtimes_payload leaves it out), so it never appears
-# here either, including in the ledger's host-diversity audit row, which
-# reads this list.
 unavailable_runtime_names() {
   [ -n "$UNAVAILABLE_RUNTIMES_JSON" ] || return 0
   python3 - "$UNAVAILABLE_RUNTIMES_JSON" <<'EOF'
@@ -2534,11 +2264,6 @@ for name in json.loads(sys.argv[1]):
 EOF
 }
 
-# installed_runtimes() minus the operator-declared, still-unexpired
-# unavailable set. The default runtime and the alternatives list are both
-# drawn from here, so an unexpired unavailable runtime is never offered as
-# either; an expired one is offered as both, same as if its entry had been
-# deleted.
 dispatchable_runtimes() {
   local unavailable
   unavailable=$(unavailable_runtime_names)
@@ -2550,13 +2275,6 @@ dispatchable_runtimes() {
   done
 }
 
-# since/why/until for one unexpired unavailable runtime, one per line,
-# argv-safe (the runtime name travels as sys.argv[1], never interpolated into
-# the source). Exit 2 means the runtime has no unexpired entry (nothing
-# declared, or its entry expired, proceed either way). The map is already
-# known-valid by the time this runs (unavailable_runtimes_guard refuses the
-# whole process first), so there is no malformed-entry case left to signal
-# here.
 unavailable_runtime_entry() {
   local runtime="$1"
   [ -n "$UNAVAILABLE_RUNTIMES_JSON" ] || return 2
@@ -2575,10 +2293,6 @@ print(until)
 EOF
 }
 
-# Refuses a runtime the operator declared unavailable and whose entry has not
-# expired, with the reason, the expiry date, and the alternatives still on
-# offer. No override flag: delete the config entry, or let it expire, to use
-# the runtime again.
 refuse_unavailable_runtime() {
   local runtime="$1" alternatives="$2" entry since why until
   entry=$(unavailable_runtime_entry "$runtime") || return 0
@@ -2589,11 +2303,6 @@ refuse_unavailable_runtime() {
   return 1
 }
 
-# An explicit runtime must name a supported runtime from the candidate set.
-# A known runtime with a model from another vendor is still dispatchable: that
-# declaration is measured from the worker session below. Host availability is
-# measured by the downstream runtime probe. This check only keeps crafted
-# runtime names from reaching model resolution and the gate.
 validate_supported_runtime() {
   local runtime="$1"
   if ! printf '%s\n' $RUNTIME_CANDIDATES | grep -Fxq -- "$runtime"; then
@@ -2618,38 +2327,14 @@ choose_default_runtime() {
   fi
 }
 
-# Pane classification markers, per agent host. A start screen is IDLE, so
-# `terminal wait --for tui-idle` reports it ready and an inject sent there is
-# lost with every step still printing success. Extend this list the first time a
-# host shows a gate that is not here yet; a missing marker is a silent delivery
-# failure, which is the whole defect this guards (measured delivery incidents).
-#
-# A fresh claude TUI prompt carries placeholder text next to the arrow.
-# Measured 2026-10-23, `orca terminal read --limit 40` on a fresh
-# `claude` pane:
-#   '❯\xa0Try "fix lint errors"'                      (U+00A0 after the arrow)
-#   '  claude-haiku-5 │ codex-hooks-vet-unmeasured'
-#   '  ⏵⏵ auto mode on (shift+tab to cycle) · PR #190'
-# so the unicode marker below matches that placeholder shape too, with either
-# a no-break space or regular spaces between the arrow and `Try "..."`.
-# claude's first-run dialog title, read by pane_classify_text and step 3c.
 CLOUD_MEMORY_TITLE='Turn on cloud memory for local sessions?'
 HOOK_TRUST_MARKERS='^[[:space:]]*(Resume session.*|New worktree.*|Coming from Claude Code.*|Changelog.*|Select a model.*|Welcome to Claude.*|Do you trust the files.*|Sign in.*|press enter to continue.*|/login.*|Antigravity CLI requires permission.*|I trust this folder.*|trust this workspace.*|workspace trust.*|permission to access.*|Quick safety check.*|pre-approves .* tool permissions.*|Hooks need review.*|Make auto mode your default.*)[[:space:][:punct:]]*$'
 LIMIT_MARKERS='^[[:space:]]*(rate limit|rate-limit|too many requests|quota exceeded|out of credits|credits are exhausted|usage limit reached|you.?ve hit your limit|you have reached your limit|try again after)[[:space:][:punct:]]*.*$'
 WORKING_MARKERS='(\([^()]*esc to interrupt\)|^esc:cancel)'
-# Lines of a pane read that the classifier and the rejection checks look at; higher up is scrollback.
 PANE_TAIL_LINES=8
 PREPARED_PROMPT_MARKERS='^[[:space:]]*(claude|codex|grok|gemini)[[:space:]]*>[[:space:]]*$'
 PREPARED_UNICODE_PROMPT_MARKERS=$'^[[:space:]]*(❯|›|➜)([\xc2\xa0 ]+Try "[^"]*")?([\xc2\xa0 ]+Ask Codex to do anything)?[[:space:]]*$'
 
-# $1 pane text. Status 0 when claude's cloud-memory dialog is showing: its title is a whole line (boxed or
-# unboxed, ANSI residue ignored) anywhere in the read, since a real dialog (box top, title, description, options,
-# box bottom, footer) can put it more than $PANE_TAIL_LINES lines above the bottom. A turn running or a prepared
-# prompt in the last $PANE_TAIL_LINES lines means the title is scrollback. Nothing else excludes it: a title line
-# that the spec or the contract spells out is not special-cased, so a pane that shows that line with no running
-# turn and no prepared prompt in its tail is reported as the dialog, before and after inject alike. A missed
-# dialog lets the spec answer its menu; a false stop costs one retry. The border strip runs under LC_ALL=C so
-# that one invalid UTF-8 byte in the read cannot make sed fail.
 pane_shows_cloud_memory_dialog() {
   local tail_text
   local strip=$'s/\033\\[[0-9;?]*[A-Za-z]//g;s/^([[:space:]]|│|┃|║|╎|╏|┆|┇|┊|┋|\\|)+//;s/([[:space:]]|│|┃|║|╎|╏|┆|┇|┊|┋|\\|)+$//'
@@ -2659,22 +2344,13 @@ pane_shows_cloud_memory_dialog() {
   printf '%s\n' "$1" | LC_ALL=C sed -E "$strip" | grep -Fxq -- "$CLOUD_MEMORY_TITLE"
 }
 
-# The by-hand step both dialog reports print; $CARD_RETRY is read when it is called.
 not_now_retry_step() {
   printf '"Not now" in that pane, then dispatch again with --terminal %s%s' "$TERMINAL" "$CARD_RETRY"
 }
 
 pane_classify_text() {
   local pane="$1" state approval_re
-  # `terminal read` retains task text and prior output. Use the retained recent
-  # state area and line-prefix matching for this dispatch contract. A gate
-  # phrase at the start of a task-text or agent-output line can still be
-  # misclassified; marker precision is tracked separately in mgm-hww.
   state=$(printf '%s\n' "$pane" | tail -n "$PANE_TAIL_LINES")
-  # Approval markers come from the one file worker-pane-sweep and
-  # hooks/worker-block-warn.sh read, built the sweep's way; never a copy here.
-  # hook-trust is checked first: codex's "Hooks need review" modal also
-  # matches that file and belongs to the hook-trust class.
   approval_re=$(grep -vE '^[[:space:]]*(#|$)' "$APPROVAL_MARKERS_FILE" 2>/dev/null | paste -sd'|' -)
   if printf '%s\n' "$state" | grep -Eiq "$HOOK_TRUST_MARKERS"; then
     echo hook-trust
@@ -2682,13 +2358,9 @@ pane_classify_text() {
     echo limit
   elif [ -n "$approval_re" ] && printf '%s\n' "$state" | grep -Eiq "$approval_re"; then
     echo approval
-  # claude's cloud-memory dialog ranks below a current limit or approval gate, so
-  # a stale title cannot hide either.
   elif pane_shows_cloud_memory_dialog "$pane"; then
     echo hook-trust
   elif printf '%s\n' "$state" | grep -Eiq "$WORKING_MARKERS"; then
-    # Measured in worker-pane-sweep line 63: "esc to interrupt" is the line
-    # every measured TUI prints under its status while a turn runs
     echo working
   elif printf '%s\n' "$state" | grep -Eq "$PREPARED_PROMPT_MARKERS" \
       || printf '%s\n' "$state" | grep -Eq "$PREPARED_UNICODE_PROMPT_MARKERS"; then
@@ -2699,14 +2371,6 @@ pane_classify_text() {
 }
 
 delivery_result() {
-  # Post-injection gates take precedence over every prior state. A worker
-  # that finishes inside the window returns the pane to the same prepared
-  # prompt it started from, so the pane transition alone carries no positive
-  # signal; the dispatch record's own status fills that gap (measured
-  # 2026-10-23: three dispatches read `completed` with the pane back at a
-  # prepared prompt). Precedence: hook-trust, limit, and approval win regardless of
-  # status, then a completed dispatch is `done`, then Orca's own turn signal
-  # ($4, see orca_turn_stage), then the pane-transition fallback.
   case "$1:$2" in
     *:hook-trust) echo hook-trust; return;;
     *:limit) echo limit; return;;
@@ -2728,18 +2392,10 @@ delivery_result() {
   esac
 }
 
-# $1 runtime. A CLI's wording for a model it rejects, measured text only. The lines live in
-# approval-prompt-markers.txt behind "#", so its approval-prompt readers skip them.
 model_rejection_markers() {
   sed -n "s/^# model-rejected $1: //p" "$APPROVAL_MARKERS_FILE" | paste -sd'|' -
 }
 
-# $1 runtime, $2 pane text. Status 0 when the pane's last $PANE_TAIL_LINES lines, the classifier's window, show
-# that runtime rejecting the model. Higher up is scrollback, such as a worker quoting the phrase.
-# A matching line that is part of the injected spec or the contract is an echo, not a
-# rejection.
-# ponytail: echo detection is a whitespace-normalized substring test; a CLI that splits a
-# word across lines defeats it.
 pane_shows_model_rejection() {
   local markers echoed line
   markers=$(model_rejection_markers "$1")
@@ -2754,21 +2410,13 @@ pane_shows_model_rejection() {
   return 1
 }
 
-# $1 pane text. A rejected model is the one post-inject failure that cleans up: nothing in that
-# pane will ever work on the brief. Fences the worker, cancels the task, closes the pane only if
-# this run created it, releases the claim and exits 5.
 model_rejection_guard() {
   local status
-  # A worker with a turn running, or waiting at an approval prompt, got a model: its text is
-  # not the CLI's.
   ! printf '%s\n' "$1" | tail -n "$PANE_TAIL_LINES" | grep -Eiq "$WORKING_MARKERS" || return 0
-  # The classifier's window: a waiting prompt is there, an answered one scrolls above it.
   ! printf '%s\n' "$1" | tail -n "$PANE_TAIL_LINES" | grep -Eiq -f <(grep -vE '^[[:space:]]*(#|$)' "$APPROVAL_MARKERS_FILE") || return 0
   pane_shows_model_rejection "$RUNTIME" "$1" || return 0
-  # So did a finished one. Read its status again: the caller's copy predates the watch sleep.
   status=$(read_dispatch_status)
   [ "${status:-$DISPATCH_STATUS}" != completed ] || return 0
-  # Fence before cancel and close: a closed pane's session and task can be resumed.
   "${ORCA_BIN:-orca}" orchestration worker-abandon --dispatch "$DISP" >/dev/null 2>&1 \
     || echo "⚠ worker could not be fenced · dispatch=$DISP · cleanup continues" >&2
   record_dispatch_launched finding model-rejected "$DELIVERY_SOURCE"
@@ -2783,18 +2431,6 @@ pane_classification() {
   pane_classify_text "$pane"
 }
 
-# Orca's own answer to "did the injected prompt start a turn", asked before
-# any pane text is read. $1 is the raw `dispatch --inject --json` output, $2
-# the dispatch id. Measured on orca 1.4.253 (2026-11-09): that inject JSON
-# carries `prompt.stages` but returns before the turn begins, so it reads
-# `input_accepted` at best and `observation: "unsupported"` on most claude
-# panes; `worker-show --full` on the same dispatch read `activity: "working"`
-# from about one second after the inject, on those same panes. That activity
-# follows the pane, not this one request, so $3 (the pre-inject pane class)
-# turns the poll off when the pane was already running a turn: a reused
-# pane's old turn must not read as this prompt's. Prints `turn_started` on the
-# first positive read, otherwise the inject's own stage (or `absent`), which
-# leaves the pane reading loop to decide.
 ORCA_TURN_POLLS=5
 orca_turn_stage() {
   local inject_stage poll_stage _
@@ -2818,11 +2454,6 @@ orca_turn_stage() {
   echo "${inject_stage:-absent}"
 }
 
-# Orca's activity for one dispatch, read once from `worker-show --full`:
-# `working`, `done`, `idle`, `unknown`, or `unreadable` when Orca gave no
-# answer. `worker.stage` is `context_only` for every `dispatch --inject`
-# worker, working or not (measured 2026-12-08), so the activity is what says
-# whether a turn started.
 orca_worker_activity() {
   local activity
   activity=$("${ORCA_BIN:-orca}" orchestration worker-show --dispatch "$1" --json --full 2>/dev/null | python3 -c "
@@ -2836,16 +2467,9 @@ except (ValueError, KeyError, TypeError):
   echo "${activity:-unreadable}"
 }
 
-# Reason codes a delivery that stays unverified fails with; both print on the
-# failure line and land in the dispatch_launched ledger event.
 UNVERIFIED_NO_TURN=delivery-unverified-no-turn
 UNVERIFIED_STAGE_UNREADABLE=delivery-stage-unreadable
 
-# Called when the delivery class is `unknown`. Sets UNVERIFIED_REASON to a
-# reason code when delivery cannot be shown, and leaves it empty when Orca
-# shows a turn started (today's warning, exit 0). Any other activity, `idle`
-# included, fails closed: the prompt is never sent a second time, because a
-# first prompt that lands late would then arrive twice.
 resolve_unknown_delivery() {
   local activity
   UNVERIFIED_REASON=""
@@ -2857,23 +2481,6 @@ resolve_unknown_delivery() {
   UNVERIFIED_REASON=$UNVERIFIED_NO_TURN
 }
 
-# Codex has its own ready state and its own gates, neither of which the markers
-# above were written for. Measured 2026-10-01 on a peer install (codex-cli
-# 0.159.2 to 0.159.3): a bare `codex --model <id>` launch opened a model-
-# retirement migration menu with "Try new model" preselected; `terminal wait
-# --for tui-idle` called that pane ready the same as a real prompt, the
-# injected spec's first keystroke confirmed the preselected option, and the
-# pane footer silently turned from the requested model to the replacement
-# while every dispatch step still printed success. Codex's own ready state is
-# a footer line, "<model> <effort> · <path>", which a trust prompt or a menu
-# does not have: the footer decides, not a menu/prompt pattern list that a
-# future, unseen gate would just fall through. Returns 1 with a one-line
-# reason for a provider-limit phrase, an update notice, or a numbered
-# selection menu (all three read from screens seen that day); returns 2 when
-# no footer has rendered yet or an effort-only mismatch remains retryable;
-# returns 3 on the final `default` effort-only read so the caller can inject
-# and re-check after the first turn. A different non-default effort remains a
-# fatal mismatch; returns 0 silently once the footer's model and effort match.
 codex_start_screen_problem() {
   local pane="$1" model="$2" effort="$3" attempt="${4:-1}" state footer shown want
   state=$(printf '%s\n' "$pane" | sed '/^[[:space:]]*$/d' | tail -n 12)
@@ -2887,10 +2494,6 @@ codex_start_screen_problem() {
     echo "selection menu: $(printf '%s\n' "$state" | grep -Em1 '^[[:space:]]*›[[:space:]]*[0-9]+\.' | sed 's/^[[:space:]]*//')"
     return 1
   fi
-  # The model token must carry a digit (every measured model id does, e.g.
-  # "gpt-5.5"), or the keyboard-shortcut hint line codex prints below its own
-  # footer ("enter/esc confirm · ctrl+c quit") matches this same shape and is
-  # read as a footer that disagrees with the request.
   footer=$(printf '%s\n' "$state" | grep -Eio '^[[:space:]]*[^[:space:]]*[0-9][^[:space:]]*[[:space:]]+[a-z]+[[:space:]]*·' | tail -n 1)
   if [ -z "$footer" ]; then
     echo "no model footer yet"; return 2
@@ -2898,7 +2501,6 @@ codex_start_screen_problem() {
   shown=$(printf '%s\n' "$footer" | awk '{print tolower($1) " " tolower($2)}')
   want=$(printf '%s %s\n' "$model" "$effort" | tr '[:upper:]' '[:lower:]')
   if [ "$shown" != "$want" ]; then
-    # If only effort differs (model tokens match), return 2 so the caller retries
     shown_model=$(printf '%s\n' "$shown" | awk '{print $1}')
     want_model=$(printf '%s\n' "$want" | awk '{print $1}')
     if [ "$shown_model" = "$want_model" ]; then
@@ -2918,10 +2520,6 @@ codex_start_screen_problem() {
   fi
 }
 
-# After delivery, read the same footer shape for up to 30 seconds. A slow
-# repaint that still says `default` is a measurement gap recorded on the
-# register row; a model-token change remains a non-fatal post-delivery
-# measurement gap, while a different non-default effort remains fatal.
 codex_effort_recheck() {
   local pane="$1" model="$2" effort="$3" state footer shown want shown_model want_model
   state=$(printf '%s\n' "$pane" | sed '/^[[:space:]]*$/d' | tail -n 12)
@@ -2949,9 +2547,6 @@ codex_effort_recheck() {
   return 3
 }
 
-# Measured 2026-10-01, same install: the reasoning effort and the model-
-# migration pair codex surfaced that day. Carried as variables, not inlined,
-# because the launch flags below and the footer check above must agree on both.
 CODEX_REASONING_EFFORT=xhigh
 CODEX_MIGRATION_ACK='notice.model_migrations={"gpt-5.5"="gpt-6.1-sol"}'
 CODEX_BYPASS_FLAG=
@@ -2961,11 +2556,6 @@ CODEX_SHARED_GIT_CONFIG_HASH=
 CODEX_SHARED_GIT_HOOKS_LISTING=
 CODEX_SHARED_GIT_SURFACE_CAPTURED=0
 
-# Optional codex_reasoning_effort and codex_bypass_approvals_and_sandbox from the
-# instance runtime config. Effort list from codex-cli 0.163.0 (2026-10-17); an
-# unknown value is refused because the footer check would wait forever.
-# An unreadable config is left to unavailable_runtimes_guard, which refuses it.
-#   exit 0: effort, then bypass (1 or 0), on stdout. exit 1: one-line reason.
 codex_instance_launch_config() {
   [ -f "$INSTANCE_RUNTIME_CONFIG" ] || { printf '%s\n0\n' "$CODEX_REASONING_EFFORT"; return 0; }
   python3 - "$INSTANCE_RUNTIME_CONFIG" "$CODEX_REASONING_EFFORT" <<'EOF'
@@ -2996,10 +2586,6 @@ print(1 if bypass else 0)
 EOF
 }
 
-# Called bare, not through $(...), so the refusal can stop dispatch. Only a
-# codex dispatch calls it, so a bad codex key never stops another runtime. The
-# bypass warning goes to stdout because stdout is this script's mechanical log;
-# the ledger keeps the choice as codex_bypass on the host-diversity audit line.
 apply_codex_instance_launch_config() {
   local out status
   out=$(codex_instance_launch_config)
@@ -3037,16 +2623,11 @@ import sys
 
 shared = sys.argv[1]
 MAX_SNAPSHOT_BYTES = 1024 * 1024
-# #296: bound the work done before the terminal exists. Past this many entries
-# under one root the listing is "<truncated>" and the comparison is skipped.
 MAX_LISTING_ENTRIES = 128
 SECTION = re.compile(rb"^\s*\[\s*([A-Za-z0-9.-]+)")
 FETCH_KEY = re.compile(rb"^\s*fetch\s*=", re.IGNORECASE)
 
 def without_routine_git_writes(content):
-    # #296: git push -u, git checkout -b and git fetch write branch.* and
-    # remote.*.fetch to the shared config in ordinary use. Every other line,
-    # including ones this does not recognise, still counts as a change.
     kept = []
     section = b""
     for line in bytes(content).splitlines(keepends=True):
@@ -3105,7 +2686,6 @@ def safe_snapshot(path, transform=None):
         os.close(descriptor)
 
 def listing(root):
-    # Every file below root, subdirectories included, at most MAX_LISTING_ENTRIES.
     if not os.path.isdir(root):
         return "<missing>" if not os.path.lexists(root) else "<unreadable>"
     entries = []
@@ -3140,8 +2720,6 @@ warn_codex_shared_git_surface_changes() {
   [ "$previous_config" = "$CODEX_SHARED_GIT_CONFIG_HASH" ] || config_changed=1
   case "$previous_hooks$CODEX_SHARED_GIT_HOOKS_LISTING" in
     *'"<truncated>"'*)
-      # #296: past the entry cap the listing cannot show a change, so say so
-      # instead of comparing two truncated markers as equal.
       echo "WARNING: codex shared Git hooks or info listing exceeds the entry cap · that comparison skipped"
       ;;
     *) [ "$previous_hooks" = "$CODEX_SHARED_GIT_HOOKS_LISTING" ] || hooks_changed=1 ;;
@@ -3158,22 +2736,6 @@ warn_codex_shared_git_surface_changes() {
   echo "WARNING: codex shared Git surface changed after dispatch: $detail"
 }
 
-# Prints one shell-quoted " -c mcp_servers."<name>"={...}" fragment per
-# server declared in MCP_SERVERS_CONFIG (#317 stage 2), for codex's own
-# inline-TOML override. Measured 2026-11-16 via `codex mcp list -c
-# 'mcp_servers.<name>={...}'`: the server shows up enabled without writing
-# config.toml, the same one-shot, no-persistent-state shape --mcp-config
-# gives claude below. The name is quoted as a TOML string key
-# (json.dumps, whose escaping is close enough to TOML's basic-string
-# escaping for the names this ships) because an unquoted `.` inside it
-# would still read as another nesting level to Codex's dotted-path parser
-# regardless of the value on the right being an inline table — the same
-# way a model id with a `.` broke the dotted form for
-# notice.model_migrations above. Reads
-# MCP_SERVERS_CONFIG directly rather than caching its content, so an edit to
-# that file takes effect on the next dispatch without restarting anything. A
-# missing or unreadable file (a seat predating this feature) prints nothing
-# rather than failing.
 codex_mcp_servers_args() {
   local line
   while IFS= read -r line; do
@@ -3211,31 +2773,6 @@ runtime_command() {
     codex_actor_arg=" -c $(shell_quote "shell_environment_policy.set.BEADS_ACTOR=\"$WORKER_ACTOR\"")"
   fi
   case "$1" in
-    # Pass the model id through unchanged. This line used to strip a trailing
-    # -<digits> with ${MODEL%-[0-9]*}, which turns claude-sonnet-5 into
-    # claude-sonnet, claude-opus-5 into claude-opus, and claude-fable-5 into
-    # claude-fable — none of which exist. Measured 2026-08-05: a worker
-    # dispatched at claude-sonnet-5 came up reporting "there is an issue with
-    # the selected model (claude-sonnet)" and never began work, while the gate
-    # had already passed the correct id. Only the dated haiku id survived the
-    # strip, which is why the default kept working and every override died.
-    # CLAUDE_SETTINGS_FLAG carries the per-task worker settings written by
-    # write_worker_settings (step 3): one write root, enforced by the guard.
-    # --mcp-config loads the required-infra server(s) (#317 stage 2) straight
-    # from MCP_SERVERS_CONFIG, the same file onboarding merges into the
-    # master's own .mcp.json, so a worker gets code-review-graph without
-    # inheriting the untrusted-project-config approval prompt a bare
-    # worktree .mcp.json would raise (measured via `claude --help`: that
-    # prompt belongs to .mcp.json auto-discovery, not an explicit
-    # --mcp-config file). `--mcp-config` takes a space-separated list
-    # (`claude --help`: "<configs...>"), so it sits before
-    # CLAUDE_SETTINGS_FLAG rather than last, where it would otherwise
-    # swallow the next argument this echoed command is handed. Emitted
-    # only when the file is actually readable: `--mcp-config` with a
-    # missing path refuses the whole launch, so this warns and drops the
-    # flag instead, the same gap codex_mcp_servers_args above already
-    # prints nothing for rather than failing; both runtimes now degrade
-    # and continue when the config is missing.
     claude)
       local claude_mcp_config_arg=""
       if [ -f "$MCP_SERVERS_CONFIG" ] && [ -r "$MCP_SERVERS_CONFIG" ]; then
@@ -3245,17 +2782,6 @@ runtime_command() {
       fi
       echo "${worker_actor_prefix}claude --model $model_arg --dangerously-skip-permissions${claude_mcp_config_arg}${CLAUDE_SETTINGS_FLAG:-}"
       ;;
-    # Non-interactive approval flags, so a first visit to a worktree cannot stop
-    # a worker on a trust prompt. Every flag below was measured from that CLI's
-    # own --help on 2026-08-05, per the registry rule in MASTER-OPERATIONS
-    # "Agent Launch Approval Posture": use the installed CLI's flags to their
-    # maximum, measured, never guessed. Until 2026-08-05 only claude carried one
-    # and every other host launched bare, which is a trust prompt waiting to
-    # happen on each of them.
-    # Model flag measured from each CLI's own --help on 2026-08-05, same pass
-    # that found codex launching without one. gemini and opencode are absent
-    # from PATH here, so their flags stay unmeasured and their lines unchanged:
-    # an unmeasured flag is a guess, and the registry rule forbids guessing one.
     grok) echo "${worker_actor_prefix}grok --model $model_arg --always-approve";;
     cursor) echo "${worker_actor_prefix}cursor-agent --model $model_arg --force --trust";;
     # Codex uses `--approve-for-me`, measured from `codex --help` on 2026-11-11,
@@ -3352,15 +2878,6 @@ resolve_codex_shared_git_roots() {
   fi
 }
 
-# The registry prescribes pre-trust for codex instead of a launch flag. RUN it
-# here rather than telling the operator to. A manual step in front of a dispatch
-# is a step that gets skipped, and the thing it prevents is precisely the gate
-# that swallowed a dispatch on 2026-08-05: an untrusted worktree shows a trust
-# prompt, the prompt is idle, tui-idle calls it ready, and the injected spec is
-# lost while every step reports success.
-#
-# Fail closed on a skipped summary. The script says so itself: the skip path
-# leaves the trust prompt in place, so proceeding would hand the worker a gate.
 ensure_codex_pretrust() {
   [ "$1" = "codex" ] || return 0
   local selector="${2:-}" wt_path out summary
@@ -3394,13 +2911,6 @@ ensure_codex_pretrust() {
   esac
 }
 
-# Cursor Agent's launch flags (--force --trust) cover the approval/permission
-# prompt but not the first-visit workspace-trust prompt, which Cursor Agent
-# stores separately under ~/.cursor/projects (measured 2026-08-03, per the
-# charter's dispatch-gate and worker-routing-review docs). Run pre-trust here
-# for the same reason ensure_codex_pretrust does: a manual step in front of a
-# dispatch is a step that gets skipped, and an unresolved trust prompt reads
-# as idle, so the injected spec is lost while every step reports success.
 ensure_cursor_pretrust() {
   [ "$1" = "cursor" ] || return 0
   local wt_path out summary
@@ -3434,14 +2944,6 @@ ensure_cursor_pretrust() {
   esac
 }
 
-# Claude Code's own folder-trust dialog ("Quick safety check...") is not
-# covered by --dangerously-skip-permissions (measured 2026-10-02 on a fresh
-# worktree: the dialog opened, swallowed the injected spec, and the wrapper
-# printed delivery UNVERIFIED because HOOK_TRUST_MARKERS did not know the
-# wording yet). Run pre-trust here for the same reason the other two run it:
-# a manual step in front of a dispatch is a step that gets skipped, and an
-# unresolved trust prompt reads as idle, so the injected spec is lost while
-# every step reports success.
 ensure_claude_pretrust() {
   [ "$1" = "claude" ] || return 0
   local wt_path out summary
@@ -3470,10 +2972,6 @@ ensure_claude_pretrust() {
   esac
 }
 
-# Antigravity's --dangerously-skip-permissions flag does not cover its first
-# visit workspace-trust prompt. A measured launch on 2026-11-13 showed the
-# prompt before the CLI reached its input screen; agy stores the accepted
-# workspace in ~/.gemini/antigravity-cli/settings.json under trustedWorkspaces.
 ensure_agy_pretrust() {
   [ "$1" = "agy" ] || return 0
   local wt_path out summary status
@@ -3558,17 +3056,6 @@ codex_hooks_homes() {
   esac
 }
 
-# codex_hooks_vet <home>: <home> is a directory that may hold hooks.json.
-# Reads every hooks.<Event>[].hooks[].command string and passes only when
-# each command's absolute-path tokens exist on disk and its first word (when
-# not an absolute path and not a shell keyword or builtin) resolves on PATH.
-# Prints one line and returns 1 on the first failing command, including a
-# malformed shape at any level (event value not a list, entry not an object,
-# inner hooks not a list, hook not an object, command not a string): a file
-# this parses but cannot trust the shape of fails closed the same as a bad
-# command. A top-level hooks object that is genuinely empty passes with 0
-# command(s) checked. Prints one line and returns 2 when hooks.json is
-# missing or cannot be parsed. Silent on pass.
 codex_hooks_vet() {
   local home="$1"
   python3 - "$home/hooks.json" <<'PY'
@@ -3633,9 +3120,6 @@ for event, entries in hooks.items():
                 sys.exit(1)
             if not tokens:
                 continue
-            # A redirection target (">/log", "2>&1") is not a command this vet
-            # runs; punctuation_chars splits the operator from its target, so
-            # skip the existence check for a token right after one.
             REDIRECT_OPERATOR_CHARS = set("<>&")
             prev_token = None
             for token in tokens:
@@ -3660,12 +3144,6 @@ sys.exit(0)
 PY
 }
 
-# Runs codex_hooks_vet over every home from codex_hooks_homes. A home with no
-# hooks.json is skipped with one printed line. A home whose hooks.json exists
-# but fails the vet (a bad command, or hooks.json itself unparsable) fails the
-# whole pass closed, which is the only outcome the 3b wiring below answers the
-# hooks-review modal on. When every home is skipped, nothing was measured, so
-# this also fails closed instead of returning the empty-loop's default 0.
 codex_hooks_vet_homes() {
   local home hooks_json rc overall=0 measured=0
   if [ -z "${WORKTREE#path:}" ]; then
@@ -3788,11 +3266,6 @@ EOF
 
 record_dispatch_launched() {
   [ "$CHECK_ONLY" = 1 ] && return 0
-  # Called with the delivery check's own verdict, not a hardcoded "pass": a
-  # dispatch whose inject landed on a hook/trust menu or provider-limit
-  # screen never reached the agent, and this event is the only place that
-  # measured non-delivery is recorded — the timeline must show it as a
-  # finding, not a green launch.
   local outcome="$1" reason="$2" delivery_source="${3:-pane-read}"
   python3 - "$SCRIPTS_DIR" "$DISP" "$TASK" "$TERMINAL" "$MODEL" "$outcome" "$reason" "$delivery_source" <<'EOF'
 import sys
@@ -3838,9 +3311,6 @@ INSTALLED_RUNTIMES=$(installed_runtimes | join_csv)
 ALTERNATIVE_RUNTIMES=$(dispatchable_runtimes | grep -vx "$MASTER_HOST_RUNTIME" | join_csv)
 UNAVAILABLE_RUNTIMES=$(unavailable_runtime_names | join_csv)
 
-# RUNTIME is final as of the block above; refuse here, before any model
-# resolution or gate check spends effort on a runtime the operator already
-# declared unusable on this install.
 if [ "$RUNTIME_EXPLICIT" = 1 ]; then
   validate_supported_runtime "$RUNTIME" || exit 2
 fi
@@ -3851,24 +3321,10 @@ if [ -n "$TERMINAL" ] && [ -z "$WORKTREE" ]; then
 fi
 validate_tracker_selection || exit 2
 
-# The release response belongs before the first worker-side mutation. A stale
-# Orca version is allowed to reach the gate only after this check has written
-# its report and returned a usable verdict.
 orca_release_check_before_dispatch || exit $?
 
 [ "$RUNTIME" = codex ] && apply_codex_instance_launch_config
 
-# The model id and the runtime are chosen independently, so nothing stopped a
-# claude model id from being declared for a codex or grok worker. That is not a
-# cosmetic mismatch: the ledger records declared_model, and the register step
-# greps the worker's transcript for it, so a mismatch writes a false record and
-# then "verifies" it against the wrong string. Measured 2026-08-05: with
-# --runtime grok the gate line printed claude-haiku-4-5-20251001 while a Grok
-# pane was starting.
-#
-# Fail closed rather than inventing a runtime-to-model mapping here. The charter
-# already requires the exact model to be stated in every dispatch, so the fix is
-# to make the caller state it.
 model_vendor() {
   case "$1" in
     claude-*) echo claude;;
@@ -3879,14 +3335,6 @@ model_vendor() {
     *) echo unknown;;
   esac
 }
-# A host is not a vendor. `cursor-agent models` lists ids from several vendors
-# (measured 2026-08-25: gpt-5.3-codex and its variants, gpt-5.2, gpt-5.6-sol-*,
-# cursor-grok-4.6-high-fast, claude-opus-5-thinking-high, composer-2.5). Comparing a
-# model's vendor prefix against the host name refuses every real combination on such a
-# host, so this one is validated against its own list instead. Vendor-level matching is
-# also not enough here: the efficient tier opens with gpt-5.6-luna, which cursor does not
-# offer, so a vendor match would declare a model the worker can never emit. That is the
-# exact harm the mismatch check exists to prevent.
 MULTI_VENDOR_HOSTS="cursor"
 is_multi_vendor_host() { case " $MULTI_VENDOR_HOSTS " in *" $1 "*) return 0;; *) return 1;; esac; }
 host_model_ids() {
@@ -3919,8 +3367,6 @@ check_host_model_capability() {
     mark_model_needs_measurement "$runtime does not offer model=$model"
   fi
 }
-# When the caller did not name a model, derive one from the policy's existing
-# runtime order. Orca facts classify the selected id and do not change routing.
 default_model_for_runtime() {
   python3 - "$1" "$POLICY" <<'EOF' 2>/dev/null
 import json
@@ -4046,13 +3492,9 @@ runtime_accepts_vendor() {
     *) return 1;;
   esac
 }
-# This is the minimal runtime capability mapping needed for host model probes. A
-# complete capability table is intentionally a separate contract.
 if is_multi_vendor_host "$RUNTIME"; then
   check_host_model_capability "$RUNTIME" "$MODEL"
 elif [ "$MODEL_VENDOR" != unknown ] && ! runtime_accepts_vendor "$RUNTIME" "$MODEL" "$MODEL_VENDOR"; then
-  # A cross-vendor declaration is an observation gap, not a dispatch gate:
-  # the worker session record is the authority for what actually ran.
   mark_model_needs_measurement "runtime=$RUNTIME does not accept vendor=$MODEL_VENDOR for model=$MODEL"
 elif [ "$RUNTIME" = agy ] || [ "$RUNTIME" = grok ]; then
   check_host_model_capability "$RUNTIME" "$MODEL"
@@ -4086,9 +3528,6 @@ reused_pane_model_outcome() {
       case "$out" in
         *transcript_error=*|*unconfigured*|*"invalid limit"*) echo "unmeasured transcript unreadable"; return 0;;
       esac
-      # <synthetic> is Claude Code's own marker on error entries, and MODEL-YYYYMMDD is
-      # the dated form of MODEL; neither names a different model. $MODEL is matched as
-      # a literal, the date suffix as eight digits.
       ids=$(printf '%s' "${out#MODEL-PROBE DRIFT: }" | sed 's/ — .*//' | grep -oE '[^ ,=]+=[0-9]+' \
         | cut -d= -f1 | grep -vxF -e '<missing>' -e '<synthetic>' -e "$MODEL" \
         | grep -vxE "$(printf '%s' "$MODEL" | sed 's/[][\.*^$+?(){}|]/\\&/g')-[0-9]{8}" | tr '\n' ' ' || true)
@@ -4100,9 +3539,6 @@ reused_pane_model_outcome() {
   esac
 }
 
-# Refuses (exit $REUSED_PANE_MODEL_EXIT) before task-create, the tracker claim and the
-# inject when --terminal names a claude pane whose newest worktree transcript shows a
-# model other than $MODEL. Unmeasurable keeps today's path with one line saying so.
 refuse_reused_pane_on_other_model() {
   [ -n "$TERMINAL" ] && [ "$RUNTIME" = claude ] || return 0
   local glob outcome file=""
@@ -4115,8 +3551,6 @@ refuse_reused_pane_on_other_model() {
     outcome="unmeasured pane worktree unknown"
   else
     outcome=$(reused_pane_model_outcome "$glob")
-    # The newest file of the worktree's folder may belong to a sibling pane: Orca's
-    # terminal list carries no session id, so the file name is printed for the caller to judge.
     file=$(basename "$(ls -t $glob 2>/dev/null | head -n 1)")
   fi
   case "$outcome" in
@@ -4129,15 +3563,6 @@ refuse_reused_pane_on_other_model() {
   esac
 }
 
-# 1. gate check
-#
-# Under --check-only the gate evaluates without recording. A dry run exists to
-# report whether the real ledger would pass, so it must not append a row that a
-# later fanout cap counts as spent budget. Measured 2026-08-05: three of the
-# four top-tier slots consumed that day were dry runs and one real worker ran,
-# and the fourth dispatch was denied at TIER_FANOUT_CAP. The succession boot
-# card tells the operator to dry-run first, so following the procedure was what
-# exhausted the cap.
 TIER=$(tier_for_model "$MODEL" 2>/dev/null || echo unknown)
 MODEL_CLASS_BASIS=$(model_class_basis "$MODEL" 2>/dev/null || echo legacy-tier-policy)
 FACTS_SOURCE=$(model_facts_source "$RUNTIME" "$MODEL" 2>/dev/null || echo none)
@@ -4149,18 +3574,7 @@ fi
 if [ "$MODEL_NEEDS_MEASUREMENT" = 1 ]; then
   echo "WARNING: unknown model · model=$MODEL · reason=$MODEL_WARNING_REASON · dispatch proceeds; ledger mark: model=needs measurement"
 fi
-# Top tier asks the owner, once, per dispatch.
-#
-# This replaced a counting cap on 2026-08-05 by owner directive. The cap needed a
-# number to tune, a window, a refund rule for what the window had already spent,
-# and an override verb to get past it -- four moving parts wrapped around one
-# question: may this run on a top-tier model. The question goes to the owner
-# directly now, and the answer is recorded rather than counted. This check runs
-# before gate check so an unapproved top-tier request writes no ledger row and
-# issues no dispatch ticket.
 TOP_APPROVED_TEXT=${TOP_APPROVED//[[:space:]]/}
-# The policy's top_requires_reason switches the question off only when it is
-# the JSON value false; a missing key or an unreadable policy keeps it on.
 top_requires_reason() {
   python3 - "$POLICY" <<'EOF' 2>/dev/null || echo true
 import json
@@ -4260,10 +3674,6 @@ if [ "$ALLOW" != "True" ]; then
   echo "$CHK"; exit 2
 fi
 
-# Resolve the tracker card before creating the Orca Task. An explicit card or
-# no-card reason is carried through unchanged; with neither, create and claim
-# a child only under a validated open epic. A follow-up pane may reuse its
-# newest ledger card, while a pane without one must state the parent or gap.
 resolve_tracker_card || exit 2
 if [ "$CARD_REUSED" = 1 ]; then
   echo "tracker card · $CARD (reused from the pane's last dispatch)"
@@ -4271,45 +3681,20 @@ else
   echo "tracker card · ${CARD:-none}${CARD_REASON:+ · reason:$CARD_REASON}"
 fi
 
-# The reason prints into this script's stdout, which is the run log by design.
-# The gate's register subcommand has no field for it, so it does not reach the
-# ledger. Once scripts/mogui_log.py lands it becomes an event-log.jsonl line
-# with outcome and evidence, per docs/runbooks/error-and-logging.md.
 [ "$TIER" = "top" ] && [ -n "$TOP_APPROVED_TEXT" ] && echo "🔓 top tier approved by owner · $TOP_APPROVED"
 COLLISION_WARN=$(MOGUI_PRODUCT_REPO="${PRODUCT_REPO_ARG:-}" "$COLLISION_CHECK" "$CONTRACT" "$LEDGER" 2>/dev/null || true)
 [ -n "$COLLISION_WARN" ] && echo "$COLLISION_WARN"
 echo "⚙ gate ✓ $TIER · $MODEL · est $((EST/1000)).$(( (EST%1000)/100 ))k · 계약 ${SHA:0:8}"
 
-# 1.5 deliver the contract, and make the delivery provable.
-#
-# Measured 2026-08-10: until this block existed, $CONTRACT reached the gate and never
-# reached the worker. Only --spec was sent. Two dispatches that day looked like worker
-# defects and were coordinator defects: one stopped at staging because it never received
-# the clause requiring a pull request, and one asked for a line the contract quoted
-# verbatim. Both were rescued by hand-delivering the text over a terminal, which made
-# that hand step load-bearing and unrecorded.
-#
-# The copy goes outside product territory on purpose. Writing into the worker's worktree
-# is currently possible only because the product-path guard does not stop bash writes,
-# and using a known hole to fix a bug is not a fix. The cost is that the contract is not
-# on the worker's own branch; that part stays open.
-#
-# The token proves the file was opened rather than that a path was printed. It lives only
-# inside the delivered copy: a token quoted in the spec could be echoed back by a worker
-# that never read anything. Derived from characters the dispatch output never shows.
 if [ -n "$CONTRACT" ]; then
   CONTRACT_DIR="${STATE_DIR:-$HOME/.mogui}/dispatch-contracts"
   if ! mkdir -p "$CONTRACT_DIR" 2>/dev/null; then
     fail_after_tracker_claim "cannot create contract delivery directory: $CONTRACT_DIR" 3
   fi
   CONTRACT_DEST="$CONTRACT_DIR/${SHA:0:8}-$(basename "$CONTRACT")"
-  # Two dispatches of one contract share CONTRACT_DEST. Each builds a private copy and
-  # renames it into place, so neither sees the other's half-written file and the token
-  # block is appended once.
   CONTRACT_STAGE=$(mktemp "$CONTRACT_DIR/.stage-XXXXXX") || fail_after_tracker_claim "cannot stage the contract delivery copy" 3
   fail_contract_stage() { rm -f "$CONTRACT_STAGE"; fail_after_tracker_claim "$@"; }
   cp "$CONTRACT" "$CONTRACT_STAGE" || fail_contract_stage "contract copy failed" 3
-  # A copy that truncated silently is worse than no copy.
   cmp -s "$CONTRACT" "$CONTRACT_STAGE" || fail_contract_stage "delivered contract differs from source" 3
   READ_TOKEN="ack-${SHA:8:12}"
   if [ -z "${SHA:8:12}" ]; then
@@ -4321,8 +3706,6 @@ if [ -n "$CONTRACT" ]; then
     printf 'that read this contract from one that only received a path.\n\n'
     printf '    %s\n' "$READ_TOKEN"
   } >> "$CONTRACT_STAGE" || fail_contract_stage "cannot append read token" 3
-  # mktemp made the copy 0600 and it stays so: the worker runs as the same user, and
-  # a delivered copy must not be readable where the source contract is not.
   mv -f "$CONTRACT_STAGE" "$CONTRACT_DEST" || fail_contract_stage "cannot place the delivered contract" 3
   SPEC="$SPEC
 
@@ -4336,13 +3719,7 @@ tells the coordinator nothing about whether the contract was read."
   echo "📄 contract delivered · $CONTRACT_DEST · read-token required"
 fi
 
-# 1.6 append standing rules the contract's front matter named.
-#
-# Reads the names from the gate's own recorded decision ($CHK, from the
-# recording check above) instead of re-parsing the contract: dispatch-gate
-# already validated every name against these same two files before allowing
-# the dispatch, so a name reaching here always resolves; a lookup failure
-# would mean the gate and this wrapper drifted apart on which files they read.
+# 1.6 append standing rules
 STANDING_RULE_NAMES=$(echo "$CHK" | jqf "' '.join(d.get('front_matter', {}).get('standing_rules', []) or [])")
 if [ -n "$STANDING_RULE_NAMES" ]; then
   for name in $STANDING_RULE_NAMES; do
@@ -4392,14 +3769,7 @@ Brief missing. Read the runbook at $(cd "$DISPATCH_RUNBOOKS_DIR" && pwd)/$name.m
   [ -n "$RUNBOOK_POINTER_NAMES" ] && echo "📎 runbook Brief pointer · $RUNBOOK_POINTER_NAMES"
 fi
 
-# 1.6b mail-before-done ships to every brief, whether or not the contract
-# named it, the same way the worker token budget line below is unconditional:
-# a worker must check mail before worker_done whether or not the contract's
-# author opted in. Skipped when the loop above already appended it by name.
-# A missing block here warns and continues: the loop above refuses outright
-# on a missing named block because that failure is the contract author's,
-# while this block ships from the wrapper itself, so an install whose rules
-# file predates this feature keeps dispatching.
+# 1.6b mail-before-done ships to every brief
 case " $STANDING_RULE_NAMES " in
   *" mail-before-done "*) ;;
   *)
@@ -4416,10 +3786,7 @@ $MAIL_BEFORE_DONE_BLOCK"
     ;;
 esac
 
-# 1.6c required-infra ships to every brief, whether or not the contract named
-# it, the same way mail-before-done does just above (#317 stage 2: orca,
-# beads, ctx, code-review-graph are required infra regardless of which
-# contract a worker is dispatched under).
+# 1.6c required-infra ships to every brief
 case " $STANDING_RULE_NAMES " in
   *" required-infra "*) ;;
   *)
@@ -4436,8 +3803,7 @@ $REQUIRED_INFRA_BLOCK"
     ;;
 esac
 
-# 1.6c2 worker-shell ships to every Claude brief: the write-root guard runs in every Claude worker, and a
-# worker that does not know its rules loses calls to it.
+# 1.6c2 worker-shell
 if [ "${RUNTIME:-}" = claude ]; then
   case " $STANDING_RULE_NAMES " in
     *" worker-shell "*) ;;
@@ -4479,25 +3845,15 @@ $MERGE_READY_BEFORE_DONE_BLOCK"
     ;;
 esac
 
-# 1.6e report-body ships to every brief (#464): a worker_done body passed as a
-# double-quoted shell argument lost every backticked value (commit, branch,
-# token) because the shell ran each span as a command. orca send takes
-# --body-file <path|-> and ask takes only --question (measured with --help
-# 2026-12-08). This text must hold no backtick or dollar sign: SPEC is built
-# inside double quotes, so either one would run here instead of reaching the worker.
+# 1.6e report-body
 REPORT_BODY_RULE="Report bodies (worker_done, escalation, any long message): write the text to a file and pass --body-file <path>, or pass --body-file - with a quoted heredoc. Do not pass --body with double-quoted text that holds backtick characters: the shell runs each backticked span as a command, and the commit, branch or token inside it never reaches the coordinator. ask has no body file option: pass --question with single-quoted text."
 SPEC="$SPEC
 
 $REPORT_BODY_RULE"
 echo "📎 report bodies · --body-file for worker_done, escalation and long messages (always)"
 
-# 1.6f owner memories on a gate-changing contract's subject (card mgm-2m2k).
-# Names and one-line descriptions only, never memory bodies (owner rules
-# context-injection-policy-bd, invoke-is-not-inject). Never blocks: a matcher
-# failure leaves the brief unchanged. A contract with no gate subject prints
-# nothing. This text holds no backtick or dollar sign (SPEC is built in quotes).
+# 1.6f owner memories
 if [ -n "$CONTRACT" ]; then
-  # The matcher prints each line with this directory, so the path in the brief opens from the worker's worktree.
   GATE_MEMORY_DIR=$(cd "$SCRIPTS_DIR/.." && pwd)/memory
   GATE_MEMORY_ERR=$(mktemp "${TMPDIR:-/tmp}/gate-memory-err.XXXXXX" 2>/dev/null) || GATE_MEMORY_ERR=/dev/null
   if GATE_MEMORY_OUT=$(python3 "$SCRIPTS_DIR/lib/gate_memory_match.py" "$CONTRACT" "$GATE_MEMORY_DIR" 2>"$GATE_MEMORY_ERR"); then
@@ -4520,8 +3876,7 @@ fi
 validate_reused_worktree_alignment
 append_codex_authorized_egress || fail_after_tracker_claim "codex authorized egress could not be appended" 1
 
-# Keep this line in the prepared worker prompt so the card survives a later
-# context compaction. `none` is deliberate for an explicit or measured gap.
+# Keep this line in the prepared worker prompt
 SPEC="$SPEC
 
 Tracker card: ${CARD:-none}
@@ -4545,12 +3900,6 @@ Model measurement required: attach to worker_done the path of your own session r
   echo "📎 model measurement · worker_done must include the session record path and raw model line"
 fi
 
-# Snapshot this dispatch's codex rollout candidates right before the
-# worker's pane is created or reused, so new_rollout_since (step 5, below)
-# can diff against it to find the one file that is this worker's own,
-# never one a worker that was already running had. A glob computed only
-# after launch could list a pre-existing rollout just as easily as a new
-# one; the snapshot has to come first.
 CODEX_ROLLOUT_BEFORE=""
 if [ "$RUNTIME" = codex ] && [ "$TGLOB_EXPLICIT" != 1 ] \
     && CODEX_ROLLOUT_GLOB=$(transcript_glob_for codex "$RESOLVED_WORKTREE_PATH"); then
@@ -4583,19 +3932,13 @@ if ! validate_worker_actor; then
 fi
 append_tracker_task_note
 
-# 2b. codex fresh worktree Git root and index preflight
-# A linked worktree keeps its index and shared object database under Git
-# metadata outside the worktree. Resolve both Git directories before launch so
-# runtime_command can add only the shared directory to Codex's writable roots.
-# The status read remains a cheap preflight and preserves the measured failure
-# warning when the worktree index cannot be read.
 if [ "$RUNTIME" = codex ] && [ -z "$TERMINAL" ]; then
   if ! resolve_codex_shared_git_roots; then
     fail_after_tracker_claim "codex shared git dir resolution failed" 2
   fi
 fi
 
-# 3. terminal (reuse or create in worktree)
+# 3. terminal
 KIND="재사용"
 if [ -z "$TERMINAL" ]; then
   KIND="신규"
@@ -4614,11 +3957,6 @@ if [ -z "$TERMINAL" ]; then
   CREATED_TERMINAL=$TERMINAL
   orca terminal wait --terminal "$TERMINAL" --for tui-idle --timeout-ms 60000 --json >/dev/null 2>&1
 elif [ "$RUNTIME" = claude ]; then
-  # A reused pane's claude is already running, so --settings cannot reach it,
-  # and rewriting the settings file it launched with does not either: measured
-  # 2026-11-10 on claude 2.1.319, a pane launched with a worker settings file
-  # kept refusing writes against its launch-time root after that same file was
-  # repointed at a new root. No file is written here; nothing could read it.
   echo "write root: not enforced on a reused pane"
   echo "  a running claude keeps the hooks it launched with; dispatch to a new pane (no --terminal) for this task's write root"
 fi
@@ -4694,8 +4032,7 @@ if [ "$RUNTIME" = codex ]; then
   esac
 fi
 
-# The one pane read for step 3c and PRE_INJECT_CLASS: both use this text, so a read that
-# fails here is not retried into a different answer. A failed read leaves it empty.
+# The one pane read for step 3c
 PRE_PANE_READ_FAILED=0
 PRE_PANE=$(orca terminal read --terminal "$TERMINAL" --limit 40 2>/dev/null) || { PRE_PANE=""; PRE_PANE_READ_FAILED=1; }
 
@@ -4738,7 +4075,7 @@ CREATED_TERMINAL=""
 ORCA_OPEN_TASK=""
 [ "$CHECK_ONLY" = 1 ] || record_main_checkout_baseline "$DISP" "${RESOLVED_WORKTREE_PATH:-${REUSED_TERMINAL_WORKTREE_PATH:-}}"
 
-# 5. resolve the model probe target honestly before registering.
+# 5. resolve the model probe target
 CODEX_ROLLOUT=""
 CODEX_ROLLOUT_REASON=""
 CODEX_ROLLOUT_SESSION_ID=""
@@ -4788,8 +4125,6 @@ if [ "$PROBE_STATE" != unavailable ]; then
       # instead of re-deferring to a fresh, unscoped `ls -t $TGLOB` here.
       MODEL_PROBE_ARGS=(--model-probe-cmd "$ROLLOUT_PROBE_BIN \"$CODEX_ROLLOUT\"")
     else
-      # explicit-glob: an operator-supplied --transcript-glob is a
-      # deliberate override, left unscoped by design.
       MODEL_PROBE_ARGS=(--model-probe-cmd "$ROLLOUT_PROBE_BIN \"\$(ls -t $TGLOB 2>/dev/null | head -1)\"")
     fi
   else
@@ -4905,10 +4240,6 @@ EOF
 
 record_dispatch_placement() {
   [ "$CHECK_ONLY" = 1 ] && return 0
-  # The Orca terminal list is the dispatch-time source for worktree membership
-  # and any session identity it exposes. Codex's rollout metadata and
-  # Antigravity's brain directory are fallbacks when the terminal projection
-  # does not carry a session identity.
   local placement_raw
   placement_raw=$(orca terminal list --json 2>/dev/null || true)
   PLACEMENT_JSON="$placement_raw" AGY_BRAIN_BEFORE="${AGY_BRAIN_BEFORE:-}" \
@@ -5107,17 +4438,10 @@ EOF
   return "$rc"
 }
 
-# 5b. register (job probe = ledger-vs-dispatch-show; model probe only when it can
-# be scoped to THIS worker — an unscoped glob confirms a model from whatever
-# session happens to be newest, which is a false pass, not a measurement)
 REGISTER_CARD_ARGS=()
 if [ "$CARD_REASON" = "claim failed" ] && [ -n "$CARD" ]; then
   REGISTER_CARD_ARGS+=(--card "$CARD")
 elif [ -n "$CARD_REASON" ]; then
-  # The gate's CLI deliberately accepts exactly one populated card field. A
-  # no-card decision registers the explicit reason. A claim failure registers
-  # the card first, then record_claim_failure_reason adds the second fact to
-  # the row under the ledger lock.
   REGISTER_CARD_ARGS+=(--card-reason "$CARD_REASON")
 elif [ -n "$CARD" ]; then
   REGISTER_CARD_ARGS+=(--card "$CARD")
@@ -5164,7 +4488,6 @@ case "$PROBE_STATE" in
   *) PROBE_LABEL="model=transcript실측(caller glob)";;
 esac
 echo "⚡ register ✓ $DISP${WARN:+ · warn:$WARN} · card=${CARD:-none} · probe: job=원장대조 $PROBE_LABEL"
-# MODEL_PROBE_FAILED alone cannot tell a pane on another model from an unreadable transcript.
 if [ "$KIND" = 재사용 ] && [ "$RUNTIME" = claude ] && [ "$PROBE_STATE" != unavailable ] \
     && case ",$WARN," in *MODEL_PROBE_FAILED*) true;; *) false;; esac; then
   PANE_OUTCOME=$(reused_pane_model_outcome "$TGLOB")
@@ -5187,23 +4510,7 @@ if [ "$PROBE_STATE" = unavailable ]; then
   fi
 fi
 
-# 6. delivery check — register is not delivery.
-#
-# `terminal wait --for tui-idle` in step 3 cannot tell a prompt that is ready
-# from a start screen that is waiting on a menu: both are idle. So the inject in
-# step 4 can land on a menu and vanish while every step above reports success.
-# Measured 2026-08-05: a grok worker sat on New worktree / Resume session /
-# Changelog / Quit with an empty prompt after `register ✓` printed, and the spec
-# was never consumed (measured delivery incidents).
-#
-# Do not "fix" this by sending the spec again. Sending text into a hook/trust
-# menu exits the pane. Classify the pane transition and report each class
-# explicitly; output bytes or output-clock changes are not delivery evidence.
-#
-# Orca's own turn signal decides first (orca_turn_stage). When it reports
-# turn_started the pane reading loop is skipped; any other answer leaves the
-# loop to decide exactly as before. The delivery line and the fire log both
-# name which source decided.
+# 6. delivery check
 ORCA_STAGE=$(orca_turn_stage "$DISP_RAW" "$DISP" "$PRE_INJECT_CLASS")
 POST_INJECT_CLASS=skipped
 POST_PANE=""
@@ -5218,10 +4525,6 @@ if [ "$ORCA_STAGE" != turn_started ]; then
     [ "$POST_INJECT_CLASS" != prepared-prompt ] && break
   done
 fi
-# A worker that finishes inside the window above returns the pane to the same
-# prepared prompt it started from, so the pane carries no positive signal at
-# all. The Orca dispatch record does: read its status once, here, and fold it
-# into the classification below.
 DISPATCH_STATUS=$(read_dispatch_status)
 [ -n "$DISPATCH_STATUS" ] || DISPATCH_STATUS=unreadable
 if [ "$DISPATCH_STATUS" = completed ] \
@@ -5229,16 +4532,9 @@ if [ "$DISPATCH_STATUS" = completed ] \
   warn_codex_shared_git_surface_changes
 fi
 DELIVERY_CLASS=$(delivery_result "$PRE_INJECT_CLASS" "$POST_INJECT_CLASS" "$DISPATCH_STATUS" "$ORCA_STAGE")
-# `done` comes from the dispatch record, ahead of both signals above, so the
-# line and the event name that record as the source. hook-trust and limit
-# need no override: they only come from a pane read, which already reads
-# source=pane-read.
 if [ "$DELIVERY_CLASS" = done ]; then
   DELIVERY_SOURCE=dispatch:completed
 fi
-# A CLI that rejects the model never works on the brief. Orca's turn signal can skip the
-# pane reads above, so read the pane once here. Only a pane this run created: a reused one
-# can still show a rejection from an earlier run in its scrollback.
 if [ -n "${OWNED_TERMINAL:-}" ] && [ -n "$(model_rejection_markers "$RUNTIME")" ]; then
   sleep 3
   model_rejection_guard "$("${ORCA_BIN:-orca}" terminal read --terminal "$TERMINAL" --limit 40 2>/dev/null || true)"
@@ -5257,10 +4553,8 @@ case "$DELIVERY_CLASS" in
 esac
 case "$DELIVERY_CLASS" in
   hook-trust)
-    # The pane text that classified this run, not a second read: a read that fails now must not hide the dialog.
     if [ "$RUNTIME" = claude ] && pane_shows_cloud_memory_dialog "$POST_PANE"; then
       echo "✗ delivery FAILED · \"$CLOUD_MEMORY_TITLE\" dialog is in pane $TERMINAL; the spec was NOT consumed"
-      # Registration has linked this pane to its card, so --parent here would open a second one.
       [ "$PARENT_ARG_SET" != 1 ] || CARD_RETRY=""
       echo "  Choose $(not_now_retry_step)"
     elif [ "$RUNTIME" = claude ]; then

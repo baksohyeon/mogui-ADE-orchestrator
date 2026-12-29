@@ -88,6 +88,7 @@ TGLOB_EXPLICIT=0
 EST=3000
 TERMINAL="" WORKTREE="" CONTRACT="" SPEC="" RUNTIME="" SAME_HOST_REASON="" CHECK_ONLY=0
 REUSED_TERMINAL_WORKTREE_PATH=""
+REUSED_PANE_TRANSCRIPT_WORKTREE=""
 RUNTIME_EXPLICIT=0
 TIER_POLICY_OVERRIDE=""
 TOKEN_BUDGET=""
@@ -1791,6 +1792,19 @@ resolve_reused_terminal_worktree() {
   fi
 }
 
+resolve_reused_pane_transcript_worktree() {
+  REUSED_PANE_TRANSCRIPT_WORKTREE=""
+  local terminal_path=""
+  if [ -n "$TERMINAL" ]; then
+    terminal_path=$(terminal_worktree_path "$TERMINAL")
+  fi
+  if [ -n "$terminal_path" ] && [ -d "$terminal_path" ]; then
+    REUSED_PANE_TRANSCRIPT_WORKTREE="$terminal_path"
+    return 0
+  fi
+  REUSED_PANE_TRANSCRIPT_WORKTREE=$(resolve_worktree_selector_path "${WORKTREE:-${REUSED_TERMINAL_WORKTREE_PATH:-}}")
+}
+
 validate_reused_worktree_alignment() {
   local selected_path="" terminal_path="" selected_identity="" terminal_identity=""
   REUSED_WORKTREE_ALIGNMENT_UNMEASURED=0
@@ -3117,6 +3131,7 @@ resolve_shared_paths
 if [ -n "$TERMINAL" ] && [ -z "$WORKTREE" ]; then
   resolve_reused_terminal_worktree
 fi
+resolve_reused_pane_transcript_worktree
 validate_tracker_selection || exit 2
 
 [ "$RUNTIME" = codex ] && apply_codex_instance_launch_config
@@ -3341,7 +3356,7 @@ refuse_reused_pane_on_other_model() {
   if [ "$TGLOB_EXPLICIT" = 1 ]; then
     glob=$TGLOB
   else
-    glob=$(transcript_glob_for claude "${WORKTREE:-${REUSED_TERMINAL_WORKTREE_PATH:-}}") || glob=""
+    glob=$(transcript_glob_for claude "$REUSED_PANE_TRANSCRIPT_WORKTREE") || glob=""
   fi
   if [ -z "$glob" ]; then
     outcome="unmeasured pane worktree unknown"
@@ -3874,7 +3889,7 @@ if [ "$TGLOB_EXPLICIT" = 1 ]; then
   PROBE_STATE="explicit-glob"
 # A reused pane given no --worktree has no RESOLVED_WORKTREE_PATH; its own path is the one the pre-inject model
 # check already scopes by.
-elif DERIVED_GLOB=$(transcript_glob_for "$RUNTIME" "${RESOLVED_WORKTREE_PATH:-${REUSED_TERMINAL_WORKTREE_PATH:-}}"); then
+elif DERIVED_GLOB=$(transcript_glob_for "$RUNTIME" "$REUSED_PANE_TRANSCRIPT_WORKTREE"); then
   TGLOB=$DERIVED_GLOB
   case "$RUNTIME" in
     codex)

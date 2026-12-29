@@ -114,10 +114,14 @@ and to the maintainer otherwise. An assignee other than those two logins
 stays as it is.
 
 Six checks must pass before merge: `tests (ubuntu-latest)`,
-`tests (macos-latest)`, `shell-tests (ubuntu-latest)`,
-`shell-tests (macos-latest)`, `changelog-fragment`, and `redaction`. Every
+`tests (macos-latest)`, `tests (windows-latest)`,
+`shell-tests (ubuntu-latest)`, `changelog-fragment`, and `redaction`. Every
 open review thread must resolve before merge, and merges squash to one
 commit on `main`.
+
+A pull request runs the ubuntu legs of `shell-tests` and
+`rendered-shell-tests`. Their macOS legs run on each push to `main`, so a macOS
+shell failure shows on the `main` run after the merge.
 
 A pull request or issue with no activity for 14 days after it closes gets a
 `locked` label and its thread locks.

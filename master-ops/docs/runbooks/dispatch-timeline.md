@@ -32,8 +32,6 @@ the emitter supplies them; `wait_wake` records a delivery ID, and an
 |---|---|---|
 | `dispatch_registered` | `scripts/dispatch-gate register` | After every register call, allow or deny |
 | `dispatch_launched` | `scripts/dispatch` | After a successful register, with dispatch id, task id, pane, pid (usually empty, since `dispatch` creates the worker's terminal through an RPC, not a local process), model, and `delivery_source` (`orca:turn_started`, `pane-read`, or `dispatch:completed`) |
-| `wait_verdict` | `scripts/worker-wait` | Once per actionable row (`DEAD`, `STALL`, `OPEN_PANE`) in an accounting pass |
-| `wait_wake` | `scripts/worker-wait` | Once per non-heartbeat delivery the wait loop receives, with the message type(s) and delivery id |
 | `reaped` | `scripts/worker-reap` | After a real (non-dry-run) reap, with `actions_taken` |
 
 `session_kind` on every event is `master` when the process's cwd is the
@@ -64,7 +62,5 @@ set to the runtime checkout so it can find `scripts/dispatch-timeline`.
 
 ## Related docs
 
-- `worker-wait.md` — `wait_verdict`/`wait_wake` and the
-  `--reap` flag that folds `worker-reap`'s own record into an `OPEN_PANE` row.
 - `../charter/05-dispatch-gate.md` — the register step `dispatch_registered`
   reports on.

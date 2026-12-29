@@ -13,8 +13,8 @@ The template ledger is one JSON object: `{"measured_at": "<date>", "parts": [...
 `measured_at` is the date the ledger itself was last reviewed as a whole, not the date of any
 one part's trial. An install that wants to track its own parts adds rows to the optional
 `evidence.instance.json`, which is instance-owned in `MANIFEST.json` and survives template
-upgrades. `harness-inventory` merges both ledgers; the local file uses the same object and row
-schema, and its absence means that the install has no local rows.
+upgrades. The local file uses the same object and row
+schema as the template ledger, and its absence means that the install has no local rows.
 
 Each entry in `parts` is one harness part:
 
@@ -33,7 +33,7 @@ What else a row carries depends on `status`:
   pointer or promise to a prereg page (the shape in the next section). `"none (grandfathered)"`
   means the part predates this ledger and has not yet been queued for a trial; it carries no
   `owner` or `measure_by` of its own; a grandfathered part gets both the day the master reaches it
-  in rank order, because `scripts/harness-inventory`'s table is that queue. Any other plan string
+  in rank order of estimated size. Any other plan string
   also needs `owner` and `measure_by` (`YYYY-MM-DD`), and a plan string that only names a review
   style ("first-use review") without yet pointing at a prereg page is a placeholder, not a plan:
   write the prereg page, or say when it is due, by `measure_by`.
@@ -54,15 +54,13 @@ would make this precise instead of approximate.
 
 A hook script and a dispatch artifact such as `scripts/dispatch` are executed, not read into a
 model's context: their own file size is not a load, the way a program's source size is not the
-cost of running it. `scripts/harness-inventory` prints `exec` for every `kind: "hook"` or
-`kind: "dispatch"` row that carries no `measured_tokens`, and ranks those rows after every sized
-row rather than by their script's byte count. A hook that does put real content into context, such
-as a SessionStart hook's own stdout, is sized through `measured_tokens` instead (see below), which
-still ranks numerically like any other sized row.
+cost of running it. A `kind: "hook"` or `kind: "dispatch"` row that carries no `measured_tokens`
+is therefore ranked after every sized row rather than by its script's byte count. A hook that does
+put real content into context, such as a SessionStart hook's own stdout, is sized through
+`measured_tokens` instead (see below), which ranks numerically like any other sized row.
 
 A row may also carry `measured_tokens` with `measured_on`, for a part a script cannot size from
-disk. `scripts/harness-inventory` prints that number verbatim, marked `*`, instead of estimating
-it. One such part is out of this ledger's scope entirely: the SessionStart tracker-priming stdout
+disk. That number is recorded verbatim instead of being estimated. One such part is out of this ledger's scope entirely: the SessionStart tracker-priming stdout
 an installed tracker hook writes into context is not a template script (it comes from the
 install's own tracker wiring, the way the gstack and ponytail session banners are not template
 parts either), so it carries no row here. An install that wants to track it adds its own row to

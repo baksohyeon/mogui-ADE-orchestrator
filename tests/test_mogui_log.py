@@ -1,9 +1,7 @@
 """Regression coverage for master-ops/scripts/mogui_log.py's `_session_kind`.
 
 mogui_log.py is self-contained stdlib-only (no local imports of its own), so
-it is imported directly off sys.path rather than via runpy, unlike
-worker-wait (which forks argparse/module-level constants that runpy's
-snapshot semantics would otherwise fight).
+it is imported directly off sys.path rather than via runpy.
 """
 
 from __future__ import annotations

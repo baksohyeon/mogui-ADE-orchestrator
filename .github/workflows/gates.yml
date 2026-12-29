@@ -89,12 +89,16 @@ jobs:
     # Runs all promoted shell tests under master-ops/scripts/test-*.sh.
     # No Windows leg: these tests require the Unix script execution surface.
     # Probe coverage for the failure path was proven in CI on 2026-09-18.
+    # The macOS leg runs only on a push to main: macOS arm64 runner capacity
+    # left this leg queued and then CANCELLED with 0 steps on pull requests,
+    # three times on one pull request (card mgm-21pj). A pull request runs the
+    # ubuntu leg, whose check name is what the required checks match.
     env:
       MOGUI_ORCA_SHAPE_SKIP_OK: "1"
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ github.event_name == 'push' && fromJSON('["ubuntu-latest","macos-latest"]') || fromJSON('["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7.0.1
@@ -196,12 +200,14 @@ jobs:
     # against the rendered copy: a test can pass unrendered here and fail
     # only once its {{PLACEHOLDER}} tokens are filled in, as issue #186
     # measured on an installed instance.
+    # The macOS leg runs only on a push to main, for the reason stated on
+    # shell-tests above.
     env:
       MOGUI_ORCA_SHAPE_SKIP_OK: "1"
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ github.event_name == 'push' && fromJSON('["ubuntu-latest","macos-latest"]') || fromJSON('["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7.0.1

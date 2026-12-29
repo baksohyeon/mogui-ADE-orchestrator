@@ -25,8 +25,7 @@ value, and reading the wrong one turns the check into a pass.
 
 Every shipped hook should append one fail-open fire-log record to
 `${MOGUI_HOOK_FIRE_LOG:-$HOME/.mogui/hook-fire-log.jsonl}` before doing its
-ordinary work, then continue even if logging fails. Read
-`scripts/hook-coverage-report` when measuring whether hooks actually fire.
+ordinary work, then continue even if logging fails.
 
 Context-quality monitor namespace: `{{MONITOR_NS}}`
 

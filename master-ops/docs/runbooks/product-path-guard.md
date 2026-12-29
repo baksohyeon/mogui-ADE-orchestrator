@@ -61,4 +61,4 @@ the fire-log line are unchanged, so no settings file moves.
 
 `scripts/measure-product-path-guard.sh` reads the hook fire log
 (`$MOGUI_HOOK_FIRE_LOG`, default `~/.mogui/hook-fire-log.jsonl`) and prints calls and refusals per
-session kind. `scripts/hook-coverage-report` shows when it last fired.
+session kind.

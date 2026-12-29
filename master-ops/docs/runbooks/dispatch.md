@@ -52,11 +52,9 @@ contract and standing-rule material, so a worker can retain the association
 through context compaction. The register milestone names the same card; the
 ledger is the source of truth for later reconciliation.
 
-After a merged pull request, `scripts/pr-done` closes every distinct card whose
-ledger records both the pull request's head branch and the measured Git common
-directory for the repository when no `--card` override is supplied. Already
-closed cards are skipped. A branch without a matching ledger card is reported
-and cleanup still succeeds.
+After a merged pull request, the master closes the card the ledger records for
+the pull request's head branch with `bd close`, then removes the worktree with
+`orca worktree rm`.
 
 ## Required infrastructure for workers (#317 stage 2)
 

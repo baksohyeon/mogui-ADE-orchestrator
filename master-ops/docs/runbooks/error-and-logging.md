@@ -7,7 +7,7 @@ summary: defines the hook-fire and event log split, the event schema, and fail-o
 
 The hook-fire log and event log remain separate. Existing hooks keep writing
 `~/.mogui/hook-fire-log.jsonl` with its stable fields (`ts`, `hook`, `event`,
-`cwd`, `runtime_hint`, `session_kind`) so `scripts/hook-coverage-report` remains
+`cwd`, `runtime_hint`, `session_kind`) so existing readers of that log remain
 compatible. New decision emitters write `~/.mogui/event-log.jsonl` instead.
 
 ## Standard event schema

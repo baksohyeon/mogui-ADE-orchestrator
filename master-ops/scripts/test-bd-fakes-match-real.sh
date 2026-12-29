@@ -7,7 +7,6 @@ cd "$ROOT" || exit 2
 T="$(mktemp -d)" || exit 2
 trap 'rm -rf "${T:?}"' EXIT
 DISPATCH_CARD_TEST="scripts/test-dispatch-card.sh"
-PR_DONE_TEST="scripts/test-pr-done.sh"
 DISPATCH_RUNTIME_TEST="scripts/test-dispatch-runtime.sh"
 BD_FAKES_TEST="scripts/test-bd-fakes-match-real.sh"
 DISPATCH_REJECTED_TEST="scripts/test-dispatch-rejected-model.sh"
@@ -198,7 +197,6 @@ else
 fi
 
 DISPATCH_STUB="$T/dispatch-bd"
-PR_DONE_STUB="$T/pr-done-bd"
 DISPATCH_RUNTIME_STUB="$T/dispatch-runtime-bd"
 DISPATCH_REJECTED_STUB="$T/dispatch-rejected-bd"
 DISPATCH_CLOUD_MEMORY_STUB="$T/dispatch-cloud-memory-bd"
@@ -217,35 +215,19 @@ if ! extract_bd_stub "$DISPATCH_CARD_TEST" "$DISPATCH_STUB"; then
 else
   ok "dispatch-card bd stub extracted before the real bd probe"
 fi
-if ! extract_bd_stub "$PR_DONE_TEST" "$PR_DONE_STUB"; then
-  fail "could not extract the pr-done bd stub before the real bd probe"
-else
-  ok "pr-done bd stub extracted before the real bd probe"
-fi
 if ! extract_bd_stub "$DISPATCH_RUNTIME_TEST" "$DISPATCH_RUNTIME_STUB"; then
   fail "could not extract the dispatch-runtime bd stub before the real bd probe"
 else
   ok "dispatch-runtime bd stub extracted before the real bd probe"
 fi
-if ! grep -Fq 'if [ "${1:-}" = recall ]; then' "$PR_DONE_STUB" \
-    || grep -Fq 'make_repo()' "$PR_DONE_STUB"; then
-  fail "heredoc delimiter extraction did not isolate the pr-done bd stub"
-else
-  ok "failability: matching BIN anywhere in the opener would capture the pr-done test instead of its bd stub"
-fi
-
 CLAIM_REFUSAL='issue claimed by a different actor: %s is held by %s'
-CLOSE_REFUSAL='cannot close %s: assignee is "%s", actor is "%s"'
-export CARD_LOG="$T/pre-dispatch-card.log" TEST_LOG="$T/pre-pr-done.log"
+export CARD_LOG="$T/pre-dispatch-card.log"
 assert_refusal dispatch-card update \
   "$(printf "$CLAIM_REFUSAL" "$PRE_CARD" "$PRE_HOLDER")" "$T/pre-dispatch-claim.out" "$T/pre-dispatch-claim.err" \
   env BD_HOLDER="$PRE_HOLDER" "$DISPATCH_STUB" update "$PRE_CARD" --claim --actor "$PRE_ACTOR"
 assert_refusal dispatch-card unclaim \
   "$(printf "$CLAIM_REFUSAL" "$PRE_CARD" "$PRE_HOLDER")" "$T/pre-dispatch-unclaim.out" "$T/pre-dispatch-unclaim.err" \
   env BD_HOLDER="$PRE_HOLDER" "$DISPATCH_STUB" unclaim "$PRE_CARD" --actor "$PRE_ACTOR"
-assert_refusal pr-done close \
-  "$(printf "$CLOSE_REFUSAL" "$PRE_CARD" "$PRE_HOLDER" "$PRE_ACTOR")" "$T/pre-pr-close.out" "$T/pre-pr-close.err" \
-  env BD_HOLDER="$PRE_HOLDER" "$PR_DONE_STUB" close "$PRE_CARD" --reason merge --actor "$PRE_ACTOR"
 
 if ! command -v rg >/dev/null 2>&1; then
   fail "stub scan requires rg"
@@ -259,7 +241,7 @@ if ! printf '%s\n' "$pre_stub_candidates" | grep -Fxq "$BD_FAKES_TEST"; then
 fi
 for candidate in $pre_stub_candidates; do
   case "$candidate" in
-    "$DISPATCH_CARD_TEST"|"$PR_DONE_TEST"|"$DISPATCH_RUNTIME_TEST"|"$DISPATCH_REJECTED_TEST"|"$DISPATCH_CLOUD_MEMORY_TEST") ;;
+    "$DISPATCH_CARD_TEST"|"$DISPATCH_RUNTIME_TEST"|"$DISPATCH_REJECTED_TEST"|"$DISPATCH_CLOUD_MEMORY_TEST") ;;
     "$FAKE_BD_FIXTURE") ;;
     "$BD_FAKES_TEST") ;;
     scripts/test-harness-selfcheck-boot-integrity.sh|scripts/test-harness-selfcheck-grading.sh|scripts/test-hook-verdict.sh) ;;
@@ -354,11 +336,10 @@ compare_shape fixture-fake_bd.py kv-absent "$T/real-kv-absent.shape" "$ABSENT_KE
   env FAKE_BD_STATE="$FAKE_STATE" python3 "$FAKE_BD_FIXTURE" kv get "$ABSENT_KEY"
 
 export BD_SHAPE_PRESENT_KEY="$PRESENT_KEY" BD_SHAPE_VALUE="$PRESENT_VALUE" BD_SHAPE_ABSENT_KEY="$ABSENT_KEY"
-export CARD_LOG="$T/dispatch-card.log" TEST_LOG="$T/pr-done.log"
+export CARD_LOG="$T/dispatch-card.log"
 
 for fake_spec in \
   "dispatch-card:$DISPATCH_STUB" \
-  "pr-done:$PR_DONE_STUB" \
   "dispatch-runtime:$DISPATCH_RUNTIME_STUB" \
   "dispatch-rejected-model:$DISPATCH_REJECTED_STUB" \
   "dispatch-cloud-memory-dialog:$DISPATCH_CLOUD_MEMORY_STUB"; do

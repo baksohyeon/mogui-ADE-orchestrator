@@ -36,7 +36,6 @@ names = (
     'test-seat-check.sh', 'test-hook-paths.sh', 'test-template-currency-line.sh',
     'test-harness-selfcheck-boot-integrity.sh', 'test-harness-selfcheck-grading.sh',
     'test-harness-selfcheck-infra.sh', 'test-harness-selfcheck-memory.sh',
-    'test-harness-selfcheck-orca-release.sh', 'test-orca-release-check-isolation.sh',
 )
 keys = ('HOME', 'MOGUI_STATE_DIR', 'STATE_DIR', 'ORCA_RELEASE_STATE', 'ORCA_RELEASE_REPORT')
 probe = '''import json, os
@@ -96,21 +95,6 @@ else:
     scripts.mkdir(parents=True)
     (scripts / 'orca').write_text('#!/bin/bash\necho 1.5.0\n')
     (scripts / 'orca').chmod(0o755)
-    (scripts / 'orca-release-check').write_text('''#!/bin/bash
-set -eu
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --state) state="$2"; shift 2 ;;
-    --report) report="$2"; shift 2 ;;
-    *) shift ;;
-  esac
-done
-mkdir -p "$(dirname "$state")" "$(dirname "$report")"
-printf 'state\n' > "$state"
-printf 'report\n' > "$report"
-echo 'Orca release: R2'
-''')
-    (scripts / 'orca-release-check').chmod(0o755)
     serial = 0
 
     def state_paths_ok(text, mode):
@@ -126,22 +110,18 @@ echo 'Orca release: R2'
                    OPS_REPO=str(fixture), MOGUI_PYTHON=sys.executable,
                    PATH=str(scripts) + os.pathsep + env['PATH'])
         target = home / '.mogui'
-        if mode in ('state', 'both', 'overrides'):
+        if mode in ('state', 'both'):
             env['STATE_DIR'] = str(case / 'legacy-state')
             target = Path(env['STATE_DIR'])
-        if mode in ('mogui', 'both', 'overrides'):
+        if mode in ('mogui', 'both'):
             env['MOGUI_STATE_DIR'] = str(case / 'mogui-state')
             target = Path(env['MOGUI_STATE_DIR'])
-        state, report = target / 'orca-release-state.json', target / 'orca-release-report.md'
-        if mode == 'overrides':
-            state, report = case / 'custom-state.json', case / 'custom-report.md'
-            env.update(ORCA_RELEASE_STATE=str(state), ORCA_RELEASE_REPORT=str(report))
         result = subprocess.run(['bash', '-e', '-c', text], env=env, capture_output=True, text=True)
-        expected = {target / 'orca-version.txt', state, report}
+        expected = {target / 'orca-version.txt'}
         actual = {path for path in case.rglob('*') if path.is_file()}
         return result.returncode == 0 and actual == expected
 
-    for mode in ('default', 'state', 'mogui', 'both', 'overrides'):
+    for mode in ('default', 'state', 'mogui', 'both'):
         expect(state_paths_ok(source, mode), 'self-check state paths: ' + mode)
     mutants = (
         ('MOGUI_STATE_DIR precedence', 'both',
@@ -153,14 +133,6 @@ echo 'Orca release: R2'
         ('version state root', 'mogui', 'orca_version_state="$STATE_DIR/orca-version.txt"',
          'orca_version_state="$HOME/.mogui/orca-version.txt"'),
         ('state directory creation', 'mogui', 'mkdir -p "$STATE_DIR"', 'mkdir -p "$HOME/.mogui"'),
-        ('release state root', 'mogui', '${ORCA_RELEASE_STATE:-$STATE_DIR/orca-release-state.json}',
-         '${ORCA_RELEASE_STATE:-$HOME/.mogui/orca-release-state.json}'),
-        ('release report root', 'mogui', '${ORCA_RELEASE_REPORT:-$STATE_DIR/orca-release-report.md}',
-         '${ORCA_RELEASE_REPORT:-$HOME/.mogui/orca-release-report.md}'),
-        ('explicit state override', 'overrides', '${ORCA_RELEASE_STATE:-$STATE_DIR/orca-release-state.json}',
-         '$STATE_DIR/orca-release-state.json'),
-        ('explicit report override', 'overrides', '${ORCA_RELEASE_REPORT:-$STATE_DIR/orca-release-report.md}',
-         '$STATE_DIR/orca-release-report.md'),
     )
     for label, mode, before, after in mutants:
         expect(before in source and not state_paths_ok(source.replace(before, after), mode),

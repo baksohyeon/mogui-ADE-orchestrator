@@ -23,12 +23,10 @@ FIRE_LOG="$TMP/hook-fire.jsonl"
 STATE_DIR="$MOGUI_STATE_DIR"
 BIN_DIR="$TMP/bin"
 SETTINGS="$WORKSPACE_ROOT/.claude/settings.json"
-TRACKER="$OPS_ROOT/scripts/hooks/tracker-check.sh"
 RUNTIME_CONFIG="$TMP/instance-runtime.json"
 
 ok() { echo "  ok:   $*"; }
 fail() { echo "  FAIL: $*"; return 1; }
-tracker_skip_line() { printf '[tracker] SKIP: %s\n' "$1"; }
 
 mkdir -p "$OPS_ROOT" "$WORKTREE" "$WORKSPACE_ROOT/.claude" "$WORKSPACE_ROOT/docs/runbooks" "$STATE_DIR" "$BIN_DIR"
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "%s/.beads"\n' "$OPS_ROOT" > "$BIN_DIR/bd"
@@ -221,15 +219,6 @@ else
   exit 1
 fi
 
-if [ -f "$ONBOARDING_SOURCE" ]; then
-  if grep -Fq '"hook":"tracker-check"' "$FIRE_LOG"; then
-    ok "SessionStart tracker-check hook records its explicit event"
-  else
-    fail "SessionStart tracker-check hook did not record its explicit event"
-    exit 1
-  fi
-fi
-
 if [ -x "$OPS_ROOT/scripts/harness-selfcheck.sh" ]; then
   harness_output=$(cd "$WORKTREE" && \
     ORCA_WORKSPACE_ID=fixture \
@@ -242,51 +231,6 @@ if [ -x "$OPS_ROOT/scripts/harness-selfcheck.sh" ]; then
     fail "harness self-check did not report a clean installed-hook set"
     exit 1
   fi
-fi
-
-root_only_output=$(cd "$WORKTREE" && \
-  MOGUI_HOOK_FIRE_LOG="$TMP/root-only-fire.jsonl" \
-  WORKSPACE_ROOT="$TMP/missing-workspace-root" \
-  bash "$TRACKER" </dev/null 2>&1)
-root_only_rc=$?
-if [ "$root_only_rc" -eq 0 ] && \
-  printf '%s\n' "$root_only_output" | grep -Fxq "$(tracker_skip_line 'WORKSPACE_ROOT is not a directory')" && \
-  ! printf '%s\n' "$root_only_output" | grep -q 'Traceback'; then
-  ok "missing workspace root prints a directory SKIP and exits 0 from a worktree cwd"
-else
-  printf '%s\n' "$root_only_output"
-  fail "root-only tracker data did not report a clean SKIP"
-  exit 1
-fi
-
-relative_root_output=$(cd "$WORKTREE" && \
-  MOGUI_HOOK_FIRE_LOG="$TMP/relative-root-fire.jsonl" \
-  WORKSPACE_ROOT="relative-root" \
-  bash "$TRACKER" </dev/null 2>&1)
-relative_root_rc=$?
-if [ "$relative_root_rc" -eq 0 ] && \
-  printf '%s\n' "$relative_root_output" | grep -Fxq "$(tracker_skip_line 'WORKSPACE_ROOT is not absolute')"; then
-  ok "relative workspace root prints an absolute-path SKIP"
-else
-  printf '%s\n' "$relative_root_output"
-  fail "relative workspace root did not report an absolute-path SKIP"
-  exit 1
-fi
-
-default_root_output=$(cd "$WORKTREE" && \
-  MOGUI_HOOK_FIRE_LOG="$TMP/default-root-fire.jsonl" \
-  MOGUI_SETTINGS_FILE="$SETTINGS" \
-  MOGUI_HOOKS_DIR="$OPS_ROOT/scripts/hooks" \
-  PATH="$BIN_DIR:$PATH" \
-  env -u BEADS_DIR -u WORKSPACE_ROOT bash "$TRACKER" </dev/null 2>&1)
-default_root_rc=$?
-if [ "$default_root_rc" -eq 0 ] && \
-  printf '%s\n' "$default_root_output" | grep -q '^\[protections\]'; then
-  ok "unset WORKSPACE_ROOT uses the rendered ROOT_DEFAULT and prints the banner"
-else
-  printf '%s\n' "$default_root_output"
-  fail "unset WORKSPACE_ROOT did not use ROOT_DEFAULT"
-  exit 1
 fi
 
 mkdir -p "$TMP/mutants"

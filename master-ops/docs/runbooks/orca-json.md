@@ -14,11 +14,6 @@ changed under it. The rule going forward: **every reader of a field this
 module normalizes goes through it; a new key goes into the module and its
 test, nowhere else.**
 
-Not yet migrated, so still exposed to the next shape change: `worker-wait`'s `_terminal_list` (`terminal list --json`'s
-`terminals[].handle`) and its `_last_non_keepalive` envelope parser (which
-filters `check --wait`'s interleaved keepalive documents, a different job
-from `parse_envelope`'s shape handling) are also outside the module.
-
 ## Measured shapes
 
 Measured by the maintainer on orca 1.4.249 (2026-11-07), against the old
@@ -72,7 +67,7 @@ Importable two ways, both used in this tree:
 # from a Python script beside it: load the file directly, not via
 # `from lib import orca_json`. `lib/` has no `__init__.py`, so it resolves
 # as a PEP 420 namespace package, and an unrelated `lib` package elsewhere
-# on sys.path can shadow or merge with it. This is how worker-wait does it.
+# on sys.path can shadow or merge with it.
 import importlib.util
 from pathlib import Path
 scripts_dir = Path(__file__).resolve().parent
@@ -102,12 +97,6 @@ print(orca_json.task_id({'taskId': 'task_x'}))
   create`, `dispatch --inject`, `dispatch-show`) now call it; an empty read
   prints the first 200 characters of the raw response to stderr before the
   existing failure line.
-- `scripts/worker-wait`'s `_resolve_bound_run`, `_worker_list`, and the
-  `check`/ack handling in `_wait_for_message` / `_flush_ack` all route
-  through the module. `_worker_list`'s "still dispatched" filter checks
-  `status == "in_progress"` (the module's normalized value), not the old
-  shape's literal `"dispatched"`. `_terminal_list` (`terminal list --json`)
-  does not; see "Not yet migrated" above.
 
 ## Tests
 
@@ -115,15 +104,6 @@ print(orca_json.task_id({'taskId': 'task_x'}))
   `parse_envelope`'s trailing-human-line and two-JSON-document cases. Builds
   an old-path-only mutant copy of the module (never the committed file) and
   confirms every new-shape case fails against it.
-- `scripts/test-worker-wait.sh`: the pre-existing old-shape fixtures stay;
-  adds one new-shape `worker-list` fixture (DEAD verdict via
-  `outcome`/`terminal`/`nextCursor`) and one `check`-without-`deliveryId`
-  case, each with its own old-path-only mutant. Because `worker-wait` now
-  hard-depends on its `lib/orca_json.py` sibling (and, as before,
-  `mogui_log.py`), every sed-mutated copy of the script in this file stages
-  both alongside itself before running. A bare `cp`/`sed` of just the
-  script, the way the pre-existing DEAD and lock-held cases used to work on
-  their own, now fails on `ModuleNotFoundError: No module named 'lib'`.
 
 ## The rule
 
@@ -131,5 +111,4 @@ A new orca version changing one of these keys again means: add the new path
 to the relevant function in `scripts/lib/orca_json.py`, add its fixture to
 `scripts/test-orca-json.sh`, and update the measured-shapes table above. For
 a field this module already normalizes, nothing outside it should read
-`result["..."]` directly; migrating the "Not yet migrated" callers above
-onto the module is separate, tracked work.
+`result["..."]` directly.

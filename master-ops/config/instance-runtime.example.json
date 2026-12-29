@@ -6,7 +6,6 @@
     "product_repositories": "Non-empty array of product repository paths served by this master; the one-entry string form product_repo is also accepted.",
     "land_allowed_gates": "Install-owned non-empty array of exact command strings that scripts/land may run as gates.",
     "unavailable_runtimes": "Optional map of runtime name to non-empty since, why, and until strings for operator-declared unavailable runtimes.",
-    "intentionally_unwired_hooks": "Optional map of hook basename, with or without the .sh suffix, to the install-owned reason the hook stays unwired.",
     "codex_reasoning_effort": "Optional reasoning effort for codex workers: minimal, low, medium, high, xhigh, or max.",
     "codex_bypass_approvals_and_sandbox": "Optional boolean that explicitly opts workers into bypassing Codex approvals and sandboxing."
   },
@@ -18,7 +17,6 @@
   "product_repositories": ["<product-repository>"],
   "land_allowed_gates": ["PYTHONPATH=src python -m pytest tests -q"],
   "unavailable_runtimes": {},
-  "intentionally_unwired_hooks": {},
   "codex_reasoning_effort": null,
   "codex_bypass_approvals_and_sandbox": false
 }

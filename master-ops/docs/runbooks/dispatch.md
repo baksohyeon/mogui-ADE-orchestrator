@@ -52,11 +52,11 @@ contract and standing-rule material, so a worker can retain the association
 through context compaction. The register milestone names the same card; the
 ledger is the source of truth for later reconciliation.
 
-After a merged pull request, `scripts/pr-done` closes every distinct card whose
-ledger records both the pull request's head branch and the measured Git common
-directory for the repository when no `--card` override is supplied. Already
-closed cards are skipped. A branch without a matching ledger card is reported
-and cleanup still succeeds.
+After a merged pull request, the master closes each card whose ledger row
+records both the pull request's head branch and the Git common directory of the
+target worktree (`git rev-parse --git-common-dir`) with `bd close`, then removes
+the worktree with `orca worktree rm`. A branch name alone can match a card of
+another repository, because the ledger is shared.
 
 ## Required infrastructure for workers (#317 stage 2)
 
@@ -89,10 +89,10 @@ it injects the brief, `scripts/dispatch` snapshots the main checkout of the
 worker's repository, derived from git (a `--terminal` launch without
 `--worktree` uses the terminal's own worktree): every dirty or untracked file,
 one per line, with a content hash, in
-`$STATE_DIR/main-checkout-baseline/<dispatch-id>`. `scripts/inbox-drain` calls
-`dispatch --ledger-event worker_done --dispatch-id <id>` once for each
-`worker_done` message it reads whose payload names a dispatch id; the same call
-by hand records a round that did not come through the drain:
+`$STATE_DIR/main-checkout-baseline/<dispatch-id>`. The master records a finished
+round by calling `dispatch --ledger-event worker_done --dispatch-id <id>` once
+for each `worker_done` message that a consuming `orca orchestration check`
+returned and whose payload names a dispatch id:
 
 ```sh
 DISPATCH_ID=<dispatch-id>
@@ -131,22 +131,12 @@ simultaneous callers for one dispatch leave one row and one settle. A
 prints the gate's original exit status and the reported status 4, exits 4,
 and remains retryable: a retry settles and records again, and the baseline is kept for it, so the retry's
 row carries the real main checkout check. A `worker_done` that finds its row already recorded
-drops any baseline still on disk, so a crash between the append and the drop strands nothing. `scripts/inbox-drain`
-gives each call 120 s (a healthy call takes a few seconds), stops the call's
-whole process group on a timeout, and prints one line. The drain exits 2 when
-any ledger call fails, times out or exits nonzero (exit 4 included) and when a
-`worker_done` carries no dispatch id; 3 when `orca orchestration check` exits
-nonzero, Orca's own 2 and 124 included. After SIGINT, SIGTERM or SIGHUP, it reaps
-the Orca and ledger child process groups, restores the default signal action
-and re-raises the signal. A shell reports 130, 143 or 129; callers that inspect
-signal death see the signal itself (exit table in `worker-wait.md`). An
-`INBOX_DRAIN_DISPATCH_TIMEOUT` that is not a positive number falls back to
-120 s with one stderr line; the raw response is still
-saved. Restore a stray file only after saving the patch.
+drops any baseline still on disk, so a crash between the append and the drop strands nothing. A
+`worker_done` carrying no dispatch id has no ledger row to record. Restore a stray file only after saving the patch.
 
 ## Abandoning a dispatch, and accepting output outside git
 
-To abandon a dispatch, do these steps in order as one step and record each on the card (a `--no-card` dispatch opted out of the tracker when it was made and has no card: write each step into the Orca task's `--result` text instead, one entry per step, separated by `; `, on one line; each `task-update --result` replaces the previous text, so each one resends every entry so far, and once the last step is confirmed repeat the `task-update` with `--status completed` and the full text, which still starts with `Cancelled: <reason>`): fence the worker with `orca orchestration worker-abandon --dispatch <dispatch-id>`, run `orca orchestration task-update --id <task-id> --status completed --result "Cancelled: <reason>"`, close the pane, confirm `orca orchestration worker-show --dispatch <dispatch-id>` reads `exited` (it reads `exited` only after the pane is closed; if it reads `unverifiable`, read the pane, as [worker-wait](worker-wait.md) says for a dead worker), then re-read the task with `orca orchestration task-list --status completed` to confirm it still reads `completed`, because the fence can move a task back to `blocked`. Closing the pane alone ends only its process; the session file and the task stay, so a later session backfill can resume them. Orca's own help suggests `--status failed --result cancelled`; this template closes the task as `completed` with a result that starts with `Cancelled:` so a later reader does not mistake an abandoned task for an error, and a result starts with `Finished:` only when the work finished.
+To abandon a dispatch, do these steps in order as one step and record each on the card (a `--no-card` dispatch opted out of the tracker when it was made and has no card: write each step into the Orca task's `--result` text instead, one entry per step, separated by `; `, on one line; each `task-update --result` replaces the previous text, so each one resends every entry so far, and once the last step is confirmed repeat the `task-update` with `--status completed` and the full text, which still starts with `Cancelled: <reason>`): fence the worker with `orca orchestration worker-abandon --dispatch <dispatch-id>`, run `orca orchestration task-update --id <task-id> --status completed --result "Cancelled: <reason>"`, close the pane, confirm `orca orchestration worker-show --dispatch <dispatch-id>` reads `exited` (it reads `exited` only after the pane is closed; if it reads `unverifiable`, read the pane with `orca terminal read` before treating it as dead), then re-read the task with `orca orchestration task-list --status completed` to confirm it still reads `completed`, because the fence can move a task back to `blocked`. Closing the pane alone ends only its process; the session file and the task stay, so a later session backfill can resume them. Orca's own help suggests `--status failed --result cancelled`; this template closes the task as `completed` with a result that starts with `Cancelled:` so a later reader does not mistake an abandoned task for an error, and a result starts with `Finished:` only when the work finished.
 
 When an accepted output lives outside git, record each file's byte size and sha256 (`shasum -a 256`) on the card, or, for a `--no-card` dispatch, in the Orca task's `--result` text with `task-update`, one entry per file, separated by `; `, on one line; each `task-update --result` replaces the previous text, so each one resends every entry so far; the text starts with `Finished:` when the work finished.
 

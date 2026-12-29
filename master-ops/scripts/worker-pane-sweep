@@ -199,8 +199,7 @@ while IFS= read -r h; do
   esac
   emit_row "$mark" "$verdict" "$h" "$title"
   # On stderr: a reminder for the human or coordinator reading the sweep, not a verdict row.
-  # worker-wait's _pane_sweep() parses stdout only, so this never reaches its verdict map.
-  [ "$verdict" = approval ] && echo "       after answering, re-read with orca terminal read --terminal $h --screen before treating this as cleared (worker-wait.md)" >&2
+  [ "$verdict" = approval ] && echo "       after answering, re-read with orca terminal read --terminal $h --screen before treating this as cleared" >&2
 done <<< "$handles"
 
 [ "$exit_code" != 0 ] && note "sweep: at least one pane needs a decision — read it before acting"

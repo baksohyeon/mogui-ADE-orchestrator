@@ -68,7 +68,5 @@ measurement of how often the warning fires and which poll categories occur.
 
 ## Related docs
 
-- `docs/runbooks/loop.md` describes the loop workflow and inbox recovery.
-- `docs/runbooks/worker-wait.md` describes dispatch liveness.
 - `docs/charter/08-boot-hooks-observability.md` defines hook wiring and
   observability boundaries.

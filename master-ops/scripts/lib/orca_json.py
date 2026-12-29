@@ -9,7 +9,7 @@ nowhere else.
 Each `*_id`/`*_handle`/`*_status` function reads the old path first, the new
 path second, and returns `None` when neither exists. Importable both as
 `from lib import orca_json` (with this file's parent directory on
-`sys.path`, as `dispatch` and `worker-wait` already do) and from a
+`sys.path`, as `dispatch` already does) and from a
 `python3 -c` one-liner with the same `sys.path` seam.
 """
 

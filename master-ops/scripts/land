@@ -118,7 +118,7 @@ done
 [ "${#commits[@]}" -ge 1 ] || usage
 
 # Each installation owns the exact gate commands it permits. Resolve the
-# config with the same override order as tracker-check.sh, and fail closed
+# config with the instance-config override order (explicit env, then the default path), and fail closed
 # before fetching or changing the checkout when the declaration is absent.
 INSTANCE_CONFIG="${MOGUI_INSTANCE_RUNTIME_CONFIG:-${INSTANCE_RUNTIME_CONFIG:-$(cd "$(dirname "$0")/.." && pwd)/config/instance-runtime.json}}"
 LAND_ALLOWED_GATES_KEY="land_allowed_gates"

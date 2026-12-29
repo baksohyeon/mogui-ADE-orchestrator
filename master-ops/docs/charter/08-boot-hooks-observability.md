@@ -11,10 +11,10 @@ Recommended hook spec:
 - SessionStart: load master operations context, role state, and issue-tracker memory
 - SessionStart on compact: run `scripts/compaction-probe.sh`
 - PreCompact: reload or export issue-tracker memory
-- PreToolUse(Bash): warn when a hand-rolled poll loop appears; event waits use `scripts/inbox-monitor` for peek monitoring and `scripts/inbox-drain` for consuming reads. See `docs/runbooks/bash-poll-warn.md` for hook wiring and poll-specific guidance.
+- PreToolUse(Bash): warn when a hand-rolled poll loop appears; event waits use `scripts/inbox-monitor` for peek monitoring and a consuming `orca orchestration check` for consuming reads. See `docs/runbooks/bash-poll-warn.md` for hook wiring and poll-specific guidance.
 - PreToolUse: warn when supervised dispatch is bypassed
 - PostToolUse: collect non-sensitive audit markers when locally approved
-- SessionStart: warn when the issue tracker is not reachable from `{{WORKSPACE_ROOT}}`, or when an environment variable points its database outside the workspace
+- Boot self-check (`scripts/harness-selfcheck.sh`, no SessionStart hook): warn when the issue tracker is not reachable from `{{WORKSPACE_ROOT}}`, or when an environment variable points its database outside the workspace
 
 The tracker SessionStart warning covers a failure that is otherwise silent. The
 master runs at the workspace root, and a tracker that resolves its database
@@ -25,8 +25,7 @@ value, and reading the wrong one turns the check into a pass.
 
 Every shipped hook should append one fail-open fire-log record to
 `${MOGUI_HOOK_FIRE_LOG:-$HOME/.mogui/hook-fire-log.jsonl}` before doing its
-ordinary work, then continue even if logging fails. Read
-`scripts/hook-coverage-report` when measuring whether hooks actually fire.
+ordinary work, then continue even if logging fails.
 
 Context-quality monitor namespace: `{{MONITOR_NS}}`
 

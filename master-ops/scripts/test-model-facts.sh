@@ -284,7 +284,6 @@ run_dispatch() {
   MOGUI_RUNTIME_ROOT="$work/runtime" \
   MOGUI_STATE_DIR="$work/state" \
   MOGUI_MASTER_HOST_RUNTIME=cursor \
-  ORCA_RELEASE_CHECK="$work/no-release-check" \
   PATH="$work/bin:$PATH" \
   bash "$ROOT/scripts/dispatch" --contract "$work/contract.md" --spec model-facts \
     --worktree "path:$work/worktree" --no-card test --check-only "$@" 2>&1

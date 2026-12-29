@@ -1012,7 +1012,7 @@ def test_register_job_with_contract_sha_refuses_when_ticket_consumed(
 def test_register_job_round_trips_worker_pid_and_pane_through_the_ledger(
     tmp_path: Path,
 ) -> None:
-    """worker-wait maps a dispatch id to a pid and a pane through this ledger row."""
+    """A reader maps a dispatch id to a pid and a pane through this ledger row."""
 
     contract = _contract(tmp_path, "worker pid and pane")
     gate = _gate(tmp_path, now=1_000)
@@ -1034,7 +1034,7 @@ def test_register_job_round_trips_worker_pid_and_pane_through_the_ledger(
 def test_register_job_omits_worker_pid_and_pane_keys_when_not_given(
     tmp_path: Path,
 ) -> None:
-    """A stray `"worker_pid": null` would read as a recorded pid to worker-wait
+    """A stray `"worker_pid": null` would read as a recorded pid to a ledger reader
     (and therefore DEAD-eligible) rather than the UNKNOWN a real absence is."""
 
     contract = _contract(tmp_path, "no pid no pane")
@@ -1053,7 +1053,7 @@ def test_register_job_treats_an_empty_or_whitespace_worker_pid_as_absent(
     tmp_path: Path,
 ) -> None:
     """A shell caller expanding an unset variable can pass `--worker-pid ""`;
-    that must not write a `worker_pid` key, or worker-wait would read a live
+    that must not write a `worker_pid` key, or a ledger reader would read a live
     worker as DEAD (empty pid recorded, `ps -p` on it never confirms alive)."""
 
     contract = _contract(tmp_path, "empty pid and pane")
@@ -1904,7 +1904,7 @@ def test_cli_ledger_after_subcommand_is_rejected_and_writes_nothing(
     keep exiting 2 on argparse's own unrecognized-arguments refusal and
     write no file in the cwd; a future change that moves --ledger onto the
     subparsers, or that switches to parse_known_args, would instead accept
-    it and write a cwd-relative ledger that worker-wait never reads.
+    it and write a cwd-relative ledger that no reader ever finds.
     """
 
     contract = _contract(tmp_path, "ledger after subcommand")
@@ -5312,9 +5312,9 @@ def test_default_ledger_path_matches_timeline_and_worker_wait_doc(
     tmp_path: Path, monkeypatch
 ) -> None:
     """Without DISPATCH_GATE_LEDGER, the gate's default must be the same file
-    worker-wait.md documents (~/.mogui/dispatch-ledger.jsonl) and the same
+    the runbooks document (~/.mogui/dispatch-ledger.jsonl) and the same
     file dispatch_timeline reads, or a direct `dispatch-gate register` run
-    silently writes a dispatch that worker-wait never sees."""
+    silently writes a dispatch that no reader ever sees."""
     monkeypatch.delenv("DISPATCH_GATE_LEDGER", raising=False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     assert dispatch_gate._default_ledger_path() == dispatch_timeline.default_ledger_path()

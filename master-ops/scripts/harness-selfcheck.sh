@@ -52,8 +52,8 @@ informational_warnings=0
 # --- Orca version/install check ---
 # `orca --version` plus its binary's last-modified time, with a note when the
 # version changed since the previous run of this script, a cheap drift
-# signal for the orchestration JSON shape this seat's readers (dispatch,
-# worker-wait) depend on (docs/runbooks/orca-json.md): orca 1.4.246 changed
+# signal for the orchestration JSON shape this seat's readers
+# (`dispatch` among them) depend on (docs/runbooks/orca-json.md): orca 1.4.246 changed
 # those keys with no deprecation notice, and every prior reader failed silent.
 ORCA_BIN="$(command -v orca 2>/dev/null || true)"
 if [ -n "$ORCA_BIN" ]; then
@@ -80,35 +80,6 @@ else
   echo "Orca: undeterminable (orca binary not found on PATH)"
   exit_code=1
 fi
-
-# --- Orca release check ---
-# The release check measures the current CLI surface, command smoke, and the
-# authoritative docs before a later dispatch. Release drift is reported at
-# boot, while the self-check keeps running so an operator can see the rest of
-# the boot evidence in the same invocation.
-ORCA_RELEASE_CHECK="${ORCA_RELEASE_CHECK:-$OPS_DIR/scripts/orca-release-check}"
-ORCA_RELEASE_STATE="${ORCA_RELEASE_STATE:-$STATE_DIR/orca-release-state.json}"
-ORCA_RELEASE_REPORT="${ORCA_RELEASE_REPORT:-$STATE_DIR/orca-release-report.md}"
-release_status=0
-release_output=$(ORCA_BIN="${ORCA_BIN:-orca}" "$ORCA_RELEASE_CHECK" --check \
-  --root "$(cd "$OPS_DIR/.." && pwd)" --state "$ORCA_RELEASE_STATE" \
-  --report "$ORCA_RELEASE_REPORT" 2>&1) || release_status=$?
-release_summary=$(printf '%s\n' "$release_output" | sed -n '1p')
-if [ -n "$release_summary" ]; then
-  echo "$release_summary"
-fi
-case "$release_status" in
-  0) ;;
-  1)
-    echo "WARN: Orca release check found a measured break; dispatch will inspect the report before creating a worker."
-    ;;
-  2)
-    echo "INFO: Orca release check is unmeasurable; boot continues and the next trigger will retry."
-    ;;
-  *)
-    echo "INFO: Orca release check could not be run (exit $release_status); boot continues."
-    ;;
-esac
 
 # --- Seat's template-adoption check ---
 # Ported from the seat's harness-selfcheck.sh (owner direction 2026-09-23): a

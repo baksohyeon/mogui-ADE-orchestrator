@@ -947,7 +947,7 @@ failure_out=$(MOGUI_OPS_REPO="$T/ops" MOGUI_RUNTIME_ROOT="$T/runtime" \
   DISPATCH_STANDING_RULES="$S/../rules/standing-rules.md" PATH="$T/bin:$PATH" \
   bash "$T/harness/dispatch-production" \
   --ledger-event worker_done --dispatch-id unknown-settlement 2>&1) || failure_status=$?
-# A settle failure exits 4: a caller (scripts/inbox-drain) that only reads
+# A settle failure exits 4: a caller that only reads
 # the exit status must not take an unsettled round for a settled one. The row is
 # still recorded, marked settle_failed, so the same call retries the settle.
 if [ "$failure_status" -eq 4 ] \

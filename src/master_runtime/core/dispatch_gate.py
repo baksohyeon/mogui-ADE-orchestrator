@@ -868,7 +868,7 @@ class DispatchGate:
                 if isinstance(contract_repo, str) and contract_repo:
                     entry["contract_repo"] = contract_repo
                 # A caller expanding an unset shell variable can pass an empty or
-                # whitespace-only value; worker-wait treats any present worker_pid
+                # whitespace-only value; a ledger reader treats any present worker_pid
                 # as measured, and an empty one would read as a live-but-not-alive
                 # pid, i.e. DEAD, for a worker that was never actually recorded.
                 if worker_pid and worker_pid.strip():

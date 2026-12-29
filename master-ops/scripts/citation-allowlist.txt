@@ -46,7 +46,6 @@ changelog.d/README.md	scripts/changelog-release	lives in the template repository
 docs/charter/04-worker-routing-review.md	scripts/cursor-worker-pretrust	lives in the template repository root, which does not ship into an install
 docs/runbooks/dispatch-timeline.md	scripts/worker-reap	lives in the template repository root, which does not ship into an install
 docs/runbooks/dispatch-timeline.md	scripts/dispatch-timeline	lives in the template repository root, which does not ship into an install
-docs/runbooks/worker-wait.md	scripts/worker-reap	lives in the template repository root, which does not ship into an install
 onboarding/02-workspace-facts.md	scripts/workspace-descriptor-check	lives in the template repository root, which does not ship into an install
 onboarding/03-ops-repo.md	scripts/generate-manifest	lives in the template repository root, which does not ship into an install
 # Links that climb out of the shipped tree to template-repository documents and tools, which do not ship into an install.
@@ -70,3 +69,31 @@ CHANGELOG.md	scripts/test-spawn-test.sh	release history names this as it stood a
 docs/reports/test-gaps-2026-10-07.md	scripts/hooks/bash-output-size-warn.sh	dated record of the authoring instance, kept as written
 docs/reports/test-gaps-2026-10-07.md	scripts/test-bash-output-size-warn.sh	dated record of the authoring instance, kept as written
 onboarding/02-workspace-facts.md	../../scripts/workspace-descriptor-check	template-repository tool, which does not ship into an install
+CHANGELOG.md	docs/runbooks/loop.md	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	docs/runbooks/orca-release-state-machine.md	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	docs/runbooks/orca-surface-drift.md	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	docs/runbooks/worker-wait.md	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/harness-inventory	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/orca-call-list	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/orca-release-check	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/test-harness-inventory.sh	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/test-loop-check.sh	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/test-worker-wait.sh	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/worker-wait	release history names this as it stood at that release; it may since have been retired
+changelog.d/2026-12-16-docs-worker-wait-lock.md	docs/runbooks/worker-wait.md	pending release history names this as it stood when written; it may since have been retired
+changelog.d/2026-12-16-pr539-review-findings.md	scripts/worker-wait	pending release history names this as it stood when written; it may since have been retired
+changelog.d/2026-12-16-worker-wait-lock-reap.md	scripts/test-worker-wait.sh	pending release history names this as it stood when written; it may since have been retired
+changelog.d/2026-12-16-worker-wait-lock-reap.md	scripts/worker-wait	pending release history names this as it stood when written; it may since have been retired
+docs/reports/test-audit-2026-10-06.md	scripts/test-worker-wait.sh	dated record of the authoring instance, kept as written
+changelog.d/2026-12-08-dispatch-worker-round.md	scripts/inbox-drain	pending release history names this as it stood when written; it may since have been retired
+changelog.d/2026-12-09-inbox-drain-fail-closed.md	scripts/inbox-drain	pending release history names this as it stood when written; it may since have been retired
+changelog.d/2026-12-10-helper-drain-runtime-root.md	scripts/inbox-drain	pending release history names this as it stood when written; it may since have been retired
+changelog.d/2026-12-10-inbox-drain-signals.md	scripts/inbox-drain	pending release history names this as it stood when written; it may since have been retired
+changelog.d/2026-12-10-inbox-drain-silent-exits.md	scripts/inbox-drain	pending release history names this as it stood when written; it may since have been retired
+changelog.d/2026-12-10-retire-orca-wait.md	scripts/inbox-drain	pending release history names this as it stood when written; it may since have been retired
+changelog.d/2026-12-16-inbox-drain-null-dispatch-id.md	scripts/inbox-drain	pending release history names this as it stood when written; it may since have been retired
+changelog.d/2026-12-16-inbox-drain-null-dispatch-id.md	scripts/test-inbox-drain.sh	pending release history names this as it stood when written; it may since have been retired
+changelog.d/2026-12-16-pr539-review-findings.md	scripts/inbox-drain	pending release history names this as it stood when written; it may since have been retired
+changelog.d/2026-12-11-citation-check.md	scripts/hooks/tracker-check.sh	pending release history names this as it stood when written; it may since have been retired
+CHANGELOG.md	scripts/mogui_errors.py	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/measure-product-path-guard.sh	release history names this as it stood at that release; it may since have been retired

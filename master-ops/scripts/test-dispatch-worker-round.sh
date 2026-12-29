@@ -142,7 +142,7 @@ ok "the main checkout status leaves the main checkout's index alone"
 # A fake runtime so settle succeeds (or is denied) on demand and every settle is logged.
 # The gate sleeps on settle so concurrent callers overlap. dispatch carries
 # {{OPS_REPO}} and {{RUNTIME_ROOT}} placeholders, so the end-to-end rows run a
-# rendered copy (the way the card test does) that sits beside a copy of inbox-drain.
+# rendered copy (the way the card test does).
 fake_rt="$work/fake-rt"
 mkdir -p "$fake_rt/scripts"
 script_dir=$(cd "$(dirname "$self")" && pwd)
@@ -233,18 +233,6 @@ printf '%s\n' "$retry_out" | grep -Fq 'was already recorded' && fail "a retry af
 final_out=$(run_event worker_done disp-retry)
 printf '%s\n' "$final_out" | grep -Fq 'was already recorded' || fail "a worker_done after a settled retry was not refused: $final_out"
 ok "a failed settle stays retryable, and a settled retry closes the dispatch"
-
-# The drain presents the same message twice and the ledger still holds one record.
-drain_bin="$work/drain-bin"
-mkdir -p "$drain_bin"
-printf '%s\n' '#!/bin/sh' "echo '{\"ok\":true,\"result\":{\"messages\":[{\"id\":\"m1\",\"type\":\"worker_done\",\"from\":\"t\",\"subject\":\"d\",\"payload\":{\"dispatchId\":\"disp-drained\"}}]}}'" > "$drain_bin/orca"
-chmod +x "$drain_bin/orca"
-drain_script="$work/rendered/scripts/inbox-drain"
-for _ in 1 2; do
-  PATH="$drain_bin:$PATH" MOGUI_RUNTIME_ROOT="$fake_rt" FAKE_GATE_STATE="$work/fake-gate-state" MOGUI_STATE_DIR="$e2e_state" python3 "$drain_script" --run run_x --dir "$work/drain-raw" >/dev/null 2>&1 || true
-done
-[ "$(ledger_rows disp-drained worker_done)" -eq 1 ] || fail "draining the same worker_done twice did not leave one record"
-ok "draining the same worker_done message twice leaves one ledger record"
 
 # Hashing is one process, and the path count is capped with a recorded skip.
 real_git=$(command -v git)

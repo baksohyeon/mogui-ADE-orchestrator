@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # WRITES: this script appends to the ledger itself. It is the only writer.
-# (Contrast: compaction-probe.sh only instructs an agent; context-quality-sampler.sh only prints.)
+# (Contrast: compaction-probe.sh only instructs an agent.)
 #
 # Append and summarize E12 context-quality recall records.
 #

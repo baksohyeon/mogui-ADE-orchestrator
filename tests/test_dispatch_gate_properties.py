@@ -21,9 +21,13 @@ The random domain holds composite steps beside single ones. A composite replays 
 whole history: an ALLOW that a registration then used, its ticket re-issued, and
 another registration naming that sha while the consumed state holds; one contract
 allowed on both runtimes; one ALLOW for two agents with both slots filled. The
-single steps stay in the domain too, because they are what catches a match that
-ignores the runtime, a prefix treated as exact, and a lookup that stops seeing an
-expired ticket.
+single steps stay in the domain too, since a weight that favours the composites
+crowds them out and the states they reach go unvisited.
+
+A few edge cases sit outside the random domain as named cases, because the draw
+cannot be relied on to reach them: a pending row on one runtime with only the
+other runtime's ticket on disk, a registration by sha prefix, and an expired
+ticket offered to the no-sha path.
 
 Tickets are drawn fresh and expired, since a registration that names a sha still
 registers onto an expired ticket while one that names none may not.
@@ -339,14 +343,6 @@ class _Ledger:
             if (row.get("contract_sha"), row.get("runtime")) == pair
         ]
 
-    def holds_consumed_dispatch(self) -> bool:
-        """A dispatch was allowed, then used, and a ticket for it is still on disk."""
-
-        return any(
-            self.registered_for(pair) > 0 and not self.pending_for(pair)
-            for pair in self.tickets
-        )
-
     def consumed_pairs(self) -> list[tuple[str, str]]:
         """Every pair whose dispatch was allowed, then used, with its ticket on disk."""
 
@@ -384,6 +380,13 @@ def _new_gate(root: Path):
     )
 
 
+def _ticket_path(ticket_dir: Path, pair: tuple[str, str]) -> Path:
+    """The file a ticket for this (contract sha, runtime) lives in."""
+
+    sha, runtime = pair
+    return ticket_dir / f"{runtime}-{sha[:12]}.json"
+
+
 class _Disk:
     """The ledger and the ticket directory, kept in step with the model.
 
@@ -411,7 +414,7 @@ class _Disk:
             if self.tickets_written.get(pair) == issued_ts:
                 continue
             sha, runtime = pair
-            (self.ticket_dir / f"{runtime}-{sha[:12]}.json").write_text(
+            _ticket_path(self.ticket_dir, pair).write_text(
                 json.dumps(
                     {
                         "runtime": runtime,
@@ -427,8 +430,7 @@ class _Disk:
             self.tickets_written[pair] = issued_ts
 
         for pair in set(self.tickets_written) - set(ledger.tickets):
-            sha, runtime = pair
-            (self.ticket_dir / f"{runtime}-{sha[:12]}.json").unlink(missing_ok=True)
+            _ticket_path(self.ticket_dir, pair).unlink(missing_ok=True)
             del self.tickets_written[pair]
 
 
@@ -775,3 +777,44 @@ def test_a_consumed_pending_dispatch_is_not_reused_by_a_named_sha(sha_mode: str)
 
     # Assert
     assert violation is None, f"{violation}{_module_note()}"
+
+
+FIXED_CASES: tuple[tuple[str, tuple[Step, ...]], ...] = (
+    (
+        "a runtime the pending row does not belong to",
+        (("allow", 0, 1, 1), ("ticket", 0, 0, FRESH_AGE), ("register", 0, "none", None)),
+    ),
+    (
+        "a ticket matched by a sha prefix",
+        (("allow", 0, 0, 1), ("ticket", 0, 0, FRESH_AGE), ("register", 0, "prefix", 0)),
+    ),
+    (
+        "an expired ticket under the no-sha path",
+        (("allow", 0, 0, 1), ("ticket", 0, 0, EXPIRED_AGE), ("register", 0, "none", 0)),
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    ("description", "steps"),
+    FIXED_CASES,
+    ids=[description for description, _ in FIXED_CASES],
+)
+def test_a_named_edge_case_holds_the_invariant(
+    description: str,
+    steps: tuple[Step, ...],
+) -> None:
+    """Edge cases the random domain cannot be relied on to draw.
+
+    The first allows a dispatch on one runtime and registers with no runtime
+    filter while only the other runtime's ticket is on disk, so the pending match
+    has to respect the runtime. The second registers by sha prefix, where an exact
+    match would find nothing. The third offers only an expired ticket to the
+    no-sha path, which may not pick one.
+    """
+
+    # Act
+    violation = _run(steps)
+
+    # Assert
+    assert violation is None, f"{description}: {violation}{_module_note()}"

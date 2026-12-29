@@ -24,6 +24,10 @@ PATCH_PATH = r"\*\*\* (?:(?:Add|Update|Delete) File|Move to): *([^\n\"]+)"
 HEREDOC = r"(<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n).*?^\s*\2$"
 SEPARATORS = (";", "&&", "||", "|", "&", "(", ")")
 PREFIX = r"\w+=|(then|do|else|time|env|nohup|command|timeout|\d+)$"
+# Wrappers whose next non-option word is the command, with the options that take a separate value.
+WRAPPERS = {
+    "sudo": "-u -g -C -h -p -D -R -T -U", "doas": "-u -C", "nice": "-n", "stdbuf": "-i -o -e", "exec": "-a",
+}
 
 
 def under(path, roots):
@@ -34,11 +38,36 @@ def real(path, base):
     return os.path.realpath(os.path.join(base, os.path.expanduser(os.path.expandvars(path))))
 
 
+def uncomment(command):
+    """Drop Bash comments: a # that starts a word, outside quotes, up to its line end. `a#b` stays a word."""
+    out, quote, prev, skip, escaped = [], "", "\n", False, False
+    for ch in command:
+        if skip:
+            skip = ch != "\n"
+            if skip:
+                continue
+        if escaped:
+            escaped = False
+        elif ch == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and prev in " \t\n;&|()<>":
+            skip = True
+            continue
+        prev = ch
+        out.append(ch)
+    return "".join(out)
+
+
 def segments(command):
-    """Shell words grouped per command, heredoc bodies dropped. Unreadable: none."""
-    command = re.sub(HEREDOC, r"\1", command, flags=re.S | re.M)
+    """Shell words grouped per command, heredoc bodies and comments dropped. Unreadable: none."""
+    command = uncomment(re.sub(HEREDOC, r"\1", command, flags=re.S | re.M))
     lexer = shlex.shlex(command.replace("\\\n", "").replace("\n", " ;"), posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
+    lexer.commenters = ""
     try:
         words = list(lexer) + [";"]
     except ValueError:
@@ -48,8 +77,11 @@ def segments(command):
         if word not in SEPARATORS:
             seg.append(word)
             continue
-        while seg and re.match(PREFIX, seg[0]):
-            seg.pop(0)
+        while seg and (re.match(PREFIX, seg[0]) or os.path.basename(seg[0]) in WRAPPERS):
+            valued = WRAPPERS.get(os.path.basename(seg.pop(0)), "").split()
+            while seg and seg[0].startswith("-"):
+                if seg.pop(0) in valued and seg:
+                    seg.pop(0)
         if seg:
             yield seg
         seg = []
@@ -86,7 +118,7 @@ def verdict(payload, root, protected, products, settings, allowed):
             return "write to a Claude profile settings file: " + path
         if (not under(path, [root] + TEMP)) if root else under(path, products):
             return "write outside the allowed tree: " + path
-    if files or not root:
+    if not root:
         return None
     command = str(tool.get("command") or "")
     for seg in segments(command):
@@ -126,11 +158,15 @@ def checkout():
     return os.path.dirname(common) if common.endswith(os.sep + ".git") else here
 
 
-def instance_products(ops):
-    """product_repositories from the instance runtime config, the key the seat already ships."""
+def instance_products(ops, root):
+    """product_repositories from the instance runtime config, the key the seat already ships.
+
+    A missing file is an empty list for a worker and an error for the master, whose only check is this list."""
     path = os.environ.get("MOGUI_INSTANCE_RUNTIME_CONFIG") or os.path.join(ops, "config", "instance-runtime.json")
     if not os.path.exists(path):
-        return []
+        if root:
+            return []
+        raise FileNotFoundError("instance runtime config not found: " + path)
     with open(path, encoding="utf-8") as stream:
         data = json.load(stream)
     listed = data.get("product_repositories")
@@ -154,7 +190,7 @@ def main():
         # Both seats read the product list: the master needs it for the file-tool rule, and a worker needs it because
         # a shell write into a product primary is refused for a worker too (the plan's sketch protects "ops + product
         # primaries"). A worker's own root stays writable through the `not under(path, [root])` clause in verdict().
-        products = roots("MOGUI_PRODUCTS") or instance_products(ops)
+        products = roots("MOGUI_PRODUCTS") or instance_products(ops, root)
         allowed = []
         if os.environ.get("MOGUI_INLINE_EDIT_OVERRIDE") == "1":
             allowed += products

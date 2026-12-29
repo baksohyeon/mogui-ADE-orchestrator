@@ -14,7 +14,7 @@
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
-HOOK="$ROOT/scripts/hooks/product-path-guard.sh"
+HOOK="${GUARD_HOOK:-$ROOT/scripts/hooks/product-path-guard.sh}" # GUARD_HOOK points the rows at another copy of the entry
 ROOT_BEFORE=$(ls -A "$ROOT")
 GIT_DIR_OF_ROOT=$(git -C "$ROOT" rev-parse --absolute-git-dir) || { echo "cannot find the git directory of $ROOT" >&2; exit 2; }
 # The guard's own list of temp roots. A checkout rendered under /tmp (the rendered-shell-tests job) has its git
@@ -62,7 +62,7 @@ guard() {
   payload=$(printf '%s' "${payload//CWD/$cwd}")
   err=$(printf '%s' "$payload" | MOGUI_PYTHON="$PY" MOGUI_WORKER_WRITE_ROOT="$root" MOGUI_RUNTIME_HINT=claude \
     MOGUI_HOOK_FIRE_LOG=/dev/null MOGUI_EVENT_LOG=/dev/null CLAUDE_CONFIG_DIR="$CFG" \
-    MOGUI_INSTANCE_RUNTIME_CONFIG="$FIX/runtime.json" bash "$HOOK" 2>&1 >/dev/null)
+    MOGUI_INSTANCE_RUNTIME_CONFIG="${CONFIG:-$FIX/runtime.json}" bash "$HOOK" 2>&1 >/dev/null)
   rc=$?
   if [ "$rc" -ne "$want" ]; then
     fail "$label (exit $rc, expected $want): $err"
@@ -149,6 +149,34 @@ guard 0 "deleted: a failed cd no longer blocks a later write" \
   '{"cwd":"CWD","tool_input":{"command":"cd /nonexistent-xyz; touch '"$WT"'/f"}}' "$WT"
 guard 0 "deleted: the master Bash warn switch is gone with its warning" \
   '{"cwd":"CWD","tool_input":{"command":"touch '"$PROD"'/x.txt"}}' ""
+
+# --- three bypasses (card mgm-sx36): a comment, a patch header in a command, a missing config -------------------
+guard 2 "bypass: plain cp into a product primary" '{"cwd":"CWD","tool_input":{"command":"cp x '"$PROD"'/f"}}' "$WT"
+guard 2 "bypass: a comment line does not hide the next line" \
+  '{"cwd":"CWD","tool_input":{"command":"echo hi # note\ncp x '"$PROD"'/f"}}' "$WT"
+guard 2 "bypass: a#b is a word, not a comment" \
+  '{"cwd":"CWD","tool_input":{"command":"echo a#b; cp x '"$PROD"'/f"}}' "$WT"
+guard 2 "bypass: a patch header quoted in a command does not skip the shell check" \
+  '{"cwd":"CWD","tool_input":{"command":"echo '"'"'*** Add File: '"$WT"'/a'"'"'; cp x '"$PROD"'/f"}}' "$WT"
+guard 0 "a real comment still hides its own line" \
+  '{"cwd":"CWD","tool_input":{"command":"echo hi # cp x '"$PROD"'/f"}}' "$WT"
+guard 0 "a quoted # is not a comment start for the next word" \
+  '{"cwd":"CWD","tool_input":{"command":"echo \"a # b\" > '"$WT"'/f"}}' "$WT"
+CONFIG="$FIX/missing.json" guard 2 "bypass: master Write with a missing instance config is refused" \
+  '{"cwd":"CWD","tool_input":{"file_path":"'"$PROD"'/a.py"}}' "" "guard could not decide"
+printf '{"product_repositories": []}\n' >"$FIX/empty.json"
+CONFIG="$FIX/empty.json" guard 0 "an explicit empty product list stays valid for the master" \
+  '{"cwd":"CWD","tool_input":{"file_path":"'"$PROD"'/a.py"}}' ""
+CONFIG="$FIX/missing.json" guard 0 "a worker with a missing instance config keeps its behaviour" \
+  '{"cwd":"CWD","tool_input":{"file_path":"'"$WT"'/a.sh"}}' "$WT"
+
+# --- round 2: a writer behind sudo, doas, nice, exec or stdbuf is still the writer --------------------------------
+guard 2 "wrapper: sudo rm" '{"cwd":"CWD","tool_input":{"command":"sudo rm '"$PROD"'/x"}}' "$WT"
+guard 2 "wrapper: sudo -u root cp" '{"cwd":"CWD","tool_input":{"command":"sudo -u root cp x '"$PROD"'/f"}}' "$WT"
+guard 2 "wrapper: nice -n 5 cp" '{"cwd":"CWD","tool_input":{"command":"nice -n 5 cp x '"$PROD"'/f"}}' "$WT"
+guard 2 "wrapper: exec cp" '{"cwd":"CWD","tool_input":{"command":"exec cp x '"$PROD"'/f"}}' "$WT"
+guard 2 "wrapper: stdbuf -o0 tee" '{"cwd":"CWD","tool_input":{"command":"stdbuf -o0 tee '"$PROD"'/f"}}' "$WT"
+guard 0 "wrapper: sudo ls reads a product primary" '{"cwd":"CWD","tool_input":{"command":"sudo ls '"$PROD"'"}}' "$WT"
 
 # --- the rule that keeps what it cannot read: the sandbox is the boundary, not this file ----------------------
 guard 0 "what it cannot read passes: an unlexable command is admitted" \

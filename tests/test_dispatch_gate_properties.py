@@ -437,40 +437,43 @@ class _Disk:
 def _consumed_names(
     snapshot_before: dict[str, bytes],
     snapshot_after: dict[str, bytes],
+    pairs_before: dict[str, tuple[str, str]],
     consumed: set[tuple[str, str]],
 ) -> set[str]:
     """The ticket file names the consumed pairs lived in, gone or not.
 
     A consumed ticket is normally deleted, so its pair is simply absent. This
-    names the file instead, so the byte comparison can exclude it by name.
+    names the file instead, so the comparison can exclude it by name.
     """
 
-    names: set[str] = set()
-    for name, raw in snapshot_before.items():
-        if name not in snapshot_after:
-            names.add(name)
-            continue
-        payload = json.loads(raw)
-        if (payload["contract_sha"], payload["runtime"]) in consumed:
-            names.add(name)
-    return names
+    return {
+        name
+        for name in snapshot_before
+        if name not in snapshot_after or pairs_before[name] in consumed
+    }
 
 
-def _ticket_state(root: Path) -> tuple[dict[str, bytes], set[tuple[str, str]]]:
-    """Every ticket file by name and exact bytes, plus the pairs they name.
+def _ticket_state(
+    root: Path,
+) -> tuple[dict[str, bytes], set[tuple[str, str]], dict[str, tuple[str, str]]]:
+    """Every ticket file by name and exact bytes, the pairs they name, and the
+    pair each file holds.
 
-    One pass over the directory serves both checks, so a refusal is compared on
+    One pass over the directory serves every check, so a refusal is compared on
     bytes and an allow on identity without reading the files twice.
     """
 
     snapshot: dict[str, bytes] = {}
     pairs: set[tuple[str, str]] = set()
+    by_name: dict[str, tuple[str, str]] = {}
     for path in sorted((root / TICKET_DIR_NAME).glob("*.json")):
         raw = path.read_bytes()
         snapshot[path.name] = raw
         payload = json.loads(raw)
-        pairs.add((payload["contract_sha"], payload["runtime"]))
-    return snapshot, pairs
+        pair = (payload["contract_sha"], payload["runtime"])
+        pairs.add(pair)
+        by_name[path.name] = pair
+    return snapshot, pairs, by_name
 
 
 def _read_rows(root: Path) -> list[dict[str, object]]:
@@ -622,7 +625,7 @@ def _run(
             job_id = f"job-{index}"
 
             disk.sync(ledger)
-            snapshot_before, tickets_before = _ticket_state(root)
+            snapshot_before, tickets_before, pairs_before = _ticket_state(root)
             rows_before = list(ledger.rows)
             try:
                 decision = gate.register_job(
@@ -634,7 +637,7 @@ def _run(
             except Exception as exc:  # noqa: BLE001 - the property is that no state raises
                 return f"RAISED: {where}: {type(exc).__name__}: {exc}"
             rows_after = _read_rows(root)
-            snapshot_after, tickets_after = _ticket_state(root)
+            snapshot_after, tickets_after, _pairs_after = _ticket_state(root)
 
             if decision.allow != allow or (reason is not None and _reason(decision) != reason):
                 return (
@@ -684,24 +687,33 @@ def _run(
                     f"WRONG_TICKET: {where}: consumed {sorted(consumed)}, "
                     f"want {sorted(expected_consumed)}"
                 )
-            # The surviving tickets have to be byte-identical: an allow that also
-            # rewrites an untouched ticket's count is the same defect a refusal
-            # that writes would be.
-            surviving = {
-                name: raw
-                for name, raw in snapshot_after.items()
-                if name in snapshot_before
-                and name not in _consumed_names(snapshot_before, snapshot_after, consumed)
-            }
+            # The ticket directory after an allow has to be exactly the directory
+            # before it, minus the ticket this registration consumed. The bytes
+            # were read before the call, so a rewritten survivor and a newly
+            # created file both show, and a copy left beside its original is an
+            # addition here. The common case is no change at all, so the detail is
+            # built only when something differs.
+            consumed_names = _consumed_names(
+                snapshot_before, snapshot_after, pairs_before, consumed
+            )
+            added = sorted(set(snapshot_after) - set(snapshot_before))
             changed = sorted(
                 name
-                for name, raw in surviving.items()
-                if snapshot_before[name] != raw
+                for name, raw in snapshot_after.items()
+                if name in snapshot_before
+                and raw != snapshot_before[name]
+                and name not in consumed_names
             )
-            if changed:
+            vanished = sorted(
+                name
+                for name in snapshot_before
+                if name not in snapshot_after and name not in consumed_names
+            )
+            if added or changed or vanished:
                 return (
-                    f"ALLOW_REWROTE: {where}: an allowed registration changed the "
-                    f"ticket files {changed} it did not consume"
+                    f"ALLOW_TOUCHED: {where}: an allowed registration added {added}, "
+                    f"changed {changed} and removed {vanished} among the ticket "
+                    f"files it did not consume"
                 )
 
             ledger.rows.append(recorded)

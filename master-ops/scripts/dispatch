@@ -77,6 +77,9 @@ else
 fi
 RUNTIME_CANDIDATES="claude codex cursor grok gemini agy opencode openclaude"
 
+# Exit code of the reused-pane model refusal. No other path in this script exits with it.
+REUSED_PANE_MODEL_EXIT=6
+
 usage() {
   echo "usage: dispatch --contract FILE --spec TEXT (--terminal HANDLE | --worktree SELECTOR) \\"
   echo "                [--model ID] [--runtime NAME] [--same-host-reason TEXT]"
@@ -94,6 +97,8 @@ usage() {
   echo "         and refuses free-text command execution"
   echo "  --transcript-glob: worker transcript location for the model probe"
   echo "                     (default: derived for claude from --worktree when possible)"
+  echo "  exits $REUSED_PANE_MODEL_EXIT when --terminal names a claude pane whose newest transcript shows a model other than the tier's"
+  echo "         (nothing is created, claimed or injected; dispatch to a new pane instead)"
   echo "  DISPATCH_FROM_TERMINAL=<handle>: sender terminal for callers that have no ORCA_TERMINAL_HANDLE (launchd, cron)"
   exit 1
 }
@@ -4061,6 +4066,69 @@ if [ "$RUNTIME" = "$MASTER_HOST_RUNTIME" ]; then
   fi
 fi
 
+# Reused claude pane: which model does its newest transcript show?
+# A reused pane launches nothing, so the --model the gate approved says nothing about
+# what the pane runs; step 5's probe only reports it after the prompt was delivered.
+# model-identity-probe exits 2 both for "a different model" and for "nothing
+# measured", so the outcome is read from its text.
+# $1 transcript glob. Prints "same", "different <ids>" or "unmeasured <why>".
+# ponytail: a pane that switched models mid-session lists both ids and counts as
+# different; per-message order would need the transcript, not the probe's tally.
+reused_pane_model_outcome() {
+  local file out ids
+  file=$(ls -t $1 2>/dev/null | head -n 1)
+  [ -n "$file" ] || { echo "unmeasured no transcript found"; return 0; }
+  [ -x "$PROBE_BIN" ] || { echo "unmeasured probe not installed"; return 0; }
+  out=$("$PROBE_BIN" --transcript "$file" --expect "$MODEL" 2>/dev/null) || true
+  case "$out" in
+    "MODEL-PROBE OK "*) echo same;;
+    "MODEL-PROBE DRIFT: "*)
+      case "$out" in
+        *transcript_error=*|*unconfigured*|*"invalid limit"*) echo "unmeasured transcript unreadable"; return 0;;
+      esac
+      # <synthetic> is Claude Code's own marker on error entries, and MODEL-YYYYMMDD is
+      # the dated form of MODEL; neither names a different model. $MODEL is matched as
+      # a literal, the date suffix as eight digits.
+      ids=$(printf '%s' "${out#MODEL-PROBE DRIFT: }" | sed 's/ — .*//' | grep -oE '[^ ,=]+=[0-9]+' \
+        | cut -d= -f1 | grep -vxF -e '<missing>' -e '<synthetic>' -e "$MODEL" \
+        | grep -vxE "$(printf '%s' "$MODEL" | sed 's/[][\.*^$+?(){}|]/\\&/g')-[0-9]{8}" | tr '\n' ' ' || true)
+      ids=${ids% }
+      if [ -n "$ids" ]; then echo "different $ids"
+      elif printf '%s' "$out" | grep -qF -e "$MODEL"; then echo same
+      else echo "unmeasured no model in transcript"; fi;;
+    *) echo "unmeasured probe gave no reading";;
+  esac
+}
+
+# Refuses (exit $REUSED_PANE_MODEL_EXIT) before task-create, the tracker claim and the
+# inject when --terminal names a claude pane whose newest worktree transcript shows a
+# model other than $MODEL. Unmeasurable keeps today's path with one line saying so.
+refuse_reused_pane_on_other_model() {
+  [ -n "$TERMINAL" ] && [ "$RUNTIME" = claude ] || return 0
+  local glob outcome file=""
+  if [ "$TGLOB_EXPLICIT" = 1 ]; then
+    glob=$TGLOB
+  else
+    glob=$(transcript_glob_for claude "${WORKTREE:-${REUSED_TERMINAL_WORKTREE_PATH:-}}") || glob=""
+  fi
+  if [ -z "$glob" ]; then
+    outcome="unmeasured pane worktree unknown"
+  else
+    outcome=$(reused_pane_model_outcome "$glob")
+    # The newest file of the worktree's folder may belong to a sibling pane: Orca's
+    # terminal list carries no session id, so the file name is printed for the caller to judge.
+    file=$(basename "$(ls -t $glob 2>/dev/null | head -n 1)")
+  fi
+  case "$outcome" in
+    same) echo "reused pane model · measured $MODEL in $file (newest transcript of the worktree, which may belong to a sibling pane)";;
+    different*)
+      echo "✗ reused pane runs a different model · measured=${outcome#different } expected=$MODEL · transcript=$file (newest of the pane's worktree, which may belong to a sibling pane)"
+      echo "  Nothing was created, claimed or injected. Dispatch to a new pane (omit --terminal) so the tier's model is launched."
+      exit "$REUSED_PANE_MODEL_EXIT";;
+    *) echo "reused pane model · not measured before delivery (${outcome#unmeasured }); step 5's probe is the only check";;
+  esac
+}
+
 # 1. gate check
 #
 # Under --check-only the gate evaluates without recording. A dry run exists to
@@ -4148,6 +4216,7 @@ else
   echo "token budget · unset · basis=${TOKENS_BASIS} · source=${TOKEN_BUDGET_SOURCE}"
 fi
 check_required_infra_reachable "$RUNTIME" || exit 2
+refuse_reused_pane_on_other_model
 if [ "$CHECK_ONLY" = 1 ]; then
   [ "$TIER" = "top" ] && [ -n "$TOP_APPROVED_TEXT" ] && echo "🔓 top tier approved by owner · $TOP_APPROVED"
   COLLISION_WARN=$(MOGUI_PRODUCT_REPO="${PRODUCT_REPO_ARG:-}" "$COLLISION_CHECK" "$CONTRACT" "$LEDGER" 2>/dev/null || true)
@@ -4675,7 +4744,9 @@ CODEX_ROLLOUT_REASON=""
 CODEX_ROLLOUT_SESSION_ID=""
 if [ "$TGLOB_EXPLICIT" = 1 ]; then
   PROBE_STATE="explicit-glob"
-elif DERIVED_GLOB=$(transcript_glob_for "$RUNTIME" "$RESOLVED_WORKTREE_PATH"); then
+# A reused pane given no --worktree has no RESOLVED_WORKTREE_PATH; its own path is the one the pre-inject model
+# check already scopes by.
+elif DERIVED_GLOB=$(transcript_glob_for "$RUNTIME" "${RESOLVED_WORKTREE_PATH:-${REUSED_TERMINAL_WORKTREE_PATH:-}}"); then
   TGLOB=$DERIVED_GLOB
   case "$RUNTIME" in
     codex)
@@ -5093,6 +5164,16 @@ case "$PROBE_STATE" in
   *) PROBE_LABEL="model=transcript실측(caller glob)";;
 esac
 echo "⚡ register ✓ $DISP${WARN:+ · warn:$WARN} · card=${CARD:-none} · probe: job=원장대조 $PROBE_LABEL"
+# MODEL_PROBE_FAILED alone cannot tell a pane on another model from an unreadable transcript.
+if [ "$KIND" = 재사용 ] && [ "$RUNTIME" = claude ] && [ "$PROBE_STATE" != unavailable ] \
+    && case ",$WARN," in *MODEL_PROBE_FAILED*) true;; *) false;; esac; then
+  PANE_OUTCOME=$(reused_pane_model_outcome "$TGLOB")
+  case "$PANE_OUTCOME" in
+    different*) echo "  MODEL_PROBE_FAILED: the reused pane runs a different model (${PANE_OUTCOME#different }), not $MODEL.";;
+    same) ;;
+    *) echo "  MODEL_PROBE_FAILED: the probe found no model to compare in the reused pane's transcript (${PANE_OUTCOME#unmeasured }).";;
+  esac
+fi
 if [ "$PROBE_STATE" = unavailable ]; then
   if [ -n "$CODEX_ROLLOUT_REASON" ]; then
     echo "  The declared model $MODEL was NOT verified against the worker: $CODEX_ROLLOUT_REASON."

@@ -38,7 +38,10 @@ POLL_S = 0.05
 
 # signal.SIGHUP does not exist on Windows, where the tests are skipped but the module is still imported.
 SIGNALS = (
-    {name: getattr(signal, f"SIG{name}") for name in ("HUP", "INT", "TERM")}
+    {
+        name: getattr(signal, f"SIG{name}")
+        for name in ("HUP", "INT", "TERM", "USR1", "USR2", "PIPE", "QUIT", "ALRM")
+    }
     if os.name == "posix"
     else {}
 )
@@ -57,6 +60,10 @@ BLOCKING_CHILD = (
     + "wait"
 )
 EXITING_CHILD = RECORD_HOME + PUBLISH_PID + 'exit "$2"'
+# Exits 0 at once but leaves a background process in its group: the wrapper must stop it before removing scratch.
+LINGERING_CHILD = (
+    RECORD_HOME + 'sleep 300 >/dev/null 2>&1 & echo $! > "$1/grandchild.pid"; ' + PUBLISH_PID + "exit 0"
+)
 
 
 def _default_signals() -> None:
@@ -158,7 +165,7 @@ def _judge(repo: Path, rc: int, expected_rc: int) -> str | None:
 
 def _run_scenario(scenario: str, repo: Path) -> str | None:
     is_signal = scenario in SIGNALS
-    script = BLOCKING_CHILD if is_signal else EXITING_CHILD
+    script = BLOCKING_CHILD if is_signal else LINGERING_CHILD if scenario == "linger" else EXITING_CHILD
     command = ["bash", "-c", script, "child", str(repo), str(FAIL_STATUS if scenario == "fail" else 0)]
     stderr_path = repo / "wrapper.stderr"
     with stderr_path.open("wb") as stderr:
@@ -217,5 +224,20 @@ def test_bug17_signal_stops_group_before_scratch_is_removed(scenario: str) -> No
 @pytest.mark.parametrize("scenario", ["normal", "fail"])
 def test_bug17_child_exit_keeps_status_and_removes_scratch(scenario: str) -> None:
     ran = check_property(_scenario_property, [(scenario, (scenario,))])
+
+    assert ran == 1
+
+
+@skip_windows_exec_surface
+@pytest.mark.parametrize("scenario", ["USR1", "USR2", "PIPE", "QUIT", "ALRM"])
+def test_bigsignals_every_terminating_signal_stops_group_before_scratch_is_removed(scenario: str) -> None:
+    ran = check_property(_scenario_property, [(scenario, (scenario,))])
+
+    assert ran == 1
+
+
+@skip_windows_exec_surface
+def test_bigsignals_lingering_background_process_is_stopped_on_normal_exit() -> None:
+    ran = check_property(_scenario_property, [("linger", ("linger",))])
 
     assert ran == 1

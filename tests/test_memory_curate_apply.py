@@ -329,4 +329,6 @@ def test_superseded_item_has_no_bd_value(tmp_path: Path):
     result = run_curate(tmp_path, "--apply", "--memory-dir", str(memory), "--host-dir", str(tmp_path / "host"))
     assert result.returncode == 0, result.stdout + result.stderr
     assert "old" not in read_state(tmp_path)["memories"]
-    assert "old" in (tmp_path / "memory/MEMORY.md").read_text(encoding="utf-8")
+    index = (tmp_path / "memory/MEMORY.md").read_text(encoding="utf-8")
+    assert "[current]" in index
+    assert "[old]" not in index

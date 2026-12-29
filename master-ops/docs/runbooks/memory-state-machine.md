@@ -24,7 +24,7 @@ copy (for Claude Code: the auto-memory directory, pointer files plus index).
 | S1 written | body exists in Git, derived views not yet regenerated |
 | S2 synced | body exists, index line, bd pointer (if L0/L1) and host copy all match the body |
 | S3 drifted | body exists, at least one derived view differs, is missing, or extra |
-| S4 superseded | `status: superseded`, `superseded_by` names an active item; no bd pointer, index lists it under a superseded section or not at all |
+| S4 superseded | `status: superseded`, `superseded_by` names an active item; no bd pointer, and the index does not list it |
 | S5 orphan view | a derived view (bd key, index line, host file) exists with no body |
 | S6 conflicted | two active bodies make claims that contradict (judgment; detected by heuristics, never auto-resolved) |
 
@@ -44,6 +44,10 @@ copy (for Claude Code: the auto-memory directory, pointer files plus index).
 - I6 no orphan views (S5 unreachable after a curator run).
 - I7 times in bodies are absolute and to the minute where a time is given (charter §7).
 - I8 links resolve or are classified by `memory-link-check`.
+- I9 an active item's `description` is an index hook of at most 280 UTF-8 bytes (`MAX_DESCRIPTION_BYTES`; the rule itself
+  lives in the body). The index lists active items only; a superseded body stays on disk, and
+  `superseded_by` names its active successor (which I1 requires). The link runs from the old body to the new one only,
+  so find a superseded body by searching the Git bodies for `superseded_by: <successor name>`.
 
 ### Transitions
 

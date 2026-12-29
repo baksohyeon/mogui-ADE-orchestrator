@@ -104,7 +104,7 @@ No `permissionDecision` or `decision` key is ever set, so a warned call proceeds
 through the normal permission flow; `additionalContext` is the only field used. A clean
 call prints nothing on stdout. Every call, warned or not, logs one event line to the
 shared hook fire log (`MOGUI_HOOK_FIRE_LOG`, defaulting to the user's hook-fire log),
-using the same keys as `bash-bare-cd-warn.sh`. Any error fails open (exit 0, nothing on
+using the same keys as `worker-block-warn.sh`. Any error fails open (exit 0, nothing on
 stdout); the one exception is a one-line diagnostic to stderr, not silence.
 
 ## Wiring
@@ -112,7 +112,7 @@ stdout); the one exception is a one-line diagnostic to stderr, not silence.
 This hook is for installers, so it is wired the way the other `PreToolUse` warn hooks in
 `scripts/hooks/` are: through the `PreToolUse` fragment in
 `onboarding/08-settings-and-skills.md`, which onboarding merges into a fresh install's
-host settings alongside `bash-bare-cd-warn.sh` and `bash-poll-warn.sh`:
+host settings alongside `bash-poll-warn.sh`:
 
 ```json
 {"matcher": "Bash|Write|Edit", "hooks": [{"type": "command", "command": "bash \"<ops-repo>/scripts/hooks/time-mask-warn.sh\""}]}

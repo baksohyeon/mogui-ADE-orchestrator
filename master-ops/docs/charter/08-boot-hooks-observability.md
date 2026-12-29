@@ -11,15 +11,10 @@ Recommended hook spec:
 - SessionStart: load master operations context, role state, and issue-tracker memory
 - SessionStart on compact: run `scripts/compaction-probe.sh`
 - PreCompact: reload or export issue-tracker memory
-- UserPromptSubmit: inject the current role-state line and lock from [role state](../runbooks/role-state.md), plus the pointer `Rules: charter §3.` and the product-repo dispatch reminder. The execution rule is read at session start from the workspace card and §3. See §9 for the incident that motivated this coupling.
-- UserPromptSubmit: warn when unacknowledged orchestration inbox messages exist, using `scripts/hooks/orch-inbox-warn.sh`.
-- UserPromptSubmit: warn when today's registered dispatches lack tracker cards, using `scripts/hooks/bd-gap-warn.sh`.
 - PreToolUse(Bash): warn when a hand-rolled poll loop appears; event waits use `scripts/inbox-monitor` for peek monitoring and `scripts/inbox-drain` for consuming reads. See `docs/runbooks/bash-poll-warn.md` for hook wiring and poll-specific guidance.
 - PreToolUse: warn when supervised dispatch is bypassed
 - PostToolUse: collect non-sensitive audit markers when locally approved
 - SessionStart: warn when the issue tracker is not reachable from `{{WORKSPACE_ROOT}}`, or when an environment variable points its database outside the workspace
-- UserPromptSubmit: guard the role lock line.
-- 2026-11-12: The master's `bashOutputMaxChars: 6000` settings cap is the enforcement layer; `bash-output-size-warn.sh` is a reminder layer only.
 
 The tracker SessionStart warning covers a failure that is otherwise silent. The
 master runs at the workspace root, and a tracker that resolves its database

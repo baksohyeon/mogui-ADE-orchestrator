@@ -19,15 +19,10 @@ Wire every shipped hook and skill this template documents, without offering an o
 - SessionStart: master operations context, role state, tracker memory
 - SessionStart on compact: `{{OPS_REPO}}/scripts/compaction-probe.sh`
 - PreCompact: reload or export tracker memory
-- UserPromptSubmit: inject the current role-state line and lock + `Rules: charter §3.` and the product-repo dispatch reminder. The execution rule is read at session start from the workspace card and §3. See charter §3, §8, and §9.
-- UserPromptSubmit: dispatch tracker-card gap warning (`{{OPS_REPO}}/scripts/hooks/bd-gap-warn.sh`) alongside the orchestration inbox warning
 - PreToolUse: supervised-dispatch bypass warning
 - PreToolUse: `{{OPS_REPO}}/scripts/hooks/bash-poll-warn.sh` runs before a polling command
-- PreToolUse: `{{OPS_REPO}}/scripts/hooks/bash-bare-cd-warn.sh` reports bare `cd` commands
 - PreToolUse(Bash|Write|Edit): `{{OPS_REPO}}/scripts/hooks/time-mask-warn.sh` warns on a minute-fuzzed time in newly written bd writes, orca message bodies, or memory/docs files (never blocks)
 - UserPromptSubmit: `{{OPS_REPO}}/scripts/hooks/worker-block-warn.sh` reports panes waiting for coordinator action
-- UserPromptSubmit: `{{OPS_REPO}}/scripts/hooks/seat-peer-warn.sh` prints one fact line per other `claude` process at this seat's root (never blocks)
-- PostToolUse: `{{OPS_REPO}}/scripts/hooks/bash-output-size-warn.sh` runs when tool output exceeds the inline budget
 - PreToolUse(Edit|Write|NotebookEdit) and PreToolUse(Bash): fail closed for
   product-repository writes with `{{OPS_REPO}}/scripts/hooks/product-path-guard.sh`; configure
   the required instance `product_repositories` array (or the one-entry `product_repo`
@@ -65,7 +60,6 @@ exact host settings file remains owner-managed:
 "bashOutputMaxChars": 6000,
 "hooks": {
   "SessionStart": [
-    {"matcher": "", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/role-state-inject.sh\" SessionStart"}]},
     {"matcher": "compact", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/compaction-probe.sh\""}]},
     {"matcher": "", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/tracker-check.sh\""}]}
   ],
@@ -73,18 +67,10 @@ exact host settings file remains owner-managed:
     {"matcher": "Edit|Write|NotebookEdit", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/product-path-guard.sh\""}]},
     {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/product-path-guard.sh\""}]},
     {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/bash-poll-warn.sh\""}]},
-    {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/bash-bare-cd-warn.sh\""}]},
     {"matcher": "Bash|Write|Edit", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/time-mask-warn.sh\""}]}
   ],
   "UserPromptSubmit": [
-    {"matcher": "", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/role-state-inject.sh\""}]},
-    {"matcher": "", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/orch-inbox-warn.sh\""}]},
-    {"matcher": "", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/seat-peer-warn.sh\""}]},
-    {"matcher": "", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/bd-gap-warn.sh\""}]},
     {"matcher": "", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/worker-block-warn.sh\""}]}
-  ],
-  "PostToolUse": [
-    {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/bash-output-size-warn.sh\""}]}
   ]
 }
 ```
@@ -233,15 +219,10 @@ When the owner asks to turn something off, explain the piece in one sentence, st
 | Dispatch / supervised-dispatch warning (PreToolUse) | Warns when a worker path bypasses the dispatch gate | Remove the PreToolUse warn hook for bare worker invocation |
 | Product-path guard (PreToolUse) | Blocks master writes into product repositories; optionally enables measured fail-closed Bash decisions and records decisions in the event log | Remove the two PreToolUse hook entries for `{{OPS_REPO}}/scripts/hooks/product-path-guard.sh`; restore them to re-enable |
 | Bash poll hook (PreToolUse) | Runs before a polling command so bounded foreground checks remain visible | Remove the PreToolUse hook entry for `{{OPS_REPO}}/scripts/hooks/bash-poll-warn.sh`; restore it to re-enable |
-| Bash bare-cd hook (PreToolUse) | Reports bare `cd` commands whose shell state can persist between calls | Remove the PreToolUse hook entry for `{{OPS_REPO}}/scripts/hooks/bash-bare-cd-warn.sh`; restore it to re-enable |
 | Time-mask warn hook (PreToolUse) | Warns and logs a minute-fuzzed time in newly written bd writes, orca message bodies, or memory/docs files; never blocks | Remove the PreToolUse hook entry for `{{OPS_REPO}}/scripts/hooks/time-mask-warn.sh`; restore it to re-enable |
 | Worker-block hook (UserPromptSubmit) | Reports panes waiting for coordinator action | Remove the UserPromptSubmit hook entry for `{{OPS_REPO}}/scripts/hooks/worker-block-warn.sh`; restore it to re-enable |
-| Bash output-size hook (PostToolUse) | Runs when a tool result exceeds the inline output budget | Remove the PostToolUse hook entry for `{{OPS_REPO}}/scripts/hooks/bash-output-size-warn.sh`; restore it to re-enable |
 | Bash output cap | Limits successful Bash or PowerShell output shown inline for the master | Remove `bashOutputMaxChars` from the master's workspace `.claude/settings.json` and start a fresh session; use `.claude/settings.local.json` for a temporary project-local value |
 | Tracker reachability warning (SessionStart) | Warns when the issue tracker is not reachable from the workspace root | Remove the SessionStart tracker-check hook |
-| Inbox / orch-inbox warn | Surfaces unread orchestration mailbox items | Remove the UserPromptSubmit hook for `orch-inbox-warn.sh` when present |
-| Seat-peer alert (UserPromptSubmit) | Prints one fact line per other `claude` process at this seat's root | Remove the UserPromptSubmit hook entry for `{{OPS_REPO}}/scripts/hooks/seat-peer-warn.sh`; restore it to re-enable |
-| Dispatch card gap warning | Surfaces today's registered dispatches without a tracker card | Remove the UserPromptSubmit hook for `bd-gap-warn.sh` when present |
 | Blame-agent skill | Structured incident observation skill | Uninstall or unload the skill from the host skill path; documents stay in `master-ops/skills/blame-agent/` |
 | Methodology / restraint skill layers | How the master plans, verifies, and limits scope | Uninstall the host skill pack; charter remains readable as advice without them |
 | Worker runtime plugin | In-session delegation to another CLI | `/plugin` uninstall (or host equivalent) for that worker plugin |

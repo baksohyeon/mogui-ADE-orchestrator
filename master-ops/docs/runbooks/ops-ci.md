@@ -17,10 +17,13 @@ success or failure, and exits with the command's status. It refuses a symlinked
 `.review` or `.review/scratch` with exit 2 before creating directories behind the link.
 With non-TTY stdin, the command runs in its own process group, created by
 `perl` before exec to avoid Bash's child `setpgid` race; without `perl`, the
-helper falls back to Bash job control. INT and TERM send TERM to the whole
+helper falls back to Bash job control. INT, TERM, HUP, USR1, USR2, PIPE, QUIT
+and ALRM send TERM to the whole
 group, wait up to three seconds, then send KILL if needed and wait up to three
 more seconds for the group to disappear before reaping the command and
-removing scratch. The helper then exits 130 or 143. A signal between the fork
+removing scratch. The helper then exits 128+N (130 or 143 for INT or TERM). A
+background process the command leaves in its group when it exits is stopped
+the same way, and the command's own status is kept. A signal between the fork
 and recording the command's pid also stops that group. With terminal stdin,
 job control is disabled, signals target only the command, and a terminal
 Ctrl-C reaches the command, which keeps its own status. Scratch stays in place

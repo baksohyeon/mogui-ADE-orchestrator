@@ -1,0 +1,3 @@
+# The guard-ladder socket harness survives a child that closes its stdin
+
+`scripts/test-guard-ladder.sh`: the socket harness (`sockrun.py`) no longer crashes with `BrokenPipeError` when the child exits before reading its stdin. On Linux even a zero-byte `sendall` to a closed peer raises EPIPE, so the "stdin really is a socket" row failed on the CI runner while passing on macOS. The writer now treats `BrokenPipeError` and `ConnectionResetError` as "the child closed its stdin" and returns the child's own exit status, and the row's FAIL line carries the child's exit code and the last harness stderr line. No row asserts less.

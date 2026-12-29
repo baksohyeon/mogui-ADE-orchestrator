@@ -26,7 +26,7 @@ in the order they should land.
 Each installation owns its permitted gate commands in `config/instance-runtime.json` under
 `land_allowed_gates`. The value is a non-empty JSON array of exact command strings. `land` honors
 `MOGUI_INSTANCE_RUNTIME_CONFIG`, then `INSTANCE_RUNTIME_CONFIG`, then this default path, matching
-the instance-config override order used by `scripts/hooks/tracker-check.sh`.
+the same override order the other instance-config readers use.
 The gate must be listed exactly before `land` fetches or cherry-picks anything. An unlisted command
 exits 2 and names the command and `land_allowed_gates`. A missing or malformed config, a missing
 key, or an empty list fails closed with an onboarding message that tells the operator to register

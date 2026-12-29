@@ -207,13 +207,6 @@
       "reason": "Blocks a master write into a product repository before it lands. It stays on this reason under charter §11: it stops the rare bad write that an averaged outcome score cannot see."
     },
     {
-      "key": "scripts/hooks/tracker-check.sh",
-      "kind": "hook",
-      "loads": "every session",
-      "status": "untested",
-      "plan": "none (grandfathered)"
-    },
-    {
       "key": "scripts/hooks/worker-block-warn.sh",
       "kind": "hook",
       "loads": "every prompt",

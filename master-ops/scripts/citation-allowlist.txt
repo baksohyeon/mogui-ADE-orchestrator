@@ -94,5 +94,6 @@ changelog.d/2026-12-10-retire-orca-wait.md	scripts/inbox-drain	pending release h
 changelog.d/2026-12-16-inbox-drain-null-dispatch-id.md	scripts/inbox-drain	pending release history names this as it stood when written; it may since have been retired
 changelog.d/2026-12-16-inbox-drain-null-dispatch-id.md	scripts/test-inbox-drain.sh	pending release history names this as it stood when written; it may since have been retired
 changelog.d/2026-12-16-pr539-review-findings.md	scripts/inbox-drain	pending release history names this as it stood when written; it may since have been retired
+changelog.d/2026-12-11-citation-check.md	scripts/hooks/tracker-check.sh	pending release history names this as it stood when written; it may since have been retired
 CHANGELOG.md	scripts/mogui_errors.py	release history names this as it stood at that release; it may since have been retired
 CHANGELOG.md	scripts/measure-product-path-guard.sh	release history names this as it stood at that release; it may since have been retired

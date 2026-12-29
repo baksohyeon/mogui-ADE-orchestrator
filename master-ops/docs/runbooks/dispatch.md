@@ -52,9 +52,11 @@ contract and standing-rule material, so a worker can retain the association
 through context compaction. The register milestone names the same card; the
 ledger is the source of truth for later reconciliation.
 
-After a merged pull request, the master closes the card the ledger records for
-the pull request's head branch with `bd close`, then removes the worktree with
-`orca worktree rm`.
+After a merged pull request, the master closes each card whose ledger row
+records both the pull request's head branch and the Git common directory of the
+target worktree (`git rev-parse --git-common-dir`) with `bd close`, then removes
+the worktree with `orca worktree rm`. A branch name alone can match a card of
+another repository, because the ledger is shared.
 
 ## Required infrastructure for workers (#317 stage 2)
 

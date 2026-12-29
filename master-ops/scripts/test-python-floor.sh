@@ -42,8 +42,7 @@ skip() { echo "  skip: $*"; }
 # The lint strips these literals, then looks for a bare python3. The last one is the guard's regex literal
 # python3?\s+ : it matches command text a worker typed and never starts an interpreter.
 strip_exempt_python3_literals() {
-  sed -e 's/\${MOGUI_GUARD_PYTHON:-\${MOGUI_PYTHON:-python3}}//g' \
-      -e 's/\${MOGUI_PYTHON:-python3}//g' \
+  sed -e 's/\${MOGUI_PYTHON:-python3}//g' \
       -e 's#/usr/bin/python3##g' \
       -e 's/"python", "python3"/"python"/g' \
       -e 's/name == "python3"/name == PYFLOOR_PARSER_NAME_LITERAL/g' \

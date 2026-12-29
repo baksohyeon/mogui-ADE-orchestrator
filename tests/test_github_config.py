@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -12,6 +13,8 @@ from windows_exec_surface import skip_windows_exec_surface
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 GITHUB_DIR = REPO_ROOT / ".github"
+GATES_YML = GITHUB_DIR / "workflows" / "gates.yml"
+SHELL_JOBS = ("shell-tests", "rendered-shell-tests")
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
@@ -84,12 +87,12 @@ def test_pull_request_target_workflows_have_no_checkout():
 
 
 def test_gates_yml_has_top_level_permissions():
-    text = (GITHUB_DIR / "workflows" / "gates.yml").read_text(encoding="utf-8")
+    text = GATES_YML.read_text(encoding="utf-8")
     assert re.search(r"^permissions:", text, re.MULTILINE)
 
 
 def test_gates_yml_cancels_only_superseded_pull_request_runs():
-    text = (GITHUB_DIR / "workflows" / "gates.yml").read_text(encoding="utf-8")
+    text = GATES_YML.read_text(encoding="utf-8")
     block = re.search(
         r"^concurrency:\n  group: (.+)\n  cancel-in-progress: (.+)$", text, re.MULTILINE
     )
@@ -99,8 +102,75 @@ def test_gates_yml_cancels_only_superseded_pull_request_runs():
     assert block.group(2) == "${{ github.event_name == 'pull_request' }}"
 
 
+# The shell jobs build their runner list from the event name: macOS arm64 runner
+# capacity left those legs queued and then CANCELLED with 0 steps on pull
+# requests (card mgm-21pj), so a pull request runs the ubuntu leg only and a push
+# to main runs both.
+SHELL_MATRIX_RE = re.compile(
+    r"os: \$\{\{ github\.event_name == 'push'"
+    r" && fromJSON\('(?P<push>\[[^]]*\])'\)"
+    r" \|\| fromJSON\('(?P<other>\[[^]]*\])'\) \}\}"
+)
+
+
+def _gates_job_text(job: str) -> str:
+    """One job's text in gates.yml, up to the next job key at the same level."""
+    text = GATES_YML.read_text(encoding="utf-8")
+    match = re.search(
+        rf"^  {re.escape(job)}:\n(.*?)(?=^  \S|\Z)", text, re.MULTILINE | re.DOTALL
+    )
+    assert match, f"no {job} job in gates.yml"
+    return match.group(1)
+
+
+def _shell_job_matrix_os(job: str) -> dict[str, list[str]]:
+    """Runner labels a shell job's matrix builds, keyed by event name."""
+    match = SHELL_MATRIX_RE.search(_gates_job_text(job))
+    assert match, (
+        f"{job}: no event-conditional os: matrix; a literal runner list cannot keep "
+        "macOS off pull requests"
+    )
+    return {event: json.loads(match.group(event)) for event in ("push", "other")}
+
+
+def test_shell_jobs_keep_macos_off_pull_requests():
+    for job in SHELL_JOBS:
+        matrix = _shell_job_matrix_os(job)
+        assert matrix["other"] == ["ubuntu-latest"], (
+            f"{job}: a macOS leg still runs on pull_request: {matrix['other']}"
+        )
+        assert matrix["push"] == ["ubuntu-latest", "macos-latest"], (
+            f"{job}: a push to main must run both legs: {matrix['push']}"
+        )
+        # A matrix include adds runners beside the os: list, so it can bring a
+        # macOS leg back to pull requests without touching the expression.
+        assert "include:" not in _gates_job_text(job), (
+            f"{job}: a matrix include can add a macOS leg back on pull_request"
+        )
+
+
+def test_shell_jobs_keep_their_names_and_matrix_runner():
+    for job in SHELL_JOBS:
+        text = _gates_job_text(job)
+        assert re.search(r"^    runs-on: \$\{\{ matrix\.os \}\}$", text, re.MULTILINE), (
+            f"{job}: runs-on no longer reads the matrix"
+        )
+
+
+def test_tests_job_keeps_all_three_runners():
+    # `tests (macos-latest)` is a required check, so this job keeps its macOS leg.
+    text = _gates_job_text("tests")
+    matrix = re.search(r"os: \[([^]]+)\]", text)
+    assert matrix, "no literal os: matrix in the tests job"
+    assert {item.strip() for item in matrix.group(1).split(",")} == {
+        "ubuntu-latest",
+        "macos-latest",
+        "windows-latest",
+    }
+
+
 def test_gitleaks_downloads_retry_transient_release_failures():
-    text = (GITHUB_DIR / "workflows" / "gates.yml").read_text(encoding="utf-8")
+    text = GATES_YML.read_text(encoding="utf-8")
     curl_lines = [
         line.strip()
         for line in text.splitlines()

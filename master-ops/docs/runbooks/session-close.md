@@ -13,7 +13,10 @@ workspace root:
 ```
 
 The command regenerates the index, curator-owned bd pointers, and marked host
-copies. It does not choose contradictions, retirements, or demotions. Run
+copies. It does not choose contradictions, retirements, or demotions. It can
+overwrite a bd memory edit made while the previous apply was finishing: after
+editing a curator-owned bd key right after an apply, run `--check` first, or
+put the text in its Git body. Run
 `--report <path>` separately when those owner decisions need review, and keep
 the report with the session's acceptance evidence.
 

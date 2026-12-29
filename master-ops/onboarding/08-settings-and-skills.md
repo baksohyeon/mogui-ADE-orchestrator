@@ -98,6 +98,10 @@ sessions and their tools, including `master-succeed`, `model-identity-probe`,
 and the product-path hooks. Codex workers do not need this variable: `dispatch`
 exports `INSTANCE_RUNTIME_CONFIG` itself when it launches them.
 
+Set `MOGUI_PYTHON` in the hook commands to the resolved interpreter path
+(`mise which python3`), not to a `mise` shim: under an overridden `HOME` the
+shim runs the macOS system Python.
+
 Set `XERJ_DISABLE_FEEDBACK=true` in the user's own shell environment file for the shell they use so the master seat inherits the field-report opt-out.
 
 Keep `CLAUDE_CODE_AUTO_COMPACT_WINDOW` as an installer-editable value. Claude

@@ -308,7 +308,7 @@ EOFSEAT
 
   if [ -n "$seat_store_error" ]; then
     # Neither store could be read. This halts a boot by design: a seat that
-    # cannot be measured is treated like a wrong one (see the runbook).
+    # cannot be measured is treated like a wrong one.
     seat_fail "could not check ($seat_store_error)"
   elif [ -z "$actual_seat" ]; then
     seat_fail "undecided (could not resolve $ORCA_WORKSPACE_ID to a path)"

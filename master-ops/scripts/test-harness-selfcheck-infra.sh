@@ -7,8 +7,7 @@
 # test-template-currency-line.sh exercise their own probes: a bare template
 # checkout has no real WORKSPACE_ROOT, so running the whole self-check would
 # abort at an earlier check (Skills, Hooks, Tracker) before ever reaching
-# this one. The block is extracted with the exact same sed range the
-# harness-selfcheck.md doc edit names, and run under `set -e` (the real
+# this one. The block is extracted with a sed range and run under `set -e` (the real
 # script's own top line, not included in the extracted range) so an
 # unguarded errexit-abort here fails loudly instead of passing by accident.
 set -u

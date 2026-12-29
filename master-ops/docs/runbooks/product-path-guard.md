@@ -538,4 +538,4 @@ and a remote address and this machine's interface as controls.
 
 ## Further Reading
 
-- Hook fire coverage: [hook-fire-observability.md](hook-fire-observability.md)
+- Hook fire coverage: [hook-coverage-report](../../scripts/hook-coverage-report)

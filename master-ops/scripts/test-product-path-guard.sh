@@ -16,7 +16,23 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 HOOK="$ROOT/scripts/hooks/product-path-guard.sh"
 ROOT_BEFORE=$(ls -A "$ROOT")
-FIX_BASE=$(git -C "$ROOT" rev-parse --absolute-git-dir) || { echo "cannot find the git directory of $ROOT" >&2; exit 2; }
+GIT_DIR_OF_ROOT=$(git -C "$ROOT" rev-parse --absolute-git-dir) || { echo "cannot find the git directory of $ROOT" >&2; exit 2; }
+# The guard's own list of temp roots. A checkout rendered under /tmp (the rendered-shell-tests job) has its git
+# directory there too, so the fixture falls back to HOME, and the test says so when neither is outside them.
+is_temp_path() {
+  local path root
+  path=$(cd "$1" 2>/dev/null && pwd -P) || return 0
+  for root in /tmp /var/folders "${TMPDIR:-/tmp}" /dev; do
+    root=$(cd "$root" 2>/dev/null && pwd -P) || continue
+    case "$path" in "$root"|"$root"/*) return 0 ;; esac
+  done
+  return 1
+}
+FIX_BASE=""
+for candidate in "$GIT_DIR_OF_ROOT" "${HOME:-}"; do
+  [ -n "$candidate" ] && ! is_temp_path "$candidate" && { FIX_BASE="$candidate"; break; }
+done
+[ -n "$FIX_BASE" ] || { echo "SKIP: no fixture location outside every temp root (git directory $GIT_DIR_OF_ROOT, HOME ${HOME:-unset})"; exit 0; }
 FIX=$(mktemp -d "$FIX_BASE/mogui-guard-fixture.XXXXXX") || { echo "cannot create the fixture" >&2; exit 2; }
 T=$(mktemp -d "${TMPDIR:-/tmp}/guard.XXXXXX")
 trap 'rm -rf "${T:?}" "${FIX:?}"' EXIT

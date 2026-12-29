@@ -1,5 +1,9 @@
 # TLA+ model: succession retirement, reaping, worker-wait lock
 
+Note: `master-ops/scripts/worker-wait` was deleted in the template's batch 7a promotion; its waits are Orca's own
+`orchestration check --wait`. The worker-wait lock part of this model therefore describes code that no longer ships,
+while the succession and reaping parts still stand.
+
 `ReapSuccession.tla` checks one property: no interleaving of succession
 retirement, handle recycling, reaping, or concurrent worker-wait lock recovery
 closes an unrelated session, deletes a protected branch, or lets two waiters

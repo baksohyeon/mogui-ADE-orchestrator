@@ -147,6 +147,8 @@ runtime_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 orca_baseline_file="${ORCA_SURFACE_BASELINE:-${runtime_root}/master-ops/scripts/orca-surface-baseline.json}"
 ORCA_VERSION_REGEX='(^|[^0-9.])([0-9]+)\.([0-9]+)\.([0-9]+)(-([0-9A-Za-z][0-9A-Za-z.-]*))?([^0-9A-Za-z.-]|\.([^0-9])|\.?$)'
 
+# minimumAppVersion is read from the file named by orca_baseline_file; it is raised by hand
+# when a template change needs a newer Orca.
 read_minimum_orca_version() {
   python3 - "$orca_baseline_file" <<'PY'
 import json

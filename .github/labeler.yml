@@ -27,13 +27,6 @@ area/template-apply:
           - master-ops/scripts/template-apply
           - master-ops/scripts/template-check
 
-area/loop:
-  - changed-files:
-      - any-glob-to-any-file:
-          - master-ops/scripts/loop-check
-          - master-ops/scripts/test-loop-check.sh
-          - master-ops/docs/runbooks/loop.md
-
 area/docs:
   - changed-files:
       - any-glob-to-any-file:

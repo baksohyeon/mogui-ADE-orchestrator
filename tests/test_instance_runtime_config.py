@@ -306,8 +306,7 @@ def test_product_repo_env_relative_path_is_malformed(tmp_path: Path) -> None:
 def test_product_repo_env_with_slug_semantics_does_not_crash_unrelated_load(
     tmp_path: Path,
 ) -> None:
-    # MOGUI_PRODUCT_REPO is also used elsewhere (dispatch-collision-check) as an
-    # owner/repo slug, not an absolute path. A caller that loads the config for
+    # MOGUI_PRODUCT_REPO may carry an owner/repo slug, not an absolute path. A caller that loads the config for
     # something else entirely (e.g. model-identity-probe, which never calls
     # require_product_repositories()) must not crash just because that env var
     # happens to be set with slug semantics.

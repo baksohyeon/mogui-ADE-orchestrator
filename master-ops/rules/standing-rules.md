@@ -107,15 +107,12 @@ batch resolve is never acceptable.
 
 ## required-infra
 
-required-tool: bd runtimes=codex,claude,cursor,agy,grok,gemini,opencode,openclaude
-
 Orca, beads and code-review-graph are workspace infrastructure.
 Prefer code-review-graph's tools (impact, cross-repo search) over reading
 whole files with `rg` when a graph query answers the same question. Use
-`bd` for tracking instead of ad hoc notes. `bd` is the one tool `scripts/dispatch` checks on the master's PATH before a launch (the `required-tool:` line above).
-If any tool is missing, disabled, or unreachable, say so
-plainly in the completion message rather than working around its absence
-silently.
+`bd` for tracking instead of ad hoc notes. If any tool is missing, disabled,
+or unreachable, say so plainly in the completion message rather than working
+around its absence silently.
 
 Per runtime: `bd` is expected to work normally for claude,
 cursor, agy, grok, gemini, opencode and openclaude workers, which share this host's
@@ -124,10 +121,7 @@ sandbox, `bd` commonly cannot open its own lock file (the beads Dolt
 `LOCK`; measured 2026-12-04: "operation not permitted"), so treat it
 there as a master-side tool and
 report that in the completion message instead of treating a contract
-clause naming it as silently unmet; the `required-tool:` line above still
-checks codex for bd's binary presence on the master's own host, which is
-measurable the same way regardless of runtime, but cannot measure the
-sandbox's own lock-file gap. `code-review-graph` is unaffected on every
+clause naming it as silently unmet. `code-review-graph` is unaffected on every
 runtime measured so far. A contract that wants a skill's rules enforced in
 a runtime whose session does not load skills by name should pass that
 skill file's own path in the brief instead (`~/`-relative or

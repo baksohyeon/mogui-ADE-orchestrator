@@ -9,7 +9,6 @@ SCRIPTS_DIR=$(cd "$(dirname "$0")" && pwd)
 export DISPATCH_RUNBOOKS_DIR="${DISPATCH_RUNBOOKS_DIR:-$SCRIPTS_DIR/../docs/runbooks}"
 MODEL_FACTS_HELPER="$SCRIPTS_DIR/lib/model_facts.py"
 MODEL_CLASSES="$OPS/config/model-classes.json"
-COLLISION_CHECK="$SCRIPTS_DIR/dispatch-collision-check"
 HOOKS_ANSWER_BIN="$SCRIPTS_DIR/codex-hooks-review-answer"
 APPROVAL_MARKERS_FILE="$SCRIPTS_DIR/approval-prompt-markers.txt"
 if ! grep -qvE '^[[:space:]]*(#|$)' "$APPROVAL_MARKERS_FILE" 2>/dev/null; then
@@ -851,131 +850,6 @@ gate_supports_runbook_injection() {
   "$GATE" check --help 2>&1 | grep -Fq -- "--runbook-inject-supported"
 }
 
-# Orca can restart itself between boot and this dispatch. Read the cached
-# passing version first so a stable install takes the fast path; a changed or
-# unmeasurable version runs the full release check before task-create or a
-# terminal create. A measured break blocks only when the broken command is in
-# this wrapper's own call surface, while a break elsewhere stays visible and
-# lets the requested work proceed.
-release_wrapper_break_blocks() {
-  local release_report="$1"
-  local release_output="$2"
-  if { [ -f "$release_report" ] && grep -Eq '`(orchestration task-create|orchestration dispatch|orchestration dispatch-show|orchestration worker-show|terminal create|terminal list|terminal read|terminal wait)`: \*\*broken\*\*' "$release_report"; } || \
-    printf '%s\n' "$release_output" | grep -Eq 'broken commands: ([^,]*, )*(orchestration task-create|orchestration dispatch|orchestration dispatch-show|orchestration worker-show|terminal create|terminal list|terminal read|terminal wait)(,|$)'; then
-    echo "✗ Orca release check blocks dispatch because a command used by this wrapper is broken; report: $release_report" >&2
-    return 0
-  fi
-  return 1
-}
-
-orca_release_check_before_dispatch() {
-  local release_bin="${ORCA_RELEASE_CHECK:-$SCRIPTS_DIR/orca-release-check}"
-  local release_state="${ORCA_RELEASE_STATE:-$STATE_DIR/orca-release-state.json}"
-  local release_report_base="${ORCA_RELEASE_REPORT:-$STATE_DIR/orca-release-report.md}"
-  local release_report="${release_report_base%.md}.$$.md"
-  local orca_bin="${ORCA_BIN:-orca}"
-  local cached current current_json release_output release_status=0
-  if [ -f "$release_state" ]; then
-    cached=$(python3 - "$release_state" <<'PY'
-import json
-import sys
-try:
-    data = json.load(open(sys.argv[1], encoding="utf-8"))
-    print(data.get("version") or "")
-    print(data.get("state") or "")
-    print(data.get("checkerVersion") or "")
-except Exception:
-    print("")
-    print("")
-    print("")
-PY
-    ) || cached=""
-    current=""
-    if current_json=$("$orca_bin" status --json 2>/dev/null); then
-      current=$(printf '%s' "$current_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("result", {}).get("runtime", {}).get("appVersion", ""))' 2>/dev/null) || current=""
-    fi
-    if [ -n "$current" ] && [ "$current" = "$(printf '%s\n' "$cached" | sed -n '1p')" ] && [ "$(printf '%s\n' "$cached" | sed -n '3p')" = "3" ]; then
-      case "$(printf '%s\n' "$cached" | sed -n '2p')" in
-        R0|R2)
-          echo "Orca release: cached $(printf '%s\n' "$cached" | sed -n '2p') ($current)"
-          return 0
-          ;;
-      esac
-    fi
-  fi
-  if [ ! -x "$release_bin" ]; then
-    echo "INFO: Orca release check is unavailable; dispatch continues and the next trigger will retry."
-    return 0
-  fi
-  local release_report_guard="${release_report}.active"
-  mkdir -p -- "$(dirname "$release_report_guard")"
-  : > "$release_report_guard"
-  release_output=$(ORCA_BIN="$orca_bin" ORCA_RELEASE_STATE="$release_state" \
-    ORCA_RELEASE_REPORT="$release_report" "$release_bin" --check \
-    --root "$SCRIPTS_DIR/../.." --state "$release_state" --report "$release_report" 2>&1) || release_status=$?
-  python3 - "$release_report_base" "$release_report" "$release_report_guard" <<'PY' || true
-import sys
-from pathlib import Path
-
-base, current, guard = (Path(value) for value in sys.argv[1:])
-if not base.parent.is_dir():
-    raise SystemExit(0)
-prefix = base.name.removesuffix(".md") + "."
-reports = sorted(
-    (path for path in base.parent.iterdir() if path.is_file() and path.name.startswith(prefix) and path.suffix == ".md"),
-    key=lambda path: path.stat().st_mtime_ns,
-    reverse=True,
-)
-active = {
-    Path(str(path)[: -len(".active")])
-    for path in base.parent.iterdir()
-    if path.is_file() and path.name.startswith(prefix) and path.name.endswith(".active")
-}
-active.add(guard)
-keep = {current}
-for path in reports:
-    if len(keep) >= 5:
-        break
-    keep.add(path)
-for path in reports:
-    if path not in keep and path not in active:
-        try:
-            path.unlink()
-        except OSError:
-            pass
-PY
-  printf '%s\n' "$release_output"
-  case "$release_status" in
-    0)
-      rm -f -- "$release_report_guard"
-      return 0
-      ;;
-    2)
-      if release_wrapper_break_blocks "$release_report" "$release_output"; then
-        rm -f -- "$release_report_guard"
-        return 2
-      fi
-      echo "INFO: Orca release check is unmeasurable; dispatch continues and the next trigger will retry."
-      rm -f -- "$release_report_guard"
-      return 0
-      ;;
-    1)
-      if release_wrapper_break_blocks "$release_report" "$release_output"; then
-        rm -f -- "$release_report_guard"
-        return 2
-      fi
-      echo "WARN: Orca release check found a break outside this dispatch surface; report: $release_report"
-      rm -f -- "$release_report_guard"
-      return 0
-      ;;
-    *)
-      echo "INFO: Orca release check exited $release_status; dispatch continues and the next trigger will retry."
-      rm -f -- "$release_report_guard"
-      return 0
-      ;;
-  esac
-}
-
 # Keep stdout and stderr separate for the normal machine-readable response, but
 # surface both streams when an older or broken gate prints no JSON at all.
 gate_output_is_json() {
@@ -1544,41 +1418,6 @@ report_hooks_need_review() {
   exit 3
 }
 
-# Read required-tool declarations from the shipped required-infra standing rule
-# so the brief and the launch preflight share one source of truth. These are
-# master-side tools checked on the dispatching host; a worker that cannot reach
-# one in its own sandbox reports that instead of using it.
-check_required_infra_reachable() {
-  local runtime="$1" block line tool runtimes_csv missing=0
-  block=$(standing_rule_block "required-infra" 2>/dev/null) || block=""
-  if [ -z "$block" ]; then
-    echo "WARNING: required-infra standing-rule block not found; falling back to requiring bd for every runtime" >&2
-    if ! command -v bd >/dev/null 2>&1; then
-      echo "✗ required-infra unreachable for $runtime: bd not on PATH (a master-side tool; a worker that cannot reach it under its own sandbox reports that instead of using it)" >&2
-      return 1
-    fi
-    return 0
-  fi
-  while IFS= read -r line; do
-    case "$line" in
-      "required-tool: "*)
-        tool=$(printf '%s\n' "$line" | sed -n 's/^required-tool: \([^ ]*\) runtimes=.*/\1/p')
-        runtimes_csv=$(printf '%s\n' "$line" | sed -n 's/^required-tool: [^ ]* runtimes=\(.*\)$/\1/p')
-        [ -n "$tool" ] && [ -n "$runtimes_csv" ] || continue
-        case ",$runtimes_csv," in
-          *",$runtime,"*)
-            if ! command -v "$tool" >/dev/null 2>&1; then
-              echo "✗ required-infra unreachable for $runtime: $tool not on PATH (a master-side tool, checked on the dispatching host; a worker that cannot reach it under its own sandbox reports that instead of using it)" >&2
-              missing=1
-            fi
-            ;;
-        esac
-        ;;
-    esac
-  done <<< "$block"
-  [ "$missing" -eq 0 ]
-}
-
 orca_json_read() {
   local func="$1"
   python3 -c "
@@ -1831,47 +1670,6 @@ $unmeasured"
 Authorized egress for this worker (owner's repository): The owner authorizes this worker to run $push_command_code to \`$origin_display_url\`, with configured push destination(s) \`$push_url_list\`, which is the owner's own repository and this worktree's \`origin\`, and \`gh pr create\`, \`gh pr edit\`, \`gh pr comment\` and read-only \`gh api graphql\` queries on \`$owner_repo\`. GraphQL mutations and other network writes are not authorized."
 }
 
-resolve_product_repo_arg() {
-  local paths path remote_url metadata slug slugs=()
-  paths=$(python3 -c "
-import json
-try:
-    data = json.load(open('$INSTANCE_RUNTIME_CONFIG'))
-except Exception:
-    raise SystemExit(1)
-repos = data.get('product_repositories')
-if not isinstance(repos, list) or not repos:
-    single = data.get('product_repo')
-    repos = [single] if isinstance(single, str) and single.strip() else []
-for r in repos:
-    if isinstance(r, str) and r.strip():
-        print(r.strip())
-" 2>/dev/null) || return 1
-  [ -n "$paths" ] || return 1
-  while IFS= read -r path; do
-    [ -n "$path" ] || continue
-    remote_url=$(git -C "$path" remote get-url origin 2>/dev/null)
-    if [ -z "$remote_url" ]; then
-      echo "dispatch: '$path' has no git remote 'origin'; excluded from the collision scan" >&2
-      continue
-    fi
-    metadata=$(github_remote_metadata "$remote_url" 2>/dev/null || true)
-    if [ -n "$metadata" ]; then
-      slug="${metadata#*$'\t'}"
-      slug="${slug%%$'\t'*}"
-    else
-      slug=""
-    fi
-    if [ -n "$slug" ]; then
-      slugs+=("$slug")
-    else
-      echo "dispatch: git remote 'origin' for '$path' ('$remote_url') is not a github.com URL; excluded from the collision scan" >&2
-    fi
-  done <<<"$paths"
-  [ "${#slugs[@]}" -gt 0 ] || return 1
-  python3 -c "import json,sys; print(json.dumps(sys.argv[1:]))" "${slugs[@]}"
-}
-PRODUCT_REPO_ARG=$(resolve_product_repo_arg || printf '%s' "${MOGUI_PRODUCT_REPO:-}")
 
 export INSTANCE_RUNTIME_CONFIG="$INSTANCE_RUNTIME_CONFIG"
 
@@ -3321,8 +3119,6 @@ if [ -n "$TERMINAL" ] && [ -z "$WORKTREE" ]; then
 fi
 validate_tracker_selection || exit 2
 
-orca_release_check_before_dispatch || exit $?
-
 [ "$RUNTIME" = codex ] && apply_codex_instance_launch_config
 
 model_vendor() {
@@ -3629,12 +3425,9 @@ if [ -n "$TOKEN_BUDGET" ]; then
 else
   echo "token budget · unset · basis=${TOKENS_BASIS} · source=${TOKEN_BUDGET_SOURCE}"
 fi
-check_required_infra_reachable "$RUNTIME" || exit 2
 refuse_reused_pane_on_other_model
 if [ "$CHECK_ONLY" = 1 ]; then
   [ "$TIER" = "top" ] && [ -n "$TOP_APPROVED_TEXT" ] && echo "🔓 top tier approved by owner · $TOP_APPROVED"
-  COLLISION_WARN=$(MOGUI_PRODUCT_REPO="${PRODUCT_REPO_ARG:-}" "$COLLISION_CHECK" "$CONTRACT" "$LEDGER" 2>/dev/null || true)
-  [ -n "$COLLISION_WARN" ] && echo "$COLLISION_WARN"
   echo "⚙ gate ✓ $TIER · $MODEL · est $((EST/1000)).$(( (EST%1000)/100 ))k · 계약 ${SHA:0:8} · card=not-created(check-only)"
   exit 0
 fi
@@ -3682,8 +3475,6 @@ else
 fi
 
 [ "$TIER" = "top" ] && [ -n "$TOP_APPROVED_TEXT" ] && echo "🔓 top tier approved by owner · $TOP_APPROVED"
-COLLISION_WARN=$(MOGUI_PRODUCT_REPO="${PRODUCT_REPO_ARG:-}" "$COLLISION_CHECK" "$CONTRACT" "$LEDGER" 2>/dev/null || true)
-[ -n "$COLLISION_WARN" ] && echo "$COLLISION_WARN"
 echo "⚙ gate ✓ $TIER · $MODEL · est $((EST/1000)).$(( (EST%1000)/100 ))k · 계약 ${SHA:0:8}"
 
 if [ -n "$CONTRACT" ]; then

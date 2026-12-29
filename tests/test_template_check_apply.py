@@ -1435,7 +1435,6 @@ def test_template_apply_comments_keep_placeholder_descriptions_literal_free(tmp_
     )
     assert result.returncode == 0, result.stderr + result.stdout
     expected = {
-        "scripts/test-dispatch-required-infra.sh": "# The dispatch script carries unrendered RUNTIME_ROOT and OPS_REPO template tokens, so it cannot run directly.",
         "scripts/test-dispatch-merge-ready-before-done.sh": "# The dispatch script carries unrendered RUNTIME_ROOT and OPS_REPO template tokens, so it cannot run directly.",
     }
     for rel, expected_line in expected.items():

@@ -33,7 +33,7 @@ A smoke emitted as `selector_not_found` or `no_active_terminal` with
 context. With a terminal handle set, those selector errors are `broken` and give
 R3. A `run_required` error records `unmeasured` only after
 `orca orchestration run-current --json` confirms that no Run is bound to the
-caller (see [the measured Run requirement](dispatch-smoke.md#orca-vocabulary-measured-for-this-contract)).
+caller.
 A bound Run or an unreadable binding check keeps the smoke `broken`.
 JSON-first failures use their emitted `error.code`; a code mentioned inside an
 internal error's message keeps that internal error `broken`.

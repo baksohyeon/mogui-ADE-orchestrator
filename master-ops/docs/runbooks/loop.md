@@ -110,9 +110,8 @@ items, and anything the standing rules route to the owner stay outside it.
    for exits 1, 3, or 124, preserve any raw evidence, fix the read failure,
    and re-run the drain before restarting the monitor.
 7. **dispatched → verifying**, on `worker_done`. Run the existing clone
-   verification: scope, gates, hygiene, redaction, PR body, in the shape
-   [dispatch-smoke](dispatch-smoke.md)'s localization table uses to name
-   which layer a check belongs to. Then poll checks and threads.
+   verification: scope, gates, hygiene, redaction, PR body. Then poll checks
+   and threads.
 8. **dispatched → dispatched: relaunched**, once, on a worker process gone
    with no `worker_done`. Before creating a replacement task, follow
    [Resume before re-dispatch](dispatch.md#resume-before-re-dispatch) for the

@@ -37,7 +37,6 @@ docs/reports/test-gaps-2026-10-07.md	scripts/dispatch-gate	dated record of the a
 *	contracts/	each install's own worker contracts directory
 *	memory/	each install's own memory directory
 *	memory/MEMORY.md	each install's own memory index
-docs/runbooks/spawn-test-harness.md	contracts/2026-08-04-spawn-test-harness.md	instance-owned worker contract, kept as a locator for readers of the authoring instance
 # Template-repository files: the cited path exists one level above the shipped tree and is not copied into installs.
 # The descriptor example is instance setup: onboarding copies it from the template repository root when an install is created, so it is allowlisted instead of shipped inside the template tree.
 *	config/workspace-descriptor.example.json	instance-setup seed in the template repository root, copied once when an install is created

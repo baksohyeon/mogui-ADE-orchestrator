@@ -17,5 +17,5 @@ A test records exposure (did the model actually use the part) before it records 
 part? Then keep, fix the method, or cut: record the verdict as the row's `status` in `docs/evals/evidence.json`,
 with the reasoning in its `caveats`.
 
-Measure the biggest parts first: rank every part by its size, not by how often it loads, and weigh the two together.
+Measure the biggest parts first: rank every part by size, then weigh size against how often it loads.
 Preregister before spending: `docs/evals/README.md` holds the plan shape. A plan merges before any paid trial.

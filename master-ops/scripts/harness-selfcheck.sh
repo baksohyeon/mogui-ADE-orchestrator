@@ -52,8 +52,8 @@ informational_warnings=0
 # --- Orca version/install check ---
 # `orca --version` plus its binary's last-modified time, with a note when the
 # version changed since the previous run of this script, a cheap drift
-# signal for the orchestration JSON shape this seat's readers (dispatch,
-# and others) depend on (docs/runbooks/orca-json.md): orca 1.4.246 changed
+# signal for the orchestration JSON shape this seat's readers
+# (`dispatch` among them) depend on (docs/runbooks/orca-json.md): orca 1.4.246 changed
 # those keys with no deprecation notice, and every prior reader failed silent.
 ORCA_BIN="$(command -v orca 2>/dev/null || true)"
 if [ -n "$ORCA_BIN" ]; then

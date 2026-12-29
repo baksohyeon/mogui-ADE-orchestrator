@@ -25,8 +25,7 @@ accounting view across dispatches rather than a single dispatch's history.
 
 Emitted through `mogui_log.emit()` into the shared event log
 (`~/.mogui/event-log.jsonl`). These events carry `dispatch_id`/`task_id` when
-the emitter supplies them; `wait_wake` records a delivery ID, and an
-`OPEN_PANE` `wait_verdict` may have no dispatch or task ID.
+the emitter supplies them.
 
 | Event | Emitted by | When |
 |---|---|---|

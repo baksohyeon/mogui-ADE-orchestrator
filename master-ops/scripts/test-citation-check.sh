@@ -32,10 +32,11 @@ if [ -f "$ROOT/../scripts/generate-manifest" ]; then
   # Case 2: removing a cited file from a copy of the shipped tree fails it.
   t="$(mktemp -d)"; mkdir -p "$t/tree"
   cp -R "$ROOT/." "$t/tree/"
-  rm "$t/tree/scripts/worker-pane-sweep"
+  CITED=worker-pane-sweep
+  rm "$t/tree/scripts/$CITED"
   out=$(python3 "$SCRIPT" --root "$t/tree" 2>&1); rc=$?
   expect 1 "$rc" "copy missing a cited script fails" "$out"
-  case "$out" in *worker-pane-sweep*) echo "  ok:   names the missing citation" ;; *) echo "  FAIL: names the missing citation: $out"; F=1 ;; esac
+  case "$out" in *"$CITED"*) echo "  ok:   names the missing citation" ;; *) echo "  FAIL: names the missing citation: $out"; F=1 ;; esac
   rm -rf "$t"
 else
   echo "  SKIP: shipped-tree cases (not a template checkout)"

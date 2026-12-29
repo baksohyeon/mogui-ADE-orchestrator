@@ -14,7 +14,7 @@ Recommended hook spec:
 - PreToolUse(Bash): warn when a hand-rolled poll loop appears; event waits use `scripts/inbox-monitor` for peek monitoring and a consuming `orca orchestration check` for consuming reads. See `docs/runbooks/bash-poll-warn.md` for hook wiring and poll-specific guidance.
 - PreToolUse: warn when supervised dispatch is bypassed
 - PostToolUse: collect non-sensitive audit markers when locally approved
-- SessionStart: warn when the issue tracker is not reachable from `{{WORKSPACE_ROOT}}`, or when an environment variable points its database outside the workspace
+- Boot self-check (`scripts/harness-selfcheck.sh`, no SessionStart hook): warn when the issue tracker is not reachable from `{{WORKSPACE_ROOT}}`, or when an environment variable points its database outside the workspace
 
 The tracker SessionStart warning covers a failure that is otherwise silent. The
 master runs at the workspace root, and a tracker that resolves its database

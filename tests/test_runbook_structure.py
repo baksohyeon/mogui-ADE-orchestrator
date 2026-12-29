@@ -169,7 +169,7 @@ def test_section_extractors_ignore_headings_inside_fences(tmp_path: Path) -> Non
         encoding="utf-8"
     )
     start = dispatch.index("markdown_section() {")
-    end = dispatch.index("\n}\n\n# Body text", start) + 2
+    end = dispatch.index("\n}\n\nstanding_rule_block() {", start) + 2
     shell_function = dispatch[start:end]
     shell = subprocess.run(
         ["bash", "-c", shell_function + "\nmarkdown_section \"$1\" Brief\n", "bash", str(runbook)],

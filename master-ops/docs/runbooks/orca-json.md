@@ -14,10 +14,7 @@ changed under it. The rule going forward: **every reader of a field this
 module normalizes goes through it; a new key goes into the module and its
 test, nowhere else.**
 
-Not yet migrated, so still exposed to the next shape change: `scripts/spawn-test`'s
-coordinator-run detection (greps for the old `"run": {` shape directly) and
-`scripts/dispatch-smoke`'s two `dispatch-show` reads (`d["result"]["dispatch"]["status"]`,
-old path only). `worker-wait`'s `_terminal_list` (`terminal list --json`'s
+Not yet migrated, so still exposed to the next shape change: `worker-wait`'s `_terminal_list` (`terminal list --json`'s
 `terminals[].handle`) and its `_last_non_keepalive` envelope parser (which
 filters `check --wait`'s interleaved keepalive documents, a different job
 from `parse_envelope`'s shape handling) are also outside the module.

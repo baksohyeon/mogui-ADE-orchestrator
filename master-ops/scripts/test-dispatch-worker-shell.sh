@@ -34,14 +34,24 @@ pad=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["env"]["CL
 python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]' "$file" \
   || fail "the guard hooks are gone from the settings"
 
-guard() { # path to write
-  printf '{"tool_name":"Bash","tool_input":{"command":"ls > %s/a.txt"}}' "$1" \
+guard() { # tool name, json body of tool_input
+  local payload
+  payload=$(printf '{"tool_name":"%s","tool_input":%s}' "$1" "$2")
+  printf '%s' "$payload" \
     | (cd "$root" && MOGUI_WORKER_WRITE_ROOT="$root" MOGUI_RUNTIME_HINT=claude MOGUI_HOOK_FIRE_LOG=/dev/null MOGUI_EVENT_LOG=/dev/null \
       "$SCRIPTS/hooks/product-path-guard.sh" >/dev/null 2>&1)
   echo $?
 }
-[ "$(guard "$pad")" = 0 ] || fail "the guard refuses the scratch folder"
-[ "$(guard "$TMP/elsewhere")" = 2 ] || fail "the guard no longer refuses a folder outside the write root"
+[ "$(guard Bash "{\"command\":\"ls > $pad/a.txt\"}")" = 0 ] || fail "the guard refuses the scratch folder"
+# A temp path is admitted by design (the owner kept that allowance on 2026-12-28), so the outside rows name a path
+# that is not under a temp root: a file-tool write outside the root, and a shell write into the checkout this
+# worktree belongs to.
+[ "$(guard Write '{"file_path":"/nonexistent-guard-probe/a.txt","content":"x"}')" = 2 ] \
+  || fail "the guard no longer refuses a file-tool write outside the write root"
+[ "$(guard Bash '{"command":"git commit -m x"}')" = 0 ] \
+  || fail "the guard refuses a shell command that stays in a temp cwd"
+[ "$(guard Bash "{\"command\":\"echo x > $SCRIPTS/../guard-probe.txt\"}")" = 2 ] \
+  || fail "the guard no longer refuses a shell write into the checkout the worktree belongs to"
 
 # A linked part of the scratch path is refused before mkdir, and nothing is created through it.
 for part in .review .review/scratch .review/scratch/tmp; do

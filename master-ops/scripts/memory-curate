@@ -909,8 +909,7 @@ def apply(bodies: list[Body], bd: BdClient, host_dir: Path | None, memory_dir: P
             changed.append(f"bd:{OWNERSHIP_KEY}")
         # Second check after the claim: an owner edit that landed between the
         # re-read above and the claim write would otherwise stay claimed.
-        # Accepted windows, because Beads has no compare-and-set
-        # (docs/runbooks/memory-state-machine.md, "Accepted windows"): from the
+        # Accepted windows, because Beads has no compare-and-set: from the
         # start-of-apply `bd memories` read to a first `bd remember` of a key
         # (the owner's new value is overwritten), and from the read below to
         # the end of the apply, which includes `bd forget` (the key stays

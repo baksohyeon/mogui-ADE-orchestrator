@@ -76,15 +76,15 @@ else
 fi
 
 snapshot_call='    && CODEX_ROLLOUT_GLOB=$(transcript_glob_for codex "$RESOLVED_WORKTREE_PATH"); then'
-probe_call='elif DERIVED_GLOB=$(transcript_glob_for "$RUNTIME" "${RESOLVED_WORKTREE_PATH:-${REUSED_TERMINAL_WORKTREE_PATH:-}}"); then'
+probe_call='elif DERIVED_GLOB=$(transcript_glob_for "$RUNTIME" "$REUSED_PANE_TRANSCRIPT_WORKTREE"); then'
 grep -Fq "$snapshot_call" "$dispatch" || fail "Codex rollout snapshot does not pass RESOLVED_WORKTREE_PATH"
-grep -Fq "$probe_call" "$dispatch" || fail "model probe glob does not pass RESOLVED_WORKTREE_PATH"
+grep -Fq "$probe_call" "$dispatch" || fail "model probe glob does not pass REUSED_PANE_TRANSCRIPT_WORKTREE"
 if [ "$FAILED" -eq 0 ]; then
   ok "glob arguments pass the cached resolved worktree path to snapshot and probe consumers"
 fi
 sed \
   -e 's|^    && CODEX_ROLLOUT_GLOB=$(transcript_glob_for codex "\$RESOLVED_WORKTREE_PATH"); then$|    \&\& CODEX_ROLLOUT_GLOB=$(transcript_glob_for codex "\$WORKTREE"); then|' \
-  -e 's|^elif DERIVED_GLOB=$(transcript_glob_for "\$RUNTIME" "\${RESOLVED_WORKTREE_PATH:-\${REUSED_TERMINAL_WORKTREE_PATH:-}}"); then$|elif DERIVED_GLOB=$(transcript_glob_for "\$RUNTIME" "\$WORKTREE"); then|' \
+  -e 's|^elif DERIVED_GLOB=$(transcript_glob_for "\$RUNTIME" "\$REUSED_PANE_TRANSCRIPT_WORKTREE"); then$|elif DERIVED_GLOB=$(transcript_glob_for "\$RUNTIME" "\$WORKTREE"); then|' \
   "$dispatch" > "$work/dispatch-glob-mutant"
 if grep -Fq "$snapshot_call" "$work/dispatch-glob-mutant" || grep -Fq "$probe_call" "$work/dispatch-glob-mutant"; then
   fail "glob-argument mutant still retained a resolved-path call"

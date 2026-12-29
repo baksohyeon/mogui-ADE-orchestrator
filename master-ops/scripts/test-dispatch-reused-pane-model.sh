@@ -39,8 +39,11 @@ printf '{"tiers":{"efficient":["claude-sonnet-5-5"],"top":["claude-opus-5-5"]}}\
 cp "$here/fixtures/fake-dispatch-gate" "$gate"
 chmod +x "$gate"
 # dispatch carries {{RUNTIME_ROOT}} placeholders: point the gate and the probe at the fixture.
-sed -e "s|^GATE=.*|GATE=$gate|" -e "s|^PROBE_BIN=.*|PROBE_BIN=$probe|" "$dispatch" > "$fixture/scripts/dispatch"
+sed -e "s|^GATE=.*|GATE=$gate|" -e "s|^PROBE_BIN=.*|PROBE_BIN=$probe|" -e "s|^RUNTIME_SCRIPTS=.*|RUNTIME_SCRIPTS=$work/scripts|" "$dispatch" > "$fixture/scripts/dispatch"
 chmod +x "$fixture/scripts/dispatch"
+# A --worktree dispatch runs the claude pre-trust step before launch; stub it as trusted.
+printf '#!/bin/sh\necho "Summary: trusted 1"\n' > "$work/scripts/claude-worker-pretrust"
+chmod +x "$work/scripts/claude-worker-pretrust"
 git init -q "$pane_wt"
 git -C "$pane_wt" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
 printf -- '---\ntier: efficient\n---\n# efficient contract\n' > "$work/eff.md"
@@ -223,6 +226,63 @@ if [ "$status" -eq "$REFUSE_EXIT" ] && printf '%s\n' "$out" | grep -q 'measured=
   ok "(i) tier model, <synthetic> and opus: exit $status, only opus named"
 else
   fail "(i) rc=$status (want $REFUSE_EXIT) out=$(printf '%s' "$out" | tail -4)"
+fi
+
+# (j) mgm-ig9i.10: --worktree names the pane's own checkout by another path while the pane's folder
+# holds the tier's model and that other path holds another model. The pane is measured, so the
+# dispatch proceeds, the register probe names the pane's folder, and no MODEL_PROBE_FAILED appears.
+pane_link="$work/pane-link"
+ln -s "$pane_wt" "$pane_link"
+link_dir="$home/.claude/projects/$(printf '%s' "$pane_link" | sed 's|[/.]|-|g')"
+mkdir -p "$link_dir"
+printf '{"type":"assistant","message":{"role":"assistant","model":"claude-opus-5-5"}}\n' > "$link_dir/session.jsonl"
+set_transcript claude-sonnet-5-5
+run_dispatch --worktree "path:$pane_link"
+register_line=$(grep -w register "$work/gate.log" | head -1)
+if [ "$status" -eq 0 ] && reached 'task-create' \
+    && printf '%s\n' "$out" | grep -q 'measured claude-sonnet-5-5' \
+    && printf '%s\n' "$register_line" | grep -qF "$transcript_dir" \
+    && ! printf '%s\n' "$register_line" | grep -qF "$link_dir" \
+    && ! printf '%s\n' "$out" | grep -q 'MODEL_PROBE_FAILED'; then
+  ok "(j) --worktree elsewhere, sonnet pane: proceeds (exit $status), register names the pane folder, no MODEL_PROBE_FAILED"
+else
+  fail "(j) rc=$status register=$(printf '%s' "$register_line" | grep -o 'model-probe-cmd[^-]*') out=$(printf '%s' "$out" | grep -E 'reused pane|MODEL_PROBE' | tr '\n' ';')"
+fi
+
+# (k) the mirror: the pane runs opus while --worktree names a checkout whose folder holds sonnet.
+printf '{"type":"assistant","message":{"role":"assistant","model":"claude-sonnet-5-5"}}\n' > "$link_dir/session.jsonl"
+set_transcript claude-opus-5-5
+run_dispatch --worktree "path:$pane_link"
+if [ "$status" -eq "$REFUSE_EXIT" ] \
+    && printf '%s\n' "$out" | grep -q 'measured=claude-opus-5-5 expected=claude-sonnet-5-5' \
+    && ! reached 'task-create|orchestration dispatch'; then
+  ok "(k) --worktree elsewhere, opus pane: exit $status, the pane's model is the one measured"
+else
+  fail "(k) rc=$status (want $REFUSE_EXIT) out=$(printf '%s' "$out" | grep 'reused pane' | tr '\n' ';')"
+fi
+
+# (l) the pane's directory is gone: the check falls back to --worktree, and that path's model decides.
+printf '{"type":"assistant","message":{"role":"assistant","model":"claude-opus-5-5"}}\n' > "$link_dir/session.jsonl"
+set_transcript claude-sonnet-5-5
+run_dispatch_with_pane_path() {
+  local pane_path="$1"; shift
+  : > "$work/orca.log"
+  : > "$work/gate.log"
+  out=$(env -i PATH="$fake_bin:$PATH" HOME="$home" ORCA_LOG="$work/orca.log" PANE_WT="$pane_path" \
+    MOGUI_OPS_REPO="$fixture" MOGUI_RUNTIME_ROOT="$work" MOGUI_STATE_DIR="$state" \
+    DISPATCH_STANDING_RULES="$rules" FAKE_GATE_LOG="$work/gate.log" \
+    bash "$fixture/scripts/dispatch" --contract "$work/eff.md" --runtime claude \
+    --terminal term_pane --spec test-spec --tier-policy "$policy" \
+    --no-card "reused pane model coverage" "$@" 2>&1)
+  status=$?
+}
+run_dispatch_with_pane_path "$work/no-such-pane-wt" --worktree "path:$pane_link"
+if [ "$status" -eq "$REFUSE_EXIT" ] \
+    && printf '%s\n' "$out" | grep -q 'measured=claude-opus-5-5' \
+    && ! reached 'task-create'; then
+  ok "(l) a pane path that is not a directory falls back to --worktree: exit $status, that path's model decides"
+else
+  fail "(l) rc=$status out=$(printf '%s' "$out" | grep -E 'reused pane|refused' | tr '\n' ';')"
 fi
 
 CWD_AFTER="$(ls -A)"

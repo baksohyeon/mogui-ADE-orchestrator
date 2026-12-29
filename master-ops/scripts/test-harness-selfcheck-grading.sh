@@ -122,10 +122,6 @@ if [ "$1" = "--version" ]; then
   echo "1.0.0-fixture"
   exit 0
 fi
-if [ "$1" = "search" ]; then
-  printf '%s\n' '{"ok": true, "result": {"sessionsByAgent": {"claude": 1, "codex": 0}}}'
-  exit 0
-fi
 exit 1
 EOF
 chmod +x "$BIN_DIR/orca"
@@ -136,34 +132,8 @@ CODEX_MCP_CONFIG="$TMP/codex-config.toml"
 CRG_MCP_CONFIG="$TMP/mcp-servers.json"
 CRG_REGISTRY="$TMP/registry.json"
 REPO_A="$TMP/repo-a"
-CTX_SOURCES_FILE="$TMP/ctx-sources.txt"
 INSTANCE_RUNTIME_CONFIG="$TMP/instance-runtime.json"
 printf '{}\n' > "$CLAUDE_USER_SETTINGS"
-
-# $1 = space-separated providers ctx reports as indexed, $2 = optional
-# `ctx upgrade status --format json` body (default: up to date at 2.4.1).
-write_stub_ctx() {
-  local providers_json upgrade_json
-  providers_json=$("$PY" -c "import json, sys; print(json.dumps(sys.argv[1].split()))" "$1")
-  upgrade_json=${2:-'{"current_version": "2.4.1", "state": {"status": "up_to_date", "latest_version": "2.4.1"}}'}
-  cat > "$BIN_DIR/ctx" <<EOF
-#!/bin/bash
-if [ "\$1" = "status" ]; then
-  printf '%s\n' '{"daemon": {"jobs": {"core_refresh": {"progress": {"providers": $providers_json}}}}}'
-  exit 0
-fi
-if [ "\$1" = "sources" ]; then
-  cat "$CTX_SOURCES_FILE"
-  exit 0
-fi
-if [ "\$1" = "upgrade" ] && [ "\$2" = "status" ] && [ "\$3" = "--format" ] && [ "\$4" = "json" ]; then
-  printf '%s\n' '$upgrade_json'
-  exit 0
-fi
-exit 1
-EOF
-  chmod +x "$BIN_DIR/ctx"
-}
 
 write_stub_crg() {
   cat > "$BIN_DIR/code-review-graph" <<'EOF'
@@ -182,16 +152,14 @@ echo "Summary: clean"
 exit 0
 EOF
   chmod +x "$OPS_DIR/scripts/memory-curate"
-  rm -f "$BIN_DIR/ctx" "$BIN_DIR/code-review-graph"
-  write_stub_ctx "claude codex"
+  rm -f "$BIN_DIR/code-review-graph"
   write_stub_crg
   cat > "$OPS_DIR/scripts/template-check" <<'EOF'
 #!/bin/bash
 echo '{"installed_version": "v0.0.0", "manifest_status": "ok", "absent_required": [], "retired": [], "unknown_present": [], "report_set": "installed-manifest", "retirements_status": "ok"}'
 EOF
   chmod +x "$OPS_DIR/scripts/template-check"
-  printf 'all sources available\n' > "$CTX_SOURCES_FILE"
-  printf '{"mcpServers": {"ctx": {}, "code-review-graph": {}}}\n' > "$CLAUDE_MCP_CONFIG"
+  printf '{"mcpServers": {"code-review-graph": {}}}\n' > "$CLAUDE_MCP_CONFIG"
   printf '' > "$CODEX_MCP_CONFIG"
   printf '{"mcpServers": {"code-review-graph": {"command": "code-review-graph", "args": ["code-review-graph@2.4.0", "serve"]}}}\n' > "$CRG_MCP_CONFIG"
   rm -rf "${REPO_A:?}"
@@ -300,15 +268,16 @@ check_case "an unresolvable seat id exits 3, not 1" \
   "Seat: " 3 "unresolvable-id"
 SAFE_PATH="$ORIGINAL_SAFE_PATH"
 
-# B. An informational-only warning (ctx-upgrade behind latest, ctx and
+# B. An informational-only warning (a malformed foreign registry entry,
 # code-review-graph otherwise clean) never moves the exit code off 0, and
 # the INFO: line still prints.
 reset_fixture
-write_stub_ctx "claude codex" '{"current_version": "2.9.0", "state": {"status": "up_to_date", "latest_version": "2.10.0"}}'
+printf '{"repos": [{"path": "%s", "alias": "ops"}, {"path": "%s", "alias": "repo-a"}, null]}\n' \
+  "$OPS_DIR" "$REPO_A" > "$CRG_REGISTRY"
 check_case "an informational-only warning still prints the INFO: line" \
-  "INFO: Infra: ctx-upgrade WARN ctx 2.9.0 is behind 2.10.0" 0
+  "INFO: Infra: code-review-graph foreign registry entries ignored: invalid registry entry" 0
 check_case "an informational-only warning never escalates the exit code" \
-  "Self-check summary: 0 blocking warning(s), 1 informational warning(s)" 0
+  "Self-check summary: 0 blocking warning(s)" 0
 
 # C. A probe that produces an empty result (an empty code-review-graph
 # registry -- nothing registered to check) is graded blocking, never
@@ -317,54 +286,6 @@ reset_fixture
 printf '{"repos": []}\n' > "$CRG_REGISTRY"
 check_case "an empty registry (empty probe result) is graded blocking" \
   "BLOCK: Infra: code-review-graph WARN no repository registered" 1
-
-# D. The main ctx line itself (not just ctx-upgrade or code-review-graph)
-# is graded blocking, end to end: ctx absent from PATH is a single blocking
-# warning with code-review-graph otherwise clean. ctx-upgrade uses the
-# identical `command -v ctx` probe, so it reports the same absence as a
-# dependent line, not a second cause (#336 item 2 round 2, Minor 1): one
-# missing tool must count once, not twice for the same reason.
-reset_fixture
-rm -f "$BIN_DIR/ctx"
-ORIGINAL_SAFE_PATH="$SAFE_PATH"
-real_ctx=$(PATH="$SAFE_PATH" command -v ctx 2>/dev/null) || true
-if [ -n "$real_ctx" ]; then
-  real_ctx_dir=$(dirname "$real_ctx")
-  SAFE_PATH=$(printf '%s' "$SAFE_PATH" | tr ':' '\n' | grep -vF "$real_ctx_dir" | tr '\n' ':')
-  SAFE_PATH="${SAFE_PATH%:}"
-fi
-check_case "the main ctx line is tagged BLOCK:" \
-  "BLOCK: Infra: ctx WARN absent from PATH" 1
-check_case "the dependent ctx-upgrade line names ctx as the cause, without its own count" \
-  "BLOCK: Infra: ctx-upgrade WARN absent from PATH (follows from ctx missing)" 1
-check_case "a missing ctx counts once, not twice, for one cause" \
-  "Self-check summary: 1 blocking warning(s), 0 informational warning(s)" 1
-SAFE_PATH="$ORIGINAL_SAFE_PATH"
-
-# E. A failed (non-timeout) ctx-upgrade probe whose raw first line of output
-# happens to contain the substring "is behind" for an unrelated reason is
-# still graded blocking: the probe never returned 0, so it never actually
-# measured a version to compare, and text content alone must not grant INFO.
-reset_fixture
-cat > "$BIN_DIR/ctx" <<EOF
-#!/bin/bash
-if [ "\$1" = "status" ]; then
-  printf '%s\n' '{"daemon": {"jobs": {"core_refresh": {"progress": {"providers": ["claude", "codex"]}}}}}'
-  exit 0
-fi
-if [ "\$1" = "sources" ]; then
-  cat "$CTX_SOURCES_FILE"
-  exit 0
-fi
-if [ "\$1" = "upgrade" ] && [ "\$2" = "status" ]; then
-  echo "scheduled rollout is behind plan, aborting"
-  exit 1
-fi
-exit 1
-EOF
-chmod +x "$BIN_DIR/ctx"
-check_case "a failed probe whose text happens to say 'is behind' is still graded BLOCK:" \
-  "BLOCK: Infra: ctx-upgrade WARN scheduled rollout is behind plan, aborting" 1
 
 # A malformed template report makes the formatter fail before it can print a
 # Template line. The self-check must grade that measurement failure as BLOCK.

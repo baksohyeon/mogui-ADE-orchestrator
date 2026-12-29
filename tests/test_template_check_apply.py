@@ -1398,15 +1398,12 @@ def test_template_apply_invalid_template_version_is_controlled_error(tmp_path: P
 
 def test_frame_hygiene_guards_use_explicit_template_and_shared_skeleton_name():
     harness = (SKELETON / "scripts" / "harness-selfcheck.sh").read_text(encoding="utf-8")
-    spawn = (SKELETON / "scripts" / "spawn-test").read_text(encoding="utf-8")
     assert "OPS_DIR/../mogui-ADE-orchestrator" not in harness
     assert "Fallback text match" not in harness
     assert "while IFS= read -r tracker_line" in harness
     assert 'if [ ! -d "$tracker_candidate" ]' in harness
     assert '*:[[:space:]]*) tracker_candidate="${tracker_candidate#*:}"' in harness
     assert "basename" not in harness[harness.index("# --- Tracker check ---") : harness.index("# --- Template currency check ---")]
-    assert 'SKELETON_DIR="master"$\'-\'"ops"' in spawn
-    assert 'local ade_clone_path="$sandbox_dir/$ADE_REPO_NAME"' in spawn
 
 
 def test_harness_stamp_pattern_matches_shared_template_pattern():
@@ -1438,7 +1435,6 @@ def test_template_apply_comments_keep_placeholder_descriptions_literal_free(tmp_
     )
     assert result.returncode == 0, result.stderr + result.stdout
     expected = {
-        "scripts/test-dispatch-required-infra.sh": "# The dispatch script carries unrendered RUNTIME_ROOT and OPS_REPO template tokens, so it cannot run directly.",
         "scripts/test-dispatch-merge-ready-before-done.sh": "# The dispatch script carries unrendered RUNTIME_ROOT and OPS_REPO template tokens, so it cannot run directly.",
     }
     for rel, expected_line in expected.items():

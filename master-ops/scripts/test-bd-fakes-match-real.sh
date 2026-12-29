@@ -8,7 +8,6 @@ T="$(mktemp -d)" || exit 2
 trap 'rm -rf "${T:?}"' EXIT
 DISPATCH_CARD_TEST="scripts/test-dispatch-card.sh"
 PR_DONE_TEST="scripts/test-pr-done.sh"
-DISPATCH_UNAVAILABLE_TEST="scripts/test-dispatch-unavailable-runtime.sh"
 DISPATCH_RUNTIME_TEST="scripts/test-dispatch-runtime.sh"
 BD_FAKES_TEST="scripts/test-bd-fakes-match-real.sh"
 DISPATCH_REJECTED_TEST="scripts/test-dispatch-rejected-model.sh"
@@ -200,7 +199,6 @@ fi
 
 DISPATCH_STUB="$T/dispatch-bd"
 PR_DONE_STUB="$T/pr-done-bd"
-DISPATCH_UNAVAILABLE_STUB="$T/dispatch-unavailable-bd"
 DISPATCH_RUNTIME_STUB="$T/dispatch-runtime-bd"
 DISPATCH_REJECTED_STUB="$T/dispatch-rejected-bd"
 DISPATCH_CLOUD_MEMORY_STUB="$T/dispatch-cloud-memory-bd"
@@ -223,11 +221,6 @@ if ! extract_bd_stub "$PR_DONE_TEST" "$PR_DONE_STUB"; then
   fail "could not extract the pr-done bd stub before the real bd probe"
 else
   ok "pr-done bd stub extracted before the real bd probe"
-fi
-if ! extract_bd_stub "$DISPATCH_UNAVAILABLE_TEST" "$DISPATCH_UNAVAILABLE_STUB"; then
-  fail "could not extract the dispatch-unavailable-runtime bd stub before the real bd probe"
-else
-  ok "dispatch-unavailable-runtime bd stub extracted before the real bd probe"
 fi
 if ! extract_bd_stub "$DISPATCH_RUNTIME_TEST" "$DISPATCH_RUNTIME_STUB"; then
   fail "could not extract the dispatch-runtime bd stub before the real bd probe"
@@ -266,10 +259,10 @@ if ! printf '%s\n' "$pre_stub_candidates" | grep -Fxq "$BD_FAKES_TEST"; then
 fi
 for candidate in $pre_stub_candidates; do
   case "$candidate" in
-    "$DISPATCH_CARD_TEST"|"$PR_DONE_TEST"|"$DISPATCH_UNAVAILABLE_TEST"|"$DISPATCH_RUNTIME_TEST"|"$DISPATCH_REJECTED_TEST"|"$DISPATCH_CLOUD_MEMORY_TEST") ;;
+    "$DISPATCH_CARD_TEST"|"$PR_DONE_TEST"|"$DISPATCH_RUNTIME_TEST"|"$DISPATCH_REJECTED_TEST"|"$DISPATCH_CLOUD_MEMORY_TEST") ;;
     "$FAKE_BD_FIXTURE") ;;
     "$BD_FAKES_TEST") ;;
-    scripts/test-compact-rehydration-hook.sh|scripts/test-harness-selfcheck-boot-integrity.sh|scripts/test-harness-selfcheck-grading.sh|scripts/test-hook-verdict.sh) ;;
+    scripts/test-harness-selfcheck-boot-integrity.sh|scripts/test-harness-selfcheck-grading.sh|scripts/test-hook-verdict.sh) ;;
     scripts/test-dispatch-wrapper-properties.sh) ;;
     *) fail "unlisted bd stub $candidate is not checked against real bd output shapes" ;;
   esac
@@ -366,7 +359,6 @@ export CARD_LOG="$T/dispatch-card.log" TEST_LOG="$T/pr-done.log"
 for fake_spec in \
   "dispatch-card:$DISPATCH_STUB" \
   "pr-done:$PR_DONE_STUB" \
-  "dispatch-unavailable-runtime:$DISPATCH_UNAVAILABLE_STUB" \
   "dispatch-runtime:$DISPATCH_RUNTIME_STUB" \
   "dispatch-rejected-model:$DISPATCH_REJECTED_STUB" \
   "dispatch-cloud-memory-dialog:$DISPATCH_CLOUD_MEMORY_STUB"; do

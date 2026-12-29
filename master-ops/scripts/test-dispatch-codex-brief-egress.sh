@@ -37,9 +37,6 @@ printf '%s\n' "$reused_guard" | grep -Fxq 'validate_tracker_selection || exit 2'
   echo "FAIL: reused-terminal resolver guard does not reach tracker selection" >&2
   exit 1
 }
-resolve_fn=$(awk '$0=="resolve_product_repo_arg() {"{f=1} f{print} f&&$0=="}"{exit}' "$dispatch")
-[ -n "$resolve_fn" ] || { echo "FAIL: could not extract product-repository resolver" >&2; exit 1; }
-
 work="${TMPDIR:-/tmp}/mogui-dispatch-codex-brief-egress.$$"
 mkdir -p "$work/repo" "$work/other"
 trap 'rm -rf "${work:?}"' EXIT
@@ -208,78 +205,6 @@ run_code_span() {
   bash "$script_file"
 }
 
-make_fixture_repo() {
-  local path="$1" remote="$2"
-  mkdir -p "$path"
-  git -C "$path" init -q
-  git -C "$path" remote add origin "$remote"
-}
-
-https_repo="$work/https-repo"
-ssh_repo="$work/ssh-repo"
-dot_repo="$work/dot-repo"
-make_fixture_repo "$https_repo" 'https://user:token@github.com/owner/https-repo.git'
-make_fixture_repo "$ssh_repo" 'ssh://user@github.com:2222/owner/ssh-repo.git'
-make_fixture_repo "$dot_repo" 'https://github.com/owner/.github'
-runtime_config="$work/instance-runtime.json"
-printf '{"product_repositories":["%s","%s","%s"]}\n' "$https_repo" "$ssh_repo" "$dot_repo" > "$runtime_config"
-
-run_resolver() {
-  local script_file="$work/resolve.sh"
-  {
-    echo 'set -u'
-    printf 'INSTANCE_RUNTIME_CONFIG=%q\n' "$runtime_config"
-    printf '%s\n' "$remote_fn"
-    printf '%s\n' "$resolve_fn"
-    echo 'resolve_product_repo_arg'
-  } > "$script_file"
-  bash "$script_file"
-}
-
-resolved=$(run_resolver)
-[ "$resolved" = '["owner/https-repo", "owner/ssh-repo", "owner/.github"]' ] || {
-  echo "FAIL: product-repository resolver rejected a supported URL or legal .github repository" >&2
-  printf '  got: %s\n' "$resolved" >&2
-  exit 1
-}
-case "$resolved" in
-  *token*|*user@*)
-    echo "FAIL: product-repository resolver leaked remote credentials" >&2
-    exit 1
-    ;;
-esac
-echo "ok   : resolver accepts credential-bearing HTTPS, user/port SSH, and .github repositories"
-
-# #305: the other direction. A remote that is not on github.com, or a repository
-# with no origin, is left out of the collision scan with a message, and a config
-# with nothing usable makes the resolver fail so the caller falls back; it never
-# turns into a refusal of the dispatch.
-gitlab_repo="$work/gitlab-repo"
-no_origin_repo="$work/no-origin-repo"
-make_fixture_repo "$gitlab_repo" 'https://gitlab.com/owner/elsewhere.git'
-mkdir -p "$no_origin_repo"
-git -C "$no_origin_repo" init -q
-printf '{"product_repositories":["%s","%s","%s"]}\n' "$https_repo" "$gitlab_repo" "$no_origin_repo" > "$runtime_config"
-resolved=$(run_resolver 2>"$work/resolver-stderr")
-[ "$resolved" = '["owner/https-repo"]' ] || {
-  echo "FAIL: resolver kept a non-GitHub or origin-less repository in the collision scan" >&2
-  printf '  got: %s\n' "$resolved" >&2
-  exit 1
-}
-grep -Fq 'not a github.com URL; excluded from the collision scan' "$work/resolver-stderr" \
-  && grep -Fq 'has no git remote' "$work/resolver-stderr" || {
-  echo "FAIL: resolver did not say why a repository was excluded" >&2
-  cat "$work/resolver-stderr" >&2
-  exit 1
-}
-printf '{"product_repositories":["%s","%s"]}\n' "$gitlab_repo" "$no_origin_repo" > "$runtime_config"
-resolver_status=0
-run_resolver >/dev/null 2>&1 || resolver_status=$?
-[ "$resolver_status" -eq 1 ] || {
-  echo "FAIL: resolver with nothing usable did not return 1 for the caller to fall back (got $resolver_status)" >&2
-  exit 1
-}
-echo "ok   : resolver leaves non-GitHub and origin-less repositories out with a message, and returns 1 when none is usable"
 
 git -C "$work/repo" config --unset-all remote.origin.pushurl 2>/dev/null || true
 git -C "$work/repo" remote set-url origin 'https://token:secret@github.com/owner/.github'
@@ -616,8 +541,6 @@ if [ "${MUTANT_EXPECTED:-0}" != 1 ]; then
     fi
     echo "ok   : mutant failed as expected: $1 (MUTANT_EXPECTED=1 $(basename "$0") <mutated dispatch>)"
   }
-  mutant_must_fail "resolver keeps a repository with no GitHub slug" \
-    's/^    if \[ -n "\$slug" \]; then$/    if true; then/'
   mutant_must_fail "a folder: selector is read as a path" \
     's/^    \*) worktree_path="";;$/    folder:*) worktree_path="${worktree_selector#folder:}";; *) worktree_path="";;/'
 fi

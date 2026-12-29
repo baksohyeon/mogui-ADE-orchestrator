@@ -25,11 +25,6 @@ BIN_DIR="$TMP/bin"
 SETTINGS="$WORKSPACE_ROOT/.claude/settings.json"
 TRACKER="$OPS_ROOT/scripts/hooks/tracker-check.sh"
 RUNTIME_CONFIG="$TMP/instance-runtime.json"
-ROLE_STATE_FILE="$OPS_ROOT/docs/runbooks/role-state.md"
-CONFIGURED_RULE='Execution rule: classify the action first.'
-# This script is standalone, so it keeps its expected hook line local.
-EXPECTED_ROLE_OUTPUT="[role-state] Current Role: master | Role Lock: ENABLED | Rules: charter §3. Product-repo implementation goes to dispatched workers, never inline."
-EXPECTED_CONFIGURED_ROLE_OUTPUT="[role-state] Current Role: master | Role Lock: ENABLED | Rules: charter §3. ${CONFIGURED_RULE} Product-repo implementation goes to dispatched workers, never inline."
 
 ok() { echo "  ok:   $*"; }
 fail() { echo "  FAIL: $*"; return 1; }
@@ -227,47 +222,12 @@ else
 fi
 
 if [ -f "$ONBOARDING_SOURCE" ]; then
-  if grep -Fq '"hook":"role-state-inject","event":"SessionStart"' "$FIRE_LOG"; then
-    ok "SessionStart role-state hook records its explicit event"
+  if grep -Fq '"hook":"tracker-check"' "$FIRE_LOG"; then
+    ok "SessionStart tracker-check hook records its explicit event"
   else
-    fail "SessionStart role-state hook did not record its explicit event"
+    fail "SessionStart tracker-check hook did not record its explicit event"
     exit 1
   fi
-fi
-
-mkdir -p "$(dirname "$ROLE_STATE_FILE")"
-cat > "$ROLE_STATE_FILE" <<'EOFDEFAULTROLE'
-Current Role: master
-Role Lock: ENABLED
-EOFDEFAULTROLE
-default_role_output=$(cd "$WORKTREE" && \
-  MOGUI_HOOK_FIRE_LOG="$TMP/default-role-fire.jsonl" \
-  WORKSPACE_ROOT="$WORKSPACE_ROOT" \
-  bash "$OPS_ROOT/scripts/hooks/role-state-inject.sh" </dev/null 2>&1)
-if [ "$default_role_output" = "$EXPECTED_ROLE_OUTPUT" ]; then
-  ok "role-state hook emits role state and a charter pointer when the instance rule is absent"
-else
-  printf '%s\n' "$default_role_output"
-  fail "role-state hook output did not match EXPECTED_ROLE_OUTPUT"
-  exit 1
-fi
-printf '%s\n' "$CONFIGURED_RULE" >> "$ROLE_STATE_FILE"
-configured_role_output=$(cd "$WORKTREE" && \
-  MOGUI_HOOK_FIRE_LOG="$TMP/configured-role-fire.jsonl" \
-  WORKSPACE_ROOT="$WORKSPACE_ROOT" \
-  bash "$OPS_ROOT/scripts/hooks/role-state-inject.sh" </dev/null 2>&1)
-if [ "$configured_role_output" = "$EXPECTED_CONFIGURED_ROLE_OUTPUT" ]; then
-  ok "role-state hook output includes the configured execution rule"
-else
-  printf '%s\n' "$configured_role_output"
-  fail "role-state hook output did not include the configured execution rule"
-  exit 1
-fi
-if printf '%s\n' "$configured_role_output" | grep -Fq "$CONFIGURED_RULE"; then
-  ok "role-state hook output includes the execution rule text"
-else
-  fail "role-state hook output omitted the execution rule text"
-  exit 1
 fi
 
 if [ -x "$OPS_ROOT/scripts/harness-selfcheck.sh" ]; then

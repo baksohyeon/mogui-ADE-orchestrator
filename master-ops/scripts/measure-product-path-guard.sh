@@ -1,15 +1,17 @@
 #!/bin/bash
-# Report measured Bash observations from event-log.jsonl and the rejection rate.
+# Report the guard's own verdict counts from the hook fire log, and the share it refused.
+# The guard records one line per call (scripts/hooks/product-path-guard.sh); this reads them and nothing else.
 set -u
 
-LOG=${MOGUI_EVENT_LOG:-$HOME/.mogui/event-log.jsonl}
+LOG=${MOGUI_HOOK_FIRE_LOG:-$HOME/.mogui/hook-fire-log.jsonl}
 python3 - "$LOG" <<'PY'
 import json
 import sys
 
 path = sys.argv[1]
-observed = 0
-rejected = 0
+calls = 0
+refused = 0
+by_kind = {}
 try:
     with open(path, encoding="utf-8") as fh:
         for line in fh:
@@ -17,21 +19,22 @@ try:
                 record = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if record.get("event") != "product_path_guard" or record.get("tool_kind") != "bash":
+            if record.get("hook") != "product-path-guard":
                 continue
-            if not record.get("command_class") or record.get("command_class") in {"file-tool", "file_tool", "empty"}:
-                continue
-            observed += 1
-            if record.get("outcome") == "finding":
-                rejected += 1
+            calls += 1
+            kind = record.get("session_kind") or "unknown"
+            by_kind.setdefault(kind, {"calls": 0, "refused": 0})
+            by_kind[kind]["calls"] += 1
+            if record.get("verdict") == "block":
+                refused += 1
+                by_kind[kind]["refused"] += 1
 except OSError:
     pass
 
-if observed:
-    rate = f"{rejected / observed * 100:.2f}% ({rejected}/{observed})"
-else:
-    rate = "N/A (0/0; no command observations)"
-print(f"bash_command_observations={observed}")
-print(f"guard_rejections={rejected}")
-print(f"rejection_rate={rate}")
+rate = f"{refused / calls * 100:.2f}% ({refused}/{calls})" if calls else "N/A (0/0; no guard calls)"
+print(f"guard_calls={calls}")
+print(f"guard_refusals={refused}")
+print(f"refusal_rate={rate}")
+for kind in sorted(by_kind):
+    print(f"  {kind}: calls={by_kind[kind]['calls']} refused={by_kind[kind]['refused']}")
 PY

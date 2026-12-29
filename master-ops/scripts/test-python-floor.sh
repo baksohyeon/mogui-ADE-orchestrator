@@ -1,7 +1,6 @@
 #!/bin/bash
-# Python-floor lint for the files this template ships: the five wired hooks
-# (product-path-guard.sh, bash-bare-cd-warn.sh, bash-output-size-warn.sh,
-# orch-inbox-warn.sh, tracker-check.sh) and
+# Python-floor lint for the files this template ships: the two wired hooks
+# (product-path-guard.sh, tracker-check.sh) and
 # harness-selfcheck.sh (when the tree has it) must not call a bare python3 (they use MOGUI_PYTHON),
 # and product-path-guard.sh must record the interpreter it ran with in its
 # fire log, including when MOGUI_PYTHON is broken. It does not check the
@@ -13,9 +12,6 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 GUARD="$ROOT/scripts/hooks/product-path-guard.sh"
 FLOOR_FILES=(
   "$ROOT/scripts/hooks/product-path-guard.sh"
-  "$ROOT/scripts/hooks/bash-bare-cd-warn.sh"
-  "$ROOT/scripts/hooks/bash-output-size-warn.sh"
-  "$ROOT/scripts/hooks/orch-inbox-warn.sh"
   "$ROOT/scripts/hooks/tracker-check.sh"
   "$ROOT/scripts/lib/hook-fire-keys.sh"
 )
@@ -42,8 +38,7 @@ skip() { echo "  skip: $*"; }
 # The lint strips these literals, then looks for a bare python3. The last one is the guard's regex literal
 # python3?\s+ : it matches command text a worker typed and never starts an interpreter.
 strip_exempt_python3_literals() {
-  sed -e 's/\${MOGUI_GUARD_PYTHON:-\${MOGUI_PYTHON:-python3}}//g' \
-      -e 's/\${MOGUI_PYTHON:-python3}//g' \
+  sed -e 's/\${MOGUI_PYTHON:-python3}//g' \
       -e 's#/usr/bin/python3##g' \
       -e 's/"python", "python3"/"python"/g' \
       -e 's/name == "python3"/name == PYFLOOR_PARSER_NAME_LITERAL/g' \

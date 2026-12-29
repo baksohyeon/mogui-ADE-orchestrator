@@ -442,12 +442,6 @@ BIN
       echo 'MODEL_NEEDS_MEASUREMENT=0'
       echo 'MODEL_WARNING_REASON=""'
       echo 'CHECK_ONLY=1'
-      echo 'COLLISION_CHECK=/bin/true'
-      # The required-infra preflight now runs just before this
-      # block; stubbed here since this test is about the check-only/ledger
-      # behaviour, not required-infra (test-dispatch-required-infra.sh owns
-      # that).
-      echo 'check_required_infra_reachable() { return 0; }'
       printf '%s\n' "$body"
     } > "$outfile"
   }

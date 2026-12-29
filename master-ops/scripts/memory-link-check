@@ -12,8 +12,6 @@ name by why it is missing.
 Run it on the directory of `*.md` memory files:
 
     scripts/memory-link-check --memory-dir memory/
-
-See docs/runbooks/memory-link-check.md for what each group means.
 """
 
 from __future__ import annotations

@@ -37,7 +37,6 @@ docs/reports/test-gaps-2026-10-07.md	scripts/dispatch-gate	dated record of the a
 *	contracts/	each install's own worker contracts directory
 *	memory/	each install's own memory directory
 *	memory/MEMORY.md	each install's own memory index
-docs/runbooks/spawn-test-harness.md	contracts/2026-08-04-spawn-test-harness.md	instance-owned worker contract, kept as a locator for readers of the authoring instance
 # Template-repository files: the cited path exists one level above the shipped tree and is not copied into installs.
 # The descriptor example is instance setup: onboarding copies it from the template repository root when an install is created, so it is allowlisted instead of shipped inside the template tree.
 *	config/workspace-descriptor.example.json	instance-setup seed in the template repository root, copied once when an install is created
@@ -55,4 +54,19 @@ CHANGELOG.md	../docs/internal/promotion-audit-2026-08-06.md	release history name
 docs/charter/03-execution-principles.md	../../../docs/runbooks/worker-reap.md	template-repository runbook, which does not ship into an install
 onboarding/00-orientation.md	../../docs/public/orca-concepts.md	template-repository public doc, which does not ship into an install
 onboarding/04-seat.md	../../docs/public/orca-concepts.md	template-repository public doc, which does not ship into an install
+CHANGELOG.md	docs/runbooks/dispatch-collision-warning.md	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	docs/runbooks/dispatch-smoke.md	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	docs/runbooks/harness-selfcheck.md	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	docs/runbooks/memory-link-check.md	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	docs/runbooks/pr-body-check.md	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/dispatch-collision-check	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/dispatch-smoke	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/gate_runner.py	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/hooks/orch-inbox-warn.sh	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/spawn-test	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/test-bash-output-size-warn.sh	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/test-dispatch-smoke.sh	release history names this as it stood at that release; it may since have been retired
+CHANGELOG.md	scripts/test-spawn-test.sh	release history names this as it stood at that release; it may since have been retired
+docs/reports/test-gaps-2026-10-07.md	scripts/hooks/bash-output-size-warn.sh	dated record of the authoring instance, kept as written
+docs/reports/test-gaps-2026-10-07.md	scripts/test-bash-output-size-warn.sh	dated record of the authoring instance, kept as written
 onboarding/02-workspace-facts.md	../../scripts/workspace-descriptor-check	template-repository tool, which does not ship into an install

@@ -19,35 +19,20 @@ Wire every shipped hook and skill this template documents, without offering an o
 - SessionStart: master operations context, role state, tracker memory
 - SessionStart on compact: `{{OPS_REPO}}/scripts/compaction-probe.sh`
 - PreCompact: reload or export tracker memory
-- UserPromptSubmit: inject the current role-state line and lock + `Rules: charter §3.` and the product-repo dispatch reminder. The execution rule is read at session start from the workspace card and §3. See charter §3, §8, and §9.
-- PostToolUse (all tools) and UserPromptSubmit: `{{OPS_REPO}}/scripts/hooks/compact-rehydration-hook.sh` restores the work layer once the compact recall record is present, or after the bounded recall wait
-- UserPromptSubmit: dispatch tracker-card gap warning (`{{OPS_REPO}}/scripts/hooks/bd-gap-warn.sh`) alongside the orchestration inbox warning
 - PreToolUse: supervised-dispatch bypass warning
 - PreToolUse: `{{OPS_REPO}}/scripts/hooks/bash-poll-warn.sh` runs before a polling command
-- PreToolUse: `{{OPS_REPO}}/scripts/hooks/bash-bare-cd-warn.sh` reports bare `cd` commands
 - PreToolUse(Bash|Write|Edit): `{{OPS_REPO}}/scripts/hooks/time-mask-warn.sh` warns on a minute-fuzzed time in newly written bd writes, orca message bodies, or memory/docs files (never blocks)
 - UserPromptSubmit: `{{OPS_REPO}}/scripts/hooks/worker-block-warn.sh` reports panes waiting for coordinator action
-- UserPromptSubmit: `{{OPS_REPO}}/scripts/hooks/seat-peer-warn.sh` prints one fact line per other `claude` process at this seat's root (never blocks)
-- PostToolUse: `{{OPS_REPO}}/scripts/hooks/bash-output-size-warn.sh` runs when tool output exceeds the inline budget
-- PreToolUse(Edit|Write|NotebookEdit) and PreToolUse(Bash): fail closed for
-  product-repository writes with `{{OPS_REPO}}/scripts/hooks/product-path-guard.sh`; configure
-  the required instance `product_repositories` array (or the one-entry `product_repo`
-  string) during onboarding before enabling it. The measured Bash inversion is
-  opt-in via `MOGUI_PRODUCT_GUARD_FAIL_CLOSED=1`; it is off by default so an
-  unmeasured allowlist is never the default policy. With the flag on, Bash
-  allows only command classes measured as read-only in the event log when they
-  target territory under any listed product repository; unresolved targets
-  and unmeasured product-targeting commands are denied. If the owner declines
-  naming any product repository, onboarding remains deferred before the instance
-  runtime and guard are written. If the guard runs without a configured product
-  repository, it blocks all matching tool calls because no target can be
-  classified. After a product path is configured, it blocks product-repository
-  territory and unresolved product-targeting commands. With
-  `MOGUI_PRODUCT_GUARD_FAIL_CLOSED=1`, it also rejects unmeasured
-  product-targeting commands. In legacy
-  mode, operations paths outside the listed product paths remain allowed;
-  fail-closed Bash mode denies opaque interpreter `-c` invocations regardless
-  of cwd; other commands are evaluated by their target and product-root rules.
+- PreToolUse(Edit|Write|NotebookEdit) and PreToolUse(Bash): refuse a file-tool write into a product
+  repository, and a Claude profile settings file, with
+  `{{OPS_REPO}}/scripts/hooks/product-path-guard.sh`; configure the instance
+  `product_repositories` array (or the one-entry `product_repo` string) before enabling it. A worker
+  pane gets the same hook with `MOGUI_WORKER_WRITE_ROOT`, and then the hook also refuses a file-tool
+  write outside that worktree and a shell write into a protected checkout. Master shell commands are
+  not checked. What it cannot read passes: the runtime sandbox is the boundary. See
+  [Product Path Guard](../docs/runbooks/product-path-guard.md). If the owner declines naming any
+  product repository, leave the guard unwired; without a product root it has nothing to refuse at the
+  master seat.
 - PostToolUse: non-sensitive audit markers when locally approved
 - SessionStart: tracker reachability from `{{WORKSPACE_ROOT}}`
 - Shipped skills under `master-ops/skills/` (for example blame-agent) and the recommended methodology / restraint / tracker skill layers named in the stack table below
@@ -58,9 +43,6 @@ script through the rendered operations-repository path, so a hook keeps resolvin
 from a worker worktree. This is a fragment, not a complete settings object; the
 exact host settings file remains owner-managed:
 
-This fragment has no shipped-hook exclusions: every `master-ops/scripts/hooks/*.sh`
-script appears below or in the compact rehydration block that follows.
-
 ```json
 "env": {
   "MOGUI_OPS_REPO": "{{OPS_REPO}}",
@@ -69,7 +51,6 @@ script appears below or in the compact rehydration block that follows.
 "bashOutputMaxChars": 6000,
 "hooks": {
   "SessionStart": [
-    {"matcher": "", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/role-state-inject.sh\" SessionStart"}]},
     {"matcher": "compact", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/compaction-probe.sh\""}]},
     {"matcher": "", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/tracker-check.sh\""}]}
   ],
@@ -77,18 +58,10 @@ script appears below or in the compact rehydration block that follows.
     {"matcher": "Edit|Write|NotebookEdit", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/product-path-guard.sh\""}]},
     {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/product-path-guard.sh\""}]},
     {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/bash-poll-warn.sh\""}]},
-    {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/bash-bare-cd-warn.sh\""}]},
     {"matcher": "Bash|Write|Edit", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/time-mask-warn.sh\""}]}
   ],
   "UserPromptSubmit": [
-    {"matcher": "", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/role-state-inject.sh\""}]},
-    {"matcher": "", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/orch-inbox-warn.sh\""}]},
-    {"matcher": "", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/seat-peer-warn.sh\""}]},
-    {"matcher": "", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/bd-gap-warn.sh\""}]},
     {"matcher": "", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/worker-block-warn.sh\""}]}
-  ],
-  "PostToolUse": [
-    {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/bash-output-size-warn.sh\""}]}
   ]
 }
 ```
@@ -102,6 +75,10 @@ sessions and their tools, including `master-succeed`, `model-identity-probe`,
 and the product-path hooks. Codex workers do not need this variable: `dispatch`
 exports `INSTANCE_RUNTIME_CONFIG` itself when it launches them.
 
+Set `MOGUI_PYTHON` in the hook commands to the resolved interpreter path
+(`mise which python3`), not to a `mise` shim: under an overridden `HOME` the
+shim runs the macOS system Python.
+
 Set `XERJ_DISABLE_FEEDBACK=true` in the user's own shell environment file for the shell they use so the master seat inherits the field-report opt-out.
 
 Keep `CLAUDE_CODE_AUTO_COMPACT_WINDOW` as an installer-editable value. Claude
@@ -113,29 +90,6 @@ over `/autocompact`, the `--autocompact` flag, and the `autoCompactWindow`
 setting; after removing this line, the `--autocompact` flag for that launch
 takes precedence, followed by the window saved by `/autocompact` in
 `modelSettings`, then `autoCompactWindow`, and finally `auto` when none is set.
-
-Register the compact rehydration hook in the existing `hooks` object. Append the
-PostToolUse entry to its event array and merge the UserPromptSubmit entry with
-the existing UserPromptSubmit array. An empty PostToolUse matcher covers every
-tool, while the UserPromptSubmit entry handles a turn that ends immediately
-after the recall append:
-
-```json
-"hooks": {
-  "PostToolUse": [
-    {"matcher": "", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/compact-rehydration-hook.sh\""}]}
-  ],
-  "UserPromptSubmit": [
-    {"matcher": "", "hooks": [{"type": "command", "command": "bash \"{{OPS_REPO}}/scripts/hooks/compact-rehydration-hook.sh\""}]}
-  ]
-}
-```
-
-The optional `work_layer_extra_lines` array in the instance runtime config
-declares seat-specific lines. Entries may be strings, `{ "label": "...",
-"value": "..." }`, or `{ "label": "...", "path": "..." }` for a JSON
-array/object count; the hook keeps these lines after the ops-repository status
-count and treats unreadable entries as unavailable.
 
 Place `bashOutputMaxChars` in the master's workspace-level project file `.claude/settings.json`; the user-wide `~/.claude/settings.json` reaches every project. Tool output is the largest context cost of a long master session. Claude Code v2.1.261 or later applies this setting to successful Bash or PowerShell commands: above 6000 characters, it saves the result to a session file and sends the model a short preview plus the file path; an oversized failed command receives a head-and-tail excerpt instead. The dispatch script starts each worker with a separate per-task `--settings` file holding only the worker guard hooks and `permissions.defaultMode: bypassPermissions`, so workers do not receive the master's cap.
 
@@ -253,19 +207,13 @@ When the owner asks to turn something off, explain the piece in one sentence, st
 | --- | --- | --- |
 | Role-state injection (UserPromptSubmit) | Restates the active role and lock plus a pointer to charter §3 and the product-repo dispatch reminder every turn | Remove or comment the UserPromptSubmit hook entry in the host settings that points at the role-state inject script; re-enable by restoring it |
 | Compaction probe (SessionStart on compact) | Checks that the master still knows required facts after compaction | Remove the compact SessionStart hook that runs `{{OPS_REPO}}/scripts/compaction-probe.sh` |
-| Compact rehydration (PostToolUse and UserPromptSubmit) | Restores tracker work after the recall measurement is recorded or bounded | Remove the two hook entries for `{{OPS_REPO}}/scripts/hooks/compact-rehydration-hook.sh`; restore them to re-enable |
 | Dispatch / supervised-dispatch warning (PreToolUse) | Warns when a worker path bypasses the dispatch gate | Remove the PreToolUse warn hook for bare worker invocation |
-| Product-path guard (PreToolUse) | Blocks master writes into product repositories; optionally enables measured fail-closed Bash decisions and records decisions in the event log | Remove the two PreToolUse hook entries for `{{OPS_REPO}}/scripts/hooks/product-path-guard.sh`; restore them to re-enable |
+| Product-path guard (PreToolUse) | Refuses a file-tool write into a product repository or a Claude profile settings file at the master seat, and a worker's file-tool write outside its worktree or shell write into a protected checkout; records one fire-log line per call | Remove the two PreToolUse hook entries for `{{OPS_REPO}}/scripts/hooks/product-path-guard.sh`; restore them to re-enable |
 | Bash poll hook (PreToolUse) | Runs before a polling command so bounded foreground checks remain visible | Remove the PreToolUse hook entry for `{{OPS_REPO}}/scripts/hooks/bash-poll-warn.sh`; restore it to re-enable |
-| Bash bare-cd hook (PreToolUse) | Reports bare `cd` commands whose shell state can persist between calls | Remove the PreToolUse hook entry for `{{OPS_REPO}}/scripts/hooks/bash-bare-cd-warn.sh`; restore it to re-enable |
 | Time-mask warn hook (PreToolUse) | Warns and logs a minute-fuzzed time in newly written bd writes, orca message bodies, or memory/docs files; never blocks | Remove the PreToolUse hook entry for `{{OPS_REPO}}/scripts/hooks/time-mask-warn.sh`; restore it to re-enable |
 | Worker-block hook (UserPromptSubmit) | Reports panes waiting for coordinator action | Remove the UserPromptSubmit hook entry for `{{OPS_REPO}}/scripts/hooks/worker-block-warn.sh`; restore it to re-enable |
-| Bash output-size hook (PostToolUse) | Runs when a tool result exceeds the inline output budget | Remove the PostToolUse hook entry for `{{OPS_REPO}}/scripts/hooks/bash-output-size-warn.sh`; restore it to re-enable |
 | Bash output cap | Limits successful Bash or PowerShell output shown inline for the master | Remove `bashOutputMaxChars` from the master's workspace `.claude/settings.json` and start a fresh session; use `.claude/settings.local.json` for a temporary project-local value |
 | Tracker reachability warning (SessionStart) | Warns when the issue tracker is not reachable from the workspace root | Remove the SessionStart tracker-check hook |
-| Inbox / orch-inbox warn | Surfaces unread orchestration mailbox items | Remove the UserPromptSubmit hook for `orch-inbox-warn.sh` when present |
-| Seat-peer alert (UserPromptSubmit) | Prints one fact line per other `claude` process at this seat's root | Remove the UserPromptSubmit hook entry for `{{OPS_REPO}}/scripts/hooks/seat-peer-warn.sh`; restore it to re-enable |
-| Dispatch card gap warning | Surfaces today's registered dispatches without a tracker card | Remove the UserPromptSubmit hook for `bd-gap-warn.sh` when present |
 | Blame-agent skill | Structured incident observation skill | Uninstall or unload the skill from the host skill path; documents stay in `master-ops/skills/blame-agent/` |
 | Methodology / restraint skill layers | How the master plans, verifies, and limits scope | Uninstall the host skill pack; charter remains readable as advice without them |
 | Worker runtime plugin | In-session delegation to another CLI | `/plugin` uninstall (or host equivalent) for that worker plugin |

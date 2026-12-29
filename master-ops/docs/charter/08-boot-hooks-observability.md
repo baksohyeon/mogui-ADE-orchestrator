@@ -11,7 +11,7 @@ Recommended hook spec:
 - SessionStart: load master operations context, role state, and issue-tracker memory
 - SessionStart on compact: run `scripts/compaction-probe.sh`
 - PreCompact: reload or export issue-tracker memory
-- PreToolUse(Bash): warn when a hand-rolled poll loop appears; event waits use `scripts/inbox-monitor` for peek monitoring and `scripts/inbox-drain` for consuming reads. See `docs/runbooks/bash-poll-warn.md` for hook wiring and poll-specific guidance.
+- PreToolUse(Bash): warn when a hand-rolled poll loop appears; event waits use `scripts/inbox-monitor` for peek monitoring and a consuming `orca orchestration check` for consuming reads. See `docs/runbooks/bash-poll-warn.md` for hook wiring and poll-specific guidance.
 - PreToolUse: warn when supervised dispatch is bypassed
 - PostToolUse: collect non-sensitive audit markers when locally approved
 - SessionStart: warn when the issue tracker is not reachable from `{{WORKSPACE_ROOT}}`, or when an environment variable points its database outside the workspace

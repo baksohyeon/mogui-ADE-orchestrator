@@ -73,7 +73,7 @@ if [[ $POLL_DETECTED -eq 1 ]]; then
   [[ "$CMD" =~ curl ]] && HTTP_POLL=1
 
   if [[ $INBOX_POLL -eq 1 ]]; then
-    echo "[bash-poll-warn] inbox poll detected - use scripts/inbox-monitor for peek monitoring and scripts/inbox-drain for consuming reads (charter section 8)"
+    echo "[bash-poll-warn] inbox poll detected - use scripts/inbox-monitor for peek monitoring and one consuming orca orchestration check for consuming reads (charter section 8)"
   fi
   if [[ $GIT_POLL -eq 1 ]]; then
     echo "[bash-poll-warn] git poll detected - use a bounded wait"

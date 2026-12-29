@@ -35,7 +35,7 @@ if [ -f "$POLL" ]; then
   out=$(printf '{"tool_input":{"command":"while true; do sleep 5; orca orchestration check --terminal t --json; done"}}' | MOGUI_HOOK_FIRE_LOG="$LOG" bash "$POLL" 2>&1)
   printf '%s' "$out" | grep -q '\[bash-poll-warn\] inbox poll detected' && ok "poll-warn inbox path prints warning" || fail "poll-warn inbox path missing warning"
   printf '%s' "$out" | grep -q 'scripts/inbox-monitor' && ok "poll-warn inbox path names monitor" || fail "poll-warn inbox path missing monitor"
-  printf '%s' "$out" | grep -q 'scripts/inbox-drain' && ok "poll-warn inbox path names drain" || fail "poll-warn inbox path missing drain"
+  printf '%s' "$out" | grep -q 'consuming orca orchestration check' && ok "poll-warn inbox path names the consuming read" || fail "poll-warn inbox path missing the consuming read"
   ! printf '%s' "$out" | grep -q 'watch-pr' && ok "poll-warn inbox path omits PR helper" || fail "poll-warn inbox path named PR helper"
   [ "$(printf '%s\n' "$out" | grep -c '\[bash-poll-warn\]')" -eq 1 ] && ok "poll-warn inbox path emits one message" || fail "poll-warn inbox path emitted multiple messages"
   assert_verdict warn "poll-warn inbox path"

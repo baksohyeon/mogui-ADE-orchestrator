@@ -87,10 +87,10 @@ it injects the brief, `scripts/dispatch` snapshots the main checkout of the
 worker's repository, derived from git (a `--terminal` launch without
 `--worktree` uses the terminal's own worktree): every dirty or untracked file,
 one per line, with a content hash, in
-`$STATE_DIR/main-checkout-baseline/<dispatch-id>`. `scripts/inbox-drain` calls
-`dispatch --ledger-event worker_done --dispatch-id <id>` once for each
-`worker_done` message it reads whose payload names a dispatch id; the same call
-by hand records a round that did not come through the drain:
+`$STATE_DIR/main-checkout-baseline/<dispatch-id>`. The master records a finished
+round by calling `dispatch --ledger-event worker_done --dispatch-id <id>` once
+for each `worker_done` message that a consuming `orca orchestration check`
+returned and whose payload names a dispatch id:
 
 ```sh
 DISPATCH_ID=<dispatch-id>
@@ -129,18 +129,8 @@ simultaneous callers for one dispatch leave one row and one settle. A
 prints the gate's original exit status and the reported status 4, exits 4,
 and remains retryable: a retry settles and records again, and the baseline is kept for it, so the retry's
 row carries the real main checkout check. A `worker_done` that finds its row already recorded
-drops any baseline still on disk, so a crash between the append and the drop strands nothing. `scripts/inbox-drain`
-gives each call 120 s (a healthy call takes a few seconds), stops the call's
-whole process group on a timeout, and prints one line. The drain exits 2 when
-any ledger call fails, times out or exits nonzero (exit 4 included) and when a
-`worker_done` carries no dispatch id; 3 when `orca orchestration check` exits
-nonzero, Orca's own 2 and 124 included. After SIGINT, SIGTERM or SIGHUP, it reaps
-the Orca and ledger child process groups, restores the default signal action
-and re-raises the signal. A shell reports 130, 143 or 129; callers that inspect
-signal death see the signal itself. An
-`INBOX_DRAIN_DISPATCH_TIMEOUT` that is not a positive number falls back to
-120 s with one stderr line; the raw response is still
-saved. Restore a stray file only after saving the patch.
+drops any baseline still on disk, so a crash between the append and the drop strands nothing. A
+`worker_done` carrying no dispatch id has no ledger row to record. Restore a stray file only after saving the patch.
 
 ## Abandoning a dispatch, and accepting output outside git
 

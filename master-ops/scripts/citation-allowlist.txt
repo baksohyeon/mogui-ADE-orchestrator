@@ -85,3 +85,12 @@ changelog.d/2026-12-16-pr539-review-findings.md	scripts/worker-wait	pending rele
 changelog.d/2026-12-16-worker-wait-lock-reap.md	scripts/test-worker-wait.sh	pending release history names this as it stood when written; it may since have been retired
 changelog.d/2026-12-16-worker-wait-lock-reap.md	scripts/worker-wait	pending release history names this as it stood when written; it may since have been retired
 docs/reports/test-audit-2026-10-06.md	scripts/test-worker-wait.sh	dated record of the authoring instance, kept as written
+changelog.d/2026-12-08-dispatch-worker-round.md	scripts/inbox-drain	pending release history names this as it stood when written; it may since have been retired
+changelog.d/2026-12-09-inbox-drain-fail-closed.md	scripts/inbox-drain	pending release history names this as it stood when written; it may since have been retired
+changelog.d/2026-12-10-helper-drain-runtime-root.md	scripts/inbox-drain	pending release history names this as it stood when written; it may since have been retired
+changelog.d/2026-12-10-inbox-drain-signals.md	scripts/inbox-drain	pending release history names this as it stood when written; it may since have been retired
+changelog.d/2026-12-10-inbox-drain-silent-exits.md	scripts/inbox-drain	pending release history names this as it stood when written; it may since have been retired
+changelog.d/2026-12-10-retire-orca-wait.md	scripts/inbox-drain	pending release history names this as it stood when written; it may since have been retired
+changelog.d/2026-12-16-inbox-drain-null-dispatch-id.md	scripts/inbox-drain	pending release history names this as it stood when written; it may since have been retired
+changelog.d/2026-12-16-inbox-drain-null-dispatch-id.md	scripts/test-inbox-drain.sh	pending release history names this as it stood when written; it may since have been retired
+changelog.d/2026-12-16-pr539-review-findings.md	scripts/inbox-drain	pending release history names this as it stood when written; it may since have been retired

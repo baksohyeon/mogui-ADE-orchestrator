@@ -1,42 +1,32 @@
-"""Property tests for inbox-drain and inbox-monitor (BUG-15, BUG-16, fix #539).
+"""Property tests for inbox-monitor (BUG-16, fix #539).
 
-Each test name carries its finding id, so `-k bug15` selects one finding.
+Each test name carries its finding id, so `-k bug16` selects one finding.
 
-BUG-15: `inbox-drain._dispatch_id` let a null or empty top-level `dispatchId`
-        hide the payload's id, so the worker_done never reached the ledger.
 BUG-16: `inbox-monitor --once` exited 0 after a failed read.
 
-The scripts are extensionless, so they load through `SourceFileLoader`. Each
-property drives a public entry point with fakes (no real Orca, no real pane, no
-real `dispatch`).
+The script is extensionless, so it loads through `SourceFileLoader`. Each
+property drives a public entry point with fakes (no real Orca).
 """
 
 from __future__ import annotations
 
-import contextlib
 import importlib.machinery
 import importlib.util
-import json
-import signal
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from types import ModuleType
 
 import pytest
 
-from property_support import check_property, seeded_sequences
-from windows_exec_surface import skip_windows_exec_surface
+from property_support import check_property
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "master-ops" / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
-
-RANDOM_CASES = 100
-BUG15_BASE_SEED = 20261301
 
 
 def _load_script(name: str) -> ModuleType:
@@ -49,147 +39,6 @@ def _load_script(name: str) -> ModuleType:
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)
     return module
-
-
-# ---------------------------------------------------------------------------
-# BUG-15: inbox-drain takes the first non-empty dispatch id.
-# ---------------------------------------------------------------------------
-
-class _Absent:
-    def __repr__(self) -> str:
-        return "ABSENT"
-
-
-ABSENT = _Absent()
-ID_FIELDS = ("top_camel", "top_snake", "payload_camel", "payload_snake")
-ID_KEYS = ("dispatchId", "dispatch_id", "dispatchId", "dispatch_id")
-MESSAGE_TYPES = ("worker_done", "status")
-# One step is a message: its type, then one value for each of the four id fields. 123 is a
-# non-string id, which is not an id. The extra steps carry a null or absent payload.
-DRAIN_DOMAIN = tuple(
-    (kind, *values)
-    for kind in MESSAGE_TYPES
-    for values in (
-        (a, b, c, d)
-        for a in (ABSENT, None, "", "ctx_top_camel", 123)
-        for b in (ABSENT, None, "", "ctx_top_snake")
-        for c in (ABSENT, None, "", "ctx_payload_camel")
-        for d in (ABSENT, None, "", "ctx_payload_snake")
-    )
-)
-
-
-DRAIN_EXTRA = tuple(
-    ("worker_done", top, ABSENT, ABSENT, ABSENT, shape)
-    for top in (ABSENT, None, "ctx_top_camel")
-    for shape in ("null", "absent")
-)
-
-
-def _drain_message(index: int, step: tuple) -> dict[str, object]:
-    kind, *values = step[:5]
-    shape = step[5] if len(step) > 5 else "dict"
-    message: dict[str, object] = {"id": f"msg_{index}", "type": kind, "from": "w1", "subject": "done"}
-    payload: dict[str, object] = {}
-    for position, (key, value) in enumerate(zip(ID_KEYS, values, strict=True)):
-        if value is ABSENT:
-            continue
-        (message if position < 2 else payload)[key] = value
-    if shape == "dict":
-        message["payload"] = payload
-    elif shape == "null":
-        message["payload"] = None
-    return message
-
-
-def _expected_drain_id(step: tuple) -> str:
-    return next((v for v in step[1:5] if isinstance(v, str) and v), "")
-
-
-class _FakeProcess:
-    def __init__(self, argv: list[str], stdout: bytes) -> None:
-        self.args, self.pid, self.returncode, self._stdout = argv, 0, 0, stdout
-
-    def communicate(self, timeout: float | None = None) -> tuple[bytes, bytes]:
-        return self._stdout, b""
-
-    def wait(self, timeout: float | None = None) -> int:
-        return 0
-
-
-def _drain_once(mod: ModuleType, monkeypatch: pytest.MonkeyPatch, steps: Sequence[tuple]) -> tuple[int, list[str]]:
-    """Run `inbox-drain main` against one fake orca batch; return (exit code, ledger dispatch ids)."""
-
-    batch = json.dumps(
-        {"ok": True, "result": {"messages": [_drain_message(i, step) for i, step in enumerate(steps)]}}
-    ).encode()
-    ledger_ids: list[str] = []
-
-    @contextlib.contextmanager
-    def fake_spawn(argv: list[str], **_kw: object) -> Iterator[_FakeProcess]:
-        if argv[0] == "orca":
-            yield _FakeProcess(argv, batch)
-            return
-        assert argv[1:3] == ["--ledger-event", "worker_done"], argv
-        ledger_ids.append(argv[argv.index("--dispatch-id") + 1])
-        yield _FakeProcess(argv, b"")
-
-    monkeypatch.setattr(mod, "_spawn_reaped", fake_spawn)
-    saved = {signum: signal.getsignal(signum) for signum in mod.STOP_SIGNALS}
-    try:
-        with tempfile.TemporaryDirectory() as tmp:
-            code = mod.main(["--run", "run_1", "--dir", str(Path(tmp) / "raw")])
-    finally:
-        for signum, handler in saved.items():
-            signal.signal(signum, handler)
-    return code, ledger_ids
-
-
-@skip_windows_exec_surface
-def test_inbox_drain_bug15_first_non_empty_dispatch_id_reaches_the_ledger(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # Arrange
-    mod = _load_script("inbox-drain")
-    sample = DRAIN_DOMAIN + DRAIN_EXTRA
-
-    def prop(steps: Sequence[tuple]) -> str | None:
-        code, ledger_ids = _drain_once(mod, monkeypatch, steps)
-        expected = [_expected_drain_id(s) for s in steps if s[0] == "worker_done"]
-        if ledger_ids != [e for e in expected if e]:
-            return f"LEDGER_IDS: ledger got {ledger_ids}, expected {[e for e in expected if e]}"
-        want_code = 0 if all(expected) else 2
-        if code != want_code:
-            return f"EXIT_CODE: exit {code}, expected {want_code}"
-        return None
-
-    # Act
-    ran = check_property(
-        prop,
-        seeded_sequences(sample, base_seed=BUG15_BASE_SEED, count=RANDOM_CASES, min_len=2, max_len=3),
-    )
-    ran += check_property(prop, ((f"single{i}", (step,)) for i, step in enumerate(sample)))
-
-    # Assert
-    assert ran == RANDOM_CASES + len(sample)
-    capsys.readouterr()
-
-
-@skip_windows_exec_surface
-def test_inbox_drain_bug15_null_top_level_id_does_not_hide_the_payload_id(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # Arrange: the audit's repro, a null top-level dispatchId beside a real payload id.
-    mod = _load_script("inbox-drain")
-    step = ("worker_done", None, ABSENT, "ctx_real123", ABSENT)
-
-    # Act
-    code, ledger_ids = _drain_once(mod, monkeypatch, (step,))
-
-    # Assert
-    assert ledger_ids == ["ctx_real123"], f"ledger got {ledger_ids}"
-    assert code == 0
-    capsys.readouterr()
 
 
 # ---------------------------------------------------------------------------

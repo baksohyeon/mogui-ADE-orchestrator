@@ -23,25 +23,16 @@ Wire every shipped hook and skill this template documents, without offering an o
 - PreToolUse: `{{OPS_REPO}}/scripts/hooks/bash-poll-warn.sh` runs before a polling command
 - PreToolUse(Bash|Write|Edit): `{{OPS_REPO}}/scripts/hooks/time-mask-warn.sh` warns on a minute-fuzzed time in newly written bd writes, orca message bodies, or memory/docs files (never blocks)
 - UserPromptSubmit: `{{OPS_REPO}}/scripts/hooks/worker-block-warn.sh` reports panes waiting for coordinator action
-- PreToolUse(Edit|Write|NotebookEdit) and PreToolUse(Bash): fail closed for
-  product-repository writes with `{{OPS_REPO}}/scripts/hooks/product-path-guard.sh`; configure
-  the required instance `product_repositories` array (or the one-entry `product_repo`
-  string) during onboarding before enabling it. The measured Bash inversion is
-  opt-in via `MOGUI_PRODUCT_GUARD_FAIL_CLOSED=1`; it is off by default so an
-  unmeasured allowlist is never the default policy. With the flag on, Bash
-  allows only command classes measured as read-only in the event log when they
-  target territory under any listed product repository; unresolved targets
-  and unmeasured product-targeting commands are denied. If the owner declines
-  naming any product repository, onboarding remains deferred before the instance
-  runtime and guard are written. If the guard runs without a configured product
-  repository, it blocks all matching tool calls because no target can be
-  classified. After a product path is configured, it blocks product-repository
-  territory and unresolved product-targeting commands. With
-  `MOGUI_PRODUCT_GUARD_FAIL_CLOSED=1`, it also rejects unmeasured
-  product-targeting commands. In legacy
-  mode, operations paths outside the listed product paths remain allowed;
-  fail-closed Bash mode denies opaque interpreter `-c` invocations regardless
-  of cwd; other commands are evaluated by their target and product-root rules.
+- PreToolUse(Edit|Write|NotebookEdit) and PreToolUse(Bash): refuse a file-tool write into a product
+  repository, and a Claude profile settings file, with
+  `{{OPS_REPO}}/scripts/hooks/product-path-guard.sh`; configure the instance
+  `product_repositories` array (or the one-entry `product_repo` string) before enabling it. A worker
+  pane gets the same hook with `MOGUI_WORKER_WRITE_ROOT`, and then the hook also refuses a file-tool
+  write outside that worktree and a shell write into a protected checkout. Master shell commands are
+  not checked. What it cannot read passes: the runtime sandbox is the boundary. See
+  [Product Path Guard](../docs/runbooks/product-path-guard.md). If the owner declines naming any
+  product repository, leave the guard unwired; without a product root it has nothing to refuse at the
+  master seat.
 - PostToolUse: non-sensitive audit markers when locally approved
 - SessionStart: tracker reachability from `{{WORKSPACE_ROOT}}`
 - Shipped skills under `master-ops/skills/` (for example blame-agent) and the recommended methodology / restraint / tracker skill layers named in the stack table below
@@ -217,7 +208,7 @@ When the owner asks to turn something off, explain the piece in one sentence, st
 | Role-state injection (UserPromptSubmit) | Restates the active role and lock plus a pointer to charter §3 and the product-repo dispatch reminder every turn | Remove or comment the UserPromptSubmit hook entry in the host settings that points at the role-state inject script; re-enable by restoring it |
 | Compaction probe (SessionStart on compact) | Checks that the master still knows required facts after compaction | Remove the compact SessionStart hook that runs `{{OPS_REPO}}/scripts/compaction-probe.sh` |
 | Dispatch / supervised-dispatch warning (PreToolUse) | Warns when a worker path bypasses the dispatch gate | Remove the PreToolUse warn hook for bare worker invocation |
-| Product-path guard (PreToolUse) | Blocks master writes into product repositories; optionally enables measured fail-closed Bash decisions and records decisions in the event log | Remove the two PreToolUse hook entries for `{{OPS_REPO}}/scripts/hooks/product-path-guard.sh`; restore them to re-enable |
+| Product-path guard (PreToolUse) | Refuses a file-tool write into a product repository or a Claude profile settings file at the master seat, and a worker's file-tool write outside its worktree or shell write into a protected checkout; records one fire-log line per call | Remove the two PreToolUse hook entries for `{{OPS_REPO}}/scripts/hooks/product-path-guard.sh`; restore them to re-enable |
 | Bash poll hook (PreToolUse) | Runs before a polling command so bounded foreground checks remain visible | Remove the PreToolUse hook entry for `{{OPS_REPO}}/scripts/hooks/bash-poll-warn.sh`; restore it to re-enable |
 | Time-mask warn hook (PreToolUse) | Warns and logs a minute-fuzzed time in newly written bd writes, orca message bodies, or memory/docs files; never blocks | Remove the PreToolUse hook entry for `{{OPS_REPO}}/scripts/hooks/time-mask-warn.sh`; restore it to re-enable |
 | Worker-block hook (UserPromptSubmit) | Reports panes waiting for coordinator action | Remove the UserPromptSubmit hook entry for `{{OPS_REPO}}/scripts/hooks/worker-block-warn.sh`; restore it to re-enable |
